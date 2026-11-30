@@ -85,6 +85,7 @@ class ErrorCode(StrEnum):
     BUSINESS_LINK_CONFLICT = "business_link_conflict"
     BUSINESS_LINK_MISSING = "business_link_missing"
     BUSINESS_INTRO_CONFLICT = "business_intro_conflict"
+    STORY_ALBUM_CONFLICT = "story_album_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -564,6 +565,9 @@ class MessageType(StrEnum):
     STORY_MEDIA_RESPONSE = "story_media_response"
     STORY_REPLY_REQUEST = "story_reply_request"
     STORY_DETAILS_REQUEST = "story_details_request"
+    STORY_ALBUMS_REQUEST = "story_albums_request"
+    STORY_ALBUM_MUTATE_REQUEST = "story_album_mutate_request"
+    STORY_ALBUMS_RESPONSE = "story_albums_response"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -2283,6 +2287,16 @@ class StoryReplyRequestPayload:
 
 
 @dataclass(slots=True)
+class StoryAlbumRequestPayload:
+    owner_user_id: str
+    album_id: str
+    operation: str
+    revision: int
+    title: str
+    story_ids: list[str]
+
+
+@dataclass(slots=True)
 class StoryViewersRequestPayload:
     story_id: str
     liked_only: bool
@@ -2906,6 +2920,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.STORY_REPLY_REQUEST:
         return StoryReplyRequestPayload(payload.get("story_id", ""), payload.get("text", ""),
                                         payload.get("send_key", ""), payload.get("formatting"))
+    if message_type in (MessageType.STORY_ALBUMS_REQUEST, MessageType.STORY_ALBUM_MUTATE_REQUEST):
+        return StoryAlbumRequestPayload(payload.get("owner_user_id", ""), payload.get("album_id", ""),
+                                        payload.get("operation", ""), payload.get("revision", -1),
+                                        payload.get("title", ""), payload.get("story_ids", []))
     if message_type == MessageType.STORY_VIEWERS_REQUEST:
         return StoryViewersRequestPayload(payload.get("story_id", ""), payload.get("liked_only", False),
                                           payload.get("before", ""))

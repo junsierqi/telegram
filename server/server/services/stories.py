@@ -10,7 +10,7 @@ import time
 from dataclasses import replace
 from typing import Callable
 
-from ..protocol import ErrorCode, ServiceError
+from ..protocol import ErrorCode, ServiceError, StoryAlbumRequestPayload
 from ..state import InMemoryState, StoryRecord
 from .attachment_store import AttachmentBlobStore
 
@@ -175,6 +175,76 @@ class StoriesService:
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             return self._descriptor(story, viewer)
 
+    def albums(self, viewer: str, owner: str) -> dict:
+        if not isinstance(owner, str) or len(owner) > 128:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        owner = owner or viewer
+        own = owner == viewer
+        now = self._now()
+        with self._state.stories_lock, self._state.account_settings_lock:
+            stored = self._state.account_features.get(owner, {}).get("story_albums", {})
+            result = []
+            for identifier, album in stored.get("albums", {}).items():
+                stories = []
+                for story_id in album["story_ids"]:
+                    story = self._state.stories.get(story_id)
+                    if story and story.owner_user_id == owner and (own or (story.on_profile and self._visible(story, viewer, now))):
+                        stories.append(self._descriptor(story, viewer))
+                if own or stories:
+                    result.append({"album_id": identifier, "title": album["title"], "stories": stories})
+            return {"owner_user_id": owner, "revision": stored.get("revision", 0) if own else 0,
+                    "can_edit": own, "albums": result}
+
+    def mutate_album(self, actor: str, request: StoryAlbumRequestPayload) -> dict:
+        invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid album title and your own stories.")
+        if (request.operation not in ("create", "update", "delete") or type(request.revision) is not int or request.revision < 0
+                or not isinstance(request.owner_user_id, str) or request.owner_user_id not in ("", actor)
+                or not isinstance(request.album_id, str) or len(request.album_id) > 38):
+            raise invalid
+        with self._state.stories_lock, self._state.account_settings_lock:
+            features = self._state.account_features.get(actor)
+            current = (features or {}).get("story_albums", {})
+            if request.revision != current.get("revision", 0):
+                raise ServiceError(ErrorCode.STORY_ALBUM_CONFLICT, "Story albums changed on another device.")
+            albums = dict(current.get("albums", {}))
+            if request.operation == "create":
+                if request.album_id or len(albums) >= 100:
+                    raise invalid
+                identifier = "album_" + secrets.token_hex(16)
+                while identifier in albums:
+                    identifier = "album_" + secrets.token_hex(16)
+            elif request.album_id not in albums:
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE, "This story album no longer exists.")
+            else:
+                identifier = request.album_id
+            if request.operation == "delete":
+                del albums[identifier]
+            else:
+                title = request.title.strip() if isinstance(request.title, str) else ""
+                ids = request.story_ids
+                if (not 1 <= len(title) <= 48 or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in title)
+                        or len(title.encode("utf-16-le")) > 96 or not isinstance(ids, list) or len(ids) > 100
+                        or any(not isinstance(value, str) or value not in self._state.stories
+                               or self._state.stories[value].owner_user_id != actor for value in ids)
+                        or len(set(ids)) != len(ids)):
+                    raise invalid
+                updated = {"title": title, "story_ids": list(ids)}
+                if albums.get(identifier) == updated:
+                    return self.albums(actor, actor)
+                albums[identifier] = updated
+            self._state.account_features[actor] = {**(features or {}), "story_albums": {
+                "revision": request.revision + 1, "albums": albums,
+            }}
+            try:
+                self._save()
+            except ServiceError:
+                if features is None:
+                    self._state.account_features.pop(actor, None)
+                else:
+                    self._state.account_features[actor] = features
+                raise
+            return self.albums(actor, actor)
+
     def viewers(self, owner: str, story_id: str, liked_only: bool, before: str) -> dict:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid story viewers page.")
         if type(liked_only) is not bool or not isinstance(before, str) or len(before) > 160:
@@ -239,16 +309,28 @@ class StoriesService:
     def manage(self, owner: str, story_id: str, operation: str) -> dict:
         if not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._state.stories_lock:
+        with self._state.stories_lock, self._state.account_settings_lock:
             story = self._require(story_id)
             if story.owner_user_id != owner:
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             if operation == "delete":
+                features = self._state.account_features.get(owner, {})
+                collection = features.get("story_albums", {})
+                albums = collection.get("albums", {})
+                referenced = any(story_id in album["story_ids"] for album in albums.values())
+                if referenced:
+                    updated = {identifier: {**album, "story_ids": [value for value in album["story_ids"] if value != story_id]}
+                               for identifier, album in albums.items()}
+                    self._state.account_features[owner] = {**features, "story_albums": {
+                        "revision": collection["revision"] + 1, "albums": updated,
+                    }}
                 del self._state.stories[story_id]
                 try:
                     self._save()
                 except ServiceError:
                     self._state.stories[story_id] = story
+                    if referenced:
+                        self._state.account_features[owner] = features
                     raise
                 self.discard_media(story.storage_key)
                 return {"story_id": story_id, "removed": True}

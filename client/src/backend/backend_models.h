@@ -676,6 +676,29 @@ struct StoryMediaResult : StoryPhotoResult {
     std::string mime_type = "image/png";
 };
 
+struct StoryAlbum {
+    std::string id;
+    std::string title;
+    std::vector<StoryItem> stories;
+};
+
+struct StoryAlbums : AckResult {
+    std::string owner_user_id;
+    long long revision = 0;
+    bool can_edit = false;
+    std::vector<StoryAlbum> albums;
+};
+
+enum class StoryAlbumOperation { Create, Update, Delete };
+
+struct StoryAlbumMutation {
+    StoryAlbumOperation operation = StoryAlbumOperation::Create;
+    long long revision = 0;
+    std::string id;
+    std::string title;
+    std::vector<std::string> story_ids;
+};
+
 struct NotificationException {
     std::string conversation_id;
     std::string category;

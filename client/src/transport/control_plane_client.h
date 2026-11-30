@@ -266,6 +266,8 @@ public:
     [[nodiscard]] backend::StoryPhotoResult story_photo(const std::string& id, bool mark_viewed) override;
     [[nodiscard]] backend::StoryMediaResult story_media(const std::string& id, bool mark_viewed) override;
     [[nodiscard]] backend::StoryResult story_details(const std::string& id) override;
+    [[nodiscard]] backend::StoryAlbums story_albums(const std::string& owner,
+        const std::optional<backend::StoryAlbumMutation>& update = {}) override;
     [[nodiscard]] backend::MessageResult send_story_reply(const std::string& id, const std::string& text,
         const std::string& send_key, const backend::TextFormatting& formatting = {}) override;
     [[nodiscard]] backend::StoryResult manage_story(const std::string& id, const std::string& operation) override;

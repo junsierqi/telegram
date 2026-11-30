@@ -1173,6 +1173,18 @@ class ServerApplication:
                     payload=self._account_settings_payload(session.user_id),
                 ).to_dict()
 
+        if message_type in (MessageType.STORY_ALBUMS_REQUEST, MessageType.STORY_ALBUM_MUTATE_REQUEST):
+            try:
+                if message_type == MessageType.STORY_ALBUM_MUTATE_REQUEST:
+                    result = self.stories_service.mutate_album(session.user_id, payload)
+                else:
+                    result = self.stories_service.albums(session.user_id, payload.owner_user_id)
+                return make_response(MessageType.STORY_ALBUMS_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.STORY_REPLY_REQUEST:
             limited = self._rate_check(op="message_send", key=session_id, correlation_id=correlation_id,
                                        session_id=session_id, actor_user_id=session.user_id)

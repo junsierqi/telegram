@@ -2438,6 +2438,47 @@ backend::MessageResult ControlPlaneClient::send_story_reply(const std::string& i
     return result;
 }
 
+backend::StoryAlbums ControlPlaneClient::story_albums(const std::string& owner,
+    const std::optional<backend::StoryAlbumMutation>& update) {
+    auto request = "{\"owner_user_id\":" + quote(owner);
+    if (update) {
+        const auto operation = update->operation == backend::StoryAlbumOperation::Create ? "create"
+            : update->operation == backend::StoryAlbumOperation::Update ? "update" : "delete";
+        request += ",\"operation\":" + quote(operation) + ",\"album_id\":" + quote(update->id)
+            + ",\"title\":" + quote(update->title) + ",\"revision\":" + std::to_string(update->revision)
+            + ",\"story_ids\":" + quote_string_array(update->story_ids);
+    }
+    backend::StoryAlbums result;
+    const auto payload = parse_domain_response(send_and_wait(update ? "story_album_mutate_request" : "story_albums_request",
+        request + '}'), "story_albums_response", result);
+    if (!payload) return result;
+    result.owner_user_id = extract_string(*payload, "owner_user_id");
+    result.revision = extract_number(*payload, "revision");
+    result.can_edit = extract_bool(*payload, "can_edit");
+    const auto* albums = find_member(*payload, "albums");
+    if (result.owner_user_id.empty() || (!owner.empty() && result.owner_user_id != owner)
+        || !albums || !albums->is_array() || albums->as_array()->size() > 100) return result;
+    for (const auto& value : *albums->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) return result;
+        auto id = extract_string(*row, "album_id");
+        auto title = extract_string(*row, "title");
+        const auto* stories = find_member(*row, "stories");
+        if (id.empty() || title.empty() || !stories || !stories->is_array() || stories->as_array()->size() > 100) return result;
+        backend::StoryAlbum album{std::move(id), std::move(title), {}};
+        for (const auto& value : *stories->as_array()) {
+            const auto* story = value.as_object();
+            if (!story) return result;
+            auto item = story_item(*story);
+            if (item.id.empty() || item.owner_user_id != result.owner_user_id) return result;
+            album.stories.push_back(std::move(item));
+        }
+        result.albums.push_back(std::move(album));
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::StoryResult ControlPlaneClient::manage_story(const std::string& id, const std::string& operation) {
     const auto request = "{\"story_id\":" + quote(id) + ",\"operation\":" + quote(operation) + '}';
     backend::StoryResult result;

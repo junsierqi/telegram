@@ -289,6 +289,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert exported_story["file"] in (stories_archive / "index.html").read_text(encoding="utf-8")
             assert "desktop published and played a durable video story and exported the original file" in result.stdout
             assert "desktop sent a private rich story reply and reopened the original story from the chat" in result.stdout
+            assert "desktop created, reordered and deleted a Story album without changing story visibility" in result.stdout
             story_video_manifest, = list((Path(tmp) / "story-video-exports").rglob("result.json"))
             exported_video, = [item for item in json.loads(story_video_manifest.read_text(encoding="utf-8"))["stories"]
                                if item["mime_type"] == "video/mp4"]
@@ -452,6 +453,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                         if message.get("story_reply_to_id")]
         assert story_reply["text"] == "Desktop private story reply" and story_reply["sender_user_id"] == "u_alice"
         assert restored.stories[story_reply["story_reply_to_id"]].owner_user_id == "u_bob"
+        assert restored.account_features["u_alice"]["story_albums"] == {"revision": 3, "albums": {}}
         assert story.owner_user_id == "u_alice" and story.audience == "only_me" and not story.on_profile
         assert story.caption == "Story posted from desktop" and story.content_b64
         peer_story, = [item for item in restored.stories.values() if item.owner_user_id == "u_bob"]
@@ -508,7 +510,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 69 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 70 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

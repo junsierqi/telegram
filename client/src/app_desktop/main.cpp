@@ -22739,6 +22739,219 @@ protected:
             });
     }
 
+    void edit_project_story_album(const backend::StoryAlbums& albums, backend::StoryAlbum album,
+                                  std::function<void()> refreshed) {
+        const bool creating = album.id.empty();
+        const auto sheet = native_settings_sheet(creating ? "Create Story Album" : "Edit Story Album",
+            "projectStoryAlbumEditor", 560);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        auto* form = new QWidget();
+        auto* fields = new QVBoxLayout(form);
+        fields->setContentsMargins(22, 10, 22, 14);
+        auto* title = new QLineEdit(qstr(album.title));
+        title->setObjectName("projectStoryAlbumTitle");
+        title->setPlaceholderText("Album name");
+        title->setMaxLength(48);
+        fields->addWidget(title);
+        auto* stories = new QListWidget();
+        stories->setObjectName("projectStoryAlbumStories");
+        stories->setAccessibleName("Stories in this album");
+        stories->setMinimumHeight(160);
+        fields->addWidget(stories, 1);
+        auto* status = new QLabel("Loading your stories…");
+        status->setObjectName("projectStoryAlbumStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        fields->addWidget(status);
+        auto* order = new QHBoxLayout();
+        auto* up = new QPushButton("Move Up");
+        auto* down = new QPushButton("Move Down");
+        up->setObjectName("projectStoryAlbumMoveUp");
+        down->setObjectName("projectStoryAlbumMoveDown");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("projectStoryAlbumSave");
+        save->setEnabled(false);
+        order->addWidget(up);
+        order->addWidget(down);
+        order->addStretch();
+        order->addWidget(save);
+        fields->addLayout(order);
+        sheet.body->addWidget(form);
+        const auto move = [stories](int distance) {
+            const int from = stories->currentRow(), target = from + distance;
+            if (from < 0 || target < 0 || target >= stories->count()) return;
+            auto* item = stories->takeItem(from);
+            stories->insertItem(target, item);
+            stories->setCurrentItem(item);
+        };
+        connect(up, &QPushButton::clicked, page, [move] { move(-1); });
+        connect(down, &QPushButton::clicked, page, [move] { move(1); });
+        present_dialog(page);
+        run_project_invite_task(page, [owner = albums.owner_user_id, selected = album.stories](auto& api) mutable {
+            backend::StoryListResult result;
+            result.stories = std::move(selected);
+            std::set<std::string> known;
+            for (const auto& item : result.stories) known.insert(item.id);
+            for (const char* section : {"active", "profile", "archive"}) {
+                std::string before;
+                do {
+                    auto part = api.list_stories(owner, section, before);
+                    if (!part.ok) return part;
+                    for (auto& item : part.stories) {
+                        if (known.insert(item.id).second) result.stories.push_back(std::move(item));
+                    }
+                    if (part.next_before == before) break;
+                    before = std::move(part.next_before);
+                } while (!before.empty());
+            }
+            result.ok = true;
+            return result;
+        }, [stories, status, save, selected = album.stories](const auto& result) {
+            if (!result.ok) { status->setText("Could not load your stories."); return; }
+            for (const auto& item : result.stories) {
+                const auto caption = item.caption.empty()
+                    ? QString(item.mime_type == "video/mp4" ? "Video Story" : "Photo Story") : qstr(item.caption);
+                auto* row = new QListWidgetItem(caption, stories);
+                row->setData(Qt::UserRole, qstr(item.id));
+                row->setCheckState(std::any_of(selected.begin(), selected.end(),
+                    [&](const auto& value) { return value.id == item.id; }) ? Qt::Checked : Qt::Unchecked);
+            }
+            status->clear();
+            save->setEnabled(true);
+        });
+        connect(save, &QPushButton::clicked, page, [this, page, albums, album, creating, title, stories, status, save, refreshed] {
+            if (!page || title->text().trimmed().isEmpty()) { status->setText("Enter an album name."); return; }
+            backend::StoryAlbumMutation request;
+            request.operation = creating ? backend::StoryAlbumOperation::Create : backend::StoryAlbumOperation::Update;
+            request.revision = albums.revision;
+            request.id = album.id;
+            request.title = str(title->text().trimmed());
+            for (int row = 0; row < stories->count(); ++row) {
+                const auto* item = stories->item(row);
+                if (item->checkState() == Qt::Checked) request.story_ids.push_back(str(item->data(Qt::UserRole).toString()));
+            }
+            save->setEnabled(false);
+            run_project_invite_task(page, [owner = albums.owner_user_id, request = std::move(request)](auto& api) {
+                return api.story_albums(owner, request);
+            }, [page, status, save, refreshed](const auto& result) {
+                if (!result.ok) {
+                    status->setText(result.error_message.empty() ? QStringLiteral("Could not save this album.") : qstr(result.error_message));
+                    save->setEnabled(true);
+                    return;
+                }
+                page->accept();
+                if (refreshed) refreshed();
+            });
+        });
+    }
+
+    void show_project_story_album(const backend::StoryAlbums& albums, const backend::StoryAlbum& album,
+                                  std::function<void()> refreshed) {
+        const auto sheet = native_settings_sheet(qstr(album.title), "projectStoryAlbum", 550);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        for (const auto& story : album.stories) {
+            auto* entry = native_settings_row(sheet.body,
+                story.caption.empty() ? QStringLiteral("Story") : qstr(story.caption), {}, "story_recent");
+            entry->setObjectName("projectAlbumStory_" + qstr(story.id));
+            connect(entry, &QPushButton::clicked, page, [this, page, story, refreshed] {
+                if (page) show_project_story_photo(story, refreshed);
+            });
+        }
+        if (album.stories.empty()) native_settings_help(sheet.body, "This album is empty.");
+        if (albums.can_edit) {
+            auto* edit = native_settings_row(sheet.body, "Edit Album", {}, "edit");
+            edit->setObjectName("projectStoryAlbumEdit");
+            auto* remove = native_settings_row(sheet.body, "Delete Album", {}, "delete");
+            remove->setObjectName("projectStoryAlbumDelete");
+            connect(edit, &QPushButton::clicked, page, [this, page, albums, album, refreshed] {
+                if (page) edit_project_story_album(albums, album, [page, refreshed] {
+                    if (page) page->accept();
+                    if (refreshed) refreshed();
+                });
+            });
+            connect(remove, &QPushButton::clicked, page, [this, page, albums, album, refreshed] {
+                if (!page) return;
+                auto* dialog = new NativeMessageDialog(this, {}, "Delete this album? Its stories will be kept.",
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Delete", "Cancel");
+                dialog->setObjectName("projectStoryAlbumConfirmDelete");
+                dialog->setAttribute(Qt::WA_DeleteOnClose);
+                dialog->setConfirmationHandler([this, page, prompt = QPointer<NativeMessageDialog>(dialog), albums, album, refreshed] {
+                    if (!page || !prompt) return;
+                    auto* confirm = prompt->standardButton(QMessageBox::Yes);
+                    if (confirm && !confirm->isEnabled()) return;
+                    if (confirm) confirm->setEnabled(false);
+                    backend::StoryAlbumMutation request;
+                    request.operation = backend::StoryAlbumOperation::Delete;
+                    request.revision = albums.revision;
+                    request.id = album.id;
+                    run_project_invite_task(prompt, [owner = albums.owner_user_id, request](auto& api) {
+                        return api.story_albums(owner, request);
+                    }, [page, prompt, refreshed](const auto& result) {
+                        if (!result.ok) {
+                            if (auto* confirm = prompt->standardButton(QMessageBox::Yes)) confirm->setEnabled(true);
+                            prompt->setErrorMessage(result.error_message.empty() ? QStringLiteral("Could not delete this album.")
+                                : qstr(result.error_message));
+                            return;
+                        }
+                        prompt->accept();
+                        if (page) page->accept();
+                        if (refreshed) refreshed();
+                    });
+                });
+                present_dialog(dialog);
+            });
+        }
+        sheet.body->addStretch();
+        present_dialog(page);
+    }
+
+    void show_project_story_albums(const std::string& owner) {
+        const auto sheet = native_settings_sheet("Story Albums", "projectStoryAlbums", 500);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        auto* create = native_settings_row(sheet.body, "Create Album", {}, "add");
+        create->setObjectName("projectStoryAlbumCreate");
+        create->hide();
+        auto* list = new QWidget();
+        auto* rows = new QVBoxLayout(list);
+        rows->setContentsMargins(0, 0, 0, 0);
+        rows->setSpacing(0);
+        sheet.body->addWidget(list);
+        auto* status = new QLabel("Loading albums…");
+        status->setContentsMargins(22, 10, 22, 10);
+        sheet.body->addWidget(status);
+        sheet.body->addStretch();
+        const auto saved = std::make_shared<backend::StoryAlbums>();
+        const auto reload = std::make_shared<std::function<void()>>();
+        const std::weak_ptr<std::function<void()>> weak = reload;
+        *reload = [this, page, owner, saved, create, rows, status, weak] {
+            if (!page) return;
+            create->setEnabled(false);
+            rows->parentWidget()->setEnabled(false);
+            run_project_invite_task(page, [owner](auto& api) { return api.story_albums(owner); },
+                [this, page, saved, create, rows, status, weak](const auto& result) {
+                    if (!result.ok) { status->setText("Could not load albums."); return; }
+                    *saved = result;
+                    while (auto* item = rows->takeAt(0)) { delete item->widget(); delete item; }
+                    create->setVisible(result.can_edit);
+                    create->setEnabled(result.can_edit);
+                    rows->parentWidget()->setEnabled(true);
+                    status->setText(result.albums.empty() ? QStringLiteral("No story albums to show.") : QString());
+                    for (const auto& item : result.albums) {
+                        auto* entry = native_settings_row(rows, qstr(item.title), tr("%n story(s)", "", int(item.stories.size())), "story_recent");
+                        entry->setObjectName("projectStoryAlbum_" + qstr(item.id));
+                        connect(entry, &QPushButton::clicked, page, [this, page, saved, item, weak] {
+                            if (page) show_project_story_album(*saved, item, [weak] { if (const auto fn = weak.lock()) (*fn)(); });
+                        });
+                    }
+                });
+        };
+        connect(create, &QPushButton::clicked, page, [this, page, saved, reload] {
+            if (page && saved->can_edit) edit_project_story_album(*saved, {}, [reload] { (*reload)(); });
+        });
+        present_dialog(page);
+        (*reload)();
+    }
+
     void show_project_story_collection(std::string owner = {}, bool profile_first = false) {
         if (!uses_project_backend() || store_.current_user_id().empty()) return;
         const auto sheet = native_settings_sheet("Stories", "projectStoryCollection", 560);
@@ -22746,6 +22959,11 @@ protected:
         const auto actor = store_.current_user_id();
         if (owner.empty()) owner = actor;
         const bool own = owner == actor;
+        auto* albums = native_settings_row(sheet.body, "Story Albums", {}, "story_recent");
+        albums->setObjectName("projectStoryAlbumsEntry");
+        connect(albums, &QPushButton::clicked, page, [this, page, owner] {
+            if (page) show_project_story_albums(owner);
+        });
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto valid = [this, page, actor, provider, generation] {
@@ -34156,6 +34374,75 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     QDir(qstr(args_.smoke_save_dir)).filePath("story-video-exports"), std::atomic_bool(false));
                 require(video_export.error.isEmpty() && !video_export.directory.isEmpty(), "the archive could not include the story video");
                 std::cout << "[ok ] desktop published and played a durable video story and exported the original file\n";
+                show_project_story_collection();
+                auto* album_collection = first_top_level("projectStoryCollection");
+                require(album_collection, "the album test could not open Stories");
+                album_collection->findChild<QPushButton*>("projectStoryAlbumsEntry")->click();
+                auto* albums_page = first_top_level("projectStoryAlbums");
+                require(albums_page, "the Story Albums page did not open");
+                auto* new_album = albums_page->findChild<QPushButton*>("projectStoryAlbumCreate");
+                require(new_album && wait_for([&] { return new_album->isVisible(); }), "the owner could not create an album");
+                new_album->click();
+                auto* album_editor = first_top_level("projectStoryAlbumEditor");
+                require(album_editor, "Create Album did not open its editor");
+                auto* save_album = album_editor->findChild<QPushButton*>("projectStoryAlbumSave");
+                require(save_album && wait_for([&] { return save_album->isEnabled(); }), "the album editor did not load the provider's stories");
+                album_editor->findChild<QLineEdit*>("projectStoryAlbumTitle")->setText("Desktop album");
+                auto* available_stories = album_editor->findChild<QListWidget*>("projectStoryAlbumStories");
+                int selections = 0;
+                for (int index = 0; index < available_stories->count(); ++index) {
+                    auto* entry = available_stories->item(index);
+                    const auto id = str(entry->data(Qt::UserRole).toString());
+                    if (id == story.id || id == video->id) { entry->setCheckState(Qt::Checked); ++selections; }
+                }
+                require(selections == 2, "the editor did not offer both photo and video");
+                save_album->click();
+                require(wait_for([] { return !first_top_level("projectStoryAlbumEditor"); }), "the album could not be saved");
+                const auto stored_albums = client_->story_albums("u_alice");
+                require(stored_albums.ok && stored_albums.albums.size() == 1
+                    && stored_albums.albums[0].stories.size() == 2, "the album did not persist both selected stories");
+                const auto public_albums = member->story_albums("u_alice");
+                require(public_albums.ok && !public_albums.can_edit && public_albums.albums.size() == 1
+                    && public_albums.albums[0].stories.size() == 1 && public_albums.albums[0].stories[0].id == video->id,
+                    "the album exposed its unpublished story to the other account");
+                const auto album_row = "projectStoryAlbum_" + qstr(stored_albums.albums[0].id);
+                const auto open_album = [&] {
+                    require(wait_for([&] {
+                        const auto* row = albums_page->findChild<QPushButton*>(album_row);
+                        return row && row->isEnabled();
+                    }),
+                        "the saved album did not appear in the owner list");
+                    albums_page->findChild<QPushButton*>(album_row)->click();
+                    auto* page = first_top_level("projectStoryAlbum");
+                    require(page, "the saved album did not open");
+                    return page;
+                };
+                auto* album = open_album();
+                album->findChild<QPushButton*>("projectStoryAlbumEdit")->click();
+                album_editor = first_top_level("projectStoryAlbumEditor");
+                require(album_editor, "Edit Album did not reopen the saved entries");
+                save_album = album_editor->findChild<QPushButton*>("projectStoryAlbumSave");
+                require(wait_for([&] { return save_album->isEnabled(); }), "the saved album could not reload for editing");
+                album_editor->findChild<QLineEdit*>("projectStoryAlbumTitle")->setText("Edited desktop album");
+                available_stories = album_editor->findChild<QListWidget*>("projectStoryAlbumStories");
+                available_stories->setCurrentRow(1);
+                album_editor->findChild<QPushButton*>("projectStoryAlbumMoveUp")->click();
+                save_album->click();
+                require(wait_for([] { return !first_top_level("projectStoryAlbumEditor"); }), "renaming and reordering could not be saved");
+                const auto reordered = client_->story_albums("u_alice");
+                require(reordered.ok && reordered.albums.size() == 1 && reordered.albums[0].title == "Edited desktop album"
+                    && reordered.albums[0].stories.front().id == stored_albums.albums[0].stories.back().id,
+                    "the server did not preserve album order and title");
+                album = open_album();
+                album->findChild<QPushButton*>("projectStoryAlbumDelete")->click();
+                auto* confirm_album = dynamic_cast<NativeMessageDialog*>(first_top_level("projectStoryAlbumConfirmDelete"));
+                require(confirm_album && confirm_album->standardButton(QMessageBox::Yes), "album deletion lacked confirmation");
+                confirm_album->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([] { return !first_top_level("projectStoryAlbumConfirmDelete"); })
+                    && client_->story_albums("u_alice").albums.empty() && member->story_media(video->id, false).ok,
+                    "deleting an album removed a story or left the album listed");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop created, reordered and deleted a Story album without changing story visibility\n";
                 store_.set_selected_conversation(groupId);
                 conversation_->setText(qstr(groupId));
                 render_store();
