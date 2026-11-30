@@ -32632,8 +32632,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "member did not receive or obey the desktop group permissions");
                 const auto member_snapshot = [&] {
                     const auto result = member->conversation_history_page(groupId, {}, 1);
-                    require(result.ok && result.conversations.size() == 1, "group member could not read the profile");
-                    return result.conversations.front();
+                    const auto found = std::find_if(result.conversations.begin(), result.conversations.end(), [&](const auto& item) {
+                        return item.conversation_id == groupId;
+                    });
+                    require(result.ok && found != result.conversations.end(), "group member could not read the profile");
+                    return *found;
                 };
                 const auto initial_profile = member_snapshot();
                 require(member->update_group_profile(groupId, initial_profile.title, "Unauthorized edit", initial_profile.version)
