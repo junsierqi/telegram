@@ -58,12 +58,28 @@ QAudioFormat pcmFormat(const QAudioDevice& device) {
 
 struct NativeCallAudio::State {
     ~State() {
-        if (source) source->stop();
-        if (sink) sink->stop();
+        stopDevices();
         if (key) BCryptDestroyKey(key);
         if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
         if (!keyObject.isEmpty()) SecureZeroMemory(keyObject.data(), keyObject.size());
         if (!registration.isEmpty()) SecureZeroMemory(registration.data(), registration.size());
+    }
+
+    void stopDevices() {
+        QObject::disconnect(captureConnection);
+        capture = nullptr;
+        playback = nullptr;
+        captureBuffer.clear();
+        if (source) {
+            source->stop();
+            delete source;
+            source = nullptr;
+        }
+        if (sink) {
+            sink->stop();
+            delete sink;
+            sink = nullptr;
+        }
     }
 
     bool initializeKey(const QByteArray& secret) {
@@ -121,11 +137,10 @@ struct NativeCallAudio::State {
         playback = sink->start();
         capture = source->start();
         if (!capture || !playback) {
-            source->stop();
-            sink->stop();
+            stopDevices();
             return false;
         }
-        QObject::connect(capture, &QIODevice::readyRead, owner, [owner, this] {
+        captureConnection = QObject::connect(capture, &QIODevice::readyRead, owner, [owner, this] {
             const auto input = capture->readAll();
             if (muted) return;
             captureBuffer += input;
@@ -171,6 +186,7 @@ struct NativeCallAudio::State {
     BCRYPT_KEY_HANDLE key = nullptr;
     QAudioSource* source = nullptr;
     QAudioSink* sink = nullptr;
+    QMetaObject::Connection captureConnection;
     QIODevice* capture = nullptr;
     QIODevice* playback = nullptr;
     int inputChannels = 1;
@@ -254,6 +270,17 @@ bool NativeCallAudio::start(const backend::CallRendezvousResult& route, const QB
     });
     state.udp.connectToHost(url.host(), static_cast<quint16>(url.port()));
     return true;
+}
+
+void NativeCallAudio::setDevices(const QByteArray& input, const QByteArray& output) {
+    auto& state = *state_;
+    if (state.inputId == input && state.outputId == output) return;
+    state.inputId = input;
+    state.outputId = output;
+    if (!state.ready || state.synthetic) return;
+    state.stopDevices();
+    const bool devicesReady = state.startDevices(this);
+    if (statusChanged) statusChanged(devicesReady ? QStringLiteral("Connected") : QStringLiteral("Audio devices are unavailable."));
 }
 
 void NativeCallAudio::setMuted(bool muted) {

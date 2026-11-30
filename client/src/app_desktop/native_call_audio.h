@@ -17,6 +17,7 @@ public:
     ~NativeCallAudio() override;
 
     bool start(const backend::CallRendezvousResult& route, const QByteArray& input, const QByteArray& output, bool synthetic);
+    void setDevices(const QByteArray& input, const QByteArray& output);
     void setMuted(bool muted);
     bool sendFrame(const QByteArray& monoPcm);
 

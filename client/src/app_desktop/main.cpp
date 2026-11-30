@@ -10388,7 +10388,16 @@ private:
                     auto* radio=new NativeRadioButton(name); radio->setProperty("nativeCallDeviceRadio",true); radio->setProperty("nativeIndicatorTop",0); radio->setProperty("nativeIndicatorTextTop",1); radio->setProperty("nativeIndicatorTextSkip",12); radio->setContentsMargins(0,8,0,7); radio->setObjectName("callDeviceOption"); radio->setProperty("callDeviceKey",key); radio->setProperty("callDeviceId",id); radio->setFixedHeight(37);
                     radio->setStyleSheet("font-size:14px;color:white;padding:0;margin:0;background:transparent;border:none;min-height:0;");
                     group->addButton(radio); radio->setChecked(id.isEmpty() ? selected.isEmpty() || selected=="default" : selected==id); options->addWidget(radio); ++count;
-                    QObject::connect(radio,&QRadioButton::clicked,menu,[this,key,id,owner,generation] { if(owner!=client_ || generation!=session_generation_) return; QSettings().setValue(key,id.isEmpty() && key.startsWith("media/call_") ? QByteArray("default") : id); });
+                    QObject::connect(radio,&QRadioButton::clicked,menu,[this,key,id,owner,generation] {
+                        if(owner!=client_ || generation!=session_generation_) return;
+                        QSettings().setValue(key,id.isEmpty() && key.startsWith("media/call_") ? QByteArray("default") : id);
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                        if(key.startsWith("media/call_") && native_call_session_ && native_call_session_->audio) {
+                            native_call_session_->audio->setDevices(media_device_id("media/call_capture_device"),
+                                                                    media_device_id("media/call_playback_device"));
+                        }
+#endif
+                    });
                 };
                 add("Default",{}); for(const auto& device:devices) if(!device.inactive) add(device.name,device.id);
                 scroll->setFixedHeight(count<=3 ? count*37 : 77); body->setMinimumHeight(count*37); options->activate();
@@ -10456,7 +10465,7 @@ private:
         std::thread([owner,window,client,generation,call,id] {
             const auto route=client->call_media_rendezvous(id);
             QMetaObject::invokeMethod(qApp,[owner,window,client,generation,call,route] {
-                if (!owner || !window || owner->client_!=client || owner->session_generation_!=generation
+                if (!owner || !window || !window->isVisible() || owner->client_!=client || owner->session_generation_!=generation
                     || owner->native_call_session_!=call || call->closed.load()) return;
                 const QPointer<QLabel> status(window->findChild<QLabel*>("callStateLabel"));
                 const QPointer<QPushButton> microphone(window->findChild<QPushButton*>("callMicrophone"));
