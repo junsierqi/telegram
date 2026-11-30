@@ -22787,9 +22787,9 @@ protected:
         connect(up, &QPushButton::clicked, page, [move] { move(-1); });
         connect(down, &QPushButton::clicked, page, [move] { move(1); });
         present_dialog(page);
-        run_project_invite_task(page, [owner = albums.owner_user_id, selected = album.stories](auto& api) mutable {
+        run_project_invite_task(page, [owner = albums.owner_user_id, selected = album.stories](auto& api) {
             backend::StoryListResult result;
-            result.stories = std::move(selected);
+            result.stories = selected;
             std::set<std::string> known;
             for (const auto& item : result.stories) known.insert(item.id);
             for (const char* section : {"active", "profile", "archive"}) {
