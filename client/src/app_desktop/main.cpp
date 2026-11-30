@@ -29689,7 +29689,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_conversation_create_dialog(true);
                 auto* creation=first_top_level("newChannelModal");
                 auto* title=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateInput") : nullptr;
-                auto* about=creation ? creation->findChild<NativeContactNoteField*>("channelCreateDescription") : nullptr;
+                auto* about=creation ? dynamic_cast<NativeContactNoteField*>(
+                    creation->findChild<QWidget*>("channelCreateDescription")) : nullptr;
                 auto* avatar=creation ? creation->findChild<QLabel*>("createAvatarCircle") : nullptr;
                 auto* next=creation ? creation->findChild<QPushButton*>("channelCreateAction") : nullptr;
                 require(title && about && avatar && next,"channel first step missed its fields");
