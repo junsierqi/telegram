@@ -35811,11 +35811,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(new_account.ok, "the independent sender could not create an account");
                 const auto new_chat = unknown_sender->open_direct_conversation("u_alice");
                 require(new_chat.ok, "the new sender could not open the target conversation");
-                const auto refused = unknown_sender->send_message(new_chat.conversation_id, "A restricted first message");
+                const auto refused = unknown_sender->send_message(new_chat.conversation.conversation_id, "A restricted first message");
                 require(!refused.ok && refused.error_code == "messages_restricted",
                         "the account allowed a restricted sender after the desktop saved message privacy");
-                require(client_->send_message(new_chat.conversation_id, "Alice is starting this conversation").ok
-                        && unknown_sender->send_message(new_chat.conversation_id, "Reply to Alice").ok,
+                require(client_->send_message(new_chat.conversation.conversation_id, "Alice is starting this conversation").ok
+                        && unknown_sender->send_message(new_chat.conversation.conversation_id, "Reply to Alice").ok,
                         "the protected account could not initiate a conversation with the new sender");
                 save_message_audience(false);
                 unknown_sender->disconnect();
