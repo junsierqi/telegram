@@ -562,6 +562,8 @@ class MessageType(StrEnum):
     STORY_PHOTO_RESPONSE = "story_photo_response"
     STORY_MEDIA_REQUEST = "story_media_request"
     STORY_MEDIA_RESPONSE = "story_media_response"
+    STORY_REPLY_REQUEST = "story_reply_request"
+    STORY_DETAILS_REQUEST = "story_details_request"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -1245,6 +1247,7 @@ class MessageDescriptor:
     checklist: "ChecklistDescriptor | None" = None
     contact_card: ContactCardPayload | None = None
     formatting: dict[str, Any] | None = None
+    story_reply_to_id: str = ""
 
 
 @dataclass(slots=True)
@@ -1679,6 +1682,7 @@ class MessageDeliverPayload:
     contact_card: ContactCardPayload | None = None
     formatting: dict[str, Any] | None = None
     checklist: "ChecklistDescriptor | None" = None
+    story_reply_to_id: str = ""
 
 
 @dataclass(slots=True)
@@ -2268,6 +2272,14 @@ class StoryListRequestPayload:
 class StoryPhotoRequestPayload:
     story_id: str
     mark_viewed: bool
+
+
+@dataclass(slots=True)
+class StoryReplyRequestPayload:
+    story_id: str
+    text: str
+    send_key: str
+    formatting: dict | None
 
 
 @dataclass(slots=True)
@@ -2889,8 +2901,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.STORY_LIST_REQUEST:
         return StoryListRequestPayload(payload.get("owner_user_id", ""), payload.get("section", "active"), payload.get("before", ""))
-    if message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST):
+    if message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST, MessageType.STORY_DETAILS_REQUEST):
         return StoryPhotoRequestPayload(payload.get("story_id", ""), payload.get("mark_viewed", False))
+    if message_type == MessageType.STORY_REPLY_REQUEST:
+        return StoryReplyRequestPayload(payload.get("story_id", ""), payload.get("text", ""),
+                                        payload.get("send_key", ""), payload.get("formatting"))
     if message_type == MessageType.STORY_VIEWERS_REQUEST:
         return StoryViewersRequestPayload(payload.get("story_id", ""), payload.get("liked_only", False),
                                           payload.get("before", ""))

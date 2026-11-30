@@ -39,6 +39,7 @@ struct Message {
     backend::TextFormatting formatting;
     std::optional<backend::PollSnapshot> poll;
     std::optional<backend::ChecklistSnapshot> checklist;
+    std::string story_reply_to_id;
 };
 
 struct Conversation {

@@ -67,6 +67,7 @@ public:
         EditedRole,
         DeletedRole,
         ReplyToRole,         // message_id this is a reply to (empty if none)
+        StoryReplyToRole,
         ReplyToTextRole,
         ReplyToColorSeedRole,
         ReplyToSenderRole,     // resolved snippet of the replied message

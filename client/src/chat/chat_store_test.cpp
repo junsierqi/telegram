@@ -66,6 +66,7 @@ int main(int argc,char** argv){
         store.apply_sent_message("room", checklist);
         store.apply_push("checklist_updated", R"({"payload":{"conversation_id":"room","message_id":"checklist-message","checklist":{"revision":2,"allow_add":true,"allow_mark":true,"tasks":[{"task_id":1,"text":"Run tests","done_by":"blake","done_at_ms":1700000008000}]}}})");
         store.apply_checklist_update("room", checklist);
+        store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"story-reply","sender_user_id":"blake","text":"Reply","story_reply_to_id":"original-story"}})");
         std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
         const auto& messages = loaded.selected_conversation()->messages;
         require(loaded.selected_conversation()->group_permissions == backend::GroupPolicy::kChangeInfo,
@@ -79,6 +80,10 @@ int main(int argc,char** argv){
         const auto saved_checklist = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == checklist.message_id; });
         require(saved_checklist != messages.end() && saved_checklist->checklist && saved_checklist->checklist->revision == 2
             && saved_checklist->checklist->tasks.front().done_by == "blake", "Cached checklist lost a newer task completion");
+        const auto story_reply = std::find_if(messages.begin(), messages.end(),
+            [](const auto& message) { return message.message_id == "story-reply"; });
+        require(story_reply != messages.end() && story_reply->story_reply_to_id == "original-story",
+            "The shared message cache lost the story reference");
         chat::ChatStore other;other.set_account_scope("scope-b");other.set_current_user("bob");require(!other.load_from_file(argv[1],&error)&&other.conversation_view().empty(),"Another account loaded shared cached data");
         loaded.set_current_user("bob");require(loaded.conversation_view().empty()&&loaded.selected_conversation_id().empty()&&loaded.delivery_tick("room","ack_opaque").empty(),"Actor change retained prior account state");loaded.set_account_scope("scope-c");require(loaded.current_user_id().empty()&&loaded.account_scope()=="scope-c","Scope change failed to clear actor state");
         std::cout<<"[ok] shared Qt-free chat store canonical delivery/readers/opaque IDs/pending-failure-ACK/search/tombstones/cache/actor-scope isolation\n";

@@ -206,6 +206,8 @@ struct MessageResult {
     std::optional<ContactCard> contact_card;
     TextFormatting formatting;
     std::optional<ChecklistSnapshot> checklist;
+    std::string story_reply_to_id;
+    std::string conversation_id;
 };
 
 struct MessageReactionResult {
@@ -281,6 +283,7 @@ struct SyncedMessage {
     TextFormatting formatting;
     std::optional<PollSnapshot> poll;
     std::optional<ChecklistSnapshot> checklist;
+    std::string story_reply_to_id;
 };
 
 struct ReadMarker {

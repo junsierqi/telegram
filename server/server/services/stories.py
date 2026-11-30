@@ -161,6 +161,20 @@ class StoriesService:
                 self._replace(story, replace(story, views=views))
             return {"story_id": story_id, "mime_type": story.mime_type, "content_b64": photo}
 
+    def reply_recipient(self, viewer: str, story_id: str) -> str:
+        with self._state.stories_lock:
+            story = self._require(story_id)
+            if viewer == story.owner_user_id or not self._visible(story, viewer, self._now()):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            return story.owner_user_id
+
+    def details(self, viewer: str, story_id: str) -> dict:
+        with self._state.stories_lock:
+            story = self._require(story_id)
+            if not self._visible(story, viewer, self._now()):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            return self._descriptor(story, viewer)
+
     def viewers(self, owner: str, story_id: str, liked_only: bool, before: str) -> dict:
         invalid = ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid story viewers page.")
         if type(liked_only) is not bool or not isinstance(before, str) or len(before) > 160:

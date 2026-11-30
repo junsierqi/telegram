@@ -1173,9 +1173,35 @@ class ServerApplication:
                     payload=self._account_settings_payload(session.user_id),
                 ).to_dict()
 
+        if message_type == MessageType.STORY_REPLY_REQUEST:
+            limited = self._rate_check(op="message_send", key=session_id, correlation_id=correlation_id,
+                                       session_id=session_id, actor_user_id=session.user_id)
+            if limited is not None:
+                return limited
+            try:
+                recipient = self.stories_service.reply_recipient(session.user_id, payload.story_id)
+                delivery, updates, replayed = self.chat_service.send_story_reply(
+                    session.user_id, recipient, payload.story_id, payload.text, payload.send_key, payload.formatting,
+                )
+                for user_id, update in updates:
+                    self._apply_conversation_preferences(user_id, update)
+                    self._fanout_to_users(
+                        user_ids=[user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.CONVERSATION_UPDATED, payload=update,
+                        correlation_id=f"push_direct_{delivery.conversation_id}",
+                    )
+                if not replayed:
+                    self._publish_sent_message(delivery, session_id)
+                return make_response(MessageType.MESSAGE_DELIVER, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=delivery).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
                             MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST,
-                            MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST):
+                            MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST,
+                            MessageType.STORY_DETAILS_REQUEST):
             try:
                 if message_type == MessageType.STORY_PUBLISH_REQUEST:
                     assert isinstance(payload, StoryPublishRequestPayload)
@@ -1194,6 +1220,9 @@ class ServerApplication:
                 elif message_type == MessageType.STORY_MEDIA_REQUEST:
                     result = self.stories_service.media(session.user_id, payload.story_id, payload.mark_viewed)
                     kind = MessageType.STORY_MEDIA_RESPONSE
+                elif message_type == MessageType.STORY_DETAILS_REQUEST:
+                    result = self.stories_service.details(session.user_id, payload.story_id)
+                    kind = MessageType.STORY_UPDATED
                 elif message_type == MessageType.STORY_LIKE_REQUEST:
                     result = self.stories_service.set_like(session.user_id, payload.story_id, payload.liked)
                     kind = MessageType.STORY_UPDATED

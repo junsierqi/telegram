@@ -268,6 +268,9 @@ public:
         return result;
     }
     virtual StoryResult set_story_like(const std::string&, bool) { return {}; }
+    virtual StoryResult story_details(const std::string&) { return {}; }
+    virtual MessageResult send_story_reply(const std::string&, const std::string&, const std::string&,
+        const TextFormatting& = {}) { return {}; }
     virtual StoryViewers story_viewers(const std::string&, bool, const std::string& = {}) { return {}; }
     virtual NotificationRules notification_rules(const std::optional<NotificationRulesUpdate>& = {}) {
         NotificationRules result;

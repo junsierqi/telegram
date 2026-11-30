@@ -654,6 +654,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case EditedRole:       return m.edited;
         case DeletedRole:      return m.deleted;
         case ReplyToRole:      return m.deleted ? QString() : QString::fromStdString(m.reply_to_message_id);
+        case StoryReplyToRole: return m.deleted ? QString() : QString::fromStdString(m.story_reply_to_id);
         case ReplyToColorSeedRole: {
             const int target=message_rows_.value(QString::fromStdString(m.reply_to_message_id),-1);
             if(m.deleted || target<0 || messages_[target].deleted) return QString();
@@ -746,6 +747,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {EditedRole,        "edited"},
         {DeletedRole,       "deleted"},
         {ReplyToRole,       "replyTo"},
+        {StoryReplyToRole,  "storyReplyTo"},
         {ReplyToTextRole,   "replyToText"},
         {ReplyToColorSeedRole, "replyToColorSeed"},
         {ReplyToSenderRole, "replyToSender"},
@@ -1027,6 +1029,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     if (!outgoing && !sender.isEmpty()) m.senderHeight = 18;
 
     if (!replyTo.isEmpty())             m.replyHeight = 2*QFontMetrics(base_font(13)).height()+8;
+    else if (!index.data(BubbleMessageModel::StoryReplyToRole).toString().isEmpty())
+        m.replyHeight = QFontMetrics(base_font(13)).height() + 8;
     // Pin status occupies the native bottom-info slot, not a body header.
     if (systemMessage || dateChipMessage) m.systemHeight = 30;
 
@@ -1401,10 +1405,14 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->fillRect(QRect(content.left(),y+2,3,layout.replyHeight-4),replyBar);
         painter->setPen(replyColor.isValid() ? replyColor : accentText); painter->setFont(base_font(13,true));
         const QRect title(content.left()+11,y+4,std::max(0,content.width()-17),line);
-        painter->drawText(title,Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(index.data(BubbleMessageModel::ReplyToSenderRole).toString(),Qt::ElideRight,title.width()));
-        painter->setPen(primaryText); painter->setFont(base_font(13));
-        const QRect preview(title.left(),y+4+line,title.width(),line);
-        painter->drawText(preview,Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(replyToText,Qt::ElideRight,preview.width()));
+        const auto storyReply = !index.data(BubbleMessageModel::StoryReplyToRole).toString().isEmpty();
+        const auto author = storyReply ? QStringLiteral("Story reply") : index.data(BubbleMessageModel::ReplyToSenderRole).toString();
+        painter->drawText(title,Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(author,Qt::ElideRight,title.width()));
+        if (!storyReply || !replyTo.isEmpty()) {
+            painter->setPen(primaryText); painter->setFont(base_font(13));
+            const QRect preview(title.left(),y+4+line,title.width(),line);
+            painter->drawText(preview,Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(replyToText,Qt::ElideRight,preview.width()));
+        }
         y += layout.replyHeight;
     }
 

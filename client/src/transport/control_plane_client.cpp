@@ -190,6 +190,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.mime_type = extract_string(payload, "mime_type");
     result.size_bytes = extract_number(payload, "size_bytes");
     result.reply_to_message_id = extract_string(payload, "reply_to_message_id");
+    result.story_reply_to_id = extract_string(payload, "story_reply_to_id");
     result.forwarded_from_conversation_id = extract_string(payload, "forwarded_from_conversation_id");
     result.forwarded_from_message_id = extract_string(payload, "forwarded_from_message_id");
     result.forwarded_from_sender_user_id = extract_string(payload, "forwarded_from_sender_user_id");
@@ -291,6 +292,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.mime_type = extract_string(*m_obj, "mime_type");
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
+            m.story_reply_to_id = extract_string(*m_obj, "story_reply_to_id");
             m.contact_card = read_contact_card(*m_obj);
             m.formatting = read_text_formatting(*m_obj);
             m.poll = read_poll(*m_obj);
@@ -2403,6 +2405,31 @@ backend::StoryMediaResult ControlPlaneClient::story_media(const std::string& id,
     result.contents = base64_decode(content);
     result.ok = !result.contents.empty() && result.contents.size() <= 8 * 1024 * 1024;
     if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+backend::StoryResult ControlPlaneClient::story_details(const std::string& id) {
+    backend::StoryResult result;
+    const auto payload = parse_domain_response(send_and_wait("story_details_request", "{\"story_id\":" + quote(id) + '}'),
+        "story_updated", result);
+    if (!payload) return result;
+    result.story = story_item(*payload);
+    result.ok = result.story.id == id && !result.story.owner_user_id.empty();
+    return result;
+}
+
+backend::MessageResult ControlPlaneClient::send_story_reply(const std::string& id, const std::string& text,
+    const std::string& send_key, const backend::TextFormatting& formatting) {
+    std::ostringstream encoded;
+    write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
+    const auto request = "{\"story_id\":" + quote(id) + ",\"text\":" + quote(text)
+        + ",\"send_key\":" + quote(send_key) + ",\"formatting\":" + encoded.str() + '}';
+    backend::MessageResult result;
+    const auto payload = parse_domain_response(send_and_wait("story_reply_request", request), "message_deliver", result);
+    if (!payload) return result;
+    fill_message_result(result, *payload);
+    result.conversation_id = extract_string(*payload, "conversation_id");
+    result.ok = result.story_reply_to_id == id && !result.message_id.empty() && !result.conversation_id.empty();
     return result;
 }
 

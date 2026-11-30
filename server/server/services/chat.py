@@ -523,6 +523,39 @@ class ChatService:
                 for item in messages
             ], False
 
+    def send_story_reply(self, actor: str, recipient: str, story_id: str,
+                         text: str, send_key: str, formatting: dict | None
+                         ) -> tuple[MessageDeliverPayload, list[tuple[str, ConversationDescriptor]], bool]:
+        if (not isinstance(text, str) or not text.strip() or len(text) > 4096
+                or len(text.encode("utf-16-le", errors="surrogatepass")) > 8192
+                or any(0xD800 <= ord(char) <= 0xDFFF for char in text)
+                or not isinstance(send_key, str) or not re.fullmatch(r"[0-9a-f]{32}", send_key)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a valid reply to this story.")
+        formatting = message_formatting(text, formatting)
+        descriptor, updates = self.open_direct(actor, recipient)
+        with self._delivery_lock:
+            conversation = self.require_message_delivery(descriptor.conversation_id, actor)
+            replayed = False
+            for row in reversed(conversation.messages):
+                if row.get("story_reply_send_key") == send_key and row["sender_user_id"] == actor:
+                    if row.get("story_reply_to_id") != story_id or row["text"] != text or row.get("formatting") != formatting:
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This send was already used for a different reply.")
+                    message = row
+                    replayed = True
+                    break
+            else:
+                now = self._now_ms()
+                message = {
+                    "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
+                    "text": text, "created_at_ms": now, "formatting": formatting,
+                    "story_reply_to_id": story_id, "story_reply_send_key": send_key,
+                }
+                self._commit_new_message(conversation, message, now)
+            return MessageDeliverPayload(
+                conversation.conversation_id, message["message_id"], actor, text,
+                created_at_ms=message["created_at_ms"], formatting=formatting, story_reply_to_id=story_id,
+            ), updates, replayed
+
     def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int) -> None:
         first = messages[0]
         scheduled = first.get("scheduled")
@@ -2609,6 +2642,7 @@ class ChatService:
                     checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
+                    story_reply_to_id=str(message.get("story_reply_to_id", "")) if not message.get("deleted") else "",
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
                     scheduled=bool(message.get("scheduled", False)),

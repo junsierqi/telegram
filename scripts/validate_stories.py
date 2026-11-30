@@ -168,6 +168,51 @@ def verify_video(attachment_dir, **storage):
         assert not list(Path(attachment_dir).glob("story_*.bin"))
 
 
+def verify_replies(attachment_dir, **storage):
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    app.auth_service.register(username="reply_reader", password="reply_reader_pw",
+                              display_name="Outsider", device_id="reply-test")
+    reply = MessageType.STORY_REPLY_REQUEST
+    details = MessageType.STORY_DETAILS_REQUEST
+    formatted = {"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as outsider:
+        alice.login("alice")
+        bob.login("bob")
+        outsider.login("reply_reader")
+        story = alice.request(MessageType.STORY_PUBLISH_REQUEST, {
+            "caption": "Story for selected contacts", "audience": "selected", "selected_user_ids": ["u_bob"],
+            "content_b64": base64.b64encode(png()).decode("ascii"),
+        })["payload"]
+        reference = {"story_id": story["story_id"]}
+        draft = {**reference, "text": "Hello from a story", "send_key": "a" * 32, "formatting": formatted}
+        error(alice, reply, draft, "unknown_message")
+        error(outsider, reply, draft, "unknown_message")
+        error(outsider, details, reference, "unknown_message")
+        error(bob, reply, {**draft, "send_key": "wrong"}, "invalid_input_payload")
+        assert bob.request(details, reference)["payload"]["caption"] == story["caption"]
+        record = app.state.conversations["conv_alice_bob"]
+        count = len(record.messages)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("write failed")):
+            error(bob, reply, draft, "unknown")
+        assert len(record.messages) == count
+        sent = bob.request(reply, draft)["payload"]
+        assert sent["story_reply_to_id"] == story["story_id"] and sent["formatting"] == formatted
+        assert alice.expect_delivery(sent["message_id"])["story_reply_to_id"] == story["story_id"]
+        assert bob.request(reply, draft)["payload"] == sent and len(record.messages) == count + 1
+        error(bob, reply, {**draft, "text": "Changed request"}, "invalid_input_payload")
+    app = ServerApplication(attachment_dir=attachment_dir, **storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert bob.request(reply, draft)["payload"] == sent
+        record = app.state.conversations[sent["conversation_id"]]
+        assert len(record.messages) == count + 1
+        alice.request(MessageType.STORY_MANAGE_REQUEST, {**reference, "operation": "delete"})
+        error(bob, details, reference, "unknown_message")
+        error(bob, reply, {**draft, "send_key": "b" * 32}, "unknown_message")
+        assert record.messages[-1]["text"] == draft["text"]
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="telegram-stories-") as directory:
         root = Path(directory)
@@ -178,3 +223,6 @@ if __name__ == "__main__":
         verify_video(root / "sqlite-video", db_file=str(root / "video.sqlite"))
         verify_video(root / "json-video", state_file=str(root / "video.json"))
         print("[ok ] SQLite and JSON video stories, original bytes, validation, viewing permissions and restart")
+        verify_replies(root / "sqlite-replies", db_file=str(root / "replies.sqlite"))
+        verify_replies(root / "json-replies", state_file=str(root / "replies.json"))
+        print("[ok ] SQLite and JSON story replies, private recipients, rich text, replay and deletion")

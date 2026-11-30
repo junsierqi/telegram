@@ -11116,6 +11116,8 @@ private:
             if (link.hasMatch()) add("Open Chat Link", "link", [this, id = str(link.captured(1))] {
                 open_project_business_link(id);
             });
+            if (!message->story_reply_to_id.empty()) add("View Replied Story", "story_recent",
+                [this, id = message->story_reply_to_id] { open_project_replied_story(id); });
         }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
@@ -22526,6 +22528,21 @@ protected:
         load(false);
     }
 
+    void open_project_replied_story(const std::string& id) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto conversation = store_.selected_conversation_id();
+        std::thread([owner = QPointer<DesktopWindow>(this), provider, generation, conversation, id] {
+            const auto result = provider->story_details(id);
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, conversation, result] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider
+                    || owner->session_generation_ != generation || owner->store_.selected_conversation_id() != conversation) return;
+                if (!result.ok) owner->show_native_toast("This story is no longer available.");
+                else owner->show_project_story_photo(result.story, {});
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed) {
         const auto sheet = native_settings_sheet("Story", "projectStoryPhoto", 640);
         const auto page = QPointer<QDialog>(sheet.dialog);
@@ -22568,6 +22585,56 @@ protected:
         footer->addWidget(like);
         footer->addWidget(remove);
         sheet.body->addWidget(actions);
+        if (!own) {
+            auto* response = new QWidget();
+            auto* fields = new QHBoxLayout(response);
+            fields->setContentsMargins(16, 4, 16, 10);
+            auto* editor = new NativeContactNoteEditor();
+            editor->setObjectName("projectStoryReply");
+            editor->setSharePlaceholder("Reply privately");
+            editor->setHardLimit(4096);
+            editor->setFixedHeight(42);
+            auto* send = new NativeBoxButton("Send Reply");
+            send->setObjectName("projectStorySendReply");
+            send->setEnabled(false);
+            fields->addWidget(editor, 1);
+            fields->addWidget(send);
+            sheet.body->addWidget(response);
+            response->hide();
+            const auto key = std::make_shared<std::string>();
+            connect(editor, &NativeTaggedTextEdit::textChanged, page, [editor, send, key] {
+                key->clear();
+                send->setEnabled(editor->isEnabled() && !editor->toPlainText().trimmed().isEmpty());
+            });
+            connect(send, &QPushButton::clicked, page, [this, page, valid, editor, send, key, status, id = item.id] {
+                if (!valid() || !send->isEnabled()) return;
+                const auto rich = editor->appliedRichState();
+                if (rich.text.trimmed().isEmpty()) return;
+                if (key->empty())
+                    *key = str(QUuid::createUuid().toString(QUuid::Id128));
+                editor->setEnabled(false);
+                send->setEnabled(false);
+                status->setText("Sending reply…");
+                run_project_invite_task(page, [id, send_key = *key, text = str(rich.text),
+                        formatting = project_text_formatting(rich)](auto& api) {
+                    return api.send_story_reply(id, text, send_key, formatting);
+                }, [this, valid, editor, send, status](const auto& result) {
+                    if (!valid()) return;
+                    editor->setEnabled(true);
+                    if (!result.ok) {
+                        status->setText(result.error_message.empty() ? QStringLiteral("Could not send the reply.")
+                            : qstr(result.error_message));
+                        send->setEnabled(!editor->toPlainText().trimmed().isEmpty());
+                        return;
+                    }
+                    store_.apply_sent_message(result.conversation_id, result);
+                    render_store();
+                    editor->clear();
+                    status->setText("Reply sent.");
+                });
+            });
+            response->setObjectName("projectStoryReplyArea");
+        }
         connect(viewers, &QPushButton::clicked, page, [this, own, id = item.id, valid, actions] {
             if (own && valid() && actions->isVisible()) show_project_story_viewers(id, valid);
         });
@@ -22667,6 +22734,8 @@ protected:
                 status->setText(own && item.like_count > 0
                     ? item.like_count == 1 ? QString("1 like") : QString("%1 likes").arg(item.like_count) : QString());
                 actions->show();
+                if (auto* response = page->findChild<QWidget*>("projectStoryReplyArea"))
+                    response->show();
             });
     }
 
@@ -34011,6 +34080,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 toggle_story_like(true);
                 toggle_story_like(false);
                 toggle_story_like(true);
+                auto* reply_editor = peer_photo->findChild<NativeTaggedTextEdit*>("projectStoryReply");
+                auto* send_story_reply = peer_photo->findChild<QPushButton*>("projectStorySendReply");
+                require(reply_editor && send_story_reply && reply_editor->isVisible(),
+                    "the viewed story did not provide a private reply field");
+                desktop_ui::NativeRichTextState story_reply_text;
+                story_reply_text.text = "Desktop private story reply";
+                story_reply_text.spans = {{0, 7, "**"}};
+                reply_editor->setRichState(story_reply_text);
+                require(send_story_reply->isEnabled(), "the story reply action did not accept the message");
+                send_story_reply->click();
+                require(wait_for([&] {
+                    return reply_editor->toPlainText().isEmpty()
+                        && peer_photo->findChild<QLabel*>("projectStoryPhotoStatus")->text() == "Reply sent.";
+                }), "replying to a story did not insert the delivered message");
+                const auto direct_history = member->conversation_history_page("conv_alice_bob", {}, 8);
+                std::string story_reply_id;
+                for (const auto& conversation : direct_history.conversations) {
+                    if (conversation.conversation_id != "conv_alice_bob") continue;
+                    for (const auto& message : conversation.messages) {
+                        if (message.text == "Desktop private story reply" && message.story_reply_to_id == peer_story.story.id
+                            && !message.formatting.spans.empty()) story_reply_id = message.message_id;
+                    }
+                }
+                require(!story_reply_id.empty(), "the story author did not receive the rich reply in the private conversation");
+                modal_host_->dismissAll();
+                QMenu story_reply_menu(this);
+                populate_message_context_menu(&story_reply_menu, qstr(story_reply_id));
+                QAction* reopen_story = nullptr;
+                for (auto* action : story_reply_menu.actions())
+                    if (action->text() == "View Replied Story") reopen_story = action;
+                require(reopen_story, "the private reply did not offer a reference back to the story");
+                reopen_story->trigger();
+                require(wait_for([] {
+                    const auto page = first_top_level("projectStoryPhoto");
+                    return page && page->findChild<QWidget*>("projectStoryViewer");
+                }), "the reference did not return to the authorized story viewer");
                 modal_host_->dismissAll();
                 set_details_panel_visible(false);
                 show_project_story_collection();

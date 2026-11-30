@@ -203,6 +203,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.mime_type = source.mime_type;
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
+    message.story_reply_to_id = source.story_reply_to_id;
     message.forwarded_from_conversation_id = source.forwarded_from_conversation_id;
     message.forwarded_from_message_id = source.forwarded_from_message_id;
     message.forwarded_from_sender_user_id = source.forwarded_from_sender_user_id;
@@ -233,6 +234,7 @@ Message message_from_result(const std::string& conversation_id,
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
     message.reply_to_message_id = source.reply_to_message_id;
+    message.story_reply_to_id = source.story_reply_to_id;
     message.forwarded_from_conversation_id = source.forwarded_from_conversation_id;
     message.forwarded_from_message_id = source.forwarded_from_message_id;
     message.forwarded_from_sender_user_id = source.forwarded_from_sender_user_id;
@@ -604,6 +606,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.mime_type = extract_payload_string(envelope_json, "mime_type");
         message.size_bytes = static_cast<long long>(extract_payload_size(envelope_json, "size_bytes"));
         message.reply_to_message_id = extract_payload_string(envelope_json, "reply_to_message_id");
+        message.story_reply_to_id = extract_payload_string(envelope_json, "story_reply_to_id");
         message.forwarded_from_conversation_id = extract_payload_string(envelope_json, "forwarded_from_conversation_id");
         message.forwarded_from_message_id = extract_payload_string(envelope_json, "forwarded_from_message_id");
         message.forwarded_from_sender_user_id = extract_payload_string(envelope_json, "forwarded_from_sender_user_id");
@@ -965,6 +968,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.preview_text);
             out << ",\"reply_to_message_id\":";
             write_string(out, message.reply_to_message_id);
+            if (!message.story_reply_to_id.empty()) {
+                out << ",\"story_reply_to_id\":";
+                write_string(out, message.story_reply_to_id);
+            }
             out << ",\"forwarded_from_conversation_id\":";
             write_string(out, message.forwarded_from_conversation_id);
             out << ",\"forwarded_from_message_id\":";
@@ -1113,6 +1120,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
                     message.preview_text = string_or_empty(msg_object, "preview_text");
                     message.reply_to_message_id = string_or_empty(msg_object, "reply_to_message_id");
+                    message.story_reply_to_id = string_or_empty(msg_object, "story_reply_to_id");
                     message.forwarded_from_conversation_id = string_or_empty(msg_object, "forwarded_from_conversation_id");
                     message.forwarded_from_message_id = string_or_empty(msg_object, "forwarded_from_message_id");
                     message.forwarded_from_sender_user_id = string_or_empty(msg_object, "forwarded_from_sender_user_id");
@@ -1163,6 +1171,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     else if(const auto known=deleted_message_ids_.find(message.conversation_id);known!=deleted_message_ids_.end() && known->second.contains(message.message_id)) message.deleted=true;
     if(message.deleted) {
         message.text.clear();
+        message.story_reply_to_id.clear();
         message.contact_card.reset();
         message.formatting = {};
         message.poll.reset();
