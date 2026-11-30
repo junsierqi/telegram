@@ -1225,7 +1225,7 @@ class ChatService:
             conversation = self._require_participant(conversation_id, actor)
             kind = conversation.effective_peer_kind
             if kind in ("channel", "group"):
-                if self._role_of(conversation, actor) not in ("owner", "admin"):
+                if not self._may_edit_conversation_info(conversation, actor):
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             elif attachment_id != "":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -1273,7 +1273,7 @@ class ChatService:
             if conversation is not None:
                 if conversation.effective_peer_kind not in ("channel", "group"):
                     raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-                if self._role_of(conversation, actor) not in ("owner", "admin"):
+                if not self._may_edit_conversation_info(conversation, actor):
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             target = conversation if conversation is not None else self._state.users[actor]
             previous = target.avatar_attachment_id
@@ -1735,6 +1735,12 @@ class ChatService:
                 raise
             return self._descriptor(channel), True
 
+    def _may_edit_conversation_info(self, conversation: ConversationRecord, actor: str) -> bool:
+        return self._role_of(conversation, actor) in ("owner", "admin") or (
+            conversation.effective_peer_kind == "group"
+            and bool(self._group_policy(conversation).allowed & GroupPermission.CHANGE_INFO)
+        )
+
     def update_group_profile(self, conversation_id: str, actor: str, title: str, description: str,
                              version: int) -> tuple[ConversationDescriptor, bool]:
         if (not isinstance(conversation_id, str) or not isinstance(title, str) or not isinstance(description, str)
@@ -1748,8 +1754,7 @@ class ChatService:
             group = self._require_participant(conversation_id, actor)
             if group.effective_peer_kind != "group":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-            if (self._role_of(group, actor) not in ("owner", "admin")
-                    and not self._group_policy(group).allowed & GroupPermission.CHANGE_INFO):
+            if not self._may_edit_conversation_info(group, actor):
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             previous = group.title, group.channel_description
             if version != group.change_seq:

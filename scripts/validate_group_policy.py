@@ -1,4 +1,5 @@
 """Exercise group member permissions through the real TCP server."""
+import base64
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -8,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.validate_channel_service import error, snapshot
 from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_stories import png
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 from server.server.services.group_policy import GroupPermission
@@ -28,6 +30,8 @@ def check_group_policy(**storage):
         target = {"conversation_id": cid}
         profile = {**target, "title": "Renamed group", "description": "Shared project notes", "version": created["version"]}
         error(bob, change_profile, profile, "conversation_permission_denied")
+        photo = {**target, "content_b64": base64.b64encode(png()).decode("ascii")}
+        error(bob, MessageType.AVATAR_UPLOAD_REQUEST, photo, "conversation_permission_denied")
         error(alice, change_profile, {**profile, "title": " "}, "invalid_group_profile")
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
             error(alice, change_profile, profile, "unknown")
@@ -76,9 +80,12 @@ def check_group_policy(**storage):
         latest = snapshot(bob, cid)
         member_profile = {**target, "title": "Changed by a member", "description": "Member change", "version": latest["version"]}
         assert bob.request(change_profile, member_profile)["payload"]["title"] == member_profile["title"]
+        photo_result = bob.request(MessageType.AVATAR_UPLOAD_REQUEST, photo)
+        assert photo_result["type"] == "avatar_upload_response" and photo_result["payload"]["avatar_attachment_id"]
         saved = alice.request(policy, {**wanted, "revision": 2})["payload"]
         member_profile["version"] = snapshot(bob, cid)["version"]
         error(bob, change_profile, member_profile, "conversation_permission_denied")
+        error(bob, MessageType.AVATAR_UPLOAD_REQUEST, {**photo, "content_b64": ""}, "conversation_permission_denied")
     if storage:
         app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as bob:
@@ -87,6 +94,7 @@ def check_group_policy(**storage):
         assert snapshot(bob, cid)["group_policy"]["slowmode_seconds"] == 10
         assert snapshot(bob, cid)["title"] == member_profile["title"]
         assert snapshot(bob, cid)["channel_description"] == member_profile["description"]
+        assert snapshot(bob, cid)["avatar_attachment_id"] == photo_result["payload"]["avatar_attachment_id"]
 
 
 if __name__ == "__main__":

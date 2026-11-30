@@ -215,6 +215,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created a public poll and loaded another account in the option's voter list" in result.stdout
             assert "desktop and a second account added poll options without changing existing votes" in result.stdout
             assert "desktop edited group info and granted another member permission to update it" in result.stdout
+            assert "desktop saved a cropped group photo without discarding the group description draft" in result.stdout
             assert "desktop restored a rich draft and another device read its updated spans" in result.stdout
             assert "desktop opened private and public channels through the same wizard and uploaded its selected photo" in result.stdout
             assert "desktop reported one broadcast from its message menu" in result.stdout
@@ -450,7 +451,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 61 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 62 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

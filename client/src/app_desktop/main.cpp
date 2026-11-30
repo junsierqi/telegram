@@ -15890,10 +15890,41 @@ protected:
         return can_manage_project_invites(group) || (group.group_permissions & backend::GroupPolicy::kChangeInfo);
     }
 
+    void show_project_group_avatar(const std::string& id) {
+        const auto* group = loaded_info_conversation(id);
+        if (!group || !can_edit_project_group_profile(*group)) return;
+        const auto sheet = native_settings_sheet("Group Photo", "projectGroupAvatarModal", 385);
+        auto* page = sheet.dialog;
+        auto* preview = new QLabel();
+        preview->setObjectName("projectGroupAvatarPreview");
+        preview->setAlignment(Qt::AlignCenter);
+        preview->setMinimumHeight(110);
+        preview->setPixmap(avatar_pixmap_for(id, qstr(group->title), 96));
+        sheet.body->addWidget(preview);
+        auto* change = native_settings_row(sheet.body, "Change group photo", {}, "photo");
+        change->setObjectName("projectGroupChangePhoto");
+        auto* remove = native_settings_row(sheet.body, "Remove group photo", {}, "delete");
+        remove->setObjectName("projectGroupRemovePhoto");
+        const auto attachment = group->avatar_attachment_id;
+        remove->setVisible(!attachment.empty());
+        page->setProperty("projectGroupPhotoAttachment", qstr(attachment));
+        connect(change, &QPushButton::clicked, page, [this, page, id] { choose_project_avatar(page, id); });
+        connect(remove, &QPushButton::clicked, page, [this, page, id] { confirm_remove_project_avatar(page, id); });
+        present_dialog(page);
+        if (!attachment.empty()) {
+            run_project_invite_task(page, [attachment](auto& api) { return api.fetch_attachment(attachment); },
+                [this, page, attachment, preview](const auto& result) {
+                    if (page->property("projectGroupPhotoAttachment").toString() != qstr(attachment)) return;
+                    const auto image = decode_project_avatar(result);
+                    if (!image.isNull()) preview->setPixmap(project_avatar_pixmap(image, 96));
+                });
+        }
+    }
+
     void show_project_group_profile(const std::string& id) {
         const auto* current = loaded_info_conversation(id);
         if (!current || !can_edit_project_group_profile(*current)) return;
-        const auto version = std::make_shared<int>(-1);
+        const auto initial = std::make_shared<backend::SyncedConversation>();
         auto sheet = native_settings_sheet("Edit Group Info", "projectGroupProfileModal", 440);
         auto* page = sheet.dialog;
         auto* title = new QLineEdit(qstr(current->title));
@@ -15915,6 +15946,9 @@ protected:
         sheet.body->addWidget(title);
         sheet.body->addWidget(new QLabel("Description"));
         sheet.body->addWidget(description);
+        auto* photo = native_settings_row(sheet.body, "Group photo", {}, "photo");
+        photo->setObjectName("projectGroupEditPhoto");
+        connect(photo, &QPushButton::clicked, page, [this, id] { show_project_group_avatar(id); });
         sheet.body->addWidget(error);
         sheet.body->addWidget(save);
         sheet.body->addStretch();
@@ -15929,8 +15963,17 @@ protected:
             save->setEnabled(false);
             error->hide();
             run_project_invite_task(page,
-                [id, version, name = str(title->text()), about = str(description->toPlainText())](auto& api) {
-                    return api.update_group_profile(id, name, about, *version);
+                [id, original_title = initial->title, original_about = initial->channel_description,
+                 name = str(title->text()), about = str(description->toPlainText())](auto& api) {
+                    const auto current = api.conversation_history_page(id, {}, 1);
+                    const auto found = std::find_if(current.conversations.begin(), current.conversations.end(), [&](const auto& item) {
+                        return item.conversation_id == id;
+                    });
+                    if (!current.ok || found == current.conversations.end())
+                        return backend::ConversationActionResult{false, {}, current.error_code, current.error_message};
+                    if (found->title != original_title || found->channel_description != original_about)
+                        return backend::ConversationActionResult{false, {}, "group_profile_conflict", "The group info was changed. Reopen its details and try again."};
+                    return api.update_group_profile(id, name, about, found->version);
                 }, [this, page, error, save](const auto& result) {
                     save->setEnabled(true);
                     if (!result.ok) {
@@ -15955,7 +15998,7 @@ protected:
         save->setEnabled(false);
         present_dialog(page);
         run_project_invite_task(page, [id](auto& api) { return api.conversation_history_page(id, {}, 1); },
-            [id, version, title, description, error, save](const auto& result) {
+            [id, initial, title, description, error, save](const auto& result) {
                 const auto found = std::find_if(result.conversations.begin(), result.conversations.end(), [&](const auto& item) {
                     return item.conversation_id == id && item.peer_kind == "group";
                 });
@@ -15964,7 +16007,7 @@ protected:
                     error->show();
                     return;
                 }
-                *version = found->version;
+                *initial = *found;
                 title->setText(qstr(found->title));
                 description->setPlainText(qstr(found->channel_description));
                 title->setEnabled(true);
@@ -16293,7 +16336,7 @@ protected:
         if (!page || !uses_project_backend() || page->property("projectAvatarBusy").toBool()) return;
         if (!id.empty()) {
             const auto* peer = loaded_info_conversation(id);
-            if (!peer || !can_manage_project_invites(*peer)) return;
+            if (!peer || !(can_manage_project_invites(*peer) || can_edit_project_group_profile(*peer))) return;
         }
         QByteArray bytes;
         if (!image.isNull()) {
@@ -16321,6 +16364,13 @@ protected:
                     }
                 } else {
                     if (auto* remove = page->findChild<QPushButton*>("projectChannelRemovePhoto")) remove->setVisible(!image.isNull());
+                    if (auto* remove = page->findChild<QPushButton*>("projectGroupRemovePhoto")) remove->setVisible(!image.isNull());
+                    if (auto* preview = page->findChild<QLabel*>("projectGroupAvatarPreview")) {
+                        page->setProperty("projectGroupPhotoAttachment", qstr(result.attachment_id));
+                        const auto* group = loaded_info_conversation(id);
+                        preview->setPixmap(image.isNull() ? avatar_pixmap_for(id, group ? qstr(group->title) : QString(), 96)
+                            : project_avatar_pixmap(image, 96));
+                    }
                     sync_after_server_mutation();
                 }
                 show_native_toast(image.isNull() ? "Photo removed." : "Photo saved.", page);
@@ -30965,6 +31015,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             timer.start();
             wait_for([&] { return timer.elapsed() >= milliseconds; }, milliseconds + 1000);
         };
+        const auto chooseAvatar = [this, &require](QAbstractButton* button, const QColor& color) {
+            require(button && button->isVisible() && button->isEnabled(), "project photo editor entry point is unavailable");
+            QImage image(700, 700, QImage::Format_ARGB32);
+            image.fill(color);
+            QApplication::clipboard()->setImage(image);
+            QTimer::singleShot(0, this, [] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu) return;
+                QAction* paste = nullptr;
+                for (auto* action : menu->actions()) if (action->text()=="Paste from Clipboard") paste=action;
+                menu->close();
+                if (paste) paste->trigger();
+            });
+            if (auto* overlay = dynamic_cast<NativeOwnPhotoAction*>(button)) {
+                overlay->dispatch(overlay->changeRect().center());
+            } else {
+                button->click();
+            }
+            auto* crop = first_top_level("photoEditorModal");
+            auto* apply = crop ? crop->findChild<QPushButton*>("photoEditorApply") : nullptr;
+            require(apply && apply->isEnabled(), "project photo did not open the native crop editor");
+            apply->click();
+        };
         try {
             show_login_dialog();
             require(login_dialog_, "login dialog missing");
@@ -31576,29 +31649,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* channelEditor = first_top_level("projectChannelEditModal");
                 auto* transfer = channelEditor ? channelEditor->findChild<QPushButton*>("projectChannelTransferOwnership") : nullptr;
                 require(transfer, "owner editor omitted ownership transfer");
-                const auto chooseAvatar = [this, &require](QAbstractButton* button, const QColor& color) {
-                    require(button && button->isVisible() && button->isEnabled(), "project photo editor entry point is unavailable");
-                    QImage image(700, 700, QImage::Format_ARGB32);
-                    image.fill(color);
-                    QApplication::clipboard()->setImage(image);
-                    QTimer::singleShot(0, this, [] {
-                        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-                        if (!menu) return;
-                        QAction* paste = nullptr;
-                        for (auto* action : menu->actions()) if (action->text()=="Paste from Clipboard") paste=action;
-                        menu->close();
-                        if (paste) paste->trigger();
-                    });
-                    if (auto* overlay = dynamic_cast<NativeOwnPhotoAction*>(button)) {
-                        overlay->dispatch(overlay->changeRect().center());
-                    } else {
-                        button->click();
-                    }
-                    auto* crop = first_top_level("photoEditorModal");
-                    auto* apply = crop ? crop->findChild<QPushButton*>("photoEditorApply") : nullptr;
-                    require(apply && apply->isEnabled(), "project photo did not open the native crop editor");
-                    apply->click();
-                };
                 chooseAvatar(channelEditor->findChild<QPushButton*>("projectChannelChangePhoto"), QColor("#cc2852"));
                 require(wait_for([this, &ownedId] {
                     const auto* peer = loaded_info_conversation(ownedId);
@@ -32874,10 +32924,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* save_profile = profile_page->findChild<QPushButton*>("projectGroupProfileSave");
                 require(save_profile && wait_for([&] { return save_profile->isEnabled(); }), "the group profile did not load the real revision");
                 profile_page->findChild<QPlainTextEdit*>("projectGroupProfileDescription")->setPlainText("Description saved by the desktop owner");
+                auto* edit_group_photo = profile_page->findChild<QPushButton*>("projectGroupEditPhoto");
+                require(edit_group_photo, "the group profile did not include its photo entry");
+                edit_group_photo->click();
+                auto* group_photo = qobject_cast<QDialog*>(first_top_level("projectGroupAvatarModal"));
+                require(group_photo, "the group photo editor did not open");
+                const auto previous_attachment = member_snapshot().avatar_attachment_id;
+                chooseAvatar(group_photo->findChild<QPushButton*>("projectGroupChangePhoto"), QColor("#468f70"));
+                require(wait_for([&] {
+                    const auto reloaded = group_photo->property("projectGroupPhotoAttachment").toString();
+                    return !reloaded.isEmpty() && reloaded != qstr(previous_attachment) && !group_photo->property("projectAvatarBusy").toBool();
+                }), "the group photo editor did not save its cropped image");
+                const auto avatar_peer = member_snapshot();
+                const auto avatar_bytes = member->fetch_attachment(avatar_peer.avatar_attachment_id);
+                const auto new_avatar = QImage::fromData(QByteArray::fromStdString(avatar_bytes.content), "PNG");
+                require(avatar_bytes.ok && !new_avatar.isNull() && new_avatar.pixelColor(255, 255) == QColor("#468f70"),
+                        "another member did not receive the cropped group photo bytes");
+                group_photo->findChild<QPushButton*>("projectGroupRemovePhoto")->click();
+                auto* remove_group_photo = dynamic_cast<NativeMessageDialog*>(first_top_level("projectAvatarRemoveConfirmation"));
+                require(remove_group_photo && remove_group_photo->standardButton(QMessageBox::No),
+                        "removing the group photo did not ask for confirmation");
+                remove_group_photo->standardButton(QMessageBox::No)->click();
+                require(member_snapshot().avatar_attachment_id == avatar_peer.avatar_attachment_id,
+                        "cancelling group photo removal lost the saved photo");
+                group_photo->reject();
+                require(profile_page->findChild<QPlainTextEdit*>("projectGroupProfileDescription")->toPlainText()
+                            == "Description saved by the desktop owner",
+                        "opening the photo editor discarded the group description draft");
                 save_profile->click();
                 require(wait_for([] { return !first_top_level("projectGroupProfileModal"); })
                         && member_snapshot().channel_description == "Description saved by the desktop owner",
                         "the desktop manager's group description did not reach the service and member");
+                std::cout << "[ok ] desktop saved a cropped group photo without discarding the group description draft\n";
                 page=openPermissions();
                 textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
                 require(textRow && !textRow->toggleButton()->isChecked(),"permissions reopened with stale toggle state");
