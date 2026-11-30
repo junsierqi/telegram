@@ -2521,19 +2521,38 @@ backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     return result;
 }
 
+static void read_peer_business_hours(const JsonObject& body, backend::PeerBusinessHours& result) {
+    result.available = extract_bool(body, "available");
+    if (result.available) {
+        result.open_now = extract_bool(body, "open_now");
+        result.timezone = extract_string(body, "timezone");
+        if (result.timezone.empty() || !read_business_week(body, result.week)) return;
+    }
+    result.ok = true;
+}
+
 backend::PeerBusinessHours ControlPlaneClient::peer_business_hours(const std::string& conversation_id) {
     backend::PeerBusinessHours result;
     const auto body = parse_domain_response(
         send_and_wait("peer_business_hours_request", "{\"conversation_id\":" + quote(conversation_id) + '}'),
         "peer_business_hours_response", result);
+    if (body) read_peer_business_hours(*body, result);
+    return result;
+}
+
+backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::string& conversation_id) {
+    backend::PeerProfileDetails result;
+    const auto body = parse_domain_response(
+        send_and_wait("peer_profile_details_request", "{\"conversation_id\":" + quote(conversation_id) + '}'),
+        "peer_profile_details_response", result);
     if (!body) return result;
-    result.available = extract_bool(*body, "available");
-    if (result.available) {
-        result.open_now = extract_bool(*body, "open_now");
-        result.timezone = extract_string(*body, "timezone");
-        if (result.timezone.empty() || !read_business_week(*body, result.week)) return result;
-    }
-    result.ok = true;
+    const auto* hours = find_member(*body, "business_hours");
+    const auto* emoji = find_member(*body, "emoji_status");
+    if (!hours || !hours->is_object() || !emoji || !emoji->is_object()) return result;
+    read_peer_business_hours(*hours->as_object(), result.business_hours);
+    result.emoji_status = extract_string(*emoji->as_object(), "text");
+    result.emoji_expires_at_ms = extract_number(*emoji->as_object(), "expires_at_ms");
+    result.ok = result.business_hours.ok;
     return result;
 }
 

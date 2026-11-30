@@ -1185,7 +1185,7 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type == MessageType.PEER_BUSINESS_HOURS_REQUEST:
+        if message_type in (MessageType.PEER_BUSINESS_HOURS_REQUEST, MessageType.PEER_PROFILE_DETAILS_REQUEST):
             try:
                 if not isinstance(payload.conversation_id, str) or len(payload.conversation_id) > 128:
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid conversation.")
@@ -1193,8 +1193,15 @@ class ServerApplication:
                 if conversation.effective_peer_kind != "user":
                     raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
                 target = next((user for user in conversation.participant_user_ids if user != session.user_id), session.user_id)
-                result = self.business_hours.published(target, self.clock())
-                return make_response(MessageType.PEER_BUSINESS_HOURS_RESPONSE, correlation_id=correlation_id,
+                now = self.clock()
+                hours = self.business_hours.published(target, now)
+                if message_type == MessageType.PEER_PROFILE_DETAILS_REQUEST:
+                    result = {"business_hours": hours, "emoji_status": self.emoji_status.published(target, int(now * 1000))}
+                    response_type = MessageType.PEER_PROFILE_DETAILS_RESPONSE
+                else:
+                    result = hours
+                    response_type = MessageType.PEER_BUSINESS_HOURS_RESPONSE
+                return make_response(response_type, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,

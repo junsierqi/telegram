@@ -681,6 +681,12 @@ struct PeerBusinessHours : AckResult {
     std::vector<BusinessHoursInterval> week;
 };
 
+struct PeerProfileDetails : AckResult {
+    PeerBusinessHours business_hours;
+    std::string emoji_status;
+    long long emoji_expires_at_ms = 0;
+};
+
 struct BusinessTimezone {
     std::string id;
     std::string name;

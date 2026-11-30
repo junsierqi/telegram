@@ -20,6 +20,12 @@ class EmojiStatusService:
             return {"text": status.get("text", "") if active else "", "expires_at_ms": expiry if active else 0,
                     "revision": status.get("revision", 0), "premium": bool(features.get("premium", False))}
 
+    def published(self, actor: str, now_ms: int) -> dict:
+        status = self.get(actor, now_ms)
+        if not status["premium"]:
+            return {"text": "", "expires_at_ms": 0}
+        return {"text": status["text"], "expires_at_ms": status["expires_at_ms"]}
+
     @staticmethod
     def _emoji(text: str) -> bool:
         if not text or len(text.encode("utf-16-le", errors="surrogatepass")) > 32:

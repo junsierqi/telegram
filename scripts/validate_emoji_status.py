@@ -18,6 +18,8 @@ def verify(**storage):
     app = ServerApplication(clock=lambda: now, **storage)
     app.state.account_features["u_alice"] = {"premium": True}
     get, set_status = MessageType.EMOJI_STATUS_GET_REQUEST, MessageType.EMOJI_STATUS_SET_REQUEST
+    peer_details = MessageType.PEER_PROFILE_DETAILS_REQUEST
+    peer = {"conversation_id": "conv_alice_bob"}
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as second_device:
         alice.login("alice")
         bob.login("bob")
@@ -35,19 +37,26 @@ def verify(**storage):
         result = alice.request(set_status, request)["payload"]
         assert result == {"text": "🌙", "expires_at_ms": (now + 900) * 1000, "premium": True, "revision": 1}
         assert second_device.request(get, {})["payload"] == result
+        published = bob.request(peer_details, peer)["payload"]["emoji_status"]
+        assert published == {"text": "🌙", "expires_at_ms": (now + 900) * 1000}
+        assert alice.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
         assert any(frame["type"] == "emoji_status_changed" and frame["payload"] == result for frame in second_device.pending)
         assert second_device.request(set_status, request)["payload"]["code"] == "emoji_status_conflict"
 
     now += 901
     restored = ServerApplication(clock=lambda: now, **storage)
-    with local_server(restored) as endpoint, Peer(endpoint) as alice:
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
+        bob.login("bob")
         expired = alice.request(get, {})["payload"]
         assert expired == {"text": "", "expires_at_ms": 0, "premium": True, "revision": 1}
+        assert bob.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
         permanent = alice.request(set_status, {"text": "☕", "revision": 1})["payload"]
         assert permanent["text"] == "☕" and permanent["expires_at_ms"] == 0 and permanent["revision"] == 2
+        assert bob.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "☕", "expires_at_ms": 0}
         cleared = alice.request(set_status, {"text": "", "revision": 2})["payload"]
         assert not cleared["text"] and cleared["revision"] == 3
+        assert bob.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
 
 
 if __name__ == "__main__":

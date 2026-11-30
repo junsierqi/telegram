@@ -271,6 +271,7 @@ public:
     [[nodiscard]] backend::BusinessHours business_hours(const std::optional<backend::BusinessHoursUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessTimezones business_timezones() override;
     [[nodiscard]] backend::PeerBusinessHours peer_business_hours(const std::string& conversation_id) override;
+    [[nodiscard]] backend::PeerProfileDetails peer_profile_details(const std::string& conversation_id) override;
     [[nodiscard]] backend::QuickReplies list_quick_replies() override;
     [[nodiscard]] backend::QuickReply quick_reply(const std::string& id, const std::optional<backend::QuickReplyUpdate>& update = {}) override;
     [[nodiscard]] backend::QuickReplySendResult send_quick_reply(const std::string& conversation, const std::string& id,

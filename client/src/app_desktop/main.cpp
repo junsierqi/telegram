@@ -364,23 +364,46 @@ QPixmap native_telegram_sample_avatar(int side,qreal dpr) {
 class NativePeerTitle final : public QLabel {
 public:
     explicit NativePeerTitle(const QString& text,QWidget* parent=nullptr):QLabel(text,parent) { setTextFormat(Qt::PlainText); setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred); }
-    void setVerified(bool verified) { if(verified_==verified) return; verified_=verified; setAccessibleDescription(verified ? "Verified account" : QString()); updateGeometry(); update(); }
+    void setVerified(bool verified) { if(verified_==verified) return; verified_=verified; refreshBadges(); }
+    void setStatusEmoji(const QString& emoji) {
+        if (status_emoji_ == emoji) return;
+        status_emoji_ = emoji;
+        refreshBadges();
+    }
+    const QString& statusEmoji() const { return status_emoji_; }
     bool verified() const { return verified_; }
-    QSize sizeHint() const override { auto result=QLabel::sizeHint(); if(verified_) result.rwidth()+=22; return result; }
+    QSize sizeHint() const override { auto result=QLabel::sizeHint(); result.rwidth()+=badgeWidth(); return result; }
     QSize minimumSizeHint() const override { return QSize(0,QLabel::minimumSizeHint().height()); }
 protected:
     void paintEvent(QPaintEvent* event) override {
         Q_UNUSED(event);
-        const auto area=contentsRect(); const auto metrics=fontMetrics(); const int badge_width=verified_ ? 22 : 0;
+        const auto area=contentsRect(); const auto metrics=fontMetrics(); const int badge_width=badgeWidth();
         const auto shown=metrics.elidedText(text(),Qt::ElideRight,std::max(0,area.width()-badge_width));
         const int text_width=metrics.horizontalAdvance(shown),full_width=text_width+badge_width;
         const int left=alignment().testFlag(Qt::AlignHCenter) ? area.left()+(area.width()-full_width)/2 : alignment().testFlag(Qt::AlignRight) ? area.right()-full_width+1 : area.left();
         QPainter painter(this); painter.setFont(font()); painter.setPen(palette().color(QPalette::WindowText)); if(objectName()=="chatHeaderTitle" && !property("nativeSingleTitle").toBool()) painter.drawText(QPoint(left,area.top()+metrics.ascent()),shown);
         else painter.drawText(QRect(left,area.top(),text_width,area.height()),Qt::AlignLeft|Qt::AlignVCenter|Qt::TextSingleLine,shown);
         if(verified_) painter.drawPixmap(left+text_width+4,area.top()+(area.height()-18)/2,native_verified_badge(false,false,false,devicePixelRatioF()));
+        if (!status_emoji_.isEmpty()) {
+            const int status_left = left + text_width + (verified_ ? 22 : 0) + 4;
+            painter.drawText(QRect(status_left, area.top(), metrics.horizontalAdvance(status_emoji_), area.height()),
+                Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine, status_emoji_);
+        }
     }
 private:
+    int badgeWidth() const {
+        return (verified_ ? 22 : 0) + (status_emoji_.isEmpty() ? 0 : 4 + fontMetrics().horizontalAdvance(status_emoji_));
+    }
+    void refreshBadges() {
+        QStringList badges;
+        if (verified_) badges.push_back("Verified account");
+        if (!status_emoji_.isEmpty()) badges.push_back("Emoji status " + status_emoji_);
+        setAccessibleDescription(badges.join(". "));
+        updateGeometry();
+        update();
+    }
     bool verified_=false;
+    QString status_emoji_;
 };
 
 using NativePhotoTextMenu = desktop_ui::NativePhotoMenu;
@@ -33371,6 +33394,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(!detail_business_hours_section_->isVisible(), "the profile reused the previous schedule on reopening");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop displayed a peer's published weekly business hours and hid them after withdrawal\n";
+                const auto remote_status = peer->emoji_status(backend::EmojiStatusUpdate{str(QString("☕")), 5, 0});
+                require(remote_status.ok && remote_status.expires_at_ms > QDateTime::currentMSecsSinceEpoch(),
+                        "the second account could not set its short-lived emoji status");
+                set_details_panel_visible(true);
+                require(wait_for([&] { return detail_title_label_->statusEmoji() == "☕"; }),
+                        "the peer's saved emoji did not appear with its profile title");
+                require(wait_for([&] {
+                    return QDateTime::currentMSecsSinceEpoch() >= remote_status.expires_at_ms
+                        && detail_title_label_->statusEmoji().isEmpty();
+                }), "the visible profile kept the expired emoji status");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop displayed a peer's live emoji status and dropped it when it expired\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
@@ -34285,6 +34320,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
     void sync_info_owner() {
         if(info_context_valid()) return;
+        clear_project_peer_profile_sections();
         reset_info_navigation(); right_info_mode_=RightInfoMode::Profile;
         info_owner_id_=store_.selected_conversation_id(); info_owner_actor_=store_.current_user_id();
         info_owner_provider_=client_; info_owner_session_=session_generation_;
@@ -34946,6 +34982,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_business_hours_schedule_->hide();
         detail_business_hours_section_->hide();
         detail_project_stories_->hide();
+        detail_title_label_->setStatusEmoji({});
     }
 
     void refresh_project_peer_profile_sections() {
@@ -34969,7 +35006,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool can_have_peer_stories = !story_owner.empty() && story_owner != store_.current_user_id();
         std::thread([this, owner = QPointer<DesktopWindow>(this), provider, generation, scope, conversation, request,
                      story_owner, can_have_peer_stories] {
-            const auto result = provider->peer_business_hours(conversation);
+            const auto details = provider->peer_profile_details(conversation);
+            const auto result = details.ok ? details.business_hours : provider->peer_business_hours(conversation);
             bool has_visible_stories = false;
             bool profile_stories_only = false;
             if (can_have_peer_stories) {
@@ -34982,12 +35020,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }
             QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
-                                          has_visible_stories, profile_stories_only] {
+                                          has_visible_stories, profile_stories_only,
+                                          status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
                     || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
                 detail_project_stories_->setVisible(has_visible_stories);
                 detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
+                const auto status_now = QDateTime::currentMSecsSinceEpoch();
+                detail_title_label_->setStatusEmoji(!expiry || expiry > status_now ? status : QString());
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -35007,8 +35048,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 } else {
                     detail_business_hours_schedule_->hide();
                 }
-                QTimer::singleShot(60000, this, [this, request] {
+                const auto next_check = expiry > status_now ? std::min<qint64>(60000, expiry - status_now) : 60000;
+                QTimer::singleShot(int(next_check), this, [this, request, expiry] {
                     if (request != peer_business_hours_request_) return;
+                    if (expiry && expiry <= QDateTime::currentMSecsSinceEpoch()) detail_title_label_->setStatusEmoji({});
                     peer_business_hours_checked_ = 0;
                     refresh_project_peer_profile_sections();
                 });
