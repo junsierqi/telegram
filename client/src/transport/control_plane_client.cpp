@@ -470,6 +470,22 @@ AckResult ControlPlaneClient::request_email_registration_code(const std::string&
         "email_registration_code_response");
 }
 
+AckResult ControlPlaneClient::request_email_password_reset_code(const std::string& email) {
+    return parse_ack_response(
+        send_and_wait("email_password_reset_code_request", "{\"email\":" + quote(email) + "}"),
+        "email_password_reset_code_response");
+}
+
+AckResult ControlPlaneClient::reset_email_password(const std::string& email, const std::string& verification_code,
+                                                    const std::string& password, const std::string& factor) {
+    std::string payload = "{\"email\":" + quote(email)
+        + ",\"email_code\":" + quote(verification_code)
+        + ",\"new_password\":" + quote(password);
+    if (!factor.empty()) payload += ",\"two_fa_code\":" + quote(factor);
+    payload += "}";
+    return parse_ack_response(send_and_wait("email_password_reset_request", payload), "email_password_reset_response");
+}
+
 RegisterResult ControlPlaneClient::register_user(const std::string& username,
                                                  const std::string& password,
                                                  const std::string& display_name,

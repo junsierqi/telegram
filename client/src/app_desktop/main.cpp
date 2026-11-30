@@ -12611,6 +12611,149 @@ protected:
         event->ignore();
     }
 
+    void show_email_password_reset(QDialog* loginPage, QLineEdit* loginEmail, QLineEdit* loginPassword,
+                                   QLabel* loginStatus, const QString& host, unsigned short port) {
+        if (logged_in_ || connecting_ || login_dialog_ != loginPage) return;
+        auto sheet = native_settings_sheet("Reset Password", "emailPasswordResetModal", 490);
+        auto* body = sheet.body;
+        auto* status = new QLabel("Enter the email address for your account.", sheet.dialog);
+        status->setObjectName("emailResetStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        body->addWidget(status);
+        auto field = [body](const char* name, const QString& prompt, bool secret) {
+            auto* input = new QLineEdit();
+            input->setObjectName(name);
+            input->setAccessibleName(prompt);
+            input->setPlaceholderText(prompt);
+            if (secret) {
+                input->setEchoMode(QLineEdit::Password);
+                input->setInputMethodHints(Qt::ImhSensitiveData);
+            }
+            body->addWidget(input);
+            return input;
+        };
+        auto* email = field("emailResetAddress", "Email address", false);
+        if (loginEmail->text().contains('@')) email->setText(loginEmail->text());
+        auto* code = field("emailResetCode", "Email verification code", true);
+        auto* password = field("emailResetPassword", "New password", true);
+        auto* factor = field("emailResetFactor", "Authenticator code", true);
+        for (auto* input : {code, factor}) {
+            input->setMaxLength(6);
+            input->setValidator(new QRegularExpressionValidator(QRegularExpression("[0-9]{6}"), input));
+            input->setInputMethodHints(Qt::ImhSensitiveData | Qt::ImhDigitsOnly);
+        }
+        auto* send = new NativeBoxButton("Send code", sheet.dialog);
+        send->setObjectName("emailResetSend");
+        style_native_box_button(send);
+        body->addWidget(send);
+        auto* submit = new NativeBoxButton("Reset Password", sheet.dialog);
+        submit->setObjectName("emailResetSubmit");
+        style_native_box_button(submit);
+        body->addWidget(submit);
+        for (QWidget* widget : std::array<QWidget*, 4>{code, password, factor, submit}) widget->hide();
+        body->addStretch();
+
+        const auto requested = std::make_shared<QString>();
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto login = QPointer<QDialog>(loginPage);
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto generation = session_generation_;
+        const auto tls = tls_->isChecked();
+        const auto insecure = tls_insecure_->isChecked();
+        const auto serverName = args_.tls_server_name;
+        const auto doRequest = [owner, page, login, loginEmail, loginPassword, loginStatus, generation, host, port,
+                                tls, insecure, serverName, status, email, code, password, factor, send, submit, requested](bool requestCode) {
+            if (!owner || !page || !login || owner->login_dialog_ != login || owner->session_generation_ != generation) return;
+            const auto address = email->text().trimmed().toLower();
+            if (!address.contains('@')) {
+                status->setText("Enter a valid email address.");
+                return;
+            }
+            if (!requestCode && (*requested != address || !code->hasAcceptableInput() || password->text().size() < 8
+                                 || (factor->isVisible() && !factor->hasAcceptableInput()))) {
+                status->setText("Enter the requested codes and a new password with at least eight characters.");
+                return;
+            }
+            email->setEnabled(false);
+            send->setEnabled(false);
+            submit->setEnabled(false);
+            status->setText(requestCode ? "Sending verification email..." : "Changing your password...");
+            const auto verification = requestCode ? std::string{} : str(code->text());
+            const auto newPassword = requestCode ? std::string{} : str(password->text());
+            const auto secondFactor = requestCode ? std::string{} : str(factor->text());
+            factor->clear();
+            const auto complete = [owner, page, login, loginEmail, loginPassword, loginStatus, generation, status, email,
+                                   code, password, factor, send, submit, requested, address, requestCode](const backend::AckResult& result) {
+                if (!owner || !page || !page->isVisible() || !login || owner->login_dialog_ != login
+                    || owner->session_generation_ != generation || owner->shutting_down_) return;
+                email->setEnabled(true);
+                send->setEnabled(true);
+                submit->setEnabled(true);
+                if (!result.ok) {
+                    if (result.error_code == "two_fa_required" || result.error_code == "invalid_two_fa_code") {
+                        factor->show();
+                        factor->setFocus();
+                    }
+                    status->setText(result.error_message.empty() ? "Could not contact the account service."
+                                                                 : qstr(result.error_message));
+                    return;
+                }
+                if (requestCode) {
+                    *requested = address;
+                    send->setText("Resend code");
+                    code->clear();
+                    code->show();
+                    password->show();
+                    submit->show();
+                    status->setText("Enter the email verification code and choose a new password.");
+                    code->setFocus();
+                    return;
+                }
+                loginEmail->setText(address);
+                loginPassword->clear();
+                loginStatus->setText("Password changed. Sign in with your new password.");
+                page->accept();
+                if (loginPassword->isVisible()) loginPassword->setFocus();
+            };
+            std::thread([host, port, tls, insecure, serverName, address, verification, newPassword, secondFactor, requestCode, complete] {
+                const auto api = backend::make_backend("project");
+                backend::AckResult result;
+                if (api) {
+                    api->set_timeout_ms(7000);
+                    const bool connected = tls ? api->connect_tls(str(host), port, insecure, serverName)
+                                               : api->connect(str(host), port);
+                    if (connected) {
+                        result = requestCode ? api->request_email_password_reset_code(str(address))
+                                             : api->reset_email_password(str(address), verification, newPassword, secondFactor);
+                    }
+                    api->disconnect();
+                }
+                QMetaObject::invokeMethod(qApp, [complete, result = std::move(result)] { complete(result); }, Qt::QueuedConnection);
+            }).detach();
+        };
+        connect(email, &QLineEdit::textChanged, page, [requested, code, password, factor, send, submit, status] {
+            requested->clear();
+            code->clear();
+            password->clear();
+            factor->clear();
+            for (QWidget* widget : std::array<QWidget*, 4>{code, password, factor, submit}) widget->hide();
+            send->setText("Send code");
+            status->setText("Enter the email address for your account.");
+        });
+        connect(send, &QPushButton::clicked, page, [doRequest] { doRequest(true); });
+        connect(submit, &QPushButton::clicked, page, [doRequest] { doRequest(false); });
+        connect(email, &QLineEdit::returnPressed, send, &QPushButton::click);
+        connect(factor, &QLineEdit::returnPressed, submit, &QPushButton::click);
+        connect(page, &QDialog::finished, page, [code, password, factor] {
+            code->clear();
+            password->clear();
+            factor->clear();
+        });
+        present_dialog(page);
+        email->setFocus();
+    }
+
     void show_login_dialog() { show_login_dialog(false); }
 
     void show_login_dialog(bool secondary) {
@@ -12948,6 +13091,13 @@ protected:
             connect_and_sync();
         });
         if (!secondary && !(args_.gui_smoke || args_.ui_preview) && args_.backend_provider == "project") {
+            auto* resetPassword = new QPushButton("Forgot password?", phone_page);
+            resetPassword->setObjectName("loginForgotPassword");
+            phone_layout->addWidget(resetPassword, 0, Qt::AlignHCenter);
+            connect(resetPassword, &QPushButton::clicked, dlg, [this, dlg, phone_input, pass, status, host, port] {
+                show_email_password_reset(dlg, phone_input, pass, status, host->text().trimmed(),
+                                          static_cast<unsigned short>(port->value()));
+            });
             auto* name = new QLineEdit(phone_page);
             name->setObjectName("registrationDisplayName");
             name->setPlaceholderText("Display name");
@@ -26995,6 +27145,45 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             auto* account = login_dialog_->findChild<QLineEdit*>("loginAccountUsername");
             auto* password = login_dialog_->findChild<QLineEdit*>("loginAccountPassword");
             require(account && password && password->isVisible(), "account input controls are not visible");
+            const auto recoveryMail = qEnvironmentVariable("TELEGRAM_WORKFLOW_EMAIL_RESET_OUTBOX");
+            if (!recoveryMail.isEmpty()) {
+                auto* link = login_dialog_->findChild<QPushButton*>("loginForgotPassword");
+                require(link && link->isVisible(), "password recovery is missing from the sign-in screen");
+                account->setText(qstr(args_.user));
+                link->click();
+                auto* recovery = first_top_level("emailPasswordResetModal");
+                require(recovery, "password recovery sheet did not open");
+                auto* sendCode = recovery->findChild<QPushButton*>("emailResetSend");
+                auto* submit = recovery->findChild<QPushButton*>("emailResetSubmit");
+                auto* code = recovery->findChild<QLineEdit*>("emailResetCode");
+                auto* newPassword = recovery->findChild<QLineEdit*>("emailResetPassword");
+                auto* factor = recovery->findChild<QLineEdit*>("emailResetFactor");
+                require(sendCode && submit && code && newPassword && factor, "password recovery fields are missing");
+                sendCode->click();
+                require(wait_for([&] { return code->isVisible() && submit->isEnabled(); }), "password recovery did not request an email");
+                QFile mailbox(recoveryMail);
+                require(mailbox.open(QIODevice::ReadOnly), "password recovery fixture did not receive an email");
+                code->setText(QString::fromLatin1(mailbox.readAll()).trimmed());
+                newPassword->setText(qstr(args_.password));
+                submit->click();
+                require(wait_for([&] { return factor->isVisible() && submit->isEnabled(); }), "password recovery did not require 2FA");
+                recovery->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("email-password-reset.png"));
+                factor->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
+                submit->click();
+                require(wait_for([this] { return login_status_ && login_status_->text().contains("Password changed"); }),
+                        "password recovery did not confirm the new password");
+                password->setText(qstr(args_.password));
+                login_next_->click();
+                require(wait_for([this] { return !connecting_ && login_two_factor_ && login_two_factor_->isVisible(); }),
+                        "sign-in after recovery did not preserve 2FA");
+                login_two_factor_->setText(qEnvironmentVariable("TELEGRAM_WORKFLOW_RESET_FACTOR"));
+                login_next_->click();
+                require(wait_for([this] { return logged_in_ && client_ && !login_dialog_; }), "new password did not sign in");
+                require(client_->profile_get().display_name == "Desktop Email Fixture", "password recovery changed account identity");
+                std::cout << "[ok ] email password recovery and 2FA sign-in through the service\n";
+                qApp->exit(0);
+                return;
+            }
             const auto fixtureMail = qEnvironmentVariable("TELEGRAM_WORKFLOW_EMAIL_OUTBOX");
             if (!fixtureMail.isEmpty()) {
                 auto* name = login_dialog_->findChild<QLineEdit*>("registrationDisplayName");
