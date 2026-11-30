@@ -550,9 +550,10 @@ struct PeoplePrivacyRule {
 
 using VoicePrivacyUpdate = PeoplePrivacyRule;
 
-struct PresencePrivacy : AckResult {
+struct PeoplePrivacy : AckResult {
     PeoplePrivacyRule rule;
 };
+using PresencePrivacy = PeoplePrivacy;
 
 struct VoicePrivacy : AckResult {
     VoicePrivacyUpdate rule;

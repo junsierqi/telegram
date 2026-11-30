@@ -10930,7 +10930,10 @@ private:
                 }
                 call->id=result.call_id;
                 if (!call->accepted_signal && !call->ended_remotely.load()) {
-                    status->setText(result.ok ? "Calling…" : result.error_code=="preview_unavailable" ? "Calls are unavailable in the local preview." : "The call could not be started. Please try again.");
+                    if (result.ok) status->setText("Calling…");
+                    else if (result.error_code == "calls_restricted") status->setText("This person limits who can call them.");
+                    else if (result.error_code == "preview_unavailable") status->setText("Calls are unavailable in the local preview.");
+                    else status->setText("The call could not be started. Please try again.");
                 }
             },Qt::QueuedConnection);
         }).detach();
@@ -12637,6 +12640,13 @@ private:
                 ++project_presence_revision_;
                 project_presence_status_[status->user_id] = *status;
                 refresh_project_presence_labels();
+            }
+            return;
+        }
+        if (type == "presence_privacy_changed" || type == "call_privacy_changed") {
+            if (auto* page = first_top_level("privacySettingsModal")) {
+                const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload" : "projectPresencePrivacyReload";
+                if (auto* reload = page->findChild<QAction*>(id)) reload->trigger();
             }
             return;
         }
@@ -18084,30 +18094,40 @@ protected:
         return summary;
     }
 
-    void bind_presence_privacy(QDialog* page, NativeSettingsRow* row) {
-        row->setObjectName("livePresencePrivacy");
+    void bind_project_people_privacy(QDialog* page, NativeSettingsRow* row, bool calls) {
+        row->setObjectName(calls ? "liveCallPrivacy" : "livePresencePrivacy");
         row->setValue({});
-        const auto refresh = [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
+        const auto rpc = calls ? &backend::ChatBackend::call_privacy : &backend::ChatBackend::presence_privacy;
+        const auto read = [rpc](backend::ChatBackend& api) { return (api.*rpc)(std::nullopt); };
+        const auto refresh = [this, read, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
             if (!page || !row) return;
-            run_project_invite_task(page, [](auto& api) { return api.presence_privacy(); },
+            run_project_invite_task(page, read,
                 [row](const auto& saved) { if (row && saved.ok) row->setValue(people_privacy_summary(saved.rule)); });
         };
+        auto* reload = new QAction(page);
+        reload->setObjectName(calls ? "projectCallPrivacyReload" : "projectPresencePrivacyReload");
+        connect(reload, &QAction::triggered, page, refresh);
         refresh();
-        connect(row, &QPushButton::clicked, page, [this, page, row, refresh] {
+        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, calls, rpc, read] {
             row->setEnabled(false);
-            run_project_invite_task(page, [](auto& api) { return api.presence_privacy(); },
-                [this, page, row, refresh](const auto& saved) {
+            run_project_invite_task(page, read,
+                [this, page, row, refresh, calls, rpc](const auto& saved) {
                     row->setEnabled(true);
                     if (!saved.ok) {
-                        show_native_toast("Could not load last seen privacy.", page);
+                        show_native_toast(calls ? "Could not load call privacy." : "Could not load last seen privacy.", page);
                         return;
                     }
                     row->setValue(people_privacy_summary(saved.rule));
-                    show_project_people_privacy({"last_seen", "Last Seen & Online", "Who can see my last seen time",
+                    const auto settings = calls
+                        ? ProjectPeoplePrivacy{"calls", "Calls", "Who can call me",
+                            "Your exceptions override this setting. Audio and video calls use a relay.",
+                            saved.rule.audience, saved.rule.exceptions}
+                        : ProjectPeoplePrivacy{"last_seen", "Last Seen & Online", "Who can see my last seen time",
                             "Your exceptions override this setting. When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
-                            saved.rule.audience, saved.rule.exceptions},
-                        [revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions) {
-                            return static_cast<backend::AckResult>(api.presence_privacy(backend::PeoplePrivacyRule{revision, audience, exceptions}));
+                            saved.rule.audience, saved.rule.exceptions};
+                    show_project_people_privacy(settings,
+                        [rpc, revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions) {
+                            return static_cast<backend::AckResult>((api.*rpc)(backend::PeoplePrivacyRule{revision, audience, exceptions}));
                         }, [page, refresh] { QTimer::singleShot(0, page, refresh); });
                 });
         });
@@ -18346,8 +18366,8 @@ protected:
                 bind_group_invite_privacy(sheet.dialog, row);
                 continue;
             }
-            if (title == "Last Seen & Online" && uses_project_backend()) {
-                bind_presence_privacy(sheet.dialog, native_settings_row(sheet.body, title));
+            if ((title == "Last Seen & Online" || title == "Calls") && uses_project_backend()) {
+                bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), title == "Calls");
                 continue;
             }
             if (title == "Date of Birth" && uses_project_backend()) {
@@ -35206,6 +35226,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "the chat and profile did not restore the peer's permitted status");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop chat and profile refreshed real presence after the peer changed privacy\n";
+                show_native_privacy_page();
+                auto* calls_page = first_top_level("privacySettingsModal");
+                auto* calls_row = calls_page ? calls_page->findChild<NativeSettingsRow*>("liveCallPrivacy") : nullptr;
+                require(calls_row && wait_for([&] { return calls_row->value() == "Everybody"; }),
+                        "Privacy and Security did not load live call settings");
+                const auto open_call_privacy = [&] {
+                    calls_row->click();
+                    require(wait_for([] {
+                        const auto* panel = first_top_level("privacyRuleModal");
+                        return panel && panel->property("privacyRuleId").toString() == "calls";
+                    }), "the call privacy editor did not open");
+                    return first_top_level("privacyRuleModal");
+                };
+                auto* calls_rule = open_call_privacy();
+                QAbstractButton* calls_nobody = nullptr;
+                for (auto* option : calls_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
+                    if (option->property("privacyOption").toString() == "nobody") calls_nobody = option;
+                require(calls_nobody, "the call privacy editor omitted Nobody");
+                calls_nobody->click();
+                calls_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && calls_row->value() == "Nobody"; }),
+                        "call privacy did not save from the desktop");
+                const auto declined_invite = member->call_invite("u_alice", {}, "video");
+                require(!declined_invite.ok && declined_invite.error_code == "calls_restricted" && !native_call_window_,
+                    "the service let an unauthorized account start a video call");
+                calls_rule = open_call_privacy();
+                calls_rule->findChild<QPushButton*>("privacyRuleAlways")->click();
+                auto* calls_picker = first_top_level("privacyExceptionsModal");
+                auto* call_accounts = calls_picker ? calls_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+                require(call_accounts && wait_for([&] { return call_accounts->count() > 0; }),
+                        "the desktop call exceptions did not load");
+                QListWidgetItem* allowed_caller = nullptr;
+                for (int i = 0; i < call_accounts->count(); ++i)
+                    if (call_accounts->item(i)->data(Qt::UserRole).toString() == "u_bob") allowed_caller = call_accounts->item(i);
+                require(allowed_caller, "the account picker omitted the permitted caller");
+                allowed_caller->setSelected(true);
+                QPushButton* save_caller = nullptr;
+                for (auto* button : calls_picker->findChildren<QPushButton*>())
+                    if (button->text() == "Save") save_caller = button;
+                require(save_caller, "the desktop call exceptions omitted Save");
+                save_caller->click();
+                calls_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && calls_row->value().contains("+1"); }),
+                        "the permitted caller exception did not save");
+                modal_host_->dismissAll();
+                const auto allowed_invite = member->call_invite("u_alice", {}, "audio");
+                require(allowed_invite.ok && wait_for([&] { return native_call_window_ && native_call_window_->isVisible(); }),
+                        "the permitted caller did not ring the desktop");
+                require(member->call_end(allowed_invite.call_id).ok && wait_for([&] { return !native_call_window_; }),
+                        "hanging up did not dismiss the permitted call");
+                require(member->delete_call_history(allowed_invite.call_id, false, true).ok,
+                        "could not remove the fixture call from both accounts");
+                std::cout << "[ok ] desktop enforced call privacy and rang only for the permitted caller\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

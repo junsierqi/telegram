@@ -297,6 +297,7 @@ public:
     [[nodiscard]] backend::EmojiStatus emoji_status(const std::optional<backend::EmojiStatusUpdate>& update = {}) override;
     [[nodiscard]] backend::VoicePrivacy voice_privacy(const std::optional<backend::VoicePrivacyUpdate>& update = {}) override;
     [[nodiscard]] backend::PresencePrivacy presence_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
+    [[nodiscard]] backend::PeoplePrivacy call_privacy(const std::optional<backend::PeoplePrivacyRule>& update = {}) override;
     [[nodiscard]] AckResult account_delete(const std::string& password,
                                            const std::string& two_fa_code = {});
     [[nodiscard]] backend::BlockedUsersResult list_blocked_users() override;

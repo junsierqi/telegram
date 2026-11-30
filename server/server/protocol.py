@@ -88,6 +88,7 @@ class ErrorCode(StrEnum):
     BUSINESS_LOCATION_CONFLICT = "business_location_conflict"
     BIRTHDAY_CONFLICT = "birthday_conflict"
     PRESENCE_PRIVACY_CONFLICT = "presence_privacy_conflict"
+    CALL_PRIVACY_CONFLICT = "call_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
@@ -147,6 +148,7 @@ class ErrorCode(StrEnum):
     # M109 voice / video calls
     UNKNOWN_CALL = "unknown_call"
     CALL_PARTICIPANT_DENIED = "call_participant_denied"
+    CALLS_RESTRICTED = "calls_restricted"
     CALL_NOT_RINGING = "call_not_ringing"
     CALL_ALREADY_TERMINAL = "call_already_terminal"
     CALL_NOT_ACTIVE = "call_not_active"
@@ -271,6 +273,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONVERSATION_INVALID_ROLE: "Role must be one of: owner, admin, member.",
     ErrorCode.UNKNOWN_CALL: "No call matches that call_id.",
     ErrorCode.CALL_PARTICIPANT_DENIED: "Only the caller or callee may act on this call.",
+    ErrorCode.CALLS_RESTRICTED: "This person limits who can call them.",
     ErrorCode.CALL_NOT_RINGING: "This call is not in a ringing state.",
     ErrorCode.CALL_ALREADY_TERMINAL: "This call is already in a terminal state.",
     ErrorCode.CALL_NOT_ACTIVE: "This call is not in an active (accepted) state.",
@@ -468,6 +471,10 @@ class MessageType(StrEnum):
     PRESENCE_PRIVACY_UPDATE_REQUEST = "presence_privacy_update_request"
     PRESENCE_PRIVACY_RESPONSE = "presence_privacy_response"
     PRESENCE_PRIVACY_CHANGED = "presence_privacy_changed"
+    CALL_PRIVACY_GET_REQUEST = "call_privacy_get_request"
+    CALL_PRIVACY_UPDATE_REQUEST = "call_privacy_update_request"
+    CALL_PRIVACY_RESPONSE = "call_privacy_response"
+    CALL_PRIVACY_CHANGED = "call_privacy_changed"
     BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
     BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
     PEER_BUSINESS_HOURS_REQUEST = "peer_business_hours_request"

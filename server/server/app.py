@@ -2814,6 +2814,24 @@ class ServerApplication:
                     message=exc,
                 )
 
+        if message_type in (MessageType.CALL_PRIVACY_GET_REQUEST, MessageType.CALL_PRIVACY_UPDATE_REQUEST):
+            actor = session.user_id
+            try:
+                if message_type == MessageType.CALL_PRIVACY_UPDATE_REQUEST:
+                    with self.call_session_service.signaling_lock:
+                        result, changed = self.call_session_service.privacy.update(actor, payload)
+                        if changed:
+                            self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
+                                actor_user_id=actor, message_type=MessageType.CALL_PRIVACY_CHANGED,
+                                payload=result, correlation_id="push_call_privacy")
+                else:
+                    result = self.call_session_service.privacy.get(actor)
+                return make_response(MessageType.CALL_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=actor, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=actor, message=exc)
+
         if message_type in (MessageType.CALL_HISTORY_LIST_REQUEST, MessageType.CALL_HISTORY_DELETE_REQUEST):
             try:
                 with self.call_session_service.signaling_lock:

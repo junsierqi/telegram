@@ -6,7 +6,7 @@ from typing import Callable, Optional, TYPE_CHECKING
 from ..protocol import DeviceDescriptor, PresenceUserStatus
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
-from .presence_privacy import PresencePrivacy
+from .people_privacy import PresencePrivacy
 
 if TYPE_CHECKING:
     from ..redis_cache import RedisCacheBridge

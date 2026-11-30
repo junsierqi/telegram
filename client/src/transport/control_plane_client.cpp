@@ -3077,6 +3077,14 @@ backend::PresencePrivacy ControlPlaneClient::presence_privacy(const std::optiona
     return result;
 }
 
+backend::PeoplePrivacy ControlPlaneClient::call_privacy(const std::optional<backend::PeoplePrivacyRule>& update) {
+    backend::PeoplePrivacy result;
+    const auto body = parse_domain_response(send_and_wait(update ? "call_privacy_update_request" : "call_privacy_get_request",
+        people_privacy_payload(update)), "call_privacy_response", result);
+    result.ok = body && read_people_privacy(*body, result.rule);
+    return result;
+}
+
 AckResult ControlPlaneClient::account_delete(const std::string& password,
                                              const std::string& two_fa_code) {
     const std::string payload = "{\"password\":" + quote(password)

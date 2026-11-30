@@ -302,6 +302,7 @@ public:
     }
     virtual VoicePrivacy voice_privacy(const std::optional<VoicePrivacyUpdate>& = {}) { return {}; }
     virtual PresencePrivacy presence_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
+    virtual PeoplePrivacy call_privacy(const std::optional<PeoplePrivacyRule>& = {}) { return {}; }
     virtual AckResult account_delete(const std::string& password, const std::string& two_fa_code = {}) = 0;
     virtual BlockedUsersResult list_blocked_users() {
         return {false, {}, "unsupported", "Blocked users are unavailable for this account service."};

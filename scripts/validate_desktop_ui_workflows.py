@@ -268,6 +268,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop saved and removed an account birthday with a private audience and a real exception" in result.stdout
             assert "desktop saved last seen privacy and restored exact presence for a real exception" in result.stdout
             assert "desktop chat and profile refreshed real presence after the peer changed privacy" in result.stdout
+            assert "desktop enforced call privacy and rang only for the permitted caller" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -324,7 +325,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Each account privacy exception picker loads the contact directory once.
-            assert contact_calls == ["u_alice"] * 15, f"Unexpected contact list requests, including Close: {contact_calls}"
+            assert contact_calls == ["u_alice"] * 16, f"Unexpected contact list requests, including Close: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -527,6 +528,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_settings["u_alice"]["presence_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
         }
+        assert restored.account_settings["u_alice"]["call_privacy"] == {
+            "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
+        }
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -534,7 +538,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 75 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 76 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

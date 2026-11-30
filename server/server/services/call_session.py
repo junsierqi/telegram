@@ -34,6 +34,7 @@ from ..protocol import (
     ServiceError,
 )
 from ..state import CallHistoryRecord, CallRecord, InMemoryState
+from .people_privacy import PeoplePrivacy
 
 
 _RINGING = "ringing"
@@ -68,6 +69,7 @@ class CallSessionService:
         self._default_relay = default_relay
         self._clock = clock
         self._ring_timeout_ms = ring_timeout_ms
+        self.privacy = PeoplePrivacy(state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy")
 
     def describe(self) -> str:
         return "voice/video call session service (M109)"
@@ -96,6 +98,8 @@ class CallSessionService:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if any(entry.target_user_id == caller_user_id for entry in self._state.blocked_users.get(callee_user_id, ())):
             raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
+        if not self.privacy.shares(callee_user_id, caller_user_id):
+            raise ServiceError(ErrorCode.CALLS_RESTRICTED)
         call_id = f"call_{uuid4().hex}"
         record = CallRecord(
             call_id=call_id,
