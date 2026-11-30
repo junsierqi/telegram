@@ -54,7 +54,8 @@ class AccountLifecycleService:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         profile = {
             "user_id": user.user_id,
-            "username": user.username,
+            "username": user.public_username,
+            "email": user.email,
             "display_name": user.display_name,
             "two_fa_enabled": bool(user.two_fa_secret),
         }

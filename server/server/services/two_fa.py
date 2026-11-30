@@ -119,7 +119,8 @@ class TwoFAService:
         secret_b32 = _generate_secret_b32()
         with self._lock:
             self._pending[user_id] = secret_b32
-        uri = provisioning_uri(user.public_username or "Phone account", secret_b32)
+        label = user.public_username or ("Email account" if user.email else "Phone account")
+        uri = provisioning_uri(label, secret_b32)
         return secret_b32, uri
 
     def confirm_enable(self, user_id: str, code: str) -> UserRecord:

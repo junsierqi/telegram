@@ -152,7 +152,7 @@ class RecordingCursor:
     def fetchall(self):
         if 'FROM users' in self.query:
             assert 'two_fa_secret' in self.query, 'PG adapter did not select enrollment field'
-            return [('u_fixture', 'fixture', 'fixture-hash', 'Fixture', self.fixture_secret, "fixture-avatar")]
+            return [('u_fixture', 'fixture', 'fixture-hash', 'Fixture', self.fixture_secret, "fixture-avatar", "fixture@example.test")]
         return []
 
     def fetchone(self):
@@ -170,7 +170,7 @@ def test_postgres_adapter_contract_only():
                   'display_name': 'Fixture', 'two_fa_secret': cursor.fixture_secret}
         repository.save({'users': [record]})
         bulk = [params for sql, params, many in cursor.calls if many and sql.startswith('INSERT INTO users')]
-        assert bulk and bulk[-1][0][-2] == cursor.fixture_secret, 'PG bulk arguments lost enrollment'
+        assert bulk and bulk[-1][0][4] == cursor.fixture_secret, 'PG bulk arguments lost enrollment'
         restored = repository.load()
         assert restored['users'][0]['avatar_attachment_id'] == 'fixture-avatar'
         assert restored['users'][0]['two_fa_secret'] == cursor.fixture_secret, 'PG row mapping lost enrollment'

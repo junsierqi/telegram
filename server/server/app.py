@@ -30,6 +30,8 @@ from .protocol import (
     HeartbeatAckPayload,
     HeartbeatPingRequestPayload,
     LoginRequestPayload,
+    EmailRegistrationCodeRequestPayload,
+    EmailRegistrationCodeResponsePayload,
     LoginResponsePayload,
     RegisterRequestPayload,
     RegisterResponsePayload,
@@ -126,6 +128,7 @@ from .services.contacts import ContactsService
 from .services.input import InputService
 from .services.observability import Observability
 from .services.phone_otp import DisabledSender, PhoneOtpService, Sender
+from .services.email_registration import EmailRegistration, canonical_email
 from .services.rate_limiter import RateLimiter
 from .services.account_lifecycle import AccountLifecycleService
 from .services.block_mute import BlockMuteService
@@ -156,6 +159,7 @@ class ServerApplication:
         redis_cache=None,
         seed_defaults: bool = True,
         phone_otp_sender: Sender | None = None,
+        email_sender: Callable[[str, str], None] | None = None,
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -190,6 +194,7 @@ class ServerApplication:
         if phone_otp_sender is None and not seed_defaults:
             phone_otp_sender = DisabledSender()
         self.phone_otp_service = PhoneOtpService(self.state, sender=phone_otp_sender, clock=self.clock)
+        self.email_registration = EmailRegistration(email_sender, clock=self.clock)
         self.observability = Observability(clock=self.clock)
         self.rate_limiter = RateLimiter()
         self.two_fa_service = TwoFAService(self.state, clock=self.clock)
@@ -264,6 +269,17 @@ class ServerApplication:
         if message_type == MessageType.LOGIN_REQUEST:
             try:
                 assert isinstance(payload, LoginRequestPayload)
+                if isinstance(payload.username, str) and "@" in payload.username:
+                    try:
+                        email = canonical_email(payload.username)
+                    except ServiceError:
+                        raise ServiceError(ErrorCode.INVALID_CREDENTIALS) from None
+                    limited = self._rate_check(
+                        op="email_login_request", key=email, correlation_id=correlation_id,
+                        session_id=session_id, actor_user_id=actor_user_id,
+                    )
+                    if limited is not None:
+                        return limited
                 login_result = self.auth_service.login(
                     payload.username, payload.password, payload.device_id,
                     two_fa_code=payload.two_fa_code,
@@ -289,24 +305,52 @@ class ServerApplication:
                     message=exc,
                 )
 
+        if message_type == MessageType.EMAIL_REGISTRATION_CODE_REQUEST:
+            assert isinstance(payload, EmailRegistrationCodeRequestPayload)
+            try:
+                address = canonical_email(payload.email)
+                limited = self._rate_check(
+                    op="email_registration_code_request", key="all",
+                    correlation_id=correlation_id, session_id="", actor_user_id="",
+                )
+                if limited is not None:
+                    return limited
+                length, ttl = self.email_registration.request(address)
+                return make_response(
+                    MessageType.EMAIL_REGISTRATION_CODE_RESPONSE,
+                    correlation_id=correlation_id, session_id="", actor_user_id="",
+                    payload=EmailRegistrationCodeResponsePayload(code_length=length, expires_in_seconds=ttl),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id="", actor_user_id="", message=exc,
+                )
+
         if message_type == MessageType.REGISTER_REQUEST:
             assert isinstance(payload, RegisterRequestPayload)
             limited = self._rate_check(
-                op="register_request", key=payload.username,
+                op="register_request",
+                key=payload.username.strip().lower() if isinstance(payload.username, str) else "",
                 correlation_id=correlation_id,
                 session_id=session_id, actor_user_id=actor_user_id,
             )
             if limited is not None:
                 return limited
             try:
-                register_result = self.auth_service.register(
-                    username=payload.username,
-                    password=payload.password,
-                    display_name=payload.display_name,
-                    device_id=payload.device_id,
-                    device_label=payload.device_label,
-                    platform=payload.platform,
-                )
+                registration = {
+                    "username": payload.username,
+                    "password": payload.password,
+                    "display_name": payload.display_name,
+                    "device_id": payload.device_id,
+                    "device_label": payload.device_label,
+                    "platform": payload.platform,
+                }
+                if isinstance(payload.username, str) and "@" in payload.username:
+                    email = canonical_email(payload.username)
+                    with self.email_registration.confirm(email, payload.email_code):
+                        register_result = self.auth_service.register(**registration, verified_email=email)
+                else:
+                    register_result = self.auth_service.register(**registration)
                 self.presence_service.notify_session_started(register_result["session_id"])
                 return make_response(
                     MessageType.REGISTER_RESPONSE,
@@ -598,7 +642,7 @@ class ServerApplication:
                     if user.user_id == session.user_id:
                         continue
                     search_id = user.user_id
-                    if not user.public_username:
+                    if user.username.startswith("phone:"):
                         legacy_id = "u_phone_" + user.username.removeprefix("phone:+")
                         if search_id == legacy_id or search_id.startswith(legacy_id + "_"):
                             if user.user_id not in contact_ids:
@@ -2660,6 +2704,7 @@ def create_app(
     redis_cache=None,
     seed_defaults: bool = True,
     phone_otp_sender: Sender | None = None,
+    email_sender: Callable[[str, str], None] | None = None,
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -2670,4 +2715,5 @@ def create_app(
         redis_cache=redis_cache,
         seed_defaults=seed_defaults,
         phone_otp_sender=phone_otp_sender,
+        email_sender=email_sender,
     )

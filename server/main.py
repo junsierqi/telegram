@@ -9,6 +9,7 @@ from .server.control_plane import serve_tcp
 from .server.media_plane import serve_udp_in_thread
 from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
+from .server.services.email_registration import configured_email_sender
 from .server.state import InMemoryState
 from .server.web_bridge import serve_web_bridge_in_thread
 
@@ -175,6 +176,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         phone_otp_sender = configured_sender()
+        email_sender = configured_email_sender()
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -207,6 +209,7 @@ def main() -> None:
         redis_cache=redis_cache,
         seed_defaults=not args.no_seed_data,
         phone_otp_sender=phone_otp_sender,
+        email_sender=email_sender,
     )
 
     screen_source = None

@@ -72,6 +72,11 @@ class ErrorCode(StrEnum):
     INVALID_OTP_CODE = "invalid_otp_code"
     OTP_EXPIRED = "otp_expired"
     OTP_ATTEMPTS_EXHAUSTED = "otp_attempts_exhausted"
+    INVALID_EMAIL_ADDRESS = "invalid_email_address"
+    INVALID_EMAIL_CODE = "invalid_email_code"
+    EMAIL_TAKEN = "email_taken"
+    EMAIL_REGISTRATION_UNAVAILABLE = "email_registration_unavailable"
+    EMAIL_DELIVERY_FAILED = "email_delivery_failed"
     RATE_LIMITED = "rate_limited"
     TWO_FA_ALREADY_ENABLED = "two_fa_already_enabled"
     TWO_FA_NOT_ENABLED = "two_fa_not_enabled"
@@ -162,6 +167,11 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_OTP_CODE: "OTP code does not match the most recent issued code.",
     ErrorCode.OTP_EXPIRED: "OTP code has expired; request a new one.",
     ErrorCode.OTP_ATTEMPTS_EXHAUSTED: "Too many OTP verification attempts; request a new code.",
+    ErrorCode.INVALID_EMAIL_ADDRESS: "Enter a valid email address.",
+    ErrorCode.INVALID_EMAIL_CODE: "The email code is incorrect or expired. Request a new code if needed.",
+    ErrorCode.EMAIL_TAKEN: "This email already has an account. Sign in instead.",
+    ErrorCode.EMAIL_REGISTRATION_UNAVAILABLE: "Email registration is unavailable on this server.",
+    ErrorCode.EMAIL_DELIVERY_FAILED: "Could not send the verification email. Wait before retrying.",
     ErrorCode.RATE_LIMITED: "Too many requests for this session; slow down and retry.",
     ErrorCode.TWO_FA_ALREADY_ENABLED: "Two-factor authentication is already enabled for this account.",
     ErrorCode.TWO_FA_NOT_ENABLED: "Two-factor authentication is not enabled for this account.",
@@ -207,6 +217,8 @@ class ServiceError(ValueError):
 class MessageType(StrEnum):
     LOGIN_REQUEST = "login_request"
     LOGIN_RESPONSE = "login_response"
+    EMAIL_REGISTRATION_CODE_REQUEST = "email_registration_code_request"
+    EMAIL_REGISTRATION_CODE_RESPONSE = "email_registration_code_response"
     REGISTER_REQUEST = "register_request"
     REGISTER_RESPONSE = "register_response"
     PROFILE_GET_REQUEST = "profile_get_request"
@@ -437,6 +449,18 @@ class RegisterRequestPayload:
     device_id: str
     device_label: str = ""
     platform: str = "unknown"
+    email_code: str = ""
+
+
+@dataclass(slots=True)
+class EmailRegistrationCodeRequestPayload:
+    email: str
+
+
+@dataclass(slots=True)
+class EmailRegistrationCodeResponsePayload:
+    code_length: int
+    expires_in_seconds: int
 
 
 @dataclass(slots=True)
@@ -1604,6 +1628,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:
         return AttachmentFetchRequestPayload(attachment_id=payload["attachment_id"])
+    if message_type == MessageType.EMAIL_REGISTRATION_CODE_REQUEST:
+        return EmailRegistrationCodeRequestPayload(email=payload["email"])
     if message_type == MessageType.REGISTER_REQUEST:
         return RegisterRequestPayload(
             username=payload["username"],
@@ -1612,6 +1638,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             device_id=payload["device_id"],
             device_label=payload.get("device_label", ""),
             platform=payload.get("platform", "unknown"),
+            email_code=payload.get("email_code", ""),
         )
     if message_type == MessageType.PROFILE_UPDATE_REQUEST:
         return ProfileUpdateRequestPayload(display_name=payload["display_name"])

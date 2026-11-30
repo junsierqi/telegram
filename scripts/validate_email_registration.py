@@ -1,0 +1,110 @@
+"""Exercise verified email accounts through the real Python dispatcher."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from server.server.app import ServerApplication
+from server.server.protocol import MessageType, ServiceError, make_envelope
+from server.server.services.email_registration import configured_email_sender
+from server.server.services.two_fa import generate_totp_code
+from scripts.validate_phone_otp import FakeClock
+
+
+def check_registration(**storage):
+    messages = {}
+    clock = FakeClock()
+    email = "casey+project@example.test"
+    password = "example-fixture-password"
+    app = ServerApplication(email_sender=messages.__setitem__, clock=clock, **storage)
+
+    def send(kind, payload, account=None):
+        return app.dispatch({
+            **make_envelope(kind, correlation_id="email-fixture", sequence=1,
+                            session_id=account["session_id"] if account else "",
+                            actor_user_id=account["user_id"] if account else ""),
+            "payload": payload,
+        })
+
+    request = MessageType.EMAIL_REGISTRATION_CODE_REQUEST
+    register = MessageType.REGISTER_REQUEST
+    login = MessageType.LOGIN_REQUEST
+    code_args = {"email": "  " + email.upper() + "  "}
+    account_args = {"username": email.upper(), "password": password, "display_name": "Casey", "device_id": "email-fixture"}
+    assert send(register, account_args)["payload"]["code"] == "invalid_email_code"
+    assert send(request, {"email": "not-email"})["payload"]["code"] == "invalid_email_address"
+    assert send(request, code_args)["type"] == "email_registration_code_response"
+    assert list(messages) == [email]
+    assert send(request, {"email": email})["payload"]["code"] == "rate_limited"
+    code = messages[email]
+    assert send(register, {**account_args, "email_code": "invalid"})["payload"]["code"] == "invalid_email_code"
+    assert not any(user.email for user in app.state.users.values())
+    response = send(register, {**account_args, "email_code": code})
+    assert response["type"] == "register_response", response["type"]
+    identity = response["payload"]
+    assert email not in repr(identity)
+    assert send(register, {**account_args, "email_code": code})["payload"]["code"] == "invalid_email_code"
+
+    bob = send(login, {"username": "bob", "password": "bob_pw", "device_id": "email-search-fixture"})["payload"]
+    assert not send(MessageType.USER_SEARCH_REQUEST, {"query": email}, bob)["payload"]["results"]
+    result, = send(MessageType.USER_SEARCH_REQUEST, {"query": "Casey"}, bob)["payload"]["results"]
+    assert result["username"] == "" and result["user_id"] == identity["user_id"]
+    assert app.account_lifecycle_service.export(identity["user_id"])["profile"]["email"] == email
+
+    secret, _ = app.two_fa_service.begin_enable(identity["user_id"])
+    factor = generate_totp_code(secret, at=clock())
+    app.two_fa_service.confirm_enable(identity["user_id"], factor)
+    if storage:
+        app = ServerApplication(clock=clock, **storage)
+    credentials = {"username": email.upper(), "password": password, "device_id": "email-fixture"}
+    assert send(login, credentials)["payload"]["code"] == "two_fa_required"
+    signed_in = send(login, {**credentials, "two_fa_code": factor})
+    assert signed_in["type"] == "login_response"
+    assert signed_in["payload"]["user_id"] == identity["user_id"]
+    assert send(MessageType.CONVERSATION_SYNC, {}, signed_in["payload"])["type"] == "conversation_sync"
+
+
+def check_delivery():
+    clock = FakeClock()
+    app = ServerApplication(clock=clock)
+    request = {
+        **make_envelope(MessageType.EMAIL_REGISTRATION_CODE_REQUEST, correlation_id="delivery", sequence=1),
+        "payload": {"email": "fixture@example.test"},
+    }
+    assert app.dispatch(request)["payload"]["code"] == "email_registration_unavailable"
+    with patch.dict("os.environ", {
+        "TELEGRAM_EMAIL_SMTP_HOST": "smtp.example.test",
+        "TELEGRAM_EMAIL_SMTP_FROM": "sender@example.test",
+        "TELEGRAM_EMAIL_SMTP_PORT": "465",
+        "TELEGRAM_EMAIL_SMTP_USER": "fixture",
+        "TELEGRAM_EMAIL_SMTP_PASSWORD": "fixture-only",
+    }, clear=True):
+        sender = configured_email_sender()
+    with patch("server.server.services.email_registration.smtplib.SMTP_SSL") as smtp:
+        instance = smtp.return_value.__enter__.return_value
+        sender("fixture@example.test", "100001")
+        assert smtp.call_args.args == ("smtp.example.test", 465)
+        assert smtp.call_args.kwargs["context"].check_hostname
+        instance.login.assert_called_once_with("fixture", "fixture-only")
+        message = instance.send_message.call_args.args[0]
+        assert message["To"] == "fixture@example.test" and "100001" in message.get_content()
+        instance.send_message.side_effect = TimeoutError
+        try:
+            sender("fixture@example.test", "100001")
+        except ServiceError as error:
+            assert error.code.value == "email_delivery_failed"
+        else:
+            raise AssertionError("SMTP error was not propagated to registration")
+
+
+if __name__ == "__main__":
+    check_delivery()
+    check_registration()
+    with TemporaryDirectory(prefix="email-registration-") as directory:
+        check_registration(state_file=str(Path(directory) / "state.json"))
+        check_registration(db_file=str(Path(directory) / "state.sqlite3"))
+    print("[ok] verified email registration, sign-in, privacy, 2FA and durable reload")

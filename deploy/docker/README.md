@@ -111,6 +111,8 @@ swap in a real cert pair into `deploy/tls/certs/`).
 
 An existing environment with `TELEGRAM_SMS_PROVIDER=mock` must use `disabled` or a configured Twilio account before starting the service. SMS is accepted for delivery through Twilio's [Messages API](https://www.twilio.com/docs/messaging/api/message-resource); successful queueing does not confirm handset receipt.
 
+Set `TELEGRAM_EMAIL_SMTP_HOST` and `TELEGRAM_EMAIL_SMTP_FROM` to enable verified email registration. The default port is 465 and the connection uses implicit TLS. Set both `TELEGRAM_EMAIL_SMTP_USER` and `TELEGRAM_EMAIL_SMTP_PASSWORD` when the provider requires authentication. Existing email accounts can still sign in when delivery is disabled. Use an approved test mailbox to verify actual delivery.
+
 ### TLS cert swap
 
 `deploy/tls/certs/server.{crt,key}` ships as a self-signed dev pair. For

@@ -8,6 +8,7 @@ from typing import Callable, Optional, TYPE_CHECKING
 from ..crypto import hash_password, verify_password
 from ..protocol import ErrorCode, ServiceError
 from ..state import DeviceRecord, InMemoryState, SessionRecord, UserRecord
+from .email_registration import canonical_email
 from .two_fa import verify_totp
 
 if TYPE_CHECKING:
@@ -90,8 +91,17 @@ class AuthService:
         return "auth service ready for credential validation, token issue and trusted devices"
 
     def login(self, username: str, password: str, device_id: str, *, two_fa_code: str = "") -> dict[str, str]:
+        if not isinstance(username, str) or not username or not isinstance(password, str):
+            raise ServiceError(ErrorCode.INVALID_CREDENTIALS)
+        by_email = "@" in username
+        if by_email:
+            try:
+                username = canonical_email(username)
+            except ServiceError:
+                raise ServiceError(ErrorCode.INVALID_CREDENTIALS) from None
         for user in self._state.users.values():
-            if user.username != username:
+            identifier = user.email if by_email else user.public_username
+            if identifier != username:
                 continue
             if not verify_password(password, user.password_hash):
                 raise ServiceError(ErrorCode.INVALID_CREDENTIALS)
@@ -141,18 +151,24 @@ class AuthService:
         device_id: str,
         device_label: str = "",
         platform: str = "unknown",
+        verified_email: str = "",
     ) -> dict[str, str]:
-        if not USERNAME_PATTERN.match(username):
+        if not verified_email and (not isinstance(username, str) or not USERNAME_PATTERN.fullmatch(username)):
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
-        if len(password) < MIN_PASSWORD_LENGTH:
+        if not isinstance(password, str) or len(password) < MIN_PASSWORD_LENGTH:
             raise ServiceError(ErrorCode.WEAK_PASSWORD)
-        if not display_name.strip():
+        if not isinstance(display_name, str) or not isinstance(device_id, str):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+        display_name = display_name.strip()
+        if not display_name or len(display_name) > 64:
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
         if not device_id.strip():
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
 
         for existing in self._state.users.values():
-            if existing.username.lower() == username.lower():
+            if verified_email and existing.email == verified_email:
+                raise ServiceError(ErrorCode.EMAIL_TAKEN)
+            if not verified_email and existing.username.lower() == username.lower():
                 raise ServiceError(ErrorCode.USERNAME_TAKEN)
         if device_id in self._state.devices:
             raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
@@ -162,14 +178,15 @@ class AuthService:
         self._user_counter += 1
         self._state.users[user_id] = UserRecord(
             user_id=user_id,
-            username=username,
+            username=f"email:{user_id}" if verified_email else username,
             password_hash=hash_password(password),
             display_name=display_name,
+            email=verified_email,
         )
         self._state.devices[device_id] = DeviceRecord(
             device_id=device_id,
             user_id=user_id,
-            label=device_label or username,
+            label=device_label or ("Desktop" if verified_email else username),
             platform=platform,
         )
 
@@ -180,7 +197,13 @@ class AuthService:
             device_id=device_id,
             last_seen_at=now,
         )
-        self._state.save_runtime_state()
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            self._state.sessions.pop(session_id, None)
+            self._state.devices.pop(device_id, None)
+            self._state.users.pop(user_id, None)
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the account. Try again.") from None
         self._write_session_cache(session_id, user_id, device_id, now)
         return {
             "session_id": session_id,
