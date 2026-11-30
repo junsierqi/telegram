@@ -858,6 +858,29 @@ struct BusinessLocation : AckResult {
     bool premium = false;
 };
 
+struct BirthdayDate {
+    int day = 0;
+    int month = 0;
+    int year = 0;
+};
+
+struct BirthdayPrivacy {
+    std::string audience = "contacts";
+    PrivacyExceptions exceptions;
+};
+
+struct BirthdayUpdate {
+    long long revision = 0;
+    std::optional<BirthdayDate> date;
+    std::optional<BirthdayPrivacy> privacy;
+};
+
+struct BirthdaySettings : AckResult {
+    long long revision = 0;
+    std::optional<BirthdayDate> date;
+    BirthdayPrivacy privacy;
+};
+
 struct PeerBusinessHours : AckResult {
     bool available = false;
     bool open_now = false;
@@ -871,6 +894,7 @@ struct PeerProfileDetails : AckResult {
     long long emoji_expires_at_ms = 0;
     BusinessIntroFields business_intro;
     BusinessLocationFields business_location;
+    std::optional<BirthdayDate> birthday;
 };
 
 struct BusinessTimezone {

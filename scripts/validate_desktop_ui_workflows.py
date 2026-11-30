@@ -265,6 +265,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop created, opened and revoked Business chat links against the service" in result.stdout
             assert "desktop saved and reset its start page and displayed the peer's welcome in an empty chat" in result.stdout
             assert "desktop saved a Business location and read, copied and hid an authorized peer address" in result.stdout
+            assert "desktop saved and removed an account birthday with a private audience and a real exception" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -320,8 +321,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # The voice privacy exception picker adds one request to the existing Contacts flows.
-            assert contact_calls == ["u_alice"] * 13, f"Unexpected contact list requests, including Close: {contact_calls}"
+            # Voice and birthday privacy each load contacts once for their exception pickers.
+            assert contact_calls == ["u_alice"] * 14, f"Unexpected contact list requests, including Close: {contact_calls}"
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
@@ -518,6 +519,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             "address": "Desktop Studio\n101 Main Street", "latitude_e6": 0, "longitude_e6": -122123456, "revision": 1,
         }
         assert restored.account_features["u_bob"]["business_location"]["address"] == ""
+        assert restored.account_settings["u_alice"]["birthday"] == {
+            "date": None, "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 4,
+        }
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -525,7 +529,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 72 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 73 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

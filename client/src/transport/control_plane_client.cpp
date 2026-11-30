@@ -2815,6 +2815,57 @@ backend::BusinessLocation ControlPlaneClient::business_location(const std::optio
     return result;
 }
 
+static std::optional<backend::BirthdayDate> read_birthday(const JsonObject& body, std::string_view field) {
+    const auto* value = find_member(body, field);
+    if (!value || !value->is_object()) return std::nullopt;
+    const auto& date = *value->as_object();
+    const auto day = extract_number(date, "day"), month = extract_number(date, "month"), year = extract_number(date, "year");
+    if (day < 1 || day > 31 || month < 1 || month > 12 || year < 0 || year > 9999) return std::nullopt;
+    return backend::BirthdayDate{int(day), int(month), int(year)};
+}
+
+backend::BirthdaySettings ControlPlaneClient::birthday(const std::optional<backend::BirthdayUpdate>& update) {
+    std::string payload = "{";
+    if (update) {
+        payload += "\"revision\":" + std::to_string(update->revision);
+        if (update->date) {
+            const auto& date = *update->date;
+            payload += ",\"date\":{";
+            if (date.day || date.month || date.year) payload += "\"day\":" + std::to_string(date.day)
+                + ",\"month\":" + std::to_string(date.month) + ",\"year\":" + std::to_string(date.year);
+            payload += '}';
+        }
+        if (update->privacy) {
+            const auto& rule = *update->privacy;
+            payload += ",\"privacy\":{\"audience\":" + quote(rule.audience)
+                + ",\"always\":" + quote_string_array(rule.exceptions.always_allow_user_ids)
+                + ",\"never\":" + quote_string_array(rule.exceptions.never_allow_user_ids) + '}';
+        }
+    }
+    backend::BirthdaySettings result;
+    const auto body = parse_domain_response(send_and_wait(update ? "birthday_update_request" : "birthday_get_request",
+        payload + '}'), "birthday_response", result);
+    if (!body) return result;
+    result.revision = extract_number(*body, "revision");
+    result.date = read_birthday(*body, "date");
+    result.privacy.audience = extract_string(*body, "audience");
+    if (result.privacy.audience != "contacts" && result.privacy.audience != "everybody" && result.privacy.audience != "nobody")
+        return result;
+    auto& exceptions = result.privacy.exceptions;
+    for (const auto& [key, output] : {std::pair{"always", &exceptions.always_allow_user_ids},
+                                     std::pair{"never", &exceptions.never_allow_user_ids}}) {
+        const auto* users = find_member(*body, key);
+        if (!users || !users->is_array()) return result;
+        for (const auto& entry : *users->as_array()) {
+            const auto* user = entry.as_string();
+            if (!user || user->empty()) return result;
+            output->push_back(*user);
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     backend::BusinessTimezones result;
     const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);
@@ -2868,6 +2919,7 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
         result.business_intro = read_business_intro(*entry->as_object());
     if (const auto* entry = find_member(*body, "business_location"); entry && entry->is_object())
         result.business_location = read_business_location(*entry->as_object());
+    result.birthday = read_birthday(*body, "birthday");
     result.ok = result.business_hours.ok;
     return result;
 }

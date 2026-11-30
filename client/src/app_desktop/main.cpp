@@ -8820,6 +8820,13 @@ public:
         });
         detail_business_location_section_->hide();
         info_layout->addWidget(detail_business_location_section_);
+        detail_project_birthday_ = new QLabel();
+        detail_project_birthday_->setObjectName("detailProjectBirthday");
+        detail_project_birthday_->setTextFormat(Qt::PlainText);
+        detail_project_birthday_->setWordWrap(true);
+        detail_project_birthday_->setContentsMargins(22, 8, 20, 12);
+        detail_project_birthday_->hide();
+        info_layout->addWidget(detail_project_birthday_);
 
         detail_project_stories_ = new NativeSettingsRow("Stories", {}, line_icon("story_recent", 22, native_settings_muted_ink()));
         detail_project_stories_->setObjectName("detailProjectStories");
@@ -12623,6 +12630,10 @@ private:
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if (type == "birthday_changed") {
+            request_project_birthday();
+            return;
+        }
         if (type == "notification_rules_changed") {
             refresh_project_notification_rules();
             return;
@@ -15239,14 +15250,14 @@ protected:
 
     void update_self_profile_birthday(QDialog* page,QDate now) {
         if(!self_profile_owner_current(page))return;
-        const bool preview=client_&&desktop_ui::is_preview_backend(*client_);const auto value=preview?QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object():QJsonObject();
+        const bool preview=client_&&desktop_ui::is_preview_backend(*client_);const auto value=own_birthday_value();
         auto* field=page->findChild<NativeTaggedTextEdit*>("profileModalBirthday");auto* row=field?dynamic_cast<NativeProfileBirthdayRow*>(field->parentWidget()):nullptr;if(!row)return;
         const auto text=self_profile_birthday_text(value,now);if(text.isEmpty())return;
         const bool today=value.value("month").toInt()==now.month()&&value.value("day").toInt()==now.day();const int oldHeight=row->height();
         field->setPlainText(text);QTextCursor cursor(field->document());cursor.select(QTextCursor::Document);QTextBlockFormat block;block.setLineHeight(19,QTextBlockFormat::FixedHeight);cursor.mergeBlockFormat(block);field->document()->setTextWidth(349);field->setFixedHeight(qCeil(field->measuredRichTextHeight(349)));field->setAttribute(Qt::WA_TransparentForMouseEvents);field->setFocusPolicy(Qt::NoFocus);field->setTextInteractionFlags(Qt::NoTextInteraction);
         if(auto* label=row->findChild<QLabel*>("profileSecondary")){label->setText(today?"Birthday today":"Date of birth");label->setAttribute(Qt::WA_TransparentForMouseEvents);}
-        if(auto* gift=row->findChild<QLabel*>("profileBirthdayGift")){gift->setVisible(today);gift->setGeometry(row->width()-44,9+std::max(0,field->height()+37-40)/2,24,24);}
-        row->setFixedHeight(field->height()+37);row->setGiftAvailability(today,true); // Explicit preview purchase-availability fixture; production birthday metadata is not mapped.
+        if(auto* gift=row->findChild<QLabel*>("profileBirthdayGift")){gift->setVisible(today&&preview);gift->setGeometry(row->width()-44,9+std::max(0,field->height()+37-40)/2,24,24);}
+        row->setFixedHeight(field->height()+37);row->setGiftAvailability(preview && today,true);
         row->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(value,now,true));row->refreshPalette();
         if(auto* fields=page->findChild<QWidget*>("profileModalFields")){fields->setFixedHeight(fields->height()+row->height()-oldHeight);if(fields->layout())fields->layout()->activate();if(auto* content=page->findChild<QWidget*>("profileModalContent"))content->setMinimumHeight(fields->height()+85);const QSize preferred(392,fields->height()+269);page->resize(preferred);if(modal_host_->activeDialog()==page)modal_host_->present(page,preferred,20);}
     }
@@ -15277,7 +15288,7 @@ protected:
         const bool preview=provider&&desktop_ui::is_preview_backend(*provider);
         const auto username=args_.gui_smoke?QString("xirmir"):account_username();
         const auto bio=preview ? QSettings().value("preview/account_bio/"+qstr(actor)).toString() : page->property("projectProfileBio").toString();
-        const auto birthday=preview?QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object():QJsonObject();
+        const auto birthday=own_birthday_value();
         const auto channel=preview?QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object():QJsonObject();
         int total=20;
         const auto row=[&](const QString& object,int left=23,int right=20){QWidget* result=object=="birthday"?static_cast<QWidget*>(new NativeProfileBirthdayRow(fields)):new QWidget(fields);result->setObjectName("profileModalRow");result->setProperty("profileField",object);auto* layout=new QVBoxLayout(result);layout->setContentsMargins(left,9,right,7);layout->setSpacing(2);body->addWidget(result);return result;};
@@ -15315,7 +15326,7 @@ protected:
         if(!birthText.isEmpty()){
             const auto now=QDate::currentDate();const bool today=birthday.value("day").toInt()==now.day()&&birthday.value("month").toInt()==now.month();auto* item=row("birthday",23,20);auto* value=richValue(item,birthText,"profileModalBirthday",349);subtext(item,today?"Birthday today":"Date of birth");item->setFixedHeight(value->height()+37);total+=item->height();
             auto* birthdayRow=dynamic_cast<NativeProfileBirthdayRow*>(item);value->setAttribute(Qt::WA_TransparentForMouseEvents);value->setFocusPolicy(Qt::NoFocus);value->setTextInteractionFlags(Qt::NoTextInteraction);item->findChild<QLabel*>("profileSecondary")->setAttribute(Qt::WA_TransparentForMouseEvents);
-            auto* gift=new QLabel(item);gift->setObjectName("profileBirthdayGift");gift->setAttribute(Qt::WA_TransparentForMouseEvents);gift->setPixmap(line_icon("gift",24,QColor(desktop_ui::design::native_settings_colors().active_text)).pixmap(24,24));gift->setGeometry(item->width()-44,9+std::max(0,item->height()-40)/2,24,24);birthdayRow->setGiftAvailability(today,true);birthdayRow->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(birthday,QDate::currentDate(),true));
+            auto* gift=new QLabel(item);gift->setObjectName("profileBirthdayGift");gift->setAttribute(Qt::WA_TransparentForMouseEvents);gift->setPixmap(line_icon("gift",24,QColor(desktop_ui::design::native_settings_colors().active_text)).pixmap(24,24));gift->setGeometry(item->width()-44,9+std::max(0,item->height()-40)/2,24,24);birthdayRow->setGiftAvailability(preview && today,true);birthdayRow->button()->setAccessibleName("Date of birth: "+self_profile_birthday_text(birthday,QDate::currentDate(),true));
             QObject::connect(birthdayRow->button(),&QPushButton::clicked,page,[this,valid,actor,row=QPointer<QWidget>(item)]{if(!valid()||!row||!row->property("profileBirthdayEligible").toBool())return;desktop_ui::DesktopConversation self;self.conversation_id="self-profile-"+actor;self.peer_kind="user";self.title=str(display_name_->text());self.participant_user_ids={actor};send_gift_to_peer(self);});
         }
         fields->setFixedHeight(total);body->activate();
@@ -15763,6 +15774,7 @@ protected:
     }
 
     void show_profile_reference_dialog() {
+        request_project_birthday();
         ensure_modal_host();
         request_header_account_features();
         const auto previous=QPointer<QDialog>(modal_host_?modal_host_->activeDialog():nullptr);
@@ -15838,7 +15850,7 @@ protected:
             });
         });
         dlg->setProperty("nativeProfileStyleTemplate",dlg->styleSheet());refresh_self_profile_details(dlg);
-        auto* clock=new NativeProfileBirthdayClock(dlg,[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();},[this,key=own_birthday_key()](QDate now){return client_&&desktop_ui::is_preview_backend(*client_)?self_profile_birthday_text(QJsonDocument::fromJson(QSettings().value(key).toByteArray()).object(),now):QString();},[this,page=QPointer<QDialog>(dlg)](QDate now){if(page)update_self_profile_birthday(page,now);});clock->setObjectName("profileBirthdayClock");
+        auto* clock=new NativeProfileBirthdayClock(dlg,[this,page=QPointer<QDialog>(dlg),provider,generation,actor,scope]{return page&&provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();},[this](QDate now){return self_profile_birthday_text(own_birthday_value(),now);},[this,page=QPointer<QDialog>(dlg)](QDate now){if(page)update_self_profile_birthday(page,now);});clock->setObjectName("profileBirthdayClock");
         QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
         new desktop_ui::NativeProfileHeader(scroll,{hero,avatar,name,online,hero->findChild<QWidget*>("profileModalBack"),edit,close},[scroll](int top){scroll->setOverlayTopSkip(top);},dlg);
         present_dialog(dlg);
@@ -17265,6 +17277,10 @@ protected:
     }
 
     void show_birthday_privacy_dialog(bool fromBirthdayBox=false) {
+        if (uses_project_backend()) {
+            show_project_birthday_privacy();
+            return;
+        }
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto modelKey=birthday_privacy_key();
         auto draft=std::make_shared<QJsonObject>(preview ? QJsonDocument::fromJson(QSettings().value(modelKey).toByteArray()).object() : QJsonObject());
         if(preview && !draft->contains("option")) draft->insert("option","contacts");
@@ -17667,11 +17683,14 @@ protected:
         auto* colorRow=new desktop_ui::NativePeerColorRow(line_icon("settings_account_colors",24,native_settings_body_ink())); colorRow->setProperty("nativeSettingsIcon","settings_account_colors"); colorRow->setSample(display,account_name_color(),account_profile_color()); sheet.body->addWidget(colorRow);
         QObject::connect(colorRow,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<desktop_ui::NativePeerColorRow>(colorRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_color_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountColorModal"))) QObject::connect(form,&QDialog::finished,page,[this,row,owner,generation] { if(row && owner==client_ && generation==session_generation_) row->setSample(display_name_->text(),account_name_color(),account_profile_color()); }); });
         auto* birthday=row("Date of Birth",{},"gift","accountInformationBirthday");
-        const auto refreshBirthday=[birthday=QPointer<NativeSettingsRow>(birthday),accountKey,preview] { if(!birthday) return; const auto value=preview ? QJsonDocument::fromJson(QSettings().value(accountKey).toByteArray()).object() : QJsonObject(); birthday->setValue(birthday_display_value(value,preview)); };
+        const auto refreshBirthday=[this,birthday=QPointer<NativeSettingsRow>(birthday),preview] {
+            if (birthday) birthday->setValue(birthday_display_value(own_birthday_value(), preview || uses_project_backend()));
+        };
         refreshBirthday(); QObject::connect(birthday,&QPushButton::clicked,sheet.dialog,[this,page=QPointer<QDialog>(sheet.dialog),refreshBirthday,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_suggest_birthday_dialog({}, {},true); if(auto* form=qobject_cast<QDialog*>(first_top_level("editBirthdayModal"))) QObject::connect(form,&QDialog::finished,page,refreshBirthday); });
         sheet.body->addSpacing(6); auto* birthdayHelp=birthday_privacy_help(false); birthdayHelp->setObjectName("accountInformationBirthdayHelp"); sheet.body->addWidget(birthdayHelp);
         sheet.body->addSpacing(6); auto* addAccount=row("Add Account",{},"add","accountInformationAddAccount"); QObject::connect(addAccount,&QPushButton::clicked,sheet.dialog,[this] { show_login_dialog(); });
         sheet.body->addStretch(); sheet.dialog->setAccessibleDescription("Edit account information, profile photo and contact details."); present_dialog(sheet.dialog);
+        request_project_birthday();
     }
 
     static QString native_history_ttl_label(int seconds) {
@@ -17912,6 +17931,29 @@ protected:
 
     using SavePeoplePrivacy = std::function<backend::AckResult(
         backend::ChatBackend&, const std::string&, const backend::PrivacyExceptions&)>;
+
+    void show_project_birthday_privacy(std::function<void()> changed = {}) {
+        if (!uses_project_backend()) return;
+        const auto stored = client_->birthday();
+        if (!stored.ok) {
+            show_native_toast("Could not load birthday privacy.");
+            return;
+        }
+        const auto revision = stored.revision;
+        show_project_people_privacy({"birthday", "Date of Birth", "Who can see my birthday",
+                                     "Allow or restrict specific accounts.", stored.privacy.audience,
+                                     stored.privacy.exceptions, true},
+            [revision](auto& api, const std::string& audience, const backend::PrivacyExceptions& exceptions) {
+                backend::BirthdayUpdate update;
+                update.revision = revision;
+                update.privacy = backend::BirthdayPrivacy{audience, exceptions};
+                const auto saved = api.birthday(update);
+                return backend::AckResult{saved.ok, saved.error_code, saved.error_message};
+            }, [this, changed] {
+                request_project_birthday();
+                if (changed) changed();
+            });
+    }
 
     void show_project_people_privacy(const ProjectPeoplePrivacy& settings, SavePeoplePrivacy submit, std::function<void()> changed) {
         if (!client_ || !client_->is_connected()) return;
@@ -18263,6 +18305,15 @@ protected:
                 auto* row = native_settings_row(sheet.body, "Group Invitations");
                 row->setObjectName("liveGroupInvitePrivacy");
                 bind_group_invite_privacy(sheet.dialog, row);
+                continue;
+            }
+            if (title == "Date of Birth" && uses_project_backend()) {
+                auto* row = native_settings_row(sheet.body, title, project_birthday_privacy_summary());
+                row->setObjectName("projectBirthdayPrivacyRow");
+                connect(row, &QPushButton::clicked, sheet.dialog, [this, provider = client_, generation = session_generation_] {
+                    if (provider == client_ && generation == session_generation_) show_project_birthday_privacy();
+                });
+                request_project_birthday();
                 continue;
             }
             if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary] { show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
@@ -21182,13 +21233,56 @@ protected:
     }
 
     QString own_birthday_key() const { return "preview/account_birthday/"+qstr(store_.current_user_id()); }
+
+    static QJsonObject birthday_object(const std::optional<backend::BirthdayDate>& date) {
+        if (!date) return {};
+        return {{"day", date->day}, {"month", date->month}, {"year", date->year}};
+    }
+
+    QJsonObject own_birthday_value() const {
+        if (uses_project_backend() && project_birthday_generation_ == session_generation_)
+            return birthday_object(project_birthday_.date);
+        if (client_ && desktop_ui::is_preview_backend(*client_))
+            return QJsonDocument::fromJson(QSettings().value(own_birthday_key()).toByteArray()).object();
+        return {};
+    }
+
+    QString project_birthday_privacy_summary() const {
+        if (project_birthday_generation_ != session_generation_ || !project_birthday_.ok) return {};
+        const auto& audience = project_birthday_.privacy.audience;
+        return audience == "everybody" ? QStringLiteral("Everybody") : audience == "nobody"
+            ? QStringLiteral("Nobody") : QStringLiteral("My Contacts");
+    }
+
+    void accept_project_birthday(const backend::BirthdaySettings& saved) {
+        if (!saved.ok || (project_birthday_generation_ == session_generation_ && saved.revision < project_birthday_.revision))
+            return;
+        project_birthday_ = saved;
+        project_birthday_generation_ = session_generation_;
+    }
+
+    void request_project_birthday() {
+        if (!uses_project_backend() || !client_->is_connected()) return;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        std::thread([owner = QPointer<DesktopWindow>(this), provider, generation] {
+            const auto saved = provider->birthday();
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, saved] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider
+                    || owner->session_generation_ != generation || !saved.ok) return;
+                owner->accept_project_birthday(saved);
+                owner->refresh_own_birthday_views();
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
     static QString birthday_display_value(const QJsonObject& value,bool preview) {
         if(value.isEmpty()) return preview ? QString("Add") : QString();
         const int year=value.value("year").toInt(); return QLocale::c().toString(QDate(year ? year : 2000,value.value("month").toInt(),value.value("day").toInt()),year ? "d MMMM yyyy" : "d MMMM");
     }
     void refresh_own_birthday_views() {
-        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto key=own_birthday_key(); const auto value=preview ? QJsonDocument::fromJson(QSettings().value(key).toByteArray()).object() : QJsonObject();
-        for(auto* row:findChildren<NativeSettingsRow*>("accountInformationBirthday")) row->setValue(birthday_display_value(value,preview));
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto key=own_birthday_key(); const auto value=own_birthday_value();
+        for(auto* row:findChildren<NativeSettingsRow*>("accountInformationBirthday")) row->setValue(birthday_display_value(value,preview || uses_project_backend()));
+        for(auto* row:findChildren<NativeSettingsRow*>("projectBirthdayPrivacyRow")) row->setValue(project_birthday_privacy_summary());
         for(auto* wrap:findChildren<NativeSlideWrap*>("birthdayPrivacyMissingWrap")) wrap->setShown(preview && !QSettings().contains(key));
         for(auto* profile:findChildren<QDialog*>("profileModal"))refresh_self_profile_details(profile);
         render_conversation_list();
@@ -21197,7 +21291,10 @@ protected:
 
     void show_suggest_birthday_dialog(const QString& target,const QString& display,bool own=false,bool withPrivacy=false) {
         const auto accountKey=own_birthday_key();const auto actor=store_.current_user_id(),scope=store_.account_scope();
-        const auto initial=own && client_ && desktop_ui::is_preview_backend(*client_) ? QJsonDocument::fromJson(QSettings().value(accountKey).toByteArray()).object() : QJsonObject();
+        const bool project = own && uses_project_backend();
+        const auto server_birthday = project ? client_->birthday() : backend::BirthdaySettings{};
+        if (project) accept_project_birthday(server_birthday);
+        const auto initial = own ? own_birthday_value() : QJsonObject();
         auto* dialog=new QDialog(this); dialog->setObjectName(own ? "editBirthdayModal" : "suggestBirthdayModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,302);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle(own ? "Set your Birthday" : display+"'s Date of Birth"); title->setTextFormat(Qt::PlainText); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -21214,11 +21311,55 @@ protected:
         if(own && withPrivacy) { root->removeWidget(area); auto* scroll=new NativeSettingsScrollArea(); scroll->setObjectName("birthdayEditScroll"); scroll->setWidgetResizable(true); scroll->setMinimumHeight(0); auto* body=new QWidget(); auto* content=new QVBoxLayout(body); content->setContentsMargins(0,0,0,0); content->setSpacing(0); content->addWidget(area); content->addSpacing(6); auto* help=birthday_privacy_help(true); content->addWidget(help); scroll->setWidget(body); root->addWidget(scroll,1); dialog->resize(364,302+6+help->heightForWidth(364)); }
         if(!initial.isEmpty()) { const int value=initial.value("year").toInt(); year->selectIndex(value ? std::clamp(value-minYear,0,maxYear-minYear) : year->count()-1); month->selectIndex(initial.value("month").toInt()-1); day->selectIndex(initial.value("day").toInt()-1); }
         auto* buttons=new QHBoxLayout(); buttons->setContentsMargins(6,10,10,10); buttons->setSpacing(0);
-        if(own && !initial.isEmpty()) { auto* reset=new QPushButton("Remove"); reset->setObjectName("ghost"); reset->setAutoDefault(false); reset->setFixedHeight(34); buttons->addWidget(reset); QObject::connect(reset,&QPushButton::clicked,dialog,[this,dialog,accountKey,actor,scope,owner=client_,generation=session_generation_] { if(owner!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || !dialog->isVisible() || modal_host_->activeDialog()!=dialog || !owner || !desktop_ui::is_preview_backend(*owner)) return; QSettings().remove(accountKey); QSettings().remove(accountKey+"/dismissed"); dialog->accept(); QTimer::singleShot(0,this,[this] { refresh_own_birthday_views(); }); }); }
+        const auto submit_project = [this, page = QPointer<QDialog>(dialog), revision = server_birthday.revision]
+            (backend::BirthdayDate date, QPushButton* action) {
+            if (!page || modal_host_->activeDialog() != page || page->property("birthdaySaving").toBool()) return;
+            page->setProperty("birthdaySaving", true);
+            action->setEnabled(false);
+            backend::BirthdayUpdate update;
+            update.revision = revision;
+            update.date = date;
+            run_project_invite_task(page, [update](auto& api) { return api.birthday(update); },
+                [this, page, action](const auto& result) {
+                    page->setProperty("birthdaySaving", false);
+                    if (!result.ok) {
+                        action->setEnabled(true);
+                        show_native_toast(result.error_message.empty() ? QStringLiteral("Could not save your birthday.")
+                            : qstr(result.error_message), page);
+                        return;
+                    }
+                    accept_project_birthday(result);
+                    page->accept();
+                    QTimer::singleShot(0, this, [this] { refresh_own_birthday_views(); });
+                });
+        };
+        if (own && !initial.isEmpty()) {
+            auto* reset = new QPushButton("Remove");
+            reset->setObjectName("ghost");
+            reset->setAutoDefault(false);
+            reset->setFixedHeight(34);
+            buttons->addWidget(reset);
+            if (project) {
+                reset->setEnabled(server_birthday.ok);
+                connect(reset, &QPushButton::clicked, dialog, [submit_project, reset] { submit_project({}, reset); });
+            } else {
+                QObject::connect(reset, &QPushButton::clicked, dialog,
+                    [this,dialog,accountKey,actor,scope,owner=client_,generation=session_generation_] {
+                        if(owner!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || !dialog->isVisible() || modal_host_->activeDialog()!=dialog || !owner || !desktop_ui::is_preview_backend(*owner)) return;
+                        QSettings().remove(accountKey);
+                        QSettings().remove(accountKey+"/dismissed");
+                        dialog->accept();
+                        QTimer::singleShot(0,this,[this] { refresh_own_birthday_views(); });
+                    });
+            }
+        }
         buttons->addStretch(); auto* cancel=new QPushButton("Cancel"); auto* suggest=new QPushButton(own ? "Save" : "Suggest"); for(auto* button:{cancel,suggest}) { button->setObjectName("ghost"); button->setAutoDefault(false); button->setFixedHeight(34); buttons->addWidget(button); } root->addLayout(buttons);
-        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); suggest->setEnabled(preview); if(!preview) suggest->setToolTip("Birthday updates are not supported by this account service.");
+        const bool preview=client_ && desktop_ui::is_preview_backend(*client_); suggest->setEnabled(preview || server_birthday.ok); if(!suggest->isEnabled()) suggest->setToolTip("Birthday updates are not supported by this account service.");
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(suggest,&QPushButton::clicked,dialog,[this,dialog,target,own,accountKey,day,month,selectedYear,actor,scope,owner=client_,generation=session_generation_] { if(!owner || owner!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || !dialog->isVisible() || modal_host_->activeDialog()!=dialog) { show_native_toast("Account changed. Reopen this form."); return; } if(!desktop_ui::is_preview_backend(*owner)) return; QJsonObject value{{"target",target},{"day",day->index()+1},{"month",month->index()+1},{"year",selectedYear()}}; QSettings().setValue(own ? accountKey : QString("preview/contact_birthday_suggestion"),QJsonDocument(value).toJson(QJsonDocument::Compact)); dialog->accept(); if(own) QTimer::singleShot(0,this,[this] { refresh_own_birthday_views(); }); });
+        if (project) connect(suggest, &QPushButton::clicked, dialog, [submit_project, suggest, day, month, selectedYear] {
+            submit_project({day->index() + 1, month->index() + 1, selectedYear()}, suggest);
+        });
+        else QObject::connect(suggest,&QPushButton::clicked,dialog,[this,dialog,target,own,accountKey,day,month,selectedYear,actor,scope,owner=client_,generation=session_generation_] { if(!owner || owner!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || !dialog->isVisible() || modal_host_->activeDialog()!=dialog) { show_native_toast("Account changed. Reopen this form."); return; } if(!desktop_ui::is_preview_backend(*owner)) return; QJsonObject value{{"target",target},{"day",day->index()+1},{"month",month->index()+1},{"year",selectedYear()}}; QSettings().setValue(own ? accountKey : QString("preview/contact_birthday_suggestion"),QJsonDocument(value).toJson(QJsonDocument::Compact)); dialog->accept(); if(own) QTimer::singleShot(0,this,[this] { refresh_own_birthday_views(); }); });
         dialog->setAccessibleDescription("Isolated preview suggestion model; users.SuggestBirthday backend action is unverified."); present_dialog(dialog); year->setFocus();
     }
 
@@ -34862,6 +35003,94 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "the account added in desktop still could not send a voice message");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved voice message privacy and added an account exception enforced by the service\n";
+                show_account_information_dialog();
+                auto* account_info = first_top_level("accountInformationModal");
+                auto* birthday_row = account_info ? account_info->findChild<NativeSettingsRow*>("accountInformationBirthday") : nullptr;
+                require(birthday_row, "Edit Profile did not provide the birthday form");
+                birthday_row->click();
+                auto* birthday_editor = first_top_level("editBirthdayModal");
+                require(birthday_editor, "the project service could not open its birthday form");
+                auto* birthday_day = dynamic_cast<NativeBirthdayDrum*>(birthday_editor->findChild<QWidget*>("birthdayDay"));
+                auto* birthday_month = dynamic_cast<NativeBirthdayDrum*>(birthday_editor->findChild<QWidget*>("birthdayMonth"));
+                require(birthday_day && birthday_month, "the native birthday wheels were missing");
+                birthday_month->selectIndex(1);
+                birthday_day->selectIndex(28);
+                QPushButton* save_birthday = nullptr;
+                for (auto* button : birthday_editor->findChildren<QPushButton*>()) if (button->text() == "Save") save_birthday = button;
+                require(save_birthday && save_birthday->isEnabled(), "the saved birth date was unavailable");
+                save_birthday->click();
+                require(wait_for([] { return !first_top_level("editBirthdayModal"); }), "the native birthday form could not save");
+                const auto published_birthday = member->peer_profile_details("conv_alice_bob");
+                require(published_birthday.ok && published_birthday.birthday && published_birthday.birthday->day == 29
+                    && published_birthday.birthday->month == 2 && published_birthday.birthday->year == 0,
+                    "the contact did not receive the saved yearless leap-day birthday");
+                modal_host_->dismissAll();
+
+                show_native_privacy_page();
+                privacy_page = first_top_level("privacySettingsModal");
+                auto* birthday_privacy = privacy_page ? privacy_page->findChild<NativeSettingsRow*>("projectBirthdayPrivacyRow") : nullptr;
+                require(birthday_privacy && wait_for([&] { return birthday_privacy->value() == "My Contacts"; }),
+                    "Privacy did not load the account's default birthday audience");
+                birthday_privacy->click();
+                auto* birthday_rule = first_top_level("privacyRuleModal");
+                require(birthday_rule && birthday_rule->property("privacyRuleId").toString() == "birthday",
+                    "the dedicated birthday privacy editor did not open");
+                QAbstractButton* birthday_nobody = nullptr;
+                for (auto* option : birthday_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
+                    if (option->property("privacyOption").toString() == "nobody") birthday_nobody = option;
+                require(birthday_nobody, "the birthday privacy editor omitted Nobody");
+                birthday_nobody->click();
+                birthday_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && birthday_privacy->value() == "Nobody"; })
+                    && !member->peer_profile_details("conv_alice_bob").birthday,
+                    "the selected audience still exposed the birthday");
+                birthday_privacy->click();
+                birthday_rule = first_top_level("privacyRuleModal");
+                require(birthday_rule, "the birthday privacy editor did not reopen");
+                birthday_rule->findChild<QPushButton*>("privacyRuleAlways")->click();
+                auto* birthday_picker = first_top_level("privacyExceptionsModal");
+                auto* birthday_accounts = birthday_picker ? birthday_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+                require(birthday_accounts && wait_for([&] { return birthday_accounts->count() > 0; }),
+                    "the birthday exception picker did not load accounts");
+                QListWidgetItem* birthday_allowed = nullptr;
+                for (int i = 0; i < birthday_accounts->count(); ++i)
+                    if (birthday_accounts->item(i)->data(Qt::UserRole).toString() == "u_bob") birthday_allowed = birthday_accounts->item(i);
+                require(birthday_allowed, "the birthday exception picker omitted the known contact");
+                birthday_allowed->setSelected(true);
+                QPushButton* save_birthday_exception = nullptr;
+                for (auto* button : birthday_picker->findChildren<QPushButton*>())
+                    if (button->text() == "Save") save_birthday_exception = button;
+                require(save_birthday_exception, "the birthday exception picker omitted Save");
+                save_birthday_exception->click();
+                birthday_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([] { return !first_top_level("privacyRuleModal"); })
+                    && member->peer_profile_details("conv_alice_bob").birthday,
+                    "the member chosen in the exception picker still could not read the date");
+                modal_host_->dismissAll();
+
+                backend::BirthdayUpdate peer_birthday;
+                peer_birthday.date = backend::BirthdayDate{1, 7, 1990};
+                peer_birthday.privacy = backend::BirthdayPrivacy{"everybody", {}};
+                require(member->birthday(peer_birthday).ok, "the other account could not publish a full birth date");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                require(wait_for([&] { return detail_project_birthday_->isVisible() && detail_project_birthday_->text().contains("1990"); }),
+                    "an authorized birthday was absent from the real peer profile");
+                set_details_panel_visible(false);
+                show_account_information_dialog();
+                account_info = first_top_level("accountInformationModal");
+                account_info->findChild<NativeSettingsRow*>("accountInformationBirthday")->click();
+                birthday_editor = first_top_level("editBirthdayModal");
+                QPushButton* remove_birthday = nullptr;
+                for (auto* button : birthday_editor->findChildren<QPushButton*>()) if (button->text() == "Remove") remove_birthday = button;
+                require(remove_birthday && remove_birthday->isEnabled(), "the saved birthday did not offer Remove");
+                remove_birthday->click();
+                require(wait_for([] { return !first_top_level("editBirthdayModal"); })
+                    && !member->peer_profile_details("conv_alice_bob").birthday, "removing the date did not withdraw it");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved and removed an account birthday with a private audience and a real exception\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
@@ -36966,6 +37195,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_business_hours_section_->hide();
         detail_business_location_address_->clear();
         detail_business_location_section_->hide();
+        detail_project_birthday_->clear();
+        detail_project_birthday_->hide();
         detail_project_stories_->hide();
         detail_title_label_->setStatusEmoji({});
     }
@@ -37007,7 +37238,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
                                           has_visible_stories, profile_stories_only,
                                           status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
-                                          address = qstr(details.business_location.address)] {
+                                          address = qstr(details.business_location.address), birthday = details.birthday] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
                     || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
@@ -37017,6 +37248,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 detail_title_label_->setStatusEmoji(!expiry || expiry > status_now ? status : QString());
                 detail_business_location_address_->setText(address);
                 detail_business_location_section_->setVisible(!address.isEmpty());
+                const auto birthday_text = self_profile_birthday_text(birthday_object(birthday), QDate::currentDate());
+                detail_project_birthday_->setText(birthday_text.isEmpty()
+                    ? QString() : QStringLiteral("Date of birth\n%1").arg(birthday_text));
+                detail_project_birthday_->setVisible(!birthday_text.isEmpty());
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -43813,6 +44048,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QLabel* detail_business_hours_schedule_ = nullptr;
     QWidget* detail_business_location_section_ = nullptr;
     QLabel* detail_business_location_address_ = nullptr;
+    QLabel* detail_project_birthday_ = nullptr;
+    backend::BirthdaySettings project_birthday_;
+    std::uint64_t project_birthday_generation_ = 0;
     std::string business_intro_peer_;
     std::uint64_t business_intro_session_generation_ = 0, business_intro_request_ = 0;
     backend::BusinessIntroFields business_intro_fields_;

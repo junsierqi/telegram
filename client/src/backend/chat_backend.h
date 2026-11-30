@@ -288,6 +288,7 @@ public:
     virtual BusinessLinkResolution resolve_business_link(const std::string&) { return {}; }
     virtual BusinessIntro business_intro(const std::optional<BusinessIntroUpdate>& = {}) { return {}; }
     virtual BusinessLocation business_location(const std::optional<BusinessLocationUpdate>& = {}) { return {}; }
+    virtual BirthdaySettings birthday(const std::optional<BirthdayUpdate>& = {}) { return {}; }
     virtual BusinessTimezones business_timezones() { return {}; }
     virtual PeerBusinessHours peer_business_hours(const std::string&) { return {}; }
     virtual PeerProfileDetails peer_profile_details(const std::string&) { return {}; }
