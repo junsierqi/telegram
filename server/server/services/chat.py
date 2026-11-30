@@ -825,8 +825,9 @@ class ChatService:
     def list_join_requests(self, conversation_id: str, actor: str) -> JoinRequestListResponsePayload:
         with self._membership_lock:
             conversation = self._require_invite_manager(conversation_id, actor)
-            requests = [JoinRequestDescriptor(user_id, pending.invite_id, pending.requested_at_ms)
-                        for user_id, pending in conversation.join_requests.items()]
+            requests = [JoinRequestDescriptor(user_id, pending.invite_id, pending.requested_at_ms, user.display_name)
+                        for user_id, pending in conversation.join_requests.items()
+                        if (user := self._state.users.get(user_id)) is not None]
             return JoinRequestListResponsePayload(conversation_id, sorted(requests, key=lambda request: (request.requested_at_ms, request.user_id)))
 
     def resolve_join_request(

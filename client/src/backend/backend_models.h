@@ -359,6 +359,37 @@ struct AckResult {
     std::string error_message;
 };
 
+struct ConversationInvite {
+    std::string invite_id;
+    bool approval_required {false};
+    long long expires_at_ms {0};
+};
+
+struct CreateConversationInviteResult : AckResult {
+    ConversationInvite invite;
+    std::string token;
+};
+
+struct ConversationInvitesResult : AckResult {
+    std::vector<ConversationInvite> links;
+};
+
+struct RedeemConversationInviteResult : AckResult {
+    bool pending {false};
+    SyncedConversation conversation;
+};
+
+struct ConversationJoinRequest {
+    std::string user_id;
+    std::string invite_id;
+    long long requested_at_ms {0};
+    std::string display_name;
+};
+
+struct ConversationJoinRequestsResult : AckResult {
+    std::vector<ConversationJoinRequest> requests;
+};
+
 struct TwoFaStatusResult {
     bool ok {false};
     bool enabled {false};

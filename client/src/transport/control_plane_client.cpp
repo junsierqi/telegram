@@ -1611,6 +1611,106 @@ ConversationActionResult ControlPlaneClient::join_channel(const std::string& use
     return parse_conversation_action_response(*response);
 }
 
+namespace {
+std::optional<JsonObject> invitation_payload(AckResult& result, const std::optional<std::string>& response,
+                                             std::string_view expected_type) {
+    result = parse_ack_response(response, expected_type);
+    return result.ok ? parse_payload(*response) : std::nullopt;
+}
+
+backend::ConversationInvite parse_invitation(const JsonObject& payload) {
+    return {extract_string(payload, "invite_id"), extract_bool(payload, "approval_required"),
+            extract_number(payload, "expires_at_ms")};
+}
+}
+
+backend::CreateConversationInviteResult ControlPlaneClient::create_conversation_invite(
+    const std::string& conversation_id, bool approval_required, long long expires_at_ms) {
+    backend::CreateConversationInviteResult result;
+    const auto response = send_and_wait("invite_link_create_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"approval_required\":" + (approval_required ? "true" : "false")
+        + ",\"expires_at_ms\":" + std::to_string(expires_at_ms) + "}");
+    if (const auto payload = invitation_payload(result, response, "invite_link_create_response")) {
+        result.invite = parse_invitation(*payload);
+        result.token = extract_string(*payload, "token");
+        if (result.invite.invite_id.empty() || result.token.empty()) {
+            result.ok = false;
+            result.error_code = "bad_response";
+        }
+    }
+    return result;
+}
+
+backend::ConversationInvitesResult ControlPlaneClient::conversation_invites(const std::string& conversation_id) {
+    backend::ConversationInvitesResult result;
+    const auto response = send_and_wait("invite_link_list_request", "{\"conversation_id\":" + quote(conversation_id) + "}");
+    if (const auto payload = invitation_payload(result, response, "invite_link_list_response")) {
+        const auto* links = find_member(*payload, "links");
+        if (!links || !links->is_array()) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        for (const auto& entry : *links->as_array()) {
+            if (!entry.is_object()) continue;
+            auto link = parse_invitation(*entry.as_object());
+            if (!link.invite_id.empty()) result.links.push_back(std::move(link));
+        }
+    }
+    return result;
+}
+
+AckResult ControlPlaneClient::revoke_conversation_invite(const std::string& conversation_id, const std::string& invite_id) {
+    return parse_ack_response(send_and_wait("invite_link_revoke_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"invite_id\":" + quote(invite_id) + "}"), "invite_link_revoke_response");
+}
+
+backend::RedeemConversationInviteResult ControlPlaneClient::redeem_conversation_invite(const std::string& token) {
+    backend::RedeemConversationInviteResult result;
+    const auto response = send_and_wait("invite_link_redeem_request", "{\"token\":" + quote(token) + "}");
+    if (const auto payload = invitation_payload(result, response, "invite_link_redeem_response")) {
+        const auto status = extract_string(*payload, "status");
+        result.pending = status == "pending";
+        if (!result.pending && status == "joined") {
+            const auto* descriptor = find_member(*payload, "conversation");
+            if (descriptor && descriptor->is_object()) result.conversation = parse_conversation_descriptor(*descriptor->as_object());
+        }
+        if (!result.pending && result.conversation.conversation_id.empty()) {
+            result.ok = false;
+            result.error_code = "bad_response";
+        }
+    }
+    return result;
+}
+
+backend::ConversationJoinRequestsResult ControlPlaneClient::conversation_join_requests(const std::string& conversation_id) {
+    backend::ConversationJoinRequestsResult result;
+    const auto response = send_and_wait("join_request_list_request", "{\"conversation_id\":" + quote(conversation_id) + "}");
+    if (const auto payload = invitation_payload(result, response, "join_request_list_response")) {
+        const auto* requests = find_member(*payload, "requests");
+        if (!requests || !requests->is_array()) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        for (const auto& entry : *requests->as_array()) {
+            if (!entry.is_object()) continue;
+            const auto& row = *entry.as_object();
+            auto user_id = extract_string(row, "user_id");
+            if (!user_id.empty()) result.requests.push_back({std::move(user_id), extract_string(row, "invite_id"),
+                                                            extract_number(row, "requested_at_ms"), extract_string(row, "display_name")});
+        }
+    }
+    return result;
+}
+
+AckResult ControlPlaneClient::resolve_conversation_join_request(const std::string& conversation_id,
+    const std::string& user_id, bool approved) {
+    return parse_ack_response(send_and_wait("join_request_resolve_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"user_id\":" + quote(user_id) + ",\"approved\":" + (approved ? "true" : "false") + "}"),
+        "join_request_resolve_response");
+}
+
 ConversationActionResult ControlPlaneClient::add_conversation_participant(
     const std::string& conversation_id,
     const std::string& user_id) {

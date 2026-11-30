@@ -180,6 +180,14 @@ public:
         const std::string& title, const std::string& description, const std::string& username) override;
     [[nodiscard]] backend::ChannelLookupResult lookup_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
+    [[nodiscard]] backend::CreateConversationInviteResult create_conversation_invite(
+        const std::string& conversation_id, bool approval_required, long long expires_at_ms) override;
+    [[nodiscard]] backend::ConversationInvitesResult conversation_invites(const std::string& conversation_id) override;
+    [[nodiscard]] AckResult revoke_conversation_invite(const std::string& conversation_id, const std::string& invite_id) override;
+    [[nodiscard]] backend::RedeemConversationInviteResult redeem_conversation_invite(const std::string& token) override;
+    [[nodiscard]] backend::ConversationJoinRequestsResult conversation_join_requests(const std::string& conversation_id) override;
+    [[nodiscard]] AckResult resolve_conversation_join_request(const std::string& conversation_id,
+        const std::string& user_id, bool approved) override;
     [[nodiscard]] ConversationActionResult remove_conversation_participant(
         const std::string& conversation_id,
         const std::string& user_id);

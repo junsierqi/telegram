@@ -157,6 +157,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
+            assert "desktop approved a channel invitation and joined a private channel by code" in result.stdout
             channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_revised_feed"]
             assert channel.title == "Desktop revised channel"
             assert channel.channel_description == "Revised description saved from the desktop"
@@ -217,11 +218,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert (saved_channel.title, saved_channel.channel_username, saved_channel.channel_description) == (
             channel.title, channel.channel_username, channel.channel_description)
         assert any(message["text"] == "Broadcast published from desktop" for message in saved_channel.messages)
+        assert set(saved_channel.participant_user_ids) == {"u_alice", "u_bob"}
+        assert not saved_channel.join_requests and not saved_channel.invite_links
+        private_fixture, = [record for record in restored.conversations.values() if record.title == "Private invitation fixture"]
+        assert not private_fixture.channel_username and set(private_fixture.participant_user_ids) == {"u_alice", "u_bob"}
         assert restored.conversations[joined_fixture.conversation_id].participant_user_ids == ["u_bob"]
         assert restored.users[created_account.user_id].email == updated_address
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 13/13 desktop UI workflow scenarios")
+        print("passed 14/14 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

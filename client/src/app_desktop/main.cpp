@@ -11347,6 +11347,10 @@ private:
             show_project_channel_form(ProjectChannelForm::Edit, {}, selected->conversation_id);
             return;
         }
+        if (selected && can_manage_project_invites(*selected)) {
+            show_project_invite_manager(selected->conversation_id);
+            return;
+        }
         if(!selected || !provider || !desktop_ui::preview_peer_details(*provider,selected->conversation_id).can_manage.value_or(false)) return;
         const auto peer=*selected; const auto id=peer.conversation_id,user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
         const auto mainPeer=store_.selected_conversation_id(); const auto infoGeneration=info_context_generation_;
@@ -11422,7 +11426,7 @@ private:
             const auto blocked=desktop_ui::preview_blocked_users(*client_); const auto user=peer_user_id_for(*peer);
             options.skip_creation=std::any_of(blocked.begin(),blocked.end(),[&](const auto& entry) { return qstr(entry.user_id)==user; });
         }
-        options.can_manage=project_channel_owned(*peer)
+        options.can_manage=can_manage_project_invites(*peer)
             || (client_ && desktop_ui::preview_peer_details(*client_,peer->conversation_id).can_manage.value_or(false));
         populate_header_peer_menu(menu,*peer,options);
         header_peer_menu_=menu;
@@ -14946,6 +14950,251 @@ protected:
 
     enum class ProjectChannelForm { Create, Lookup, Edit };
 
+    template <typename Call, typename Complete>
+    void run_project_invite_task(QDialog* dialog, Call call, Complete complete) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto page = QPointer<QDialog>(dialog);
+        std::thread([owner, page, provider, generation, scope, call = std::move(call), complete = std::move(complete)] {
+            auto result = call(*provider);
+            QMetaObject::invokeMethod(qApp, [owner, page, provider, generation, scope, complete, result = std::move(result)] {
+                if (!owner || !page || !page->isVisible() || owner->shutting_down_ || owner->client_ != provider
+                    || owner->session_generation_ != generation || owner->store_.account_scope() != scope) return;
+                const auto id = page->property("projectInviteManagedPeer").toString();
+                if (!id.isEmpty()) {
+                    const auto* peer = owner->loaded_info_conversation(str(id));
+                    if (!peer || !owner->can_manage_project_invites(*peer)) {
+                        page->reject();
+                        return;
+                    }
+                }
+                complete(result);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    bool can_manage_project_invites(const desktop_ui::DesktopConversation& peer) const {
+        if (!client_ || args_.backend_provider != "project" || desktop_ui::is_preview_backend(*client_)
+            || (peer.peer_kind != "group" && peer.peer_kind != "channel")) return false;
+        const auto role = peer.roles.find(store_.current_user_id());
+        return role != peer.roles.end() && (role->second == "owner" || role->second == "admin");
+    }
+
+    void show_project_invite_manager(const std::string& id) {
+        const auto* conversation = loaded_info_conversation(id);
+        if (!conversation || !can_manage_project_invites(*conversation) || !client_->is_connected()) return;
+        const auto sheet = native_settings_sheet("Invitations", "projectInviteManagerModal", 520);
+        auto* page = sheet.dialog;
+        page->setProperty("projectInviteManagedPeer", qstr(id));
+        auto* controls = new QWidget(page);
+        auto* layout = new QVBoxLayout(controls);
+        auto* approval = new QCheckBox("Require approval");
+        approval->setObjectName("projectInviteRequireApproval");
+        auto* expiry = new QComboBox();
+        expiry->setAccessibleName("Invitation expiration");
+        expiry->addItem("Never expires", 0);
+        expiry->addItem("Expires in 1 hour", 3600);
+        expiry->addItem("Expires in 1 day", 86400);
+        expiry->addItem("Expires in 1 week", 604800);
+        auto* create = new NativeBoxButton("Create Invite Code", page);
+        create->setObjectName("projectInviteCreate");
+        auto* token = new QLineEdit();
+        token->setObjectName("projectInviteCreatedToken");
+        token->setAccessibleName("Created invitation code");
+        token->setReadOnly(true);
+        token->hide();
+        auto* copy = new NativeBoxButton("Copy Invite Code", page);
+        copy->hide();
+        auto* codes = new QListWidget();
+        codes->setObjectName("projectInviteCodes");
+        codes->setAccessibleName("Created invitations");
+        codes->setFixedHeight(100);
+        auto* revoke = new NativeBoxButton("Revoke Selected Code", page);
+        revoke->setObjectName("projectInviteRevoke");
+        auto* requests = new QListWidget();
+        requests->setObjectName("projectInviteRequests");
+        requests->setAccessibleName("Pending join requests");
+        requests->setFixedHeight(100);
+        auto* accept = new NativeBoxButton("Approve", page);
+        accept->setObjectName("projectInviteApprove");
+        auto* decline = new NativeBoxButton("Decline", page);
+        decline->setObjectName("projectInviteDecline");
+        auto* refresh = new NativeBoxButton("Refresh", page);
+        refresh->setObjectName("projectInviteRefresh");
+        for (auto* button : {create, copy, revoke, accept, decline, refresh}) style_native_box_button(button);
+        for (auto* widget : {static_cast<QWidget*>(approval), static_cast<QWidget*>(expiry), static_cast<QWidget*>(create),
+             static_cast<QWidget*>(token), static_cast<QWidget*>(copy), static_cast<QWidget*>(codes), static_cast<QWidget*>(revoke),
+             static_cast<QWidget*>(requests), static_cast<QWidget*>(accept), static_cast<QWidget*>(decline), static_cast<QWidget*>(refresh)}) {
+            layout->addWidget(widget);
+        }
+        auto* status = new QLabel();
+        status->setObjectName("projectInviteManagerStatus");
+        status->setWordWrap(true);
+        status->setTextFormat(Qt::PlainText);
+        sheet.body->addWidget(controls);
+        sheet.body->addWidget(status);
+        sheet.body->addStretch();
+        const auto list = [this, page, id, controls, status, codes, requests] {
+            controls->setEnabled(false);
+            run_project_invite_task(page, [id](auto& backend) {
+                return std::pair{backend.conversation_invites(id), backend.conversation_join_requests(id)};
+            }, [controls, status, codes, requests](const auto& result) {
+                controls->setEnabled(true);
+                const auto& [links, pending] = result;
+                if (!links.ok || !pending.ok) {
+                    codes->clear();
+                    requests->clear();
+                    status->setText(qstr(!links.ok ? links.error_message : pending.error_message));
+                    if (status->text().isEmpty()) status->setText("Could not load invitations.");
+                    return;
+                }
+                codes->clear();
+                for (const auto& link : links.links) {
+                    const auto details = link.expires_at_ms ? QDateTime::fromMSecsSinceEpoch(link.expires_at_ms).toString(Qt::ISODate)
+                                                            : QStringLiteral("Never expires");
+                    auto* row = new QListWidgetItem(qstr(link.invite_id).left(8) + " · "
+                        + (link.approval_required ? "Approval required" : "Direct join") + " · " + details, codes);
+                    row->setData(Qt::UserRole, qstr(link.invite_id));
+                }
+                requests->clear();
+                for (const auto& request : pending.requests) {
+                    auto* row = new QListWidgetItem(qstr(request.display_name.empty() ? request.user_id : request.display_name), requests);
+                    row->setData(Qt::UserRole, qstr(request.user_id));
+                }
+                if (codes->count()) codes->setCurrentRow(0);
+                if (requests->count()) requests->setCurrentRow(0);
+            });
+        };
+        connect(refresh, &QPushButton::clicked, page, list);
+        connect(copy, &QPushButton::clicked, page, [token] { QApplication::clipboard()->setText(token->text()); });
+        connect(create, &QPushButton::clicked, page, [this, page, id, controls, approval, expiry, token, copy, status, list] {
+            controls->setEnabled(false);
+            const bool needs_approval = approval->isChecked();
+            const auto seconds = expiry->currentData().toLongLong();
+            const auto expires = seconds ? QDateTime::currentMSecsSinceEpoch() + seconds * 1000 : 0;
+            run_project_invite_task(page, [id, needs_approval, expires](auto& backend) {
+                return backend.create_conversation_invite(id, needs_approval, expires);
+            }, [controls, token, copy, status, list](const auto& result) {
+                controls->setEnabled(true);
+                if (!result.ok) {
+                    status->setText(result.error_message.empty() ? "Could not create the invitation." : qstr(result.error_message));
+                    return;
+                }
+                token->setText(qstr(result.token));
+                token->setProperty("inviteId", qstr(result.invite.invite_id));
+                token->show();
+                copy->show();
+                status->setText("Copy the code before closing this page.");
+                list();
+            });
+        });
+        connect(revoke, &QPushButton::clicked, page, [this, page, id, controls, codes, token, copy, status, list] {
+            if (!codes->currentItem()) return;
+            const auto invite = str(codes->currentItem()->data(Qt::UserRole).toString());
+            const auto pageGuard = QPointer<QDialog>(page);
+            const auto provider = client_;
+            const auto generation = session_generation_;
+            auto* confirm = new NativeMessageDialog(this, "Revoke Invite Code", "This code can no longer be used to join.",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No, "Revoke", "Cancel", true);
+            confirm->setObjectName("projectInviteRevokeConfirmation");
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            confirm->setConfirmationHandler([this, pageGuard, confirm, provider, generation, id, invite, controls, token, copy, status, list] {
+                if (!pageGuard || provider != client_ || generation != session_generation_) {
+                    confirm->reject();
+                    return;
+                }
+                controls->setEnabled(false);
+                run_project_invite_task(pageGuard, [id, invite](auto& backend) { return backend.revoke_conversation_invite(id, invite); },
+                    [controls, token, copy, status, list, invite](const auto& result) {
+                        controls->setEnabled(true);
+                        if (!result.ok) {
+                            status->setText(result.error_message.empty() ? "Could not revoke the invitation." : qstr(result.error_message));
+                            return;
+                        }
+                        if (token->property("inviteId").toString() == qstr(invite)) {
+                            token->clear();
+                            token->hide();
+                            copy->hide();
+                        }
+                        status->setText("Invitation revoked.");
+                        list();
+                    });
+                confirm->accept();
+            });
+            present_dialog(confirm);
+        });
+        const auto resolve = [this, page, id, controls, requests, status, list](bool approved) {
+            if (!requests->currentItem()) return;
+            const auto user = str(requests->currentItem()->data(Qt::UserRole).toString());
+            controls->setEnabled(false);
+            run_project_invite_task(page, [id, user, approved](auto& backend) {
+                return backend.resolve_conversation_join_request(id, user, approved);
+            }, [controls, status, list, approved](const auto& result) {
+                controls->setEnabled(true);
+                if (!result.ok) {
+                    status->setText(result.error_message.empty() ? "Could not update the join request." : qstr(result.error_message));
+                    return;
+                }
+                status->setText(approved ? "Request approved." : "Request declined.");
+                list();
+            });
+        };
+        connect(accept, &QPushButton::clicked, page, [resolve] { resolve(true); });
+        connect(decline, &QPushButton::clicked, page, [resolve] { resolve(false); });
+        present_dialog(page);
+        list();
+    }
+
+    void show_project_invite_redeem() {
+        if (!client_ || !client_->is_connected() || args_.backend_provider != "project"
+            || desktop_ui::is_preview_backend(*client_)) return;
+        const auto sheet = native_settings_sheet("Join by Invite Code", "projectInviteRedeemModal", 520);
+        auto* page = sheet.dialog;
+        auto* token = new QLineEdit();
+        token->setObjectName("projectInviteCodeInput");
+        token->setPlaceholderText("Invite code");
+        token->setAccessibleName("Invite code");
+        auto* status = new QLabel();
+        status->setObjectName("projectInviteRedeemStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        auto* join = new NativeBoxButton("Join", page);
+        join->setObjectName("projectInviteJoin");
+        style_native_box_button(join);
+        sheet.body->addWidget(token);
+        sheet.body->addWidget(status);
+        sheet.body->addWidget(join);
+        sheet.body->addStretch();
+        connect(join, &QPushButton::clicked, page, [this, page, token, status, join] {
+            const auto value = str(token->text().trimmed());
+            if (value.empty() || !client_ || !client_->is_connected()) return;
+            token->setEnabled(false);
+            join->setEnabled(false);
+            status->setText("Checking invitation...");
+            run_project_invite_task(page, [value](auto& backend) { return backend.redeem_conversation_invite(value); },
+                [this, page, token, status, join](const auto& result) {
+                    token->setEnabled(true);
+                    join->setEnabled(true);
+                    if (!result.ok) {
+                        status->setText(result.error_message.empty() ? "Could not join with this code." : qstr(result.error_message));
+                        return;
+                    }
+                    if (result.pending) {
+                        status->setText("Join request sent. Access opens after approval.");
+                        return;
+                    }
+                    apply_conversation_action({true, result.conversation, {}, {}});
+                    page->accept();
+                    request_open_chat_focus();
+                });
+        });
+        connect(token, &QLineEdit::returnPressed, join, &QPushButton::click);
+        present_dialog(page);
+        token->setFocus();
+    }
+
     void show_project_channel_form(ProjectChannelForm mode, const QString& initial_username = {},
                                    const std::string& edit_id = {}) {
         const auto provider = client_;
@@ -15001,6 +15250,15 @@ protected:
         sheet.body->addWidget(username);
         sheet.body->addWidget(status);
         sheet.body->addWidget(action);
+        if (editing) {
+            auto* invites = new NativeBoxButton("Invitations", page);
+            invites->setObjectName("projectChannelInvitations");
+            style_native_box_button(invites);
+            sheet.body->addWidget(invites);
+            connect(invites, &QPushButton::clicked, page, [this, current, edit_id] {
+                if (current()) show_project_invite_manager(edit_id);
+            });
+        }
         sheet.body->addStretch();
         title->setVisible(has_profile_fields);
         description->setVisible(has_profile_fields);
@@ -15369,6 +15627,10 @@ protected:
             channels->setObjectName("searchFindChannel");
             root->addWidget(channels);
             connect(channels, &QPushButton::clicked, dlg, [this, input] { show_project_channel_form(ProjectChannelForm::Lookup, input->text().trimmed()); });
+            auto* invite = new QPushButton("Join by Invite Code", dlg);
+            invite->setObjectName("searchJoinByInvite");
+            root->addWidget(invite);
+            connect(invite, &QPushButton::clicked, dlg, [this] { show_project_invite_redeem(); });
         }
         list->setFrameShape(QFrame::NoFrame);
         list->setFocusPolicy(Qt::NoFocus);
@@ -27747,6 +28009,106 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop created, found and joined real channels with posting permissions\n";
             }
             {
+                const auto previous = store_.selected_conversation_id();
+                const auto& peers = store_.conversation_view();
+                const auto owned = std::find_if(peers.begin(), peers.end(), [](const auto& peer) {
+                    return peer.channel_username == "desktop_revised_feed";
+                });
+                require(owned != peers.end(), "owned channel unavailable for desktop invite approval");
+                const auto ownedId = owned->conversation_id;
+                store_.set_selected_conversation(ownedId);
+                conversation_->setText(qstr(ownedId));
+                render_store();
+                show_peer_management();
+                auto* editor = first_top_level("projectChannelEditModal");
+                auto* invites = editor ? editor->findChild<QPushButton*>("projectChannelInvitations") : nullptr;
+                require(invites, "owned channel editor omitted Invitations");
+                invites->click();
+                auto* manager = first_top_level("projectInviteManagerModal");
+                require(manager, "Invitations did not open");
+                auto* requireApproval = manager->findChild<QCheckBox*>("projectInviteRequireApproval");
+                auto* createInvite = manager->findChild<QPushButton*>("projectInviteCreate");
+                auto* token = manager->findChild<QLineEdit*>("projectInviteCreatedToken");
+                auto* codes = manager->findChild<QListWidget*>("projectInviteCodes");
+                auto* requests = manager->findChild<QListWidget*>("projectInviteRequests");
+                auto* refresh = manager->findChild<QPushButton*>("projectInviteRefresh");
+                auto* accept = manager->findChild<QPushButton*>("projectInviteApprove");
+                auto* decline = manager->findChild<QPushButton*>("projectInviteDecline");
+                auto* revoke = manager->findChild<QPushButton*>("projectInviteRevoke");
+                require(requireApproval && createInvite && token && codes && requests && refresh && accept && decline && revoke,
+                        "desktop invitation controls are missing");
+                require(wait_for([&] { return createInvite->isEnabled(); }), "desktop did not load the invitations list");
+                requireApproval->setChecked(true);
+                createInvite->click();
+                require(wait_for([&] { return token->isVisible() && !token->text().isEmpty() && refresh->isEnabled() && codes->count() == 1; }),
+                        "desktop did not issue or list an approval invitation");
+                auto other = backend::make_backend("project");
+                require(other && other->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        && other->login("bob", "bob_pw", "desktop-invite-guest").ok, "invitation fixture could not connect");
+                const auto requested = other->redeem_conversation_invite(str(token->text()));
+                require(requested.ok && requested.pending && requested.conversation.conversation_id.empty(),
+                        "invited subscriber received a conversation before approval");
+                refresh->click();
+                require(wait_for([&] { return requests->count() == 1 && accept->isEnabled(); }),
+                        "pending guest did not appear on the desktop");
+                require(requests->item(0)->text() == "Bob", "join request did not show the guest's public display name");
+                std::cout << "[ok ] desktop listed an applicant without granting access" << std::endl;
+                decline->click();
+                require(wait_for([&] { return requests->count() == 0 && refresh->isEnabled(); }),
+                        "desktop decline did not clear the request queue");
+                const auto retried = other->redeem_conversation_invite(str(token->text()));
+                require(retried.ok && retried.pending, "declined guest incorrectly retained access");
+                refresh->click();
+                require(wait_for([&] { return requests->count() == 1 && accept->isEnabled(); }),
+                        "new request did not appear after the previous decline");
+                accept->click();
+                require(wait_for([&] { return requests->count() == 0 && accept->isEnabled(); }),
+                        "desktop approval did not clear the request queue");
+                const auto admitted = other->redeem_conversation_invite(str(token->text()));
+                require(admitted.ok && !admitted.pending && admitted.conversation.conversation_id == ownedId,
+                        "desktop approval did not grant access to the subscriber");
+                std::cout << "[ok ] desktop declined and later approved the applicant" << std::endl;
+                const auto approvedCode = str(token->text());
+                for (const bool confirmed : {false, true}) {
+                    revoke->click();
+                    auto* dialog = dynamic_cast<NativeMessageDialog*>(first_top_level("projectInviteRevokeConfirmation"));
+                    auto* button = dialog ? dialog->standardButton(confirmed ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                    require(button, "desktop invite revocation did not request confirmation");
+                    button->click();
+                    if (!confirmed) require(token->isVisible() && codes->count() == 1, "cancelled revocation removed the code");
+                }
+                require(wait_for([&] { return token->isHidden() && codes->count() == 0 && refresh->isEnabled(); }),
+                        "revoked invite code remained available on desktop");
+                require(other->redeem_conversation_invite(approvedCode).error_code == "invite_invalid_or_expired",
+                        "revoked invite code was still redeemable");
+                modal_host_->dismissAll();
+
+                const auto privateChannel = other->create_channel("Private invitation fixture", "Members only", "");
+                require(privateChannel.ok, "private invitation fixture was not created");
+                const auto invitation = other->create_conversation_invite(privateChannel.conversation.conversation_id, false, 0);
+                require(invitation.ok, "private fixture did not issue a direct invitation");
+                show_search_results_dialog("private invitation");
+                auto* search = first_top_level("searchResultsModal");
+                auto* openRedeem = search ? search->findChild<QPushButton*>("searchJoinByInvite") : nullptr;
+                require(openRedeem, "search omitted the invite-code entry point");
+                openRedeem->click();
+                auto* redeem = first_top_level("projectInviteRedeemModal");
+                auto* input = redeem ? redeem->findChild<QLineEdit*>("projectInviteCodeInput") : nullptr;
+                auto* joinInvite = redeem ? redeem->findChild<QPushButton*>("projectInviteJoin") : nullptr;
+                require(input && joinInvite, "invite-code join controls are missing");
+                input->setText(qstr(invitation.token));
+                joinInvite->click();
+                require(wait_for([this, &privateChannel] {
+                    return store_.selected_conversation_id() == privateChannel.conversation.conversation_id && selected_peer_read_only();
+                }), "desktop invite redemption did not open the private channel as a subscriber");
+                modal_host_->dismissAll();
+                store_.set_selected_conversation(previous);
+                conversation_->setText(qstr(previous));
+                render_store();
+                other->disconnect();
+                std::cout << "[ok ] desktop approved a channel invitation and joined a private channel by code\n";
+            }
+            {
                 auto owner = backend::make_backend("project");
                 require(owner && owner->connect(str(host_->text()), static_cast<unsigned short>(port_->value())),
                         "group owner fixture could not connect");
@@ -29683,7 +30045,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         // Call/discussion/live-call entries need their own provider capabilities.
         if(!group && !channel && !service) add("Message","message");
         if(!self && !service) add(peer->muted_until_ms ? "Unmute" : "Mute",peer->muted_until_ms ? "unmute" : "mute");
-        if((group || channel) && (project_channel_owned(*peer) || details.can_manage.value_or(false))) add("Manage","manage");
+        if((group || channel) && (can_manage_project_invites(*peer) || details.can_manage.value_or(false))) add("Manage","manage");
         if(!self && !service && peer_kind!=DetailPeerKind::Bot && (!channel || !details.is_creator.value_or(false))) {
             const auto recipient=channel ? peer->conversation_id : str(peer_user_id_for(*peer));
             const auto catalog=client_ ? desktop_ui::preview_gift_catalog(*client_,recipient) : std::nullopt;

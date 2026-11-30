@@ -110,6 +110,24 @@ public:
     virtual ConversationActionResult join_channel(const std::string&) {
         return {false, {}, "unsupported", "Joining channels is unavailable."};
     }
+    virtual CreateConversationInviteResult create_conversation_invite(const std::string&, bool, long long) {
+        return {{false, "unsupported", "Invitations are unavailable."}, {}, {}};
+    }
+    virtual ConversationInvitesResult conversation_invites(const std::string&) {
+        return {{false, "unsupported", "Invitations are unavailable."}, {}};
+    }
+    virtual AckResult revoke_conversation_invite(const std::string&, const std::string&) {
+        return {false, "unsupported", "Invitations are unavailable."};
+    }
+    virtual RedeemConversationInviteResult redeem_conversation_invite(const std::string&) {
+        return {{false, "unsupported", "Invitations are unavailable."}, false, {}};
+    }
+    virtual ConversationJoinRequestsResult conversation_join_requests(const std::string&) {
+        return {{false, "unsupported", "Join requests are unavailable."}, {}};
+    }
+    virtual AckResult resolve_conversation_join_request(const std::string&, const std::string&, bool) {
+        return {false, "unsupported", "Join requests are unavailable."};
+    }
     virtual ConversationActionResult add_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
     virtual ConversationActionResult remove_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
     virtual ConversationActionResult leave_conversation(const std::string& conversation_id, bool confirmed) = 0;

@@ -1029,6 +1029,7 @@ class JoinRequestDescriptor:
     user_id: str
     invite_id: str
     requested_at_ms: int
+    display_name: str = ""
 
 
 @dataclass(slots=True)
