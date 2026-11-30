@@ -29,7 +29,7 @@ def verify(**storage):
         second_device.credential, second_device.actor = second["session_id"], second["user_id"]
         initial = bob.request(get, {})["payload"]
         assert initial == {"revision": 0, "categories": {"private": True, "groups": True, "channels": True},
-                           "exceptions": [], "account_enabled": True, "account_previews": True}
+                           "exceptions": [], "category_mutes": {}, "account_enabled": True, "account_previews": True}
         changed = bob.request(change, {"revision": 0, "category": "private", "enabled": False})["payload"]
         assert changed["revision"] == 1 and not changed["categories"]["private"]
         assert second_device.request(get, {})["payload"] == changed
@@ -66,6 +66,34 @@ def verify(**storage):
     restored.notification_rules.update("u_bob", 3, "private", True, [timed], now)
     assert not restored.notification_rules.effective("u_bob", conversation, now)[0]
     assert restored.notification_rules.effective("u_bob", conversation, now + 31_000)[0]
+
+    restored.clock = lambda: now / 1000
+    with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        group = alice.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Independent group notifications", "participant_user_ids": ["u_bob"],
+        })["payload"]["conversation_id"]
+        group_exception = {**exception, "conversation_id": group}
+        assert bob.request(change, {"revision": 4, "exceptions": [group_exception]})["payload"]["revision"] == 5
+        mute_category = {"revision": 5, "category": "private", "category_muted_until_ms": now + 60_000}
+        assert bob.request(change, {**mute_category, "category_muted_until_ms": -1})["payload"]["code"] == "invalid_input_payload"
+        muted = bob.request(change, mute_category)["payload"]
+        assert muted["revision"] == 6 and muted["category_mutes"] == {"private": now + 60_000}
+        clear = {"revision": 6, "category": "private", "clear_exceptions": True}
+        with patch.object(restored.state, "save_runtime_state", side_effect=OSError("write failed")):
+            assert bob.request(change, clear)["type"] == "error"
+        assert bob.request(get, {})["payload"] == muted
+        removed = bob.request(change, clear)["payload"]
+        assert removed["revision"] == 7 and removed["exceptions"] == [{**group_exception, "category": "groups"}]
+        assert bob.request(change, clear)["payload"]["code"] == "notification_rules_conflict"
+        assert not restored.notification_rules.effective("u_bob", conversation, now + 31_000)[0]
+        assert restored.notification_rules.effective("u_bob", conversation, now + 60_000)[0]
+
+    latest = ServerApplication(**storage)
+    assert latest.notification_rules.get("u_bob") == removed
+    cancelled = latest.notification_rules.update("u_bob", 7, "private", True, [], now)
+    assert not cancelled["category_mutes"] and cancelled["exceptions"] == removed["exceptions"]
 
 
 if __name__ == "__main__":

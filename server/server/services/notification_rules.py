@@ -21,7 +21,8 @@ class NotificationRulesService:
         source = account.get("notification_rules", {})
         categories = {category: source.get("categories", {}).get(category, True) for category in CATEGORIES}
         return {"revision": source.get("revision", 0), "categories": categories,
-                "exceptions": deepcopy(source.get("exceptions", {}))}
+                "exceptions": deepcopy(source.get("exceptions", {})),
+                "category_mutes": dict(source.get("category_mutes", {}))}
 
     def get(self, viewer: str) -> dict:
         with self._state.account_settings_lock:
@@ -35,17 +36,27 @@ class NotificationRulesService:
             return result
 
     def update(self, viewer: str, expected_revision: int, category: str, enabled: bool | None,
-               changes: list[dict], now_ms: int) -> dict:
+               changes: list[dict], now_ms: int, category_muted_until_ms: int | None = None,
+               clear_exceptions: bool = False) -> dict:
         if (type(expected_revision) is not int or not isinstance(category, str)
-                or (category and (category not in CATEGORIES or type(enabled) is not bool))
-                or (not category and enabled is not None) or not isinstance(changes, list)
-                or len(changes) > 100 or (not category and not changes)):
+                or (enabled is not None and type(enabled) is not bool)
+                or type(clear_exceptions) is not bool or not isinstance(changes, list) or len(changes) > 100):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        category_action = enabled is not None or category_muted_until_ms is not None or clear_exceptions
+        if ((category_action and category not in CATEGORIES)
+                or (not category_action and (category or not changes))
+                or (category_muted_until_ms is not None and (
+                    enabled is not None or type(category_muted_until_ms) is not int
+                    or (category_muted_until_ms != 0 and not now_ms < category_muted_until_ms <= now_ms + 366 * 86400 * 1000)))
+                or (clear_exceptions and changes)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         with self._state.account_settings_lock:
             current = self._state.account_settings.get(viewer)
             result = self._rules(current or {})
             if result["revision"] != expected_revision:
                 raise ServiceError(ErrorCode.NOTIFICATION_RULES_CONFLICT)
+            if clear_exceptions:
+                result["exceptions"] = {peer: rule for peer, rule in result["exceptions"].items() if rule["category"] != category}
             seen = set()
             for change in changes:
                 if not isinstance(change, dict):
@@ -70,8 +81,15 @@ class NotificationRulesService:
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
                 result["exceptions"][peer] = {"category": self.category(conversation), "muted_until_ms": muted_until,
                                                 "sound_enabled": sound, "preview_enabled": preview}
-            if category:
+            if enabled is not None:
                 result["categories"][category] = enabled
+                result["category_mutes"].pop(category, None)
+            elif category_muted_until_ms is not None:
+                if category_muted_until_ms:
+                    result["categories"][category] = True
+                    result["category_mutes"][category] = category_muted_until_ms
+                else:
+                    result["category_mutes"].pop(category, None)
             original = self._rules(current or {})
             if result != original:
                 result["revision"] += 1
@@ -95,7 +113,10 @@ class NotificationRulesService:
         if mute and (mute.muted_until_ms < 0 or mute.muted_until_ms > now_ms):
             return False, False, preview
         rules = account.get("notification_rules", {})
-        category_enabled = bool(rules.get("categories", {}).get(self.category(conversation), True))
+        category = self.category(conversation)
+        category_enabled = bool(rules.get("categories", {}).get(category, True)) and (
+            rules.get("category_mutes", {}).get(category, 0) <= now_ms
+        )
         override = rules.get("exceptions", {}).get(conversation.conversation_id)
         if override is None:
             return category_enabled, True, preview

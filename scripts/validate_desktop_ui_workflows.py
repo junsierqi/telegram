@@ -244,6 +244,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop opened a peer's published story and verified Like and Unlike with its author" in result.stdout
             assert "desktop opened the author's story viewers, filtered likes and confirmed deletion" in result.stdout
             assert "desktop saved a notification category and privately added, removed and restored a chat exception" in result.stdout
+            assert "desktop muted a notification category for a duration and cleared its exceptions only after confirmation" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -423,6 +424,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert set(peer_story.views) == {"u_alice"}
         notification_rules = restored.account_settings["u_alice"]["notification_rules"]
         assert not notification_rules["categories"]["groups"]
+        assert notification_rules["category_mutes"] == {}
         assert notification_rules["exceptions"][timed_group.conversation_id] == {
             "category": "groups", "muted_until_ms": 0, "sound_enabled": False, "preview_enabled": False,
         }
@@ -448,7 +450,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 60 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 61 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

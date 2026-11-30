@@ -2434,7 +2434,11 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     if (update) {
         const auto boolean = [](const std::optional<bool>& value) { return value ? (*value ? "true" : "false") : "null"; };
         payload = "{\"revision\":" + std::to_string(update->revision) + ",\"category\":" + quote(update->category)
-            + ",\"enabled\":" + boolean(update->enabled) + ",\"exceptions\":[";
+            + ",\"enabled\":" + boolean(update->enabled);
+        if (update->category_muted_until_ms)
+            payload += ",\"category_muted_until_ms\":" + std::to_string(*update->category_muted_until_ms);
+        if (update->clear_exceptions) payload += ",\"clear_exceptions\":true";
+        payload += ",\"exceptions\":[";
         bool first = true;
         for (const auto& entry : update->exceptions) {
             if (!first) payload += ',';
@@ -2460,8 +2464,13 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     result.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
     result.account_enabled = extract_bool(*body, "account_enabled", true);
     result.account_previews = extract_bool(*body, "account_previews", true);
+    const auto* category_mutes = find_member(*body, "category_mutes");
     for (const auto category : {"private", "groups", "channels"}) {
         result.categories[category] = extract_bool(*raw_categories->as_object(), category, true);
+        if (category_mutes && category_mutes->is_object()) {
+            const auto until = extract_number(*category_mutes->as_object(), category);
+            if (until > 0) result.category_mutes[category] = until;
+        }
     }
     for (const auto& row : *raw_exceptions->as_array()) {
         const auto* entry = row.as_object();

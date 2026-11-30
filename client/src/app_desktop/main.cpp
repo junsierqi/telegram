@@ -10142,7 +10142,7 @@ private:
             const auto category=project_notification_category(type);
             const auto rule=project_notification_exception(conversation.conversation_id,category);
             const auto* rules=project_notification_rules();
-            const bool inherited=rules ? rules->categories.at(category) : notification_category_enabled(type);
+            const bool inherited=rules ? rules->category_enabled(category, now) : notification_category_enabled(type);
             const auto until=rule.muted_until_ms;
             const bool enabled=until==0 || ((!until || (*until>0 && *until<=now)) && inherited);
             if(!enabled || (rules && !rules->account_enabled)) continue;
@@ -19019,6 +19019,9 @@ protected:
         sound->toggleButton()->setChecked(QSettings().value("notifications/sound/" + category_label, true).toBool());
         sheet.body->addWidget(sound);
         auto* tone = native_settings_row(sheet.body, "Select tone", {}, "notify_sound_select");
+        auto* mute = native_settings_row(sheet.body, "Mute for…", {}, "notify_mute_for");
+        mute->setObjectName("projectCategoryMute");
+        mute->setEnabled(false);
         connect(sound->toggleButton(), &QPushButton::toggled, page, [category_label](bool on) {
             QSettings().setValue("notifications/sound/" + category_label, on);
         });
@@ -19040,15 +19043,26 @@ protected:
         rows->setAccessibleName("Conversation notification exceptions");
         rows->setMinimumHeight(140);
         sheet.body->addWidget(rows);
+        auto* clear = native_settings_row(sheet.body, "Delete all exceptions", {}, "delete");
+        clear->setObjectName("projectCategoryClearExceptions");
+        clear->hide();
         auto revision = std::make_shared<int>(-1);
-        const auto display = [this, category, enabled, add, rows, revision, status] {
+        const auto display = [this, category, enabled, add, mute, rows, clear, revision, status] {
             const auto* rules = project_notification_rules();
-            if (!rules || *revision == rules->revision) return;
+            if (!rules || enabled->property("projectCategoryPending").toBool()) return;
+            const auto now = QDateTime::currentMSecsSinceEpoch();
+            const auto category_enabled = rules->category_enabled(category, now);
+            const auto until = rules->muted_until(category);
+            const auto displayed_due = until > now ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat) : QString();
+            if (*revision == rules->revision && enabled->toggleButton()->isChecked() == category_enabled
+                && mute->value() == displayed_due) return;
             *revision = rules->revision;
             const QSignalBlocker block(enabled->toggleButton());
-            enabled->toggleButton()->setChecked(rules->categories.at(category));
+            enabled->toggleButton()->setChecked(category_enabled);
             enabled->setEnabled(true);
             add->setEnabled(true);
+            mute->setEnabled(true);
+            mute->setValue(displayed_due);
             rows->clear();
             for (const auto& item : rules->exceptions) {
                 if (item.category != category) continue;
@@ -19059,13 +19073,17 @@ protected:
                 }
                 row->setData(Qt::UserRole, qstr(item.conversation_id));
             }
+            clear->setVisible(rows->count() > 0);
+            clear->setEnabled(true);
             status->clear();
         };
         connect(enabled->toggleButton(), &QPushButton::clicked, page, [this, page, category, enabled, status, display, revision](bool on) {
             const auto* rules = project_notification_rules();
             if (!rules) return;
             enabled->setEnabled(false);
+            enabled->setProperty("projectCategoryPending", true);
             change_project_notification_rules(page, {rules->revision, category, on, {}}, [enabled, display, status, revision](const auto& result) {
+                enabled->setProperty("projectCategoryPending", false);
                 *revision = -1;
                 display();
                 if (!result.error_code.empty())
@@ -19073,6 +19091,50 @@ protected:
             });
         });
         connect(add, &QPushButton::clicked, page, [this, category_label] { edit_project_notification_exception(category_label, {}); });
+        const auto change_category = [this, page, category, revision, display, status, enabled, mute, clear]
+            (const std::optional<long long>& until, bool clear_exceptions) {
+            const auto* rules = project_notification_rules();
+            if (!page || !rules || !modal_host_ || modal_host_->activeDialog() != page
+                || enabled->property("projectCategoryPending").toBool()) return;
+            backend::NotificationRulesUpdate request;
+            request.revision = rules->revision;
+            request.category = category;
+            request.category_muted_until_ms = until;
+            request.clear_exceptions = clear_exceptions;
+            mute->setEnabled(false);
+            clear->setEnabled(false);
+            enabled->setEnabled(false);
+            enabled->setProperty("projectCategoryPending", true);
+            change_project_notification_rules(page, std::move(request), [revision, display, status, enabled](const auto& result) {
+                enabled->setProperty("projectCategoryPending", false);
+                *revision = -1;
+                display();
+                if (!result.error_code.empty())
+                    status->setText(qstr(result.error_message.empty() ? "Notification settings could not be saved." : result.error_message));
+            });
+        };
+        connect(mute, &QPushButton::clicked, page, [this, page, change_category] {
+            if (!page || !modal_host_ || modal_host_->activeDialog() != page) return;
+            show_notification_mute_picker(page, [page, change_category](int seconds) {
+                if (!page || seconds <= 0) return;
+                const auto until = QDateTime::currentMSecsSinceEpoch() + qint64(seconds) * 1000;
+                QTimer::singleShot(0, page, [change_category, until] { change_category(until, false); });
+            });
+        });
+        connect(clear, &QPushButton::clicked, page, [this, page, rows, change_category] {
+            if (!page || !rows->count() || !modal_host_ || modal_host_->activeDialog() != page) return;
+            auto* confirm = new NativeMessageDialog(this, {}, "Delete all exceptions for this chat type?",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Delete", "Cancel");
+            confirm->setObjectName("projectCategoryClearConfirm");
+            confirm->setAttribute(Qt::WA_DeleteOnClose);
+            connect(page, &QDialog::finished, confirm, &QDialog::reject);
+            confirm->setConfirmationHandler([owner = QPointer<NativeMessageDialog>(confirm), page, change_category] {
+                if (!owner || !page) return;
+                owner->accept();
+                QTimer::singleShot(0, page, [change_category] { change_category({}, true); });
+            });
+            present_dialog(confirm);
+        });
         connect(rows, &QListWidget::itemActivated, page, [this, category_label](QListWidgetItem* item) {
             edit_project_notification_exception(category_label, str(item->data(Qt::UserRole).toString()));
         });
@@ -19208,7 +19270,7 @@ protected:
                     row->toggleArea()->setEnabled(rules != nullptr);
                     if (!rules) return;
                     const QSignalBlocker block(check);
-                    check->setChecked(rules->categories.at(category));
+                    check->setChecked(rules->category_enabled(category, QDateTime::currentMSecsSinceEpoch()));
                 };
                 connect(row, &NativeNotificationTypeRow::enabledChanged, page, [this, page, row, category, sync](bool on) {
                     const auto* rules = project_notification_rules();
@@ -33288,6 +33350,64 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return !first_top_level("projectNotificationException") && exceptions->count() == 0; })
                         && client_->notification_rules().exceptions.empty(), "removing the exception did not restore the category default");
                 add_live_exception();
+                auto* mute_category = category->findChild<QPushButton*>("projectCategoryMute");
+                require(mute_category && mute_category->isEnabled(), "the group notifications page omitted timed mute");
+                mute_category->click();
+                auto* mute_picker = first_top_level("notificationMutePickerModal");
+                auto* save_mute = mute_picker ? mute_picker->findChild<QPushButton*>("notificationMuteSave") : nullptr;
+                require(save_mute, "the group category did not open the native duration picker");
+                save_mute->click();
+                require(wait_for([&] {
+                    const auto* current = project_notification_rules();
+                    const auto now = QDateTime::currentMSecsSinceEpoch();
+                    return current && group_enabled->isEnabled() && current->muted_until("groups") > now
+                        && !current->category_enabled("groups", now);
+                }), "the selected group mute duration was not saved");
+                const auto saved_mute = client_->notification_rules();
+                const auto due = saved_mute.muted_until("groups");
+                require(saved_mute.ok && due > QDateTime::currentMSecsSinceEpoch()
+                        && saved_mute.category_enabled("groups", due), "the service did not record when to restore group notifications");
+                group_enabled->toggleButton()->click();
+                require(wait_for([&] {
+                    const auto* current = project_notification_rules();
+                    return current && !current->muted_until("groups") && group_enabled->toggleButton()->isChecked() && group_enabled->isEnabled();
+                }), "unmuting the group category did not clear the service timer");
+                group_enabled->toggleButton()->click();
+                require(wait_for([&] {
+                    const auto* current = project_notification_rules();
+                    return current && !current->categories.at("groups") && group_enabled->isEnabled();
+                }), "restoring the group category preference did not save");
+                auto private_rule = project_notification_exception("conv_alice_bob", "private");
+                const auto private_added = client_->notification_rules(backend::NotificationRulesUpdate{
+                    project_notification_rules()->revision, {}, {}, {private_rule},
+                });
+                require(private_added.ok && private_added.exceptions.size() == 2, "the independent private exception was not saved");
+                save_project_notification_snapshot(private_added);
+                auto* clear_category = category->findChild<QPushButton*>("projectCategoryClearExceptions");
+                require(clear_category && wait_for([&] { return clear_category->isVisible() && clear_category->isEnabled(); }),
+                        "the group category omitted its Delete all exceptions action");
+                clear_category->click();
+                auto* clear_confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("projectCategoryClearConfirm"));
+                require(clear_confirm, "bulk deletion did not ask for confirmation");
+                clear_confirm->standardButton(QMessageBox::No)->click();
+                require(client_->notification_rules().exceptions.size() == 2, "cancelling bulk deletion changed the exceptions");
+                clear_category->click();
+                clear_confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("projectCategoryClearConfirm"));
+                require(clear_confirm, "bulk deletion could not be reopened");
+                clear_confirm->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([&] { return exceptions->count() == 0 && !first_top_level("projectCategoryClearConfirm"); }),
+                        "the group category still showed exceptions after confirming deletion");
+                const auto remaining = client_->notification_rules();
+                require(remaining.ok && remaining.exceptions.size() == 1 && remaining.exceptions[0].conversation_id == "conv_alice_bob",
+                        "bulk deletion affected a different category");
+                private_rule.remove = true;
+                const auto private_removed = client_->notification_rules(backend::NotificationRulesUpdate{
+                    remaining.revision, {}, {}, {private_rule},
+                });
+                require(private_removed.ok && private_removed.exceptions.empty(), "the private test exception could not be removed");
+                save_project_notification_snapshot(private_removed);
+                add_live_exception();
+                std::cout << "[ok ] desktop muted a notification category for a duration and cleared its exceptions only after confirmation\n";
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved a notification category and privately added, removed and restored a chat exception\n";
                 const auto open_status = [&] {

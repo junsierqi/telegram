@@ -661,6 +661,17 @@ struct NotificationRules : AckResult {
     bool account_previews {true};
     std::map<std::string, bool> categories;
     std::vector<NotificationException> exceptions;
+    std::map<std::string, long long> category_mutes;
+
+    [[nodiscard]] long long muted_until(const std::string& category) const {
+        const auto found = category_mutes.find(category);
+        return found == category_mutes.end() ? 0 : found->second;
+    }
+
+    [[nodiscard]] bool category_enabled(const std::string& category, long long now_ms) const {
+        const auto found = categories.find(category);
+        return (found == categories.end() || found->second) && muted_until(category) <= now_ms;
+    }
 };
 
 struct NotificationRulesUpdate {
@@ -668,6 +679,8 @@ struct NotificationRulesUpdate {
     std::string category;
     std::optional<bool> enabled;
     std::vector<NotificationException> exceptions;
+    std::optional<long long> category_muted_until_ms;
+    bool clear_exceptions = false;
 };
 
 struct BusinessHoursInterval {
