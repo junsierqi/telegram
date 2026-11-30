@@ -914,6 +914,7 @@ struct PeerProfileDetails : AckResult {
     BusinessLocationFields business_location;
     std::optional<BirthdayDate> birthday;
     std::string avatar_attachment_id;
+    std::string bio;
 };
 
 struct BusinessTimezone {

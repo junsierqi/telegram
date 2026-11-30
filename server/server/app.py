@@ -658,7 +658,11 @@ class ServerApplication:
                     user = self.auth_service.update_display_name(session.user_id, payload.display_name)
                 elif message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileBioUpdateRequestPayload)
+                    previous = self._profile_bio_viewers(session.user_id)
+                    old_bio = self.state.users[session.user_id].bio
                     user = self.auth_service.update_profile_bio(session.user_id, payload.bio)
+                    if user.bio != old_bio:
+                        self._notify_profile_bio_change(session.user_id, previous | self._profile_bio_viewers(session.user_id))
                 elif message_type == MessageType.PROFILE_USERNAME_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileUsernamePayload)
                     user = self.auth_service.update_profile_username(session.user_id, payload.username)
@@ -921,7 +925,7 @@ class ServerApplication:
                 assert isinstance(payload, ContactTargetRequestPayload)
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    photo = self.chat_service.profile_photo_for(session.user_id, payload.target_user_id)
+                    profile_values = self._profile_values(session.user_id, payload.target_user_id)
                     contacts = self.contacts_service.add(
                         owner_user_id=session.user_id,
                         target_user_id=payload.target_user_id,
@@ -929,8 +933,7 @@ class ServerApplication:
                         note=payload.note,
                     )
                     self._refresh_presence_visibility(before)
-                    if photo != self.chat_service.profile_photo_for(session.user_id, payload.target_user_id):
-                        self._notify_profile_photo_change(session.user_id, {payload.target_user_id})
+                    self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -951,14 +954,13 @@ class ServerApplication:
                 assert isinstance(payload, ContactTargetRequestPayload)
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    photo = self.chat_service.profile_photo_for(session.user_id, payload.target_user_id)
+                    profile_values = self._profile_values(session.user_id, payload.target_user_id)
                     contacts = self.contacts_service.remove(
                         owner_user_id=session.user_id,
                         target_user_id=payload.target_user_id,
                     )
                     self._refresh_presence_visibility(before)
-                    if photo != self.chat_service.profile_photo_for(session.user_id, payload.target_user_id):
-                        self._notify_profile_photo_change(session.user_id, {payload.target_user_id})
+                    self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -1309,7 +1311,8 @@ class ServerApplication:
                               "business_intro": self.business_intro.published(target) if target != session.user_id else {},
                               "business_location": self.business_location.published(target),
                               "birthday": self.birthday.published(target, session.user_id),
-                              "avatar_attachment_id": self.chat_service.profile_photo_for(target, session.user_id)}
+                              "avatar_attachment_id": self.chat_service.profile_photo_for(target, session.user_id),
+                              "bio": self.chat_service.profile_bio_for(target, session.user_id)}
                     response_type = MessageType.PEER_PROFILE_DETAILS_RESPONSE
                 else:
                     result = hours
@@ -2843,20 +2846,27 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type in (MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST):
+        if message_type in (MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST,
+                            MessageType.PROFILE_BIO_PRIVACY_GET_REQUEST, MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST):
             actor = session.user_id
+            photo = message_type in (MessageType.PROFILE_PHOTO_PRIVACY_GET_REQUEST, MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST)
+            privacy = self.chat_service.profile_photo_privacy if photo else self.chat_service.profile_bio_privacy
+            viewers = self._profile_photo_viewers if photo else self._profile_bio_viewers
+            notify = self._notify_profile_photo_change if photo else self._notify_profile_bio_change
+            response_type = MessageType.PROFILE_PHOTO_PRIVACY_RESPONSE if photo else MessageType.PROFILE_BIO_PRIVACY_RESPONSE
+            push_type = MessageType.PROFILE_PHOTO_PRIVACY_CHANGED if photo else MessageType.PROFILE_BIO_PRIVACY_CHANGED
             try:
-                if message_type == MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST:
-                    previous = self._profile_photo_viewers(actor)
-                    result, changed = self.chat_service.profile_photo_privacy.update(actor, payload)
+                if message_type in (MessageType.PROFILE_PHOTO_PRIVACY_UPDATE_REQUEST, MessageType.PROFILE_BIO_PRIVACY_UPDATE_REQUEST):
+                    previous = viewers(actor)
+                    result, changed = privacy.update(actor, payload)
                     if changed:
                         self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
-                            actor_user_id=actor, message_type=MessageType.PROFILE_PHOTO_PRIVACY_CHANGED,
-                            payload=result, correlation_id="push_profile_photo_privacy")
-                        self._notify_profile_photo_change(actor, previous | self._profile_photo_viewers(actor))
+                            actor_user_id=actor, message_type=push_type,
+                            payload=result, correlation_id="push_" + push_type.value)
+                        notify(actor, previous | viewers(actor))
                 else:
-                    result = self.chat_service.profile_photo_privacy.get(actor)
-                return make_response(MessageType.PROFILE_PHOTO_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                    result = privacy.get(actor)
+                return make_response(response_type, correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=actor, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
@@ -3224,10 +3234,10 @@ class ServerApplication:
                 assert isinstance(payload, BlockUserRequestPayload)
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    photos = {pair: self.chat_service.profile_photo_for(*pair) for pair in before}
+                    profile_values = {pair: self._profile_values(*pair) for pair in before}
                     self.block_mute_service.block(session.user_id, payload.target_user_id)
                     self._refresh_presence_visibility(before)
-                    self._refresh_profile_photo_visibility(photos)
+                    self._refresh_profile_visibility(profile_values)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -3251,10 +3261,10 @@ class ServerApplication:
                 assert isinstance(payload, BlockUserRequestPayload)
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    photos = {pair: self.chat_service.profile_photo_for(*pair) for pair in before}
+                    profile_values = {pair: self._profile_values(*pair) for pair in before}
                     self.block_mute_service.unblock(session.user_id, payload.target_user_id)
                     self._refresh_presence_visibility(before)
-                    self._refresh_profile_photo_visibility(photos)
+                    self._refresh_profile_visibility(profile_values)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -3857,16 +3867,31 @@ class ServerApplication:
     def _profile_photo_viewers(self, owner: str) -> set[str]:
         return {viewer for viewer in self._account_peers(owner) if self.chat_service.profile_photo_for(owner, viewer)}
 
-    def _refresh_profile_photo_visibility(self, before: dict[tuple[str, str], str]) -> None:
-        for (owner, viewer), previous in before.items():
-            if previous != self.chat_service.profile_photo_for(owner, viewer):
+    def _profile_bio_viewers(self, owner: str) -> set[str]:
+        return {viewer for viewer in self._account_peers(owner) if self.chat_service.profile_bio_for(owner, viewer)}
+
+    def _profile_values(self, owner: str, viewer: str) -> tuple[str, str]:
+        return self.chat_service.profile_photo_for(owner, viewer), self.chat_service.profile_bio_for(owner, viewer)
+
+    def _refresh_profile_visibility(self, before: dict[tuple[str, str], tuple[str, str]]) -> None:
+        for (owner, viewer), (old_photo, old_bio) in before.items():
+            photo, bio = self._profile_values(owner, viewer)
+            if old_photo != photo:
                 self._notify_profile_photo_change(owner, {viewer})
+            if old_bio != bio:
+                self._notify_profile_bio_change(owner, {viewer})
 
     def _notify_profile_photo_change(self, owner: str, peers: set[str]) -> None:
+        self._notify_peer_profile_change(owner, peers, MessageType.PEER_PROFILE_PHOTO_CHANGED)
+
+    def _notify_profile_bio_change(self, owner: str, peers: set[str]) -> None:
+        self._notify_peer_profile_change(owner, peers, MessageType.PEER_PROFILE_BIO_CHANGED)
+
+    def _notify_peer_profile_change(self, owner: str, peers: set[str], message_type: MessageType) -> None:
         if peers:
             self._fanout_to_users(user_ids=sorted(peers), origin_session_id="", actor_user_id=owner,
-                message_type=MessageType.PEER_PROFILE_PHOTO_CHANGED, payload={"user_id": owner},
-                correlation_id=f"push_peer_profile_photo_{owner}")
+                message_type=message_type, payload={"user_id": owner},
+                correlation_id=f"push_{message_type.value}_{owner}")
 
     def _account_settings_payload(self, user_id: str) -> AccountSettingsResponsePayload:
         settings = self.state.account_settings.get(user_id, {})

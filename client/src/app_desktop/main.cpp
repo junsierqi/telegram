@@ -8827,6 +8827,14 @@ public:
         detail_project_birthday_->setContentsMargins(22, 8, 20, 12);
         detail_project_birthday_->hide();
         info_layout->addWidget(detail_project_birthday_);
+        detail_project_bio_ = new QLabel();
+        detail_project_bio_->setObjectName("detailProjectBio");
+        detail_project_bio_->setTextFormat(Qt::PlainText);
+        detail_project_bio_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        detail_project_bio_->setWordWrap(true);
+        detail_project_bio_->setContentsMargins(22, 8, 20, 12);
+        detail_project_bio_->hide();
+        info_layout->addWidget(detail_project_bio_);
 
         detail_project_stories_ = new NativeSettingsRow("Stories", {}, line_icon("story_recent", 22, native_settings_muted_ink()));
         detail_project_stories_->setObjectName("detailProjectStories");
@@ -12681,20 +12689,28 @@ private:
             }
             return;
         }
-        if (type == "peer_profile_photo_changed") {
+        if (type == "peer_profile_photo_changed" || type == "peer_profile_bio_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             if (const auto* peer = right_info_peer(); peer && payload.value("user_id").toString() == peer_user_id_for(*peer)) {
-                clear_project_peer_profile_sections();
+                if (type == "peer_profile_photo_changed") {
+                    clear_project_peer_avatar();
+                } else {
+                    detail_project_bio_->clear();
+                    detail_project_bio_->hide();
+                }
+                peer_business_hours_checked_ = 0;
                 refresh_project_peer_profile_sections();
             }
             return;
         }
         if (type == "presence_privacy_changed" || type == "call_privacy_changed"
-            || type == "forward_privacy_changed" || type == "profile_photo_privacy_changed") {
+            || type == "forward_privacy_changed" || type == "profile_photo_privacy_changed"
+            || type == "profile_bio_privacy_changed") {
             if (auto* page = first_top_level("privacySettingsModal")) {
                 const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload"
                     : type == "forward_privacy_changed" ? "projectForwardPrivacyReload"
-                    : type == "profile_photo_privacy_changed" ? "projectPhotoPrivacyReload" : "projectPresencePrivacyReload";
+                    : type == "profile_photo_privacy_changed" ? "projectPhotoPrivacyReload"
+                    : type == "profile_bio_privacy_changed" ? "projectBioPrivacyReload" : "projectPresencePrivacyReload";
                 if (auto* reload = page->findChild<QAction*>(id)) reload->trigger();
             }
             return;
@@ -18180,6 +18196,9 @@ protected:
             {"photo", "Profile Photos", "Who can see my profile photo",
              "People outside this audience see your initials. Account exceptions override this setting.",
              "liveProfilePhotoPrivacy", "projectPhotoPrivacyReload", &backend::ChatBackend::profile_photo_privacy},
+            {"bio", "Bio", "Who can see my bio",
+             "Account exceptions override who can see your profile bio.",
+             "liveProfileBioPrivacy", "projectBioPrivacyReload", &backend::ChatBackend::profile_bio_privacy},
         };
         const auto match = std::find_if(std::begin(rules), std::end(rules), [&id](const Rule& rule) { return id == rule.id; });
         if (match == std::end(rules)) return;
@@ -18436,7 +18455,7 @@ protected:
         native_settings_section(sheet.body,"Privacy");
         auto* blocked=native_settings_row(sheet.body,"Blocked Users",preview ? QString::number(desktop_ui::preview_blocked_users(*client_).size()) : QString());
         QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
-        const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
+        const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Bio","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
         for(const auto& title:labels) {
             if (title == "Groups & Channels" && uses_project_backend()) {
                 auto* voices = native_settings_row(sheet.body, "Voice messages");
@@ -18450,10 +18469,11 @@ protected:
                 continue;
             }
             if ((title == "Last Seen & Online" || title == "Calls" || title == "Forwarded Messages"
-                    || title == "Profile Photos") && uses_project_backend()) {
+                    || title == "Profile Photos" || title == "Bio") && uses_project_backend()) {
                 const auto id = title == "Calls" ? QStringLiteral("calls") :
                     title == "Forwarded Messages" ? QStringLiteral("forwards") :
-                    title == "Profile Photos" ? QStringLiteral("photo") : QStringLiteral("last_seen");
+                    title == "Profile Photos" ? QStringLiteral("photo") :
+                    title == "Bio" ? QStringLiteral("bio") : QStringLiteral("last_seen");
                 bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), id);
                 continue;
             }
@@ -35467,29 +35487,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* photo_row = photo_page ? photo_page->findChild<NativeSettingsRow*>("liveProfilePhotoPrivacy") : nullptr;
                 require(photo_row && wait_for([&] { return photo_row->value() == "Nobody"; }),
                         "the live photo privacy settings did not preserve the prior private default");
-                const auto set_profile_photo_privacy = [&](const QString& value, const QString& label) {
-                    photo_row->click();
-                    require(wait_for([] {
+                const auto set_profile_field_privacy = [&](NativeSettingsRow* row, const QString& id,
+                                                           const QString& value, const QString& label) {
+                    row->click();
+                    require(wait_for([&] {
                         const auto* panel = first_top_level("privacyRuleModal");
-                        return panel && panel->property("privacyRuleId").toString() == "photo";
-                    }), "the photo privacy editor did not open");
+                        return panel && panel->property("privacyRuleId").toString() == id;
+                    }), "the profile field privacy editor did not open");
                     auto* panel = first_top_level("privacyRuleModal");
                     QAbstractButton* selected_audience = nullptr;
                     for (auto* option : panel->findChildren<QAbstractButton*>("privacyRuleOption"))
                         if (option->property("privacyOption").toString() == value) selected_audience = option;
-                    require(selected_audience, "the photo privacy editor omitted the requested audience");
+                    require(selected_audience, "the profile field privacy editor omitted the requested audience");
                     selected_audience->click();
                     panel->findChild<QPushButton*>("privacyRuleSave")->click();
-                    require(wait_for([&] { return !first_top_level("privacyRuleModal") && photo_row->value() == label; }),
-                            "the photo privacy settings did not save");
+                    require(wait_for([&] { return !first_top_level("privacyRuleModal") && row->value() == label; }),
+                            "the profile field privacy settings did not save");
                 };
                 require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty(),
                         "a private account photo was offered to the other account");
-                set_profile_photo_privacy("everybody", "Everybody");
+                set_profile_field_privacy(photo_row, "photo", "everybody", "Everybody");
                 const auto shared_photo = member->peer_profile_details("conv_alice_bob").avatar_attachment_id;
                 require(!shared_photo.empty() && member->fetch_attachment(shared_photo).ok,
                         "saving photo privacy did not publish the account photo");
-                set_profile_photo_privacy("nobody", "Nobody");
+                set_profile_field_privacy(photo_row, "photo", "nobody", "Nobody");
                 require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty()
                         && !member->fetch_attachment(shared_photo).ok, "the service still granted the cached photo identifier after revoke");
                 modal_host_->dismissAll();
@@ -35518,6 +35539,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "the visible profile retained a photo after its owner revoked it");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop profile photo privacy published and immediately withdrew real peer image bytes\n";
+                show_native_privacy_page();
+                auto* bio_page = first_top_level("privacySettingsModal");
+                auto* bio_row = bio_page ? bio_page->findChild<NativeSettingsRow*>("liveProfileBioPrivacy") : nullptr;
+                require(bio_row && wait_for([&] { return bio_row->value() == "Nobody"; }),
+                        "the real Bio privacy setting did not preserve the private default");
+                const auto own_bio = client_->profile_get();
+                require(own_bio.ok && !own_bio.bio.empty() && member->peer_profile_details("conv_alice_bob").bio.empty(),
+                        "the peer profile returned a private bio before publication");
+                set_profile_field_privacy(bio_row, "bio", "everybody", "Everybody");
+                require(member->peer_profile_details("conv_alice_bob").bio == own_bio.bio,
+                        "publishing the native Bio rule did not expose the saved text");
+                set_profile_field_privacy(bio_row, "bio", "nobody", "Nobody");
+                require(member->peer_profile_details("conv_alice_bob").bio.empty(), "the revoked bio was still readable");
+                modal_host_->dismissAll();
+
+                require(member->profile_bio_update("Visible peer bio").ok, "Bob could not save a real bio");
+                set_details_panel_visible(true);
+                const auto bob_bio_privacy = member->profile_bio_privacy();
+                require(bob_bio_privacy.ok && !detail_project_bio_->isVisible(), "the restricted bio was already visible");
+                const auto public_bio = member->profile_bio_privacy(backend::PeoplePrivacyRule{
+                    bob_bio_privacy.rule.revision, "everybody", {}});
+                require(public_bio.ok && wait_for([&] {
+                    return detail_project_bio_->isVisible() && detail_project_bio_->text().contains("Visible peer bio");
+                }), "the open profile did not load the newly shared bio");
+                require(member->profile_bio_update("Updated peer bio").ok && wait_for([&] {
+                    return detail_project_bio_->isVisible() && detail_project_bio_->text().contains("Updated peer bio");
+                }), "an edit did not refresh the other account's open profile");
+                require(member->profile_bio_privacy(backend::PeoplePrivacyRule{public_bio.rule.revision, "nobody", {}}).ok
+                        && wait_for([&] { return detail_project_bio_->text().isEmpty() && !detail_project_bio_->isVisible(); }),
+                        "the open profile retained the revoked bio");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop Bio privacy published, updated and withdrew the real peer bio\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
@@ -37616,14 +37669,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(changed) restore_info_scroll(mode==RightInfoMode::Profile ? info_profile_scroll_ : 0);
     }
 
-    void clear_project_peer_profile_sections() {
-        if (peer_business_hours_conversation_.empty()) return;
+    void clear_project_peer_avatar() {
         peer_project_avatar_ = {};
         peer_project_avatar_owner_.clear();
         if (const auto* peer = right_info_peer()) {
             detail_avatar_label_->setPixmap(avatar_pixmap_for(peer_avatar_seed(*peer), peer_display_title(*peer),
                                                             detail_avatar_label_->width()));
         }
+    }
+
+    void clear_project_peer_profile_sections() {
+        if (peer_business_hours_conversation_.empty()) return;
+        clear_project_peer_avatar();
         ++peer_business_hours_request_;
         peer_business_hours_conversation_.clear();
         peer_business_hours_checked_ = 0;
@@ -37633,6 +37690,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_business_location_section_->hide();
         detail_project_birthday_->clear();
         detail_project_birthday_->hide();
+        detail_project_bio_->clear();
+        detail_project_bio_->hide();
         detail_project_stories_->hide();
         detail_title_label_->setStatusEmoji({});
     }
@@ -37677,6 +37736,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                           has_visible_stories, profile_stories_only,
                                           status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
                                           address = qstr(details.business_location.address), birthday = details.birthday,
+                                          bio = qstr(details.bio),
                                           photo, story_owner] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
@@ -37698,6 +37758,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 detail_project_birthday_->setText(birthday_text.isEmpty()
                     ? QString() : QStringLiteral("Date of birth\n%1").arg(birthday_text));
                 detail_project_birthday_->setVisible(!birthday_text.isEmpty());
+                detail_project_bio_->setText(bio.isEmpty() ? QString() : QStringLiteral("Bio\n%1").arg(bio));
+                detail_project_bio_->setVisible(!bio.isEmpty());
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -44597,6 +44659,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_business_location_section_ = nullptr;
     QLabel* detail_business_location_address_ = nullptr;
     QLabel* detail_project_birthday_ = nullptr;
+    QLabel* detail_project_bio_ = nullptr;
     QImage peer_project_avatar_;
     std::string peer_project_avatar_owner_;
     quint64 peer_project_avatar_generation_ = 0;

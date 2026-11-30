@@ -2934,6 +2934,7 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
         result.business_location = read_business_location(*entry->as_object());
     result.birthday = read_birthday(*body, "birthday");
     result.avatar_attachment_id = extract_string(*body, "avatar_attachment_id");
+    result.bio = extract_string(*body, "bio");
     result.ok = result.business_hours.ok;
     return result;
 }
@@ -3125,6 +3126,14 @@ backend::PeoplePrivacy ControlPlaneClient::profile_photo_privacy(const std::opti
     backend::PeoplePrivacy result;
     const auto body = parse_domain_response(send_and_wait(update ? "profile_photo_privacy_update_request" : "profile_photo_privacy_get_request",
         people_privacy_payload(update)), "profile_photo_privacy_response", result);
+    result.ok = body && read_people_privacy(*body, result.rule);
+    return result;
+}
+
+backend::PeoplePrivacy ControlPlaneClient::profile_bio_privacy(const std::optional<backend::PeoplePrivacyRule>& update) {
+    backend::PeoplePrivacy result;
+    const auto body = parse_domain_response(send_and_wait(update ? "profile_bio_privacy_update_request" : "profile_bio_privacy_get_request",
+        people_privacy_payload(update)), "profile_bio_privacy_response", result);
     result.ok = body && read_people_privacy(*body, result.rule);
     return result;
 }

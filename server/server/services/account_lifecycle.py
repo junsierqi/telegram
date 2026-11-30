@@ -225,7 +225,8 @@ class AccountLifecycleService:
                     "never": [peer for peer in voices["never"] if peer != user_id],
                     "revision": voices["revision"] + 1,
                 }
-            for name in ("birthday", "presence_privacy", "call_privacy", "forward_privacy", "profile_photo_privacy"):
+            for name in ("birthday", "presence_privacy", "call_privacy", "forward_privacy",
+                         "profile_photo_privacy", "profile_bio_privacy"):
                 rule = settings.get(name)
                 if rule and any(user_id in rule[key] for key in ("always", "never")):
                     settings[name] = {**rule, "revision": rule["revision"] + 1,

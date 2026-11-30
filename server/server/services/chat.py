@@ -120,6 +120,8 @@ class ChatService:
         self.forward_privacy = PeoplePrivacy(state, "forward_privacy", ErrorCode.FORWARD_PRIVACY_CONFLICT, "forwarded message privacy")
         self.profile_photo_privacy = PeoplePrivacy(state, "profile_photo_privacy",
             ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT, "profile photo privacy", default_audience="nobody")
+        self.profile_bio_privacy = PeoplePrivacy(state, "profile_bio_privacy",
+            ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT, "profile bio privacy", default_audience="nobody")
         self._is_online = is_online or (lambda _: False)
         self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
@@ -1354,10 +1356,21 @@ class ChatService:
         photo = self._state.avatar_blobs.get(account.avatar_attachment_id)
         if photo is None or photo.user_id != owner or photo.conversation_id:
             return ""
+        return photo.photo_id if self._share_profile_field(owner, viewer, self.profile_photo_privacy) else ""
+
+    def profile_bio_for(self, owner: str, viewer: str) -> str:
+        account = self._state.users.get(owner)
+        if account is None or not account.bio or not isinstance(viewer, str):
+            return ""
+        return account.bio if self._share_profile_field(owner, viewer, self.profile_bio_privacy) else ""
+
+    def _share_profile_field(self, owner: str, viewer: str, privacy: PeoplePrivacy) -> bool:
+        if owner == viewer:
+            return True
         blocked = any(entry.target_user_id == other
                       for user, other in ((owner, viewer), (viewer, owner))
                       for entry in self._state.blocked_users.get(user, ()))
-        return photo.photo_id if not blocked and self.profile_photo_privacy.shares(owner, viewer) else ""
+        return not blocked and privacy.shares(owner, viewer)
 
     def _require_avatar_attachment(self, attachment_id: str, actor: str, conversation_id: str | None = None) -> None:
         if not isinstance(attachment_id, str):
