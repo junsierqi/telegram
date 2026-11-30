@@ -542,10 +542,16 @@ struct GroupMemberTags : AckResult {
     bool can_edit_own = false;
 };
 
-struct VoicePrivacyUpdate {
+struct PeoplePrivacyRule {
     int revision = 0;
     std::string audience = "everybody";
     PrivacyExceptions exceptions;
+};
+
+using VoicePrivacyUpdate = PeoplePrivacyRule;
+
+struct PresencePrivacy : AckResult {
+    PeoplePrivacyRule rule;
 };
 
 struct VoicePrivacy : AckResult {

@@ -6,6 +6,7 @@ from typing import Callable, Optional, TYPE_CHECKING
 from ..protocol import DeviceDescriptor, PresenceUserStatus
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
+from .presence_privacy import PresencePrivacy
 
 if TYPE_CHECKING:
     from ..redis_cache import RedisCacheBridge
@@ -25,6 +26,7 @@ class PresenceService:
         redis_cache: "Optional[RedisCacheBridge]" = None,
     ) -> None:
         self._state = state
+        self.privacy = PresencePrivacy(state)
         self._clock = clock or time.time
         self._ttl = float(ttl_seconds)
         # Optional: app wires a callback that fans out PRESENCE_UPDATE.
@@ -243,17 +245,14 @@ class PresenceService:
         self._state.save_runtime_state()
         return self.list_devices(user_id)
 
-    def query_users(self, user_ids: list[str]) -> list[PresenceUserStatus]:
-        result: list[PresenceUserStatus] = []
-        for user_id in user_ids:
-            result.append(
-                PresenceUserStatus(
-                    user_id=user_id,
-                    online=self.is_user_online(user_id),
-                    last_seen_at_ms=self.last_seen_ms(user_id),
-                )
-            )
-        return result
+    def status_for(self, user_id: str, viewer: str | None = None) -> PresenceUserStatus:
+        if viewer is not None and not self.privacy.visible(user_id, viewer):
+            return PresenceUserStatus(user_id=user_id, online=False, last_seen_at_ms=0)
+        online, last_seen = self._resolve_user_presence(user_id)
+        return PresenceUserStatus(user_id=user_id, online=online, last_seen_at_ms=last_seen)
+
+    def query_users(self, user_ids: list[str], viewer: str | None = None) -> list[PresenceUserStatus]:
+        return [self.status_for(user_id, viewer) for user_id in user_ids]
 
     def now_ms(self) -> int:
         return int(self._clock() * 1000)

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import asdict, replace
+from threading import RLock
 from typing import Any, Callable
 
 from .protocol import (
@@ -267,6 +269,7 @@ class ServerApplication:
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
         self.redis_cache = redis_cache
+        self._presence_updates = RLock()
         self.presence_service = PresenceService(
             self.state,
             clock=self.clock,
@@ -886,7 +889,7 @@ class ServerApplication:
                             user_id=user.user_id,
                             username=user.public_username,
                             display_name=user.public_display_name,
-                            online=self.presence_service.is_user_online(user.user_id),
+                            online=self.presence_service.status_for(user.user_id, session.user_id).online,
                             is_contact=user.user_id in contact_ids,
                         )
                     )
@@ -910,12 +913,15 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_ADD:
             try:
                 assert isinstance(payload, ContactTargetRequestPayload)
-                contacts = self.contacts_service.add(
-                    owner_user_id=session.user_id,
-                    target_user_id=payload.target_user_id,
-                    display_name=payload.display_name,
-                    note=payload.note,
-                )
+                with self._presence_updates:
+                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                    contacts = self.contacts_service.add(
+                        owner_user_id=session.user_id,
+                        target_user_id=payload.target_user_id,
+                        display_name=payload.display_name,
+                        note=payload.note,
+                    )
+                    self._refresh_presence_visibility(before)
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -934,10 +940,13 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_REMOVE:
             try:
                 assert isinstance(payload, ContactTargetRequestPayload)
-                contacts = self.contacts_service.remove(
-                    owner_user_id=session.user_id,
-                    target_user_id=payload.target_user_id,
-                )
+                with self._presence_updates:
+                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                    contacts = self.contacts_service.remove(
+                        owner_user_id=session.user_id,
+                        target_user_id=payload.target_user_id,
+                    )
+                    self._refresh_presence_visibility(before)
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -1379,6 +1388,26 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.PRESENCE_PRIVACY_GET_REQUEST, MessageType.PRESENCE_PRIVACY_UPDATE_REQUEST):
+            actor = session.user_id
+            try:
+                if message_type == MessageType.PRESENCE_PRIVACY_UPDATE_REQUEST:
+                    with self._presence_updates:
+                        before = self._presence_visibility(actor, self._presence_peers(actor))
+                        result, changed = self.presence_service.privacy.update(actor, payload)
+                        if changed:
+                            self._refresh_presence_visibility(before)
+                            self._fanout_to_users(user_ids=[actor], origin_session_id=session_id,
+                                actor_user_id=actor, message_type=MessageType.PRESENCE_PRIVACY_CHANGED,
+                                payload=result, correlation_id="push_presence_privacy")
+                else:
+                    result = self.presence_service.privacy.get(actor)
+                return make_response(MessageType.PRESENCE_PRIVACY_RESPONSE, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=actor, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=actor, message=exc)
 
         if message_type in (MessageType.BIRTHDAY_GET_REQUEST, MessageType.BIRTHDAY_UPDATE_REQUEST):
             try:
@@ -2745,7 +2774,7 @@ class ServerApplication:
             if limited is not None:
                 return limited
             assert isinstance(payload, PresenceQueryRequestPayload)
-            users = self.presence_service.query_users(payload.user_ids)
+            users = self.presence_service.query_users(payload.user_ids, session.user_id)
             return make_response(
                 MessageType.PRESENCE_QUERY_RESPONSE,
                 correlation_id=correlation_id,
@@ -3122,7 +3151,10 @@ class ServerApplication:
         if message_type == MessageType.BLOCK_USER_REQUEST:
             try:
                 assert isinstance(payload, BlockUserRequestPayload)
-                self.block_mute_service.block(session.user_id, payload.target_user_id)
+                with self._presence_updates:
+                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                    self.block_mute_service.block(session.user_id, payload.target_user_id)
+                    self._refresh_presence_visibility(before)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -3144,7 +3176,10 @@ class ServerApplication:
         if message_type == MessageType.UNBLOCK_USER_REQUEST:
             try:
                 assert isinstance(payload, BlockUserRequestPayload)
-                self.block_mute_service.unblock(session.user_id, payload.target_user_id)
+                with self._presence_updates:
+                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                    self.block_mute_service.unblock(session.user_id, payload.target_user_id)
+                    self._refresh_presence_visibility(before)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -3708,35 +3743,41 @@ class ServerApplication:
                 sound_enabled=sound,
             )
 
-    def _fanout_presence_transition(self, user_id: str, online: bool) -> None:
-        """Wired into PresenceService as transition_handler. Fans out
-        PRESENCE_UPDATE to every user who shares at least one conversation
-        with the transitioning user (the cheapest available subscriber set).
-        """
+    def _presence_peers(self, user_id: str) -> set[str]:
         peer_ids: set[str] = set()
         for conversation in self.state.conversations.values():
-            if user_id not in conversation.participant_user_ids:
-                continue
-            for pid in conversation.participant_user_ids:
-                if pid != user_id:
-                    peer_ids.add(pid)
-        if not peer_ids:
-            return
-        payload = PresenceUpdatePayload(
-            user_id=user_id,
-            online=online,
-            last_seen_at_ms=self.presence_service.last_seen_ms(user_id),
-        )
-        # origin_session_id="" so every peer session receives the push (the
-        # transitioning user themselves doesn't need it).
-        self._fanout_to_users(
-            user_ids=sorted(peer_ids),
-            origin_session_id="",
-            actor_user_id=user_id,
+            if user_id in conversation.participant_user_ids:
+                peer_ids.update(conversation.participant_user_ids)
+        with self.state.contacts_lock:
+            peer_ids.update(self.state.contacts.get(user_id, ()))
+            peer_ids.update(owner for owner, contacts in self.state.contacts.items() if user_id in contacts)
+        peer_ids.discard(user_id)
+        return peer_ids
+
+    def _presence_visibility(self, user_id: str, peers: Iterable[str]) -> dict[tuple[str, str], bool]:
+        visible = self.presence_service.privacy.visible
+        known = sorted(peer for peer in peers if isinstance(peer, str) and peer != user_id and peer in self.state.users)
+        pairs = [(user_id, peer) for peer in known] + [(peer, user_id) for peer in known]
+        return {(owner, viewer): visible(owner, viewer) for owner, viewer in pairs}
+
+    def _refresh_presence_visibility(self, before: dict[tuple[str, str], bool]) -> None:
+        for (owner, viewer), was_visible in before.items():
+            if was_visible != self.presence_service.privacy.visible(owner, viewer):
+                status = self.presence_service.status_for(owner, viewer)
+                self._send_presence(owner, [viewer], status.online, status.last_seen_at_ms)
+
+    def _fanout_presence_transition(self, user_id: str, online: bool) -> None:
+        with self._presence_updates:
+            peers = sorted(peer for peer in self._presence_peers(user_id)
+                           if self.presence_service.privacy.visible(user_id, peer))
+            if peers:
+                self._send_presence(user_id, peers, online, self.presence_service.last_seen_ms(user_id))
+
+    def _send_presence(self, user_id: str, peer_ids: list[str], online: bool, last_seen: int) -> None:
+        self._fanout_to_users(user_ids=peer_ids, origin_session_id="", actor_user_id=user_id,
             message_type=MessageType.PRESENCE_UPDATE,
-            payload=payload,
-            correlation_id=f"push_presence_{user_id}_{'on' if online else 'off'}",
-        )
+            payload=PresenceUpdatePayload(user_id=user_id, online=online, last_seen_at_ms=last_seen),
+            correlation_id=f"push_presence_{user_id}_{'on' if online else 'off'}")
 
     def _account_settings_payload(self, user_id: str) -> AccountSettingsResponsePayload:
         settings = self.state.account_settings.get(user_id, {})

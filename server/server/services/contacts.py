@@ -161,7 +161,7 @@ class ContactsService:
                 ContactDescriptor(
                     user_id=target_user_id,
                     display_name=aliases.get(target_user_id, user.public_display_name),
-                    online=self._presence.is_user_online(target_user_id),
+                    online=self._presence.status_for(target_user_id, owner_user_id).online,
                     note=notes.get(target_user_id),
                 )
             )

@@ -18065,13 +18065,42 @@ protected:
             }, std::move(changed));
     }
 
-    static QString voice_privacy_summary(const backend::VoicePrivacy& saved) {
-        QString summary = saved.rule.audience == "contacts" ? "My Contacts"
-            : saved.rule.audience == "nobody" ? "Nobody" : "Everybody";
-        const auto allow = saved.rule.exceptions.always_allow_user_ids.size();
-        const auto deny = saved.rule.exceptions.never_allow_user_ids.size();
+    static QString people_privacy_summary(const backend::PeoplePrivacyRule& rule) {
+        QString summary = rule.audience == "contacts" ? "My Contacts"
+            : rule.audience == "nobody" ? "Nobody" : "Everybody";
+        const auto allow = rule.exceptions.always_allow_user_ids.size();
+        const auto deny = rule.exceptions.never_allow_user_ids.size();
         if (allow || deny) summary += QString(" (+%1, -%2)").arg(allow).arg(deny);
         return summary;
+    }
+
+    void bind_presence_privacy(QDialog* page, NativeSettingsRow* row) {
+        row->setObjectName("livePresencePrivacy");
+        row->setValue({});
+        const auto refresh = [this, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
+            if (!page || !row) return;
+            run_project_invite_task(page, [](auto& api) { return api.presence_privacy(); },
+                [row](const auto& saved) { if (row && saved.ok) row->setValue(people_privacy_summary(saved.rule)); });
+        };
+        refresh();
+        connect(row, &QPushButton::clicked, page, [this, page, row, refresh] {
+            row->setEnabled(false);
+            run_project_invite_task(page, [](auto& api) { return api.presence_privacy(); },
+                [this, page, row, refresh](const auto& saved) {
+                    row->setEnabled(true);
+                    if (!saved.ok) {
+                        show_native_toast("Could not load last seen privacy.", page);
+                        return;
+                    }
+                    row->setValue(people_privacy_summary(saved.rule));
+                    show_project_people_privacy({"last_seen", "Last Seen & Online", "Who can see my last seen time",
+                            "Your exceptions override this setting. When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
+                            saved.rule.audience, saved.rule.exceptions},
+                        [revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions) {
+                            return static_cast<backend::AckResult>(api.presence_privacy(backend::PeoplePrivacyRule{revision, audience, exceptions}));
+                        }, [page, refresh] { QTimer::singleShot(0, page, refresh); });
+                });
+        });
     }
 
     void bind_voice_privacy(QDialog* page, NativeSettingsRow* row) {
@@ -18085,7 +18114,7 @@ protected:
                         show_native_toast("Could not load voice message privacy.", page);
                         return;
                     }
-                    row->setValue(voice_privacy_summary(saved));
+                    row->setValue(people_privacy_summary(saved.rule));
                     show_project_people_privacy({"voices", "Voice Messages", "Who can send me voice and video messages",
                             "These accounts override your voice and video message setting.", saved.rule.audience,
                             saved.rule.exceptions, saved.premium},
@@ -18096,7 +18125,7 @@ protected:
                             QTimer::singleShot(0, page, [this, page, row] {
                                 if (!page || !row) return;
                                 run_project_invite_task(page, [](auto& api) { return api.voice_privacy(); },
-                                    [row](const auto& result) { if (row && result.ok) row->setValue(voice_privacy_summary(result)); });
+                                    [row](const auto& result) { if (row && result.ok) row->setValue(people_privacy_summary(result.rule)); });
                             });
                         });
                 });
@@ -18305,6 +18334,10 @@ protected:
                 auto* row = native_settings_row(sheet.body, "Group Invitations");
                 row->setObjectName("liveGroupInvitePrivacy");
                 bind_group_invite_privacy(sheet.dialog, row);
+                continue;
+            }
+            if (title == "Last Seen & Online" && uses_project_backend()) {
+                bind_presence_privacy(sheet.dialog, native_settings_row(sheet.body, title));
                 continue;
             }
             if (title == "Date of Birth" && uses_project_backend()) {
@@ -35090,6 +35123,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && !member->peer_profile_details("conv_alice_bob").birthday, "removing the date did not withdraw it");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved and removed an account birthday with a private audience and a real exception\n";
+                show_native_privacy_page();
+                auto* presence_page = first_top_level("privacySettingsModal");
+                auto* presence_row = presence_page ? presence_page->findChild<NativeSettingsRow*>("livePresencePrivacy") : nullptr;
+                require(presence_row && wait_for([&] { return presence_row->value() == "Everybody"; }),
+                        "Privacy and Security did not load live last seen settings");
+                const auto open_presence_rule = [&] {
+                    presence_row->click();
+                    require(wait_for([] {
+                        const auto* page = first_top_level("privacyRuleModal");
+                        return page && page->property("privacyRuleId").toString() == "last_seen";
+                    }), "the native last seen privacy editor did not open");
+                    return first_top_level("privacyRuleModal");
+                };
+                const auto alice_status = [&] {
+                    const auto current = member->presence_query({"u_alice"});
+                    require(current.ok && current.users.size() == 1, "the peer presence query failed");
+                    return current.users.front();
+                };
+                require(alice_status().online, "Alice was not initially visible to Bob");
+                auto* presence_rule = open_presence_rule();
+                QAbstractButton* presence_nobody = nullptr;
+                for (auto* option : presence_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
+                    if (option->property("privacyOption").toString() == "nobody") presence_nobody = option;
+                require(presence_nobody, "the last seen editor omitted Nobody");
+                presence_nobody->click();
+                presence_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && presence_row->value() == "Nobody"; }),
+                        "the native last seen rule did not save");
+                const auto masked = alice_status();
+                require(!masked.online && masked.last_seen_at_ms == 0, "the last seen rule leaked the active account");
+                presence_rule = open_presence_rule();
+                presence_rule->findChild<QPushButton*>("privacyRuleAlways")->click();
+                auto* presence_picker = first_top_level("privacyExceptionsModal");
+                auto* presence_accounts = presence_picker ? presence_picker->findChild<QListWidget*>("birthdayExceptionPeers") : nullptr;
+                require(presence_accounts && wait_for([&] { return presence_accounts->count() > 0; }),
+                        "the last seen exceptions did not load");
+                QListWidgetItem* presence_bob = nullptr;
+                for (int index = 0; index < presence_accounts->count(); ++index)
+                    if (presence_accounts->item(index)->data(Qt::UserRole).toString() == "u_bob") presence_bob = presence_accounts->item(index);
+                require(presence_bob, "Bob was missing from last seen exceptions");
+                presence_bob->setSelected(true);
+                QPushButton* presence_save = nullptr;
+                for (auto* button : presence_picker->findChildren<QPushButton*>())
+                    if (button->text() == "Save") presence_save = button;
+                require(presence_save, "the last seen exception picker omitted Save");
+                presence_save->click();
+                presence_rule->findChild<QPushButton*>("privacyRuleSave")->click();
+                require(wait_for([&] { return !first_top_level("privacyRuleModal") && presence_row->value().contains("+1"); })
+                    && alice_status().online, "the saved last seen exception did not restore Bob's visibility");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved last seen privacy and restored exact presence for a real exception\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;

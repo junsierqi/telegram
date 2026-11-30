@@ -225,10 +225,11 @@ class AccountLifecycleService:
                     "never": [peer for peer in voices["never"] if peer != user_id],
                     "revision": voices["revision"] + 1,
                 }
-            birthday = settings.get("birthday")
-            if birthday and any(user_id in birthday[key] for key in ("always", "never")):
-                settings["birthday"] = {**birthday, "revision": birthday["revision"] + 1,
-                    **{key: [peer for peer in birthday[key] if peer != user_id] for key in ("always", "never")}}
+            for name in ("birthday", "presence_privacy"):
+                rule = settings.get(name)
+                if rule and any(user_id in rule[key] for key in ("always", "never")):
+                    settings[name] = {**rule, "revision": rule["revision"] + 1,
+                        **{key: [peer for peer in rule[key] if peer != user_id] for key in ("always", "never")}}
             for key in ("group_invite_always_allow_user_ids", "group_invite_never_allow_user_ids"):
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]
