@@ -155,6 +155,21 @@ class CallRecord:
     relay_endpoint: str = ""
     relay_region: str = ""
     relay_key_b64: str = ""
+    started_at_ms: int = 0
+    accepted_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class CallHistoryRecord:
+    call_id: str
+    caller_user_id: str
+    callee_user_id: str
+    kind: str
+    outcome: str
+    started_at_ms: int
+    accepted_at_ms: int
+    ended_at_ms: int
+    hidden_for_user_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -279,6 +294,8 @@ class InMemoryState:
         # M109 voice/video calls — in-memory only; runtime restart drops
         # in-flight calls (acceptable for a real-time channel).
         self.calls: dict[str, CallRecord] = {}
+        self.call_history: dict[str, CallHistoryRecord] = {}
+        self.calls_lock = RLock()
         self.contacts: dict[str, list[str]] = {}
         # Per-owner contact display aliases, matching Telegram's edit-contact
         # model without changing the target user's global profile name.
@@ -363,6 +380,7 @@ class InMemoryState:
             "devices": [asdict(device) for device in self.devices.values()],
             "conversations": [asdict(conversation) for conversation in self.conversations.values()],
             "remote_sessions": [asdict(session) for session in self.remote_sessions.values()],
+            "call_history": [asdict(call) for call in self.call_history.values()],
             "sessions": [asdict(session) for session in self.sessions.values()],
             "contacts": {owner: list(targets) for owner, targets in self.contacts.items()},
             "contact_aliases": {
@@ -581,6 +599,7 @@ class InMemoryState:
                 for entry in attachments
             }
         self.avatar_blobs = {entry["photo_id"]: AvatarBlobRecord(**entry) for entry in payload.get("avatar_blobs", [])}
+        self.call_history = {entry["call_id"]: CallHistoryRecord(**entry) for entry in payload.get("call_history", [])}
 
     def sessions_for_user(self, user_id: str) -> list[SessionRecord]:
         return [session for session in self.sessions.values() if session.user_id == user_id]
@@ -650,6 +669,7 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS push_tokens (user_id TEXT NOT NULL, device_id TEXT NOT NULL, platform TEXT NOT NULL, token TEXT NOT NULL, registered_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, device_id, platform));
             CREATE TABLE IF NOT EXISTS contacts (
               owner_user_id TEXT NOT NULL,
@@ -726,7 +746,7 @@ class InMemoryState:
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases",
-                          "conversation_reports", "account_settings", "account_features", "push_tokens"):
+                          "conversation_reports", "account_settings", "account_features", "call_history", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -743,6 +763,10 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO account_features (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(value)) for uid, value in self.account_features.items()],
+            )
+            conn.executemany(
+                "INSERT INTO call_history (call_id, payload) VALUES (?, ?)",
+                [(key, json.dumps(asdict(call))) for key, call in self.call_history.items()],
             )
             conn.executemany(
                 "INSERT INTO push_tokens (user_id, device_id, platform, token, registered_at_ms) VALUES (?, ?, ?, ?, ?)",
@@ -1035,4 +1059,5 @@ class InMemoryState:
             payload["account_settings"] = account_settings
             account_features = {uid: json.loads(value) for uid, value in conn.execute("SELECT user_id, payload FROM account_features")}
             payload["account_features"] = account_features
+            payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
             self._apply_payload(payload)

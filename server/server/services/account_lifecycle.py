@@ -88,6 +88,12 @@ class AccountLifecycleService:
                         "created_at_ms": msg.get("created_at_ms"),
                         "attachment_id": msg.get("attachment_id", ""),
                     })
+        with self._state.calls_lock:
+            call_history = [
+                {key: value for key, value in asdict(call).items() if key != "hidden_for_user_ids"}
+                for call in self._state.call_history.values()
+                if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
+            ]
         return {
             "exported_at_ms": int(self._clock() * 1000),
             "user_id": user_id,
@@ -97,6 +103,7 @@ class AccountLifecycleService:
             "contacts": [{"target_user_id": cid} for cid in contacts_for_me],
             "push_tokens": push_tokens,
             "authored_messages": authored_messages,
+            "call_history": call_history,
         }
 
     # ---- delete ----
@@ -194,8 +201,13 @@ class AccountLifecycleService:
         for aliases in self._state.contact_aliases.values():
             aliases.pop(user_id, None)
 
-        self._state.users.pop(user_id, None)
-        self._state.save_runtime_state()
+        with self._state.calls_lock:
+            self._state.users.pop(user_id, None)
+            for records in (self._state.calls, self._state.call_history):
+                for call_id, call in list(records.items()):
+                    if user_id in (call.caller_user_id, call.callee_user_id):
+                        records.pop(call_id)
+            self._state.save_runtime_state()
 
         return {
             "user_id": user_id,

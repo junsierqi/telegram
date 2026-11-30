@@ -11,6 +11,9 @@ from .protocol import (
     AccountSettingsUpdateRequestPayload,
     GroupInvitePrivacyUpdateRequestPayload,
     CallActionRequestPayload,
+    CallHistoryChangedPayload,
+    CallHistoryDeleteRequestPayload,
+    CallHistoryListRequestPayload,
     CallInviteRequestPayload,
     CallStatePayload,
     ContactListResponsePayload,
@@ -209,7 +212,7 @@ class ServerApplication:
         )
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
-        self.call_session_service = CallSessionService(self.state)
+        self.call_session_service = CallSessionService(self.state, clock=self.clock)
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
@@ -2087,6 +2090,36 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.CALL_HISTORY_LIST_REQUEST, MessageType.CALL_HISTORY_DELETE_REQUEST):
+            try:
+                with self.call_session_service.signaling_lock:
+                    if message_type == MessageType.CALL_HISTORY_LIST_REQUEST:
+                        assert isinstance(payload, CallHistoryListRequestPayload)
+                        result = self.call_session_service.list_history(session.user_id, payload.before, payload.limit)
+                        return make_response(
+                            MessageType.CALL_HISTORY_RESPONSE, correlation_id=correlation_id,
+                            session_id=session_id, actor_user_id=session.user_id, payload=result,
+                        ).to_dict()
+                    assert isinstance(payload, CallHistoryDeleteRequestPayload)
+                    changes = self.call_session_service.delete_history(
+                        session.user_id, payload.call_id, payload.delete_all, payload.for_everyone,
+                    )
+                    for user_id, removed in changes.items():
+                        if removed:
+                            self._fanout_to_users(
+                                user_ids=[user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                                message_type=MessageType.CALL_HISTORY_CHANGED, payload=CallHistoryChangedPayload(removed),
+                                correlation_id=f"push_call_history_{correlation_id}",
+                            )
+                    return make_response(
+                        MessageType.CALL_HISTORY_CHANGED, correlation_id=correlation_id, session_id=session_id,
+                        actor_user_id=session.user_id, payload=CallHistoryChangedPayload(changes[session.user_id]),
+                    ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.CALL_INVITE_REQUEST:

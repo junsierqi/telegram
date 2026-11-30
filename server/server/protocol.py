@@ -435,6 +435,10 @@ class MessageType(StrEnum):
     CALL_DECLINE_REQUEST = "call_decline_request"
     CALL_END_REQUEST = "call_end_request"
     CALL_RENDEZVOUS_REQUEST = "call_rendezvous_request"
+    CALL_HISTORY_LIST_REQUEST = "call_history_list_request"
+    CALL_HISTORY_RESPONSE = "call_history_response"
+    CALL_HISTORY_DELETE_REQUEST = "call_history_delete_request"
+    CALL_HISTORY_CHANGED = "call_history_changed"
     CALL_STATE = "call_state"
     CALL_RENDEZVOUS_INFO = "call_rendezvous_info"
     ERROR = "error"
@@ -683,6 +687,43 @@ class CallRendezvousInfoPayload:
     relay_region: str
     relay_endpoint: str
     relay_key_b64: str  # AES-256-GCM session key, same wire format as M106
+
+
+@dataclass(slots=True)
+class CallHistoryListRequestPayload:
+    before: str
+    limit: int
+
+
+@dataclass(slots=True)
+class CallHistoryDeleteRequestPayload:
+    call_id: str
+    delete_all: bool
+    for_everyone: bool
+
+
+@dataclass(slots=True)
+class CallHistoryEntryPayload:
+    call_id: str
+    peer_user_id: str
+    peer_display_name: str
+    outgoing: bool
+    kind: str
+    outcome: str
+    started_at_ms: int
+    ended_at_ms: int
+    duration_ms: int
+
+
+@dataclass(slots=True)
+class CallHistoryResponsePayload:
+    entries: list[CallHistoryEntryPayload]
+    next_before: str
+
+
+@dataclass(slots=True)
+class CallHistoryChangedPayload:
+    removed_call_ids: list[str]
 
 
 @dataclass(slots=True)
@@ -2059,6 +2100,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             callee_user_id=payload.get("callee_user_id", ""),
             callee_device_id=payload.get("callee_device_id", ""),
             kind=payload.get("kind", "audio"),
+        )
+    if message_type == MessageType.CALL_HISTORY_LIST_REQUEST:
+        return CallHistoryListRequestPayload(before=payload.get("before", ""), limit=payload.get("limit", 50))
+    if message_type == MessageType.CALL_HISTORY_DELETE_REQUEST:
+        return CallHistoryDeleteRequestPayload(
+            call_id=payload.get("call_id", ""), delete_all=payload.get("delete_all", False),
+            for_everyone=payload.get("for_everyone", False),
         )
     if message_type in (
         MessageType.CALL_ACCEPT_REQUEST,

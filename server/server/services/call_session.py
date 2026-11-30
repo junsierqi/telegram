@@ -17,17 +17,21 @@ which is acceptable for a real-time channel.
 """
 from __future__ import annotations
 
-from threading import RLock
+import time
+from dataclasses import replace
+from typing import Callable
 from uuid import uuid4
 
 from ..media_crypto import generate_key_b64
 from ..protocol import (
+    CallHistoryEntryPayload,
+    CallHistoryResponsePayload,
     CallRendezvousInfoPayload,
     CallStatePayload,
     ErrorCode,
     ServiceError,
 )
-from ..state import CallRecord, InMemoryState
+from ..state import CallHistoryRecord, CallRecord, InMemoryState
 
 
 _RINGING = "ringing"
@@ -54,10 +58,12 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
 
 
 class CallSessionService:
-    def __init__(self, state: InMemoryState, *, default_relay: str = "relay.example.internal:5000") -> None:
+    def __init__(self, state: InMemoryState, *, default_relay: str = "relay.example.internal:5000",
+                 clock: Callable[[], float] = time.time) -> None:
         self._state = state
-        self.signaling_lock = RLock()
+        self.signaling_lock = state.calls_lock
         self._default_relay = default_relay
+        self._clock = clock
 
     def describe(self) -> str:
         return "voice/video call session service (M109)"
@@ -96,6 +102,7 @@ class CallSessionService:
             kind=kind,
             state=_RINGING,
             ring_all_devices=not callee_device_id,
+            started_at_ms=self._now_ms(),
             relay_endpoint=self._default_relay,
             relay_region="dev",
         )
@@ -112,6 +119,7 @@ class CallSessionService:
         if not record.relay_key_b64:
             record.relay_key_b64 = generate_key_b64()
         record.callee_device_id = device_id
+        record.accepted_at_ms = max(record.started_at_ms, self._now_ms())
         return self._to_state_payload(record, detail="accepted")
 
     def decline(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
@@ -120,7 +128,7 @@ class CallSessionService:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state != _RINGING:
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
-        record.state = _DECLINED
+        self._finish(record, _DECLINED)
         return self._to_state_payload(record, detail="declined_by_callee")
 
     def end(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
@@ -133,10 +141,10 @@ class CallSessionService:
             # Caller hung up while it was still ringing -> caller-side cancel.
             if actor_user_id != record.caller_user_id:
                 raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
-            record.state = _CANCELED
+            self._finish(record, _CANCELED)
             detail = "canceled_by_caller"
         else:
-            record.state = _ENDED
+            self._finish(record, _ENDED)
             role = "caller" if actor_user_id == record.caller_user_id else "callee"
             detail = f"ended_by_{role}"
         return self._to_state_payload(record, detail=detail)
@@ -155,7 +163,94 @@ class CallSessionService:
             relay_key_b64=record.relay_key_b64,
         )
 
-    # ---- internals ----
+    def list_history(self, user_id: str, before: str, limit: int) -> CallHistoryResponsePayload:
+        if (not isinstance(before, str) or len(before) > 72
+                or type(limit) is not int or not 1 <= limit <= 100):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a valid call history page.")
+        cursor = None
+        if before:
+            time_text, separator, call_id = before.partition(":")
+            if not separator or not time_text.isascii() or not time_text.isdecimal() or not call_id:
+                raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a valid call history page.")
+            cursor = (int(time_text), call_id)
+        records = sorted(
+            (record for record in self._state.call_history.values()
+             if self._history_visible(record, user_id)
+             and (cursor is None or (record.ended_at_ms, record.call_id) < cursor)),
+            key=lambda record: (record.ended_at_ms, record.call_id), reverse=True,
+        )
+        page = records[:limit]
+        next_before = f"{page[-1].ended_at_ms}:{page[-1].call_id}" if len(records) > limit else ""
+        return CallHistoryResponsePayload([self._history_entry(record, user_id) for record in page], next_before)
+
+    def delete_history(self, user_id: str, call_id: str, delete_all: bool,
+                       for_everyone: bool) -> dict[str, list[str]]:
+        if (not isinstance(call_id, str) or type(delete_all) is not bool or type(for_everyone) is not bool
+                or bool(call_id) == delete_all):
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose which calls to delete.")
+        if delete_all:
+            records = [record for record in self._state.call_history.values() if self._history_visible(record, user_id)]
+        else:
+            record = self._state.call_history.get(call_id)
+            if record is None or not self._history_visible(record, user_id):
+                raise ServiceError(ErrorCode.UNKNOWN_CALL)
+            records = [record]
+        changes: dict[str, list[str]] = {user_id: []}
+        for record in records:
+            participants = [record.caller_user_id, record.callee_user_id]
+            for participant in participants if for_everyone else [user_id]:
+                if participant not in record.hidden_for_user_ids:
+                    changes.setdefault(participant, []).append(record.call_id)
+            hidden = list(dict.fromkeys(record.hidden_for_user_ids + (participants if for_everyone else [user_id])))
+            if len(hidden) == len(participants):
+                self._state.call_history.pop(record.call_id, None)
+            else:
+                self._state.call_history[record.call_id] = replace(record, hidden_for_user_ids=hidden)
+        if records:
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                for record in records:
+                    self._state.call_history[record.call_id] = record
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not delete call history. Try again.") from None
+        return changes
+
+    def _finish(self, record: CallRecord, outcome: str) -> None:
+        history = CallHistoryRecord(
+            call_id=record.call_id, caller_user_id=record.caller_user_id, callee_user_id=record.callee_user_id,
+            kind=record.kind, outcome=outcome, started_at_ms=record.started_at_ms,
+            accepted_at_ms=record.accepted_at_ms,
+            ended_at_ms=max(record.started_at_ms, record.accepted_at_ms, self._now_ms()),
+        )
+        self._state.call_history[record.call_id] = history
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            self._state.call_history.pop(record.call_id, None)
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
+        record.state = outcome
+        record.relay_key_b64 = ""
+
+    def _now_ms(self) -> int:
+        return int(self._clock() * 1000)
+
+    @staticmethod
+    def _history_visible(record: CallHistoryRecord, user_id: str) -> bool:
+        return user_id in (record.caller_user_id, record.callee_user_id) and user_id not in record.hidden_for_user_ids
+
+    def _history_entry(self, record: CallHistoryRecord, user_id: str) -> CallHistoryEntryPayload:
+        outgoing = record.caller_user_id == user_id
+        peer = record.callee_user_id if outgoing else record.caller_user_id
+        profile = self._state.users.get(peer)
+        return CallHistoryEntryPayload(
+            call_id=record.call_id, peer_user_id=peer,
+            peer_display_name=profile.public_display_name if profile else "Deleted Account",
+            outgoing=outgoing, kind=record.kind, outcome=record.outcome,
+            started_at_ms=record.started_at_ms, ended_at_ms=record.ended_at_ms,
+            duration_ms=record.ended_at_ms - record.accepted_at_ms if record.outcome == _ENDED else 0,
+        )
+
+    # ---- signaling internals ----
 
     def notification_devices(self, call_id: str) -> dict[str, str]:
         record = self._lookup(call_id)
