@@ -172,6 +172,7 @@ from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusService
+from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
@@ -236,6 +237,7 @@ class ServerApplication:
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
         self.emoji_status = EmojiStatusService(self.state)
+        self.business_hours = BusinessHoursService(self.state)
         self.quick_replies = QuickReplyService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments,
@@ -1161,6 +1163,27 @@ class ServerApplication:
                     result = self.notification_rules.get(session.user_id)
                 return make_response(MessageType.NOTIFICATION_RULES_RESPONSE, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.BUSINESS_HOURS_GET_REQUEST, MessageType.BUSINESS_HOURS_UPDATE_REQUEST,
+                            MessageType.BUSINESS_TIMEZONES_REQUEST):
+            try:
+                response_type = MessageType.BUSINESS_HOURS_RESPONSE
+                if message_type == MessageType.BUSINESS_TIMEZONES_REQUEST:
+                    result = self.business_hours.timezones(self.clock())
+                    response_type = MessageType.BUSINESS_TIMEZONES_RESPONSE
+                elif message_type == MessageType.BUSINESS_HOURS_UPDATE_REQUEST:
+                    result, changed = self.business_hours.update(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.BUSINESS_HOURS_CHANGED,
+                            payload=result, correlation_id="push_business_hours")
+                else:
+                    result = self.business_hours.get(session.user_id)
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)

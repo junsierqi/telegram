@@ -2440,6 +2440,59 @@ backend::NotificationRules ControlPlaneClient::notification_rules(const std::opt
     return result;
 }
 
+backend::BusinessHours ControlPlaneClient::business_hours(const std::optional<backend::BusinessHoursUpdate>& update) {
+    std::string payload = "{}";
+    if (update) {
+        payload = std::string("{\"enabled\":") + (update->enabled ? "true" : "false")
+            + ",\"timezone\":" + quote(update->timezone) + ",\"revision\":" + std::to_string(update->revision)
+            + ",\"week\":[";
+        bool first = true;
+        for (const auto& interval : update->week) {
+            if (!std::exchange(first, false)) payload += ',';
+            payload += "{\"start\":" + std::to_string(interval.start) + ",\"end\":" + std::to_string(interval.end) + '}';
+        }
+        payload += "]}";
+    }
+    backend::BusinessHours result;
+    const auto body = parse_domain_response(send_and_wait(update ? "business_hours_update_request" : "business_hours_get_request", payload),
+        "business_hours_response", result);
+    if (!body) return result;
+    const auto* week = find_member(*body, "week");
+    if (!week || !week->is_array()) return result;
+    auto& schedule = result.schedule;
+    schedule.enabled = extract_bool(*body, "enabled");
+    schedule.timezone = extract_string(*body, "timezone");
+    schedule.revision = extract_number(*body, "revision");
+    result.premium = extract_bool(*body, "premium");
+    for (const auto& value : *week->as_array()) {
+        const auto* interval = value.as_object();
+        if (!interval) return result;
+        const auto start = extract_number(*interval, "start"), end = extract_number(*interval, "end");
+        if (start < 0 || end <= start || end > 10080) return result;
+        schedule.week.push_back({int(start), int(end)});
+    }
+    result.ok = true;
+    return result;
+}
+
+backend::BusinessTimezones ControlPlaneClient::business_timezones() {
+    backend::BusinessTimezones result;
+    const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);
+    if (!body) return result;
+    const auto* timezones = find_member(*body, "timezones");
+    if (!timezones || !timezones->is_array()) return result;
+    for (const auto& value : *timezones->as_array()) {
+        const auto* item = value.as_object();
+        if (!item) return result;
+        auto id = extract_string(*item, "id"), name = extract_string(*item, "name");
+        const auto offset = extract_number(*item, "utc_offset");
+        if (id.empty() || name.empty() || offset < -50400 || offset > 50400) return result;
+        result.timezones.push_back({std::move(id), std::move(name), int(offset)});
+    }
+    result.ok = !result.timezones.empty();
+    return result;
+}
+
 backend::QuickReplies ControlPlaneClient::list_quick_replies() {
     backend::QuickReplies result;
     const auto body = parse_domain_response(send_and_wait("quick_replies_list_request", "{}"), "quick_replies_list_response", result);

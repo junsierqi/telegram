@@ -83,6 +83,7 @@
 #include <QResizeEvent>
 #include <QSet>
 #include <QTimer>
+#include <QTimeZone>
 #include <QThreadPool>
 
 #include <QAction>
@@ -19886,6 +19887,9 @@ protected:
         std::uint64_t generation=0;
         std::string actor,scope;
         desktop_ui::NativeBusinessHoursDraft draft;
+        std::optional<desktop_ui::NativeBusinessHoursDraft> persisted;
+        long long revision = 0;
+        bool saving = false;
         bool saveUnavailable=false;
     };
     bool business_hours_context_valid(const std::shared_ptr<BusinessHoursState>& state)const {
@@ -19953,12 +19957,80 @@ protected:
         for(const auto& zone:zones){auto* row=new NativeRadioButton(desktop_ui::nativeBusinessTimezoneName(zone));row->setObjectName("businessHoursZone_"+zone.id);row->setFixedHeight(rowIndex?30:38);row->setContentsMargins(24,0,24,0);row->setProperty("nativeIndicatorTop",rowIndex?0:8);row->setProperty("nativeIndicatorTextSkip",10);row->setProperty("nativeIndicatorTextTop",2);++rowIndex;row->setStyleSheet("background:transparent;font-size:13px;");group->addButton(row);row->setChecked(zone.id==selected);if(row->isChecked())selectedRow=row;box.body->addWidget(row);connect(row,&QRadioButton::clicked,box.dialog,[this,dialog=QPointer<QDialog>(box.dialog),id=zone.id,apply,contextValid]{if(!dialog||!contextValid()||modal_host_->activeDialog()!=dialog)return;apply(id);if(dialog)dialog->accept();});}
         box.body->addStretch();auto* close=business_hours_button(box,"lng_close","businessHoursZoneClose");connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);present_dialog(box.dialog);if(selectedRow)QTimer::singleShot(0,box.dialog,[scroll=box.scroll,selectedRow]{scroll->ensureWidgetVisible(selectedRow,0,scroll->viewport()->height()/2);});return box.dialog;
     }
+    static desktop_ui::NativeBusinessHoursDraft project_business_hours_draft(const backend::BusinessHoursUpdate& schedule) {
+        desktop_ui::NativeBusinessHoursDraft draft;
+        draft.enabled = schedule.enabled;
+        draft.timezone = qstr(schedule.timezone);
+        for (const auto& interval : schedule.week) draft.week.push_back({interval.start, interval.end});
+        return draft;
+    }
+
+    void save_project_business_hours(const std::shared_ptr<BusinessHoursState>& state) {
+        if (!business_hours_context_valid(state) || !state->persisted || state->saving
+            || state->draft == *state->persisted) return;
+        backend::BusinessHoursUpdate request;
+        request.enabled = state->draft.enabled;
+        request.timezone = str(state->draft.timezone);
+        request.revision = state->revision;
+        for (const auto& interval : state->draft.week) request.week.push_back({interval.start, interval.end});
+        state->saving = true;
+        std::thread([this, owner = QPointer<DesktopWindow>(this), state, request = std::move(request)] {
+            const auto result = state->provider->business_hours(request);
+            QMetaObject::invokeMethod(qApp, [this, owner, state, result] {
+                if (!owner || !business_hours_context_valid(state)) return;
+                state->saving = false;
+                state->saveUnavailable = !result.ok;
+                if (!result.ok) {
+                    show_native_toast(qstr(result.error_code == "business_hours_conflict"
+                        ? "Business hours changed on another device. Reopen to load the latest schedule."
+                        : result.error_message.empty()
+                            ? "Couldn't save business hours. Reopen to try again."
+                            : result.error_message));
+                    return;
+                }
+                state->draft = project_business_hours_draft(result.schedule);
+                state->persisted = state->draft;
+                state->revision = result.schedule.revision;
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     QDialog* show_native_business_hours_page(QVector<desktop_ui::NativeBusinessTimezone> zones={}) {
         if(!client_||store_.current_user_id().empty())return nullptr;
         if(!business_hours_context_valid(business_hours_state_)){business_hours_state_=std::make_shared<BusinessHoursState>();business_hours_state_->provider=client_;business_hours_state_->generation=session_generation_;business_hours_state_->actor=store_.current_user_id();business_hours_state_->scope=store_.account_scope();}
-        const auto state=business_hours_state_;const auto initial=state->draft;
-        if(!args_.preview_premium)zones.clear(); // No server timezone contract yet.
-        if(!zones.empty()&&std::none_of(zones.begin(),zones.end(),[&](const auto& z){return z.id==state->draft.timezone;})){const auto offset=QDateTime::currentDateTime().offsetFromUtc();const auto closest=std::min_element(zones.begin(),zones.end(),[offset](const auto& a,const auto& b){return std::abs(a.utcOffset-offset)<std::abs(b.utcOffset-offset);});state->draft.timezone=closest->id;}
+        const auto state = business_hours_state_;
+        const bool project = uses_project_backend();
+        bool service_available = false;
+        QString default_zone;
+        if (project) {
+            if (state->saving) {
+                show_native_toast("Saving business hours…");
+                return nullptr;
+            }
+            const auto current = state->provider->business_hours();
+            const auto server_zones = state->provider->business_timezones();
+            service_available = current.ok && current.premium && server_zones.ok;
+            if (current.ok) {
+                const auto saved = project_business_hours_draft(current.schedule);
+                if (!state->persisted || state->draft == *state->persisted || state->revision != current.schedule.revision)
+                    state->draft = saved;
+                state->persisted = saved;
+                state->revision = current.schedule.revision;
+            }
+            zones.clear();
+            if (server_zones.ok) {
+                for (const auto& option : server_zones.timezones)
+                    zones.push_back({qstr(option.id), qstr(option.name), option.utc_offset});
+                const auto system_zone = QString::fromUtf8(QTimeZone::systemTimeZoneId());
+                default_zone = std::any_of(zones.begin(), zones.end(), [&](const auto& zone) {
+                    return zone.id == system_zone;
+                }) ? system_zone : QStringLiteral("UTC");
+            }
+        } else {
+            if (!args_.preview_premium) zones.clear();
+        }
+        const auto initial = state->draft;
+        if(!project&&!zones.empty()&&std::none_of(zones.begin(),zones.end(),[&](const auto& z){return z.id==state->draft.timezone;})){const auto offset=QDateTime::currentDateTime().offsetFromUtc();const auto closest=std::min_element(zones.begin(),zones.end(),[offset](const auto& a,const auto& b){return std::abs(a.utcOffset-offset)<std::abs(b.utcOffset-offset);});state->draft.timezone=closest->id;}
         auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_hours_title"),"businessHoursModal",700);sheet.dialog->setProperty("nativeBlockBackdropDismiss",true);sheet.dialog->setProperty("businessHoursLocalOnly",true);
         auto* intro=desktop_ui::nativeBusinessCover("hours",desktop_ui::nativeBusinessLabel("lng_hours_about"));intro->setObjectName("businessHoursIntro");sheet.body->addWidget(intro);sheet.body->addSpacing(6);
         auto* enabled=new NativeSettingsToggleRow(desktop_ui::nativeBusinessLabel("lng_hours_show"));enabled->setObjectName("businessHoursEnabled");enabled->toggleButton()->setChecked(state->draft.enabled);sheet.body->addWidget(enabled);
@@ -19968,13 +20040,29 @@ protected:
         body->addSpacing(6);body->addWidget(new NativeSettingsDivider());body->addSpacing(6);auto* zone=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_hours_time_zone"));zone->setObjectName("businessHoursTimezone");body->addWidget(zone);auto* wrap=new NativeSlideWrap(details);sheet.body->addWidget(wrap);sheet.body->addStretch();
         const auto contextValid=[this,state,page=QPointer<QDialog>(sheet.dialog)]{return page&&business_hours_context_valid(state);};
         const auto active=[this,contextValid,page=QPointer<QDialog>(sheet.dialog)]{return contextValid()&&modal_host_&&modal_host_->activeDialog()==page;};
-        const auto refresh=[state,weeks,zone,zones]{for(int day=0;day<7;++day)weeks[day]->setIntervals(desktop_ui::nativeBusinessDay(state->draft.week,day));QString value;for(const auto& z:zones)if(z.id==state->draft.timezone)value=desktop_ui::nativeBusinessTimezoneName(z);zone->setValue(value);};refresh();wrap->setShown(state->draft.enabled,false);
-        connect(enabled->toggleButton(),&QPushButton::toggled,sheet.dialog,[state,wrap,active](bool on){if(!active())return;state->draft.enabled=on;wrap->setShown(on);});
+        const auto refresh=[state,weeks,zone,zones,project]{for(int day=0;day<7;++day)weeks[day]->setIntervals(desktop_ui::nativeBusinessDay(state->draft.week,day));QString value=project?state->draft.timezone:QString();for(const auto& z:zones)if(z.id==state->draft.timezone)value=desktop_ui::nativeBusinessTimezoneName(z);zone->setValue(value);};refresh();wrap->setShown(state->draft.enabled,false);
+        connect(enabled->toggleButton(),&QPushButton::toggled,sheet.dialog,[state,wrap,active,refresh,default_zone](bool on){if(!active())return;state->draft.enabled=on;if(on&&state->draft.timezone.isEmpty()){state->draft.timezone=default_zone;refresh();}wrap->setShown(on);});
         for(int day=0;day<7;++day){auto* row=weeks[day];connect(row->toggle(),&QAbstractButton::clicked,sheet.dialog,[state,day,active,refresh](bool on){if(!active()){refresh();return;}state->draft.week=desktop_ui::nativeBusinessReplaceDay(state->draft.week,day,on?desktop_ui::NativeBusinessIntervals{{0,1440}}:desktop_ui::NativeBusinessIntervals{});refresh();});
             connect(row,&QPushButton::clicked,sheet.dialog,[this,state,day,active,contextValid,refresh]{if(!active())return;show_native_business_hour_day(day,desktop_ui::nativeBusinessDay(state->draft.week,day),[state,day,contextValid,refresh](auto intervals){if(!contextValid())return;state->draft.week=desktop_ui::nativeBusinessReplaceDay(state->draft.week,day,std::move(intervals));refresh();},contextValid);});}
         connect(zone,&QPushButton::clicked,sheet.dialog,[this,state,zones,active,contextValid,refresh,page=QPointer<QDialog>(sheet.dialog)]{if(!active())return;if(zones.empty()){show_native_toast("Time zones are unavailable on this server.",page);return;}show_native_business_hour_zones(zones,state->draft.timezone,[state,contextValid,refresh](QString id){if(!contextValid())return;state->draft.timezone=std::move(id);refresh();},contextValid);});
-        connect(sheet.dialog,&QDialog::finished,this,[this,state,initial]{if(!business_hours_context_valid(state)||state->draft==initial)return;state->saveUnavailable=true;show_native_toast("Business Hours couldn't be saved to the server. Your edits remain in this session.",this);});
-        present_dialog(sheet.dialog);sheet.dialog->setAccessibleDescription("Business Hours server state is unavailable; local session draft only.");if(!desktop_ui::is_preview_backend(*client_))show_native_toast("This server does not provide Business Hours yet. Changes stay in this session.",sheet.dialog);return sheet.dialog;
+        connect(sheet.dialog,&QDialog::finished,this,[this,state,initial,project,service_available] {
+            if (!business_hours_context_valid(state)) return;
+            if (project) {
+                if (service_available) save_project_business_hours(state);
+            } else if (state->draft != initial) {
+                state->saveUnavailable = true;
+                show_native_toast("Business Hours couldn't be saved to the server. Your edits remain in this session.", this);
+            }
+        });
+        if (project) {
+            sheet.dialog->setProperty("businessHoursLocalOnly", !service_available);
+            enabled->setEnabled(service_available);
+            details->setEnabled(service_available);
+        }
+        present_dialog(sheet.dialog);
+        sheet.dialog->setAccessibleDescription(service_available ? "Business hours saved to your account." : "Business Hours are unavailable on this server.");
+        if (project && !service_available) show_native_toast("Could not load business hours.", sheet.dialog);
+        return sheet.dialog;
     }
 
     bool apply_native_business_sponsored(QPointer<QWidget> panel,
@@ -32867,6 +32955,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && std::next(first)->text == "Quick follow-up";
                 }), "selecting the quick reply did not deliver both formatted messages in order");
                 std::cout << "[ok ] desktop used a partial slash command to send the full rich quick reply to a real private chat\n";
+            }
+            {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "the Business Hours test could not open Settings");
+                settings->findChild<QPushButton*>("settingsHubBusinessRow")->click();
+                auto* hub = first_top_level("businessModal");
+                require(hub, "Settings could not open Business for the schedule test");
+                auto* business = hub->findChild<QWidget*>("businessPage");
+                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_business_hours");
+                require(business && entry && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                        "the Business Hours entry did not load the real Premium entitlement");
+                const auto open_hours = [&] {
+                    entry->click();
+                    auto* page = first_top_level("businessHoursModal");
+                    require(page && !page->property("businessHoursLocalOnly").toBool(),
+                            "Business Hours failed to load its live schedule and time zones");
+                    return page;
+                };
+                auto* page = open_hours();
+                auto* counters = dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessHoursEnabled"));
+                require(counters && !counters->toggleButton()->isChecked(), "Business Hours should initially be disabled");
+                counters->toggleButton()->click();
+                auto* monday = page->findChild<QAbstractButton*>("businessHoursDayToggle_0");
+                require(monday && wait_for([&] { return monday->isVisible(); }), "enabling Business Hours omitted Monday");
+                monday->click();
+                auto* timezone = page->findChild<QPushButton*>("businessHoursTimezone");
+                require(timezone, "Business Hours omitted its time zone row");
+                timezone->click();
+                auto* picker = first_top_level("businessHoursZoneModal");
+                require(picker, "the live time zone picker did not open");
+                auto* new_york = picker->findChild<QAbstractButton*>("businessHoursZone_America/New_York");
+                require(new_york, "the time zone picker did not offer the service's New York identifier");
+                new_york->click();
+                require(wait_for([] { return !first_top_level("businessHoursZoneModal"); }), "choosing the time zone did not return to Business Hours");
+                page->findChild<QToolButton*>("nativeSettingsBack")->click();
+                require(wait_for([&] { return !first_top_level("businessHoursModal") && !business_hours_state_->saving; }),
+                        "leaving Business Hours did not finish saving the changes");
+                const auto saved = client_->business_hours();
+                require(saved.ok && saved.schedule.enabled && saved.schedule.timezone == "America/New_York"
+                        && saved.schedule.revision == 1 && saved.schedule.week.size() == 1
+                        && saved.schedule.week[0].start == 0 && saved.schedule.week[0].end == 1440,
+                        "the service did not keep the selected time zone and Monday interval");
+                page = open_hours();
+                counters = dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("businessHoursEnabled"));
+                require(counters && counters->toggleButton()->isChecked()
+                        && page->findChild<QAbstractButton*>("businessHoursDayToggle_0")->isChecked(),
+                        "Business Hours did not reopen with its saved schedule");
+                page->findChild<QToolButton*>("nativeSettingsBack")->click();
+                require(client_->business_hours().schedule.revision == 1, "leaving an unchanged Business Hours page wrote a second revision");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved and reloaded Business Hours with a real IANA time zone\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

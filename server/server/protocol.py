@@ -76,6 +76,7 @@ class ErrorCode(StrEnum):
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
     QUICK_REPLY_CONFLICT = "quick_reply_conflict"
     QUICK_REPLY_NOT_FOUND = "quick_reply_not_found"
+    BUSINESS_HOURS_CONFLICT = "business_hours_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -416,6 +417,12 @@ class MessageType(StrEnum):
     QUICK_REPLY_RESPONSE = "quick_reply_response"
     QUICK_REPLY_SEND_REQUEST = "quick_reply_send_request"
     QUICK_REPLY_SEND_RESPONSE = "quick_reply_send_response"
+    BUSINESS_HOURS_GET_REQUEST = "business_hours_get_request"
+    BUSINESS_HOURS_UPDATE_REQUEST = "business_hours_update_request"
+    BUSINESS_HOURS_RESPONSE = "business_hours_response"
+    BUSINESS_HOURS_CHANGED = "business_hours_changed"
+    BUSINESS_TIMEZONES_REQUEST = "business_timezones_request"
+    BUSINESS_TIMEZONES_RESPONSE = "business_timezones_response"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
     REPORT_CONVERSATION_REQUEST = "report_conversation_request"
     REPORT_CONVERSATION_RESPONSE = "report_conversation_response"
@@ -895,6 +902,14 @@ class ContactShareResponsePayload:
 @dataclass(slots=True)
 class ContactListResponsePayload:
     contacts: list[ContactDescriptor]
+
+
+@dataclass(slots=True)
+class BusinessHoursUpdateRequestPayload:
+    enabled: bool
+    timezone: str
+    week: list[dict]
+    revision: int
 
 
 @dataclass(slots=True)
@@ -2207,6 +2222,11 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.BUSINESS_HOURS_UPDATE_REQUEST:
+        return BusinessHoursUpdateRequestPayload(payload.get("enabled"), payload.get("timezone", ""),
+                                                 payload.get("week"), payload.get("revision", -1))
+    if message_type in (MessageType.BUSINESS_HOURS_GET_REQUEST, MessageType.BUSINESS_TIMEZONES_REQUEST):
+        return {}
     if message_type == MessageType.QUICK_REPLY_SEND_REQUEST:
         return QuickReplySendRequestPayload(
             payload.get("conversation_id", ""), payload.get("id", ""),

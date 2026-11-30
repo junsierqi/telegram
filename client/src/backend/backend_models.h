@@ -636,6 +636,33 @@ struct NotificationRulesUpdate {
     std::vector<NotificationException> exceptions;
 };
 
+struct BusinessHoursInterval {
+    int start = 0;
+    int end = 0;
+};
+
+struct BusinessHoursUpdate {
+    bool enabled = false;
+    std::string timezone;
+    std::vector<BusinessHoursInterval> week;
+    long long revision = 0;
+};
+
+struct BusinessHours : AckResult {
+    BusinessHoursUpdate schedule;
+    bool premium = false;
+};
+
+struct BusinessTimezone {
+    std::string id;
+    std::string name;
+    int utc_offset = 0;
+};
+
+struct BusinessTimezones : AckResult {
+    std::vector<BusinessTimezone> timezones;
+};
+
 struct QuickReplyShortcut {
     std::string id;
     std::string name;
