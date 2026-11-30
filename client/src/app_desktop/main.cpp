@@ -17297,14 +17297,8 @@ protected:
                 });
             }
         });
-        native_settings_section(sheet.body,"Delete my account");auto* inactivity=native_settings_row(sheet.body,"If away for...","Unavailable");inactivity->setObjectName("privacyAccountInactivity");refresh_account_inactivity_row(page,inactivity);
-        QObject::connect(inactivity,&QPushButton::clicked,page,[this,page,inactivity=QPointer<NativeSettingsRow>(inactivity),valid]{if(!valid())return;auto* editor=show_account_inactivity_editor();QObject::connect(editor,&QDialog::finished,page,[this,page,inactivity,valid]{if(valid())refresh_account_inactivity_row(page,inactivity);});});
-        auto* fileConfirmations=new QWidget();fileConfirmations->setObjectName("privacyFileConfirmationsSection");auto* confirmationsLayout=new QVBoxLayout(fileConfirmations);confirmationsLayout->setContentsMargins(0,0,0,0);confirmationsLayout->setSpacing(0);
-        native_settings_section(confirmationsLayout,"File open confirmations");auto* confirmations=native_settings_row(confirmationsLayout,"Extensions whitelist");confirmations->setObjectName("privacyFileConfirmationsRow");native_settings_help(confirmationsLayout,"Open files with the following extensions without additional confirmation.");sheet.body->addWidget(fileConfirmations);
-        const auto refreshConfirmations=[wrap=QPointer<QWidget>(fileConfirmations),valid]{if(wrap&&valid()){QSettings settings;wrap->setVisible(telegram_like::client::downloads::has_file_open_overrides(telegram_like::client::downloads::read_file_open_preferences(settings)));}};
-        refreshConfirmations();connect(confirmations,&QPushButton::clicked,page,[this,page,valid,refreshConfirmations]{if(!valid())return;auto* editor=show_file_open_confirmations();connect(editor,&QDialog::finished,page,[refreshConfirmations]{refreshConfirmations();});});
         sheet.body->addStretch(); present_dialog(sheet.dialog);
-        if(projectTimer) run_project_invite_task(page,[](auto& backend) { return backend.auto_delete({}); },
+        if(projectTimer) run_project_invite_task(sheet.dialog,[](auto& backend) { return backend.auto_delete({}); },
             [updateTimerLabel](const auto& result) { if(result.ok) updateTimerLabel(result.seconds); });
     }
 
