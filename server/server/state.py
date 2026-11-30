@@ -476,6 +476,10 @@ class InMemoryState:
             payload = self._pg_repository.load()
             if payload is not None:
                 self._apply_payload(payload)
+            elif self.users:
+                # Demo accounts and devices must exist before the first
+                # session can be persisted using the PostgreSQL row path.
+                self.save_runtime_state()
             return
         if self._db_file is not None:
             self._load_sqlite_state()
@@ -491,7 +495,7 @@ class InMemoryState:
 
     def _apply_payload(self, payload: dict) -> None:
         users = payload.get("users", [])
-        if users:
+        if "users" in payload:
             self.users = {
                 entry["user_id"]: UserRecord(
                     user_id=entry["user_id"],
@@ -509,7 +513,7 @@ class InMemoryState:
             }
 
         devices = payload.get("devices", [])
-        if devices:
+        if "devices" in payload:
             self.devices = {
                 entry["device_id"]: DeviceRecord(
                     device_id=entry["device_id"],
@@ -525,7 +529,7 @@ class InMemoryState:
             }
 
         conversations = payload.get("conversations", [])
-        if conversations:
+        if "conversations" in payload:
             self.conversations = {
                 entry["conversation_id"]: ConversationRecord(
                     conversation_id=entry["conversation_id"],

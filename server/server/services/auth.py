@@ -135,10 +135,16 @@ class AuthService:
                 device_id=device_id,
                 last_seen_at=now,
             )
-            if existing_device is None:
-                self._state.save_runtime_state()
-            else:
-                self._state.persist_session(self._state.sessions[session_id])
+            try:
+                if existing_device is None:
+                    self._state.save_runtime_state()
+                else:
+                    self._state.persist_session(self._state.sessions[session_id])
+            except Exception:
+                self._state.sessions.pop(session_id, None)
+                if existing_device is None:
+                    self._state.devices.pop(device_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the sign-in session. Try again.") from None
             self._write_session_cache(session_id, user.user_id, device_id, now)
             return {
                 "session_id": session_id,

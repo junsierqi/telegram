@@ -656,7 +656,9 @@ class PostgresStateRepository:
                     }
                     for row in cur.fetchall()
                 ]
-                if not users:
+                cur.execute("SELECT payload FROM runtime_snapshots WHERE snapshot_key = 'main'")
+                snapshot_row = cur.fetchone()
+                if not users and snapshot_row is None:
                     return None
                 cur.execute(
                     """
@@ -755,8 +757,6 @@ class PostgresStateRepository:
                         change_payload = json.loads(change_payload)
                     if conversation_id in conversations_by_id:
                         conversations_by_id[conversation_id]["changes"].append(dict(change_payload))
-                cur.execute("SELECT payload FROM runtime_snapshots WHERE snapshot_key = 'main'")
-                snapshot_row = cur.fetchone()
                 snapshot = snapshot_row[0] if snapshot_row else {}
                 if isinstance(snapshot, str):
                     snapshot = json.loads(snapshot)

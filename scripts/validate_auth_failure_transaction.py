@@ -77,6 +77,15 @@ def test_real_tcp_storage(mode):
                     assert set(transport.keys()) == keys, 'Denied request wrote auth/presence cache keys'
                     restored = ServerApplication(**args)
                     assert restored.state._runtime_payload() == before, 'Denied request changed authoritative storage'
+            for device, operation in [('failed-write-device', 'save_runtime_state'),
+                                      ('connection-fixture-alice', 'persist_session')]:
+                with patch.object(app.state, operation, side_effect=OSError('fixture persistence failure')):
+                    denied = peer.request(MessageType.LOGIN_REQUEST, {
+                        'username': 'alice', 'password': 'alice_pw', 'device_id': device,
+                        'two_fa_code': generate_totp_code(secret)})
+                assert denied['type'] == 'error' and denied['payload']['code'] == 'unknown'
+                assert app.state._runtime_payload() == before and set(transport.keys()) == keys
+                assert ServerApplication(**args).state._runtime_payload() == before
             response = peer.request(MessageType.LOGIN_REQUEST, {
                 'username': 'alice', 'password': 'alice_pw', 'device_id': 'accepted-factor-device',
                 'two_fa_code': generate_totp_code(secret)})
