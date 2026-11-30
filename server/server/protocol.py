@@ -66,6 +66,8 @@ class ErrorCode(StrEnum):
     MESSAGE_ALREADY_DELETED = "message_already_deleted"
     INVALID_CHAT_FOLDER = "invalid_chat_folder"
     CHAT_FOLDERS_CONFLICT = "chat_folders_conflict"
+    INVALID_ARCHIVE_SETTINGS = "invalid_archive_settings"
+    ARCHIVE_SETTINGS_CONFLICT = "archive_settings_conflict"
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
@@ -180,6 +182,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.MESSAGE_ALREADY_DELETED: "That message has already been deleted.",
     ErrorCode.INVALID_CHAT_FOLDER: "Choose a valid chat folder.",
     ErrorCode.CHAT_FOLDERS_CONFLICT: "Your chat folders changed on another device. Reload and try again.",
+    ErrorCode.INVALID_ARCHIVE_SETTINGS: "Choose valid archive settings.",
+    ErrorCode.ARCHIVE_SETTINGS_CONFLICT: "Your archive settings changed on another device. Reload and try again.",
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
@@ -350,6 +354,10 @@ class MessageType(StrEnum):
     CHAT_FOLDERS_GET_REQUEST = "chat_folders_get_request"
     CHAT_FOLDERS_UPDATE_REQUEST = "chat_folders_update_request"
     CHAT_FOLDERS_RESPONSE = "chat_folders_response"
+    ARCHIVE_SETTINGS_GET_REQUEST = "archive_settings_get_request"
+    ARCHIVE_SETTINGS_UPDATE_REQUEST = "archive_settings_update_request"
+    ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
+    CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
     ACCOUNT_FEATURES_GET_REQUEST = "account_features_get_request"
     ACCOUNT_FEATURES_UPDATE_REQUEST = "account_features_update_request"
     ACCOUNT_FEATURES_RESPONSE = "account_features_response"
@@ -830,6 +838,26 @@ class ChatFoldersUpdateRequestPayload:
 class ChatFoldersResponsePayload:
     revision: int
     folders: list[ChatFolderDescriptor]
+
+@dataclass(slots=True)
+class ArchiveSettingsUpdateRequestPayload:
+    expected_revision: int
+    unarchive_policy: str
+    archive_and_mute: bool
+
+
+@dataclass(slots=True)
+class ArchiveSettingsResponsePayload:
+    revision: int
+    unarchive_policy: str
+    archive_and_mute: bool
+
+
+@dataclass(slots=True)
+class ConversationPreferencesChangedPayload:
+    conversation_id: str
+    archived: bool
+    muted_until_ms: int
 
 
 @dataclass(slots=True)
@@ -2048,6 +2076,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.CHAT_FOLDERS_UPDATE_REQUEST:
         return ChatFoldersUpdateRequestPayload(
             expected_revision=payload.get("expected_revision", -1), folders=payload.get("folders"),
+        )
+    if message_type == MessageType.ARCHIVE_SETTINGS_UPDATE_REQUEST:
+        return ArchiveSettingsUpdateRequestPayload(
+            expected_revision=payload.get("expected_revision", -1),
+            unarchive_policy=payload.get("unarchive_policy"),
+            archive_and_mute=payload.get("archive_and_mute"),
         )
     if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
         return AccountSettingsUpdateRequestPayload(

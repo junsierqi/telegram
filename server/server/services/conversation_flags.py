@@ -13,9 +13,6 @@ client's choice.
 """
 from __future__ import annotations
 
-import threading
-from typing import Callable
-
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
 
@@ -23,7 +20,7 @@ from ..state import InMemoryState
 class ConversationFlagsService:
     def __init__(self, state: InMemoryState) -> None:
         self._state = state
-        self._lock = threading.Lock()
+        self._lock = state.conversation_preferences_lock
 
     # ---- pinned ------------------------------------------------------
 
@@ -56,14 +53,26 @@ class ConversationFlagsService:
     def set_archived(self, user_id: str, conversation_id: str, archived: bool) -> bool:
         self._guard(user_id, conversation_id)
         with self._lock:
-            bag = self._state.archived_conversations.setdefault(user_id, set())
+            previous = self._state.archived_conversations.get(user_id)
+            bag = set(previous or ())
             if archived:
                 bag.add(conversation_id)
             else:
                 bag.discard(conversation_id)
-                if not bag:
+            if bag == (previous or set()):
+                return archived
+            if bag:
+                self._state.archived_conversations[user_id] = bag
+            else:
+                self._state.archived_conversations.pop(user_id, None)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if previous is None:
                     self._state.archived_conversations.pop(user_id, None)
-        self._state.save_runtime_state()
+                else:
+                    self._state.archived_conversations[user_id] = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your archive. Try again.") from None
         return archived
 
     def is_archived(self, user_id: str, conversation_id: str) -> bool:

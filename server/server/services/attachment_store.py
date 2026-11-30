@@ -40,6 +40,12 @@ class AttachmentBlobStore:
             raise FileNotFoundError(key)
         return path.read_bytes()
 
+    def discard(self, key: str) -> None:
+        if not key or self._root_dir is None:
+            return
+        self._validate_key(key)
+        (self._root_dir / key).unlink(missing_ok=True)
+
     def _validate_key(self, key: str) -> None:
         if not key or not self._SAFE_KEY.match(key):
             raise FileNotFoundError(key)

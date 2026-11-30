@@ -305,6 +305,7 @@ class InMemoryState:
         self.conversation_reports: list[dict[str, object]] = []
         self.account_settings: dict[str, dict[str, object]] = {}
         self.account_settings_lock = RLock()
+        self.conversation_preferences_lock = RLock()
         self.account_features: dict[str, dict[str, object]] = {}
         self.attachments: dict[str, AttachmentRecord] = {}
         self.avatar_blobs: dict[str, AvatarBlobRecord] = {}

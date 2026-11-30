@@ -7,13 +7,15 @@ import re
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from typing import Callable
 
 from ..protocol import (
     AttachmentFetchResponsePayload,
     ChannelLookupResponsePayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
+    ConversationPreferencesChangedPayload,
     ErrorCode,
     InviteLinkCreateResponsePayload,
     InviteLinkDescriptor,
@@ -34,6 +36,7 @@ from ..protocol import (
 )
 from ..state import AttachmentRecord, AvatarBlobRecord, ConversationRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord
 from .attachment_store import AttachmentBlobStore
+from .archive import ArchiveService
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_AVATAR_SIZE_BYTES = 2 * 1_048_576
@@ -77,15 +80,20 @@ class _UploadSession:
 
 
 class ChatService:
-    def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None) -> None:
+    def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
+                 archive_service: ArchiveService | None = None,
+                 on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
+        self._archive_service = archive_service
+        self._on_preference_change = on_preference_change
         self._message_counter = self._next_message_counter()
         self._conversation_counter = self._next_conversation_counter()
         self._attachment_counter = self._next_attachment_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
+        self._delivery_lock = threading.RLock()
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
@@ -178,8 +186,7 @@ class ChatService:
         if reply_to_message_id:
             message["reply_to_message_id"] = reply_to_message_id
         self._message_counter += 1
-        conversation.messages.append(message)
-        self._state.save_runtime_state()
+        self._commit_new_message(conversation, message, now_ms)
         return MessageDeliverPayload(
             conversation_id=conversation_id,
             message_id=message["message_id"],
@@ -191,6 +198,31 @@ class ChatService:
             scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
             scheduled=bool(message.get("scheduled", False)),
         )
+
+    def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
+        try:
+            with self._delivery_lock:
+                preferences = (
+                    self._archive_service.incoming_message(
+                        conversation, message["sender_user_id"],
+                        first=not any(not item.get("scheduled") for item in conversation.messages),
+                        now_ms=now_ms,
+                    )
+                    if self._archive_service is not None and not message.get("scheduled")
+                    else nullcontext({})
+                )
+                with preferences as changes:
+                    conversation.messages.append(message)
+                    try:
+                        self._state.save_runtime_state()
+                    except Exception:
+                        conversation.messages.remove(message)
+                        raise
+        except Exception:
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message. Try again.") from None
+        if self._on_preference_change is not None:
+            for user, value in changes.items():
+                self._on_preference_change(user, value)
 
     def service_command(
         self,
@@ -415,8 +447,7 @@ class ChatService:
             "attachment_id": attachment_id,
             "created_at_ms": self._now_ms(),
         }
-        conversation.messages.append(message)
-        self._state.save_runtime_state()
+        self._commit_attachment_message(conversation, message, attachment_id, storage_key)
         # Session served its purpose; release memory.
         self._uploads.pop(upload_id, None)
         return MessageDeliverPayload(
@@ -481,8 +512,7 @@ class ChatService:
             "attachment_id": attachment_id,
             "created_at_ms": self._now_ms(),
         }
-        conversation.messages.append(message)
-        self._state.save_runtime_state()
+        self._commit_attachment_message(conversation, message, attachment_id, storage_key)
 
         return MessageDeliverPayload(
             conversation_id=conversation_id,
@@ -495,6 +525,15 @@ class ChatService:
             mime_type=mime_type or "application/octet-stream",
             size_bytes=declared_size_bytes,
         )
+
+    def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
+                                   attachment_id: str, storage_key: str) -> None:
+        try:
+            self._commit_new_message(conversation, message, int(message["created_at_ms"]))
+        except ServiceError:
+            self._state.attachments.pop(attachment_id, None)
+            self._attachment_store.discard(storage_key)
+            raise
 
     def fetch_attachment(
         self, *, attachment_id: str, requester_user_id: str
@@ -696,7 +735,8 @@ class ChatService:
             record.roles[creator_user_id] = "owner"
             self._state.conversations[conversation_id] = record
             try:
-                self._state.save_runtime_state()
+                with self._apply_invitation_archive(record, creator_user_id, participants[1:]):
+                    self._state.save_runtime_state()
             except Exception:
                 self._state.conversations.pop(conversation_id, None)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not create the conversation. Try again.") from None
@@ -746,10 +786,18 @@ class ChatService:
             if new_user_id in conversation.participant_user_ids:
                 raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT)
             self._require_group_invite_allowed(actor_user_id, new_user_id)
-            with self._save_invite_changes(conversation, membership_changed=True):
-                conversation.participant_user_ids.append(new_user_id)
-                conversation.join_requests.pop(new_user_id, None)
+            with self._apply_invitation_archive(conversation, actor_user_id, [new_user_id]):
+                with self._save_invite_changes(conversation, membership_changed=True):
+                    conversation.participant_user_ids.append(new_user_id)
+                    conversation.join_requests.pop(new_user_id, None)
             return self._descriptor(conversation)
+
+    def _apply_invitation_archive(self, conversation: ConversationRecord, inviter: str, invited: list[str]):
+        if self._archive_service is None or conversation.effective_peer_kind not in ("group", "channel"):
+            return nullcontext()
+        return self._archive_service.incoming_message(
+            conversation, inviter, first=False, now_ms=self._now_ms(), invited_user_ids=invited,
+        )
 
     @staticmethod
     def _validate_channel_profile(title: str, description: str) -> tuple[str, str]:
@@ -1204,8 +1252,7 @@ class ChatService:
         if source.get("attachment_id"):
             message["attachment_id"] = str(source.get("attachment_id", ""))
         self._message_counter += 1
-        target_conversation.messages.append(message)
-        self._state.save_runtime_state()
+        self._commit_new_message(target_conversation, message, int(message["created_at_ms"]))
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
             conversation_id=target_conversation_id,

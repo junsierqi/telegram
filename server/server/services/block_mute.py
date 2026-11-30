@@ -92,8 +92,9 @@ class BlockMuteService:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         if user_id not in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-        with self._lock:
+        with self._state.conversation_preferences_lock:
             key = (user_id, conversation_id)
+            previous = self._state.conversation_mutes.get(key)
             if muted_until_ms == 0:
                 self._state.conversation_mutes.pop(key, None)
                 stored = 0
@@ -104,11 +105,18 @@ class BlockMuteService:
                     conversation_id=conversation_id,
                     muted_until_ms=stored,
                 )
-        self._state.save_runtime_state()
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if previous is None:
+                    self._state.conversation_mutes.pop(key, None)
+                else:
+                    self._state.conversation_mutes[key] = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save notifications for this chat. Try again.") from None
         return stored
 
     def get_mute(self, user_id: str, conversation_id: str) -> int:
-        with self._lock:
+        with self._state.conversation_preferences_lock:
             key = (user_id, conversation_id)
             entry = self._state.conversation_mutes.get(key)
             if entry is None:

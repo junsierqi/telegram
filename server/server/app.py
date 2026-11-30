@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from typing import Any, Callable
 
 from .protocol import (
@@ -9,6 +10,7 @@ from .protocol import (
     AttachmentFetchRequestPayload,
     AccountSettingsResponsePayload,
     AccountSettingsUpdateRequestPayload,
+    ArchiveSettingsUpdateRequestPayload,
     ChatFoldersUpdateRequestPayload,
     GroupInvitePrivacyUpdateRequestPayload,
     CallActionRequestPayload,
@@ -34,6 +36,7 @@ from .protocol import (
     JoinRequestListRequestPayload,
     JoinRequestResolvePayload,
     ConversationDescriptor,
+    ConversationPreferencesChangedPayload,
     ConversationAccessRevokedPayload,
     ConversationParticipantRequestPayload,
     ConversationLeaveRequestPayload,
@@ -159,6 +162,7 @@ from .services.block_mute import BlockMuteService
 from .services.drafts import DraftsService
 from .services.conversation_flags import ConversationFlagsService
 from .services.chat_folders import ChatFoldersService
+from .services.archive import ArchiveService
 from .services.polls import PollsService
 from .services.two_fa import TwoFAService
 from .services.presence import DEFAULT_TTL_SECONDS, PresenceService
@@ -201,7 +205,11 @@ class ServerApplication:
             session_ttl_seconds=session_ttl_seconds,
             redis_cache=redis_cache,
         )
-        self.chat_service = ChatService(self.state, attachment_store=AttachmentBlobStore(attachment_dir))
+        self.archive_service = ArchiveService(self.state)
+        self.chat_service = ChatService(
+            self.state, attachment_store=AttachmentBlobStore(attachment_dir),
+            archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
+        )
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
@@ -905,6 +913,31 @@ class ServerApplication:
                 actor_user_id=session.user_id,
                 payload=ContactListResponsePayload(contacts=contacts),
             ).to_dict()
+
+        if message_type in (MessageType.ARCHIVE_SETTINGS_GET_REQUEST, MessageType.ARCHIVE_SETTINGS_UPDATE_REQUEST):
+            try:
+                with self.state.account_settings_lock:
+                    if message_type == MessageType.ARCHIVE_SETTINGS_GET_REQUEST:
+                        archive = self.archive_service.get(session.user_id)
+                    else:
+                        assert isinstance(payload, ArchiveSettingsUpdateRequestPayload)
+                        archive, changed = self.archive_service.update(
+                            session.user_id, payload.expected_revision, payload.unarchive_policy, payload.archive_and_mute,
+                        )
+                        if changed:
+                            self._fanout_to_users(
+                                user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                                message_type=MessageType.ARCHIVE_SETTINGS_RESPONSE, payload=archive,
+                                correlation_id=f"push_archive_settings_{archive.revision}",
+                            )
+                return make_response(
+                    MessageType.ARCHIVE_SETTINGS_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=archive,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type in (MessageType.CHAT_FOLDERS_GET_REQUEST, MessageType.CHAT_FOLDERS_UPDATE_REQUEST):
             try:
@@ -2739,6 +2772,13 @@ class ServerApplication:
             correlation_id=f"push_revoke_{conversation_id}_{former_member}",
         )
 
+    def _push_delivery_preferences(self, user_id: str, value: ConversationPreferencesChangedPayload) -> None:
+        self._fanout_to_users(
+            user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
+            message_type=MessageType.CONVERSATION_PREFERENCES_CHANGED, payload=value,
+            correlation_id=f"push_preferences_{value.conversation_id}",
+        )
+
     def _apply_conversation_preferences(self, user_id: str, descriptor: ConversationDescriptor) -> None:
         conversation_id = descriptor.conversation_id
         descriptor.pinned = self.conversation_flags_service.is_pinned(user_id, conversation_id)
@@ -2805,6 +2845,10 @@ class ServerApplication:
         seen_sessions: set[str] = set()
         for user_id in user_ids:
             device = devices.get(user_id) if devices else None
+            user_payload = payload
+            if isinstance(payload, ConversationDescriptor):
+                user_payload = replace(payload)
+                self._apply_conversation_preferences(user_id, user_payload)
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue
@@ -2819,7 +2863,7 @@ class ServerApplication:
                     session_id=session.session_id,
                     actor_user_id=actor_user_id,
                     sequence=0,
-                    payload=payload,
+                    payload=user_payload,
                 ).to_dict()
                 if self.connection_registry.push(session.session_id, envelope):
                     delivered_to.append(session.session_id)
