@@ -440,7 +440,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert checklist["tasks"][2]["text"] == "Review changes"
         queued_checklist, = [message for message in timed_group.messages if message["text"] == "Scheduled desktop checklist"]
         assert queued_checklist["scheduled"] and queued_checklist["checklist"]["tasks"][0]["text"] == "Queue this task"
-        story, = [item for item in restored.stories.values() if item.owner_user_id == "u_alice"]
+        story, = [item for item in restored.stories.values()
+                  if item.owner_user_id == "u_alice" and item.mime_type == "image/png"]
+        story_video, = [item for item in restored.stories.values()
+                        if item.owner_user_id == "u_alice" and item.mime_type == "video/mp4"]
+        video_fixture = REPO / "scripts" / "fixtures" / "story-blue.mp4"
+        assert story_video.caption == "Video story posted from desktop"
+        assert "u_bob" in story_video.views and b64decode(story_video.content_b64) == video_fixture.read_bytes()
         assert story.owner_user_id == "u_alice" and story.audience == "only_me" and not story.on_profile
         assert story.caption == "Story posted from desktop" and story.content_b64
         peer_story, = [item for item in restored.stories.values() if item.owner_user_id == "u_bob"]
