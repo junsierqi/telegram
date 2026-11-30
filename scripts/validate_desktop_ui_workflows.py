@@ -190,6 +190,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
             assert "desktop saved and reopened a private contact note" in result.stdout
             assert "desktop saved, applied and disabled auto-delete and received a timed expiry" in result.stdout
+            assert "desktop created a group with the selected auto-delete period" in result.stdout
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             if args.require_native_audio:
                 assert native_audio, "Windows desktop audio support was required for this run"
@@ -300,9 +301,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert all(record.title != "Channel to delete from the desktop" for record in restored.conversations.values())
         assert restored.account_settings["u_alice"]["default_auto_delete_seconds"] == 86_400
         assert restored.conversations["conv_alice_bob"].auto_delete_seconds == 0
+        timed_group, = [record for record in restored.conversations.values()
+                        if record.title == "Group created with its selected auto-delete period"]
+        assert timed_group.auto_delete_seconds == 604_800 and set(timed_group.participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 32 + int(native_audio)
+        scenarios = 33 + int(native_audio)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

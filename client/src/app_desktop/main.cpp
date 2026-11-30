@@ -15976,7 +15976,10 @@ protected:
         if(channel_mode) { description=new NativeContactNoteField(dlg); description->setChannelDescriptionMode(); }
         top_layout->addLayout(fields, 1);
         auto* more = new NativeTopBarButton("more",dlg); more->setObjectName("createMoreButton"); more->setProperty("nativeBoxTopMenu",true); more->setAccessibleName("More options"); more->setGeometry(316,0,48,54); more->raise(); more->setVisible(!channel_mode);
-        dlg->setProperty("nativeGroupBox",true); dlg->setProperty("groupDraftAutoDeleteSeconds",0); dlg->setProperty("groupAutoDeleteSupported",client_ && desktop_ui::is_preview_backend(*client_)); dlg->installEventFilter(this);
+        const bool projectGroupTimer=!channel_mode && project_auto_delete_available();
+        dlg->setProperty("nativeGroupBox",true); dlg->setProperty("groupDraftAutoDeleteSeconds",0);
+        dlg->setProperty("groupAutoDeleteSupported",projectGroupTimer || (client_ && desktop_ui::is_preview_backend(*client_)));
+        dlg->installEventFilter(this);
         auto* first_row=new QWidget(); first_row->setFixedHeight(72); first_row->setLayout(top_layout);
         root->addWidget(first_row);
         if(channel_mode) { root->addSpacing(13); root->addWidget(description); }
@@ -16024,7 +16027,7 @@ protected:
         actions->addWidget(create);
         root->addLayout(actions);
         QObject::connect(cancel, &QPushButton::clicked, dlg, &QDialog::accept);
-        QObject::connect(more,&QToolButton::clicked,dlg,[this,more,owner=QPointer<QDialog>(dlg)] {
+        QObject::connect(more,&QToolButton::clicked,dlg,[this,more,owner=QPointer<QDialog>(dlg),projectGroupTimer] {
             if(!owner) return;
             QMenu menu(owner); configure_telegram_menu(&menu); menu.setObjectName("createDialogMoreMenu");
             const int seconds=owner->property("groupDraftAutoDeleteSeconds").toInt();
@@ -16033,7 +16036,16 @@ protected:
             menu.exec(more->mapToGlobal(QPoint(0,more->height())));
             // QMenu::exec restores focus on return. Present the client sheet
             // afterwards so the popup cannot steal its initial picker focus.
-            if(chosen && owner) show_group_auto_delete_dialog(owner);
+            if(!chosen || !owner) return;
+            if(projectGroupTimer) {
+                show_group_auto_delete_dialog(owner,{},[owner](int seconds) {
+                    if(!owner) return false;
+                    owner->setProperty("groupAutoDeleteOverride",seconds);
+                    return true;
+                });
+            } else {
+                show_group_auto_delete_dialog(owner);
+            }
         });
 
         QObject::connect(create, &QPushButton::clicked, this,
@@ -16106,8 +16118,10 @@ protected:
                 QPointer<QDialog> guard(dlg);
                 QPointer<QLabel> status_guard(status);
                 QPointer<QPushButton> create_guard(create);
-                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
-                    auto result = client->create_conversation(ids, title);
+                const auto timerSelection=dlg->property("groupAutoDeleteOverride");
+                const auto timer=timerSelection.isValid() ? std::optional<int>(timerSelection.toInt()) : std::nullopt;
+                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,timer,ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
+                    auto result = client->create_group(ids, title, timer);
                     if(result.ok && ttl_seconds && desktop_ui::is_preview_backend(*client)) {
                         const auto ttl=desktop_ui::preview_set_auto_delete(*client,result.conversation.conversation_id,ttl_seconds); if(ttl.ok) result=ttl;
                     }
@@ -16142,6 +16156,11 @@ protected:
         }
         nameField->submit=[name,nameField,description,create] {if(name->toPlainText().trimmed().isEmpty()) nameField->showError();else if(description) description->editor()->setFocus();else create->click();};
         more->raise(); present_dialog(dlg); name->setFocus(Qt::OtherFocusReason);
+        if(projectGroupTimer) run_project_invite_task(dlg,[](auto& backend) { return backend.auto_delete({}); },
+            [group=QPointer<QDialog>(dlg)](const auto& result) {
+                if(result.ok && !group->property("groupAutoDeleteOverride").isValid())
+                    group->setProperty("groupDraftAutoDeleteSeconds",result.seconds);
+            },false);
     }
 
     void show_channel_type_dialog(const QString& title,const QString& description,QDialog* previous) {
@@ -30518,6 +30537,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return cached(true); },9000), "expiry did not update the desktop without a manual refresh");
                 require(remote->auto_delete(id,0).ok && wait_for([&] { return period()==0; }), "timer did not return to Off");
                 std::cout << "[ok ] desktop saved, applied and disabled auto-delete and received a timed expiry\n";
+            }
+            {
+                const auto button=[](QWidget* page,const QString& label) -> QPushButton* {
+                    if(page) for(auto* control:page->findChildren<QPushButton*>())
+                        if(control->text()==label && control->isVisible()) return control;
+                    return nullptr;
+                };
+                show_conversation_create_dialog(false);
+                auto* group=first_top_level("newGroupModal");
+                auto* name=group ? group->findChild<NativeTaggedTextEdit*>("telegramCreateInput") : nullptr;
+                auto* more=group ? group->findChild<QToolButton*>("createMoreButton") : nullptr;
+                require(group && name && more
+                    && wait_for([&] { return group->property("groupDraftAutoDeleteSeconds").toInt()==86400; }),
+                    "group wizard did not load the account timer");
+                name->setPlainText("Group created with its selected auto-delete period");
+                QTimer::singleShot(0,group,[] {
+                    auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if(!menu) return;
+                    const auto actions=menu->actions();
+                    auto* option=actions.value(0);
+                    menu->close();
+                    if(option && option->objectName()=="groupAutoDeleteAction") option->trigger();
+                });
+                more->click();
+                auto* period=first_top_level("groupAutoDeleteModal");
+                auto* durations=period ? dynamic_cast<NativeBirthdayDrum*>(period->findChild<QWidget*>("groupAutoDeletePicker")) : nullptr;
+                auto* save=button(period,"Save");
+                require(durations && save && save->isEnabled(), "group wizard could not open the timer picker");
+                durations->selectIndex(6);
+                save->click();
+                require(wait_for([&] { return group->property("groupAutoDeleteOverride").toInt()==604800; }),
+                    "the selected period did not reach the group draft");
+                auto* next=button(group,"Next");
+                require(next, "group wizard omitted Next");
+                next->click();
+                auto* members=group->findChild<QListWidget*>("groupMemberSelection");
+                const auto bobRow=[&]() -> QListWidgetItem* {
+                    if(members) for(int row=0;row<members->count();++row)
+                        if(members->item(row)->data(Qt::UserRole).toString()=="u_bob") return members->item(row);
+                    return nullptr;
+                };
+                require(wait_for([&] { return bobRow()!=nullptr; }), "group member list did not load Bob from the service");
+                bobRow()->setSelected(true);
+                auto* create=button(group,"Create");
+                require(create, "group member page omitted Create");
+                create->click();
+                require(wait_for([&] {
+                    const auto* active=store_.selected_conversation();
+                    return active && active->title=="Group created with its selected auto-delete period"
+                        && active->auto_delete_seconds==604800 && !first_top_level("newGroupModal");
+                }), "group creation did not save the selected timer with its members");
+                std::cout << "[ok ] desktop created a group with the selected auto-delete period\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

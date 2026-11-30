@@ -184,6 +184,8 @@ public:
     [[nodiscard]] ConversationActionResult create_conversation(
         const std::vector<std::string>& participant_user_ids,
         const std::string& title);
+    [[nodiscard]] ConversationActionResult create_group(const std::vector<std::string>& participants, const std::string& title,
+                                                        std::optional<int> auto_delete_seconds) override;
     [[nodiscard]] ConversationActionResult add_conversation_participant(
         const std::string& conversation_id,
         const std::string& user_id);

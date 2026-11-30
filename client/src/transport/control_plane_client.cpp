@@ -1665,13 +1665,14 @@ ConversationActionResult parse_conversation_action_response(const std::string& r
 ConversationActionResult ControlPlaneClient::create_conversation(
     const std::vector<std::string>& participant_user_ids,
     const std::string& title) {
-    std::string payload = "{\"participant_user_ids\":[";
-    for (std::size_t i = 0; i < participant_user_ids.size(); ++i) {
-        if (i > 0) payload += ",";
-        payload += quote(participant_user_ids[i]);
-    }
-    payload += "],\"title\":" + quote(title) + "}";
-    auto response = send_and_wait("conversation_create", payload);
+    return create_group(participant_user_ids, title, std::nullopt);
+}
+
+ConversationActionResult ControlPlaneClient::create_group(const std::vector<std::string>& participants,
+    const std::string& title, std::optional<int> auto_delete_seconds) {
+    auto payload = "{\"participant_user_ids\":" + quote_string_array(participants) + ",\"title\":" + quote(title);
+    if (auto_delete_seconds) payload += ",\"auto_delete_seconds\":" + std::to_string(*auto_delete_seconds);
+    auto response = send_and_wait("conversation_create", payload + "}");
     if (!response) {
         ConversationActionResult result;
         result.error_code = "transport_error";

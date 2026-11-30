@@ -121,6 +121,11 @@ public:
     virtual AccountFeaturesResult account_features_get() = 0;
     virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
     virtual ConversationActionResult create_conversation(const std::vector<std::string>& participant_user_ids, const std::string& title) = 0;
+    virtual ConversationActionResult create_group(const std::vector<std::string>& participants, const std::string& title,
+                                                   std::optional<int> auto_delete_seconds) {
+        if (auto_delete_seconds) return {false, {}, "unsupported_provider", {}};
+        return create_conversation(participants, title);
+    }
     virtual ConversationActionResult open_direct_conversation(const std::string&) {
         return {false, {}, "unsupported_provider", {}};
     }
