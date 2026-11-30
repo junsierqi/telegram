@@ -249,6 +249,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop muted a notification category for a duration and cleared its exceptions only after confirmation" in result.stdout
             assert "desktop saved voice message privacy and added an account exception enforced by the service" in result.stdout
             assert "desktop configured both Business automatic replies and received the live deliveries" in result.stdout
+            assert "desktop created, opened and revoked Business chat links against the service" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -466,6 +467,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.account_features["u_bob"]["business_hours"] == {
             "enabled": False, "timezone": "UTC", "revision": 2, "week": [{"start": 0, "end": 10080}],
         }
+        assert restored.account_features["u_alice"]["business_links"] == {"revision": 2, "links": {}}
+        bob_business_links = restored.account_features["u_bob"]["business_links"]
+        assert bob_business_links["revision"] == 1
+        customer_link, = bob_business_links["links"].values()
+        assert customer_link["text"] == "Question from a chat link" and customer_link["clicks"] == 1
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -473,7 +479,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 65 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 66 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <QUrl>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -20,8 +21,7 @@ namespace {
 
 using namespace backend;
 
-bool valid_template_body(const NativeRichTextState& value){
-    if(value.text.trimmed().isEmpty())return false;
+bool valid_rich_body_bounds(const NativeRichTextState& value){
     if(!value.rawText.isEmpty()){auto normalized=value.rawText;normalized.replace(QChar::LineSeparator,QLatin1Char('\n'));if(normalized!=value.text)return false;}
     const auto boundary=[&](int position){return position<=0||position>=value.text.size()||!value.text[position-1].isHighSurrogate()||!value.text[position].isLowSurrogate();};
     for(const auto& span:value.spans)if(span.offset<0||span.length<=0||qint64(span.offset)+span.length>value.text.size()||!boundary(span.offset)||!boundary(span.offset+span.length))return false;
@@ -29,6 +29,8 @@ bool valid_template_body(const NativeRichTextState& value){
     for(const auto& block:value.blocks)if(block.position<0||block.length<0||qint64(block.position)+block.length>value.text.size()||!boundary(block.position)||!boundary(block.position+block.length))return false;
     return true;
 }
+bool valid_template_body(const NativeRichTextState& value){return !value.text.trimmed().isEmpty()&&valid_rich_body_bounds(value);}
+std::atomic<unsigned long long> business_link_provider_serial{1};
 PreviewBusinessTemplateResult template_error(const std::string& code,const std::string& text){
     PreviewBusinessTemplateResult result;result.ack.error_code=code;result.ack.error_message=text;return result;
 }
@@ -1215,6 +1217,42 @@ public:
     }
     bool business_templates_available()const{std::lock_guard lock(mutex_);return business_templates_available_;}
     bool configure_business_templates(bool available,std::optional<bool> premium){std::lock_guard lock(mutex_);business_templates_available_=available;business_template_premium_=premium;return true;}
+    std::optional<PreviewBusinessChatLinksSnapshot> business_chat_links(const std::string& actor)const {
+        std::lock_guard lock(mutex_); if(!business_links_available_ || actor!=user_id_) return std::nullopt;
+        PreviewBusinessChatLinksSnapshot result; result.actor=user_id_; result.account_scope=business_links_scope_; result.revision=business_links_revision_; result.premium=business_links_premium_.value_or(features_.premium); result.limit=business_links_limit_;
+        result.personal_links={QString("https://preview.invalid/user/")+QString::fromLatin1(QUrl::toPercentEncoding(QString::fromStdString(user_id_)))}; result.links=business_links_; return result;
+    }
+    PreviewBusinessChatLinkResult mutate_business_chat_link(const PreviewBusinessChatLinksSnapshot& expected,PreviewBusinessChatLinkMutation request) {
+        std::lock_guard lock(mutex_); PreviewBusinessChatLinkResult result;
+        const auto reject=[&](const char* code,const std::string& message,bool snapshot=true) { result.ack.error_code=code; result.ack.error_message=message; if(snapshot && expected.actor==user_id_ && expected.account_scope==business_links_scope_) result.snapshot=business_chat_links(user_id_); return result; };
+        if(!business_links_available_) return reject("business_links_unavailable","Chat links are unavailable for this account.",false);
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_) return reject("business_links_context_changed","This link belongs to another account context.",false);
+        if(expected.revision!=business_links_revision_) return reject("business_links_conflict","Chat links changed. Review your draft and try again.");
+        const auto index=std::find_if(business_links_.begin(),business_links_.end(),[&](const auto& link) { return link.id==request.id; });
+        if(request.operation==PreviewBusinessChatLinkOperation::Create) {
+            if(!request.id.empty()) return reject("business_links_invalid","New links cannot reuse an identifier.");
+            if(!business_links_premium_.value_or(features_.premium)) return reject("premium_required","Premium is required to create chat links.");
+            if(int(business_links_.size())>=business_links_limit_) return reject("business_links_limit","The chat link limit has been reached.");
+        } else if(request.operation==PreviewBusinessChatLinkOperation::Update || request.operation==PreviewBusinessChatLinkOperation::Delete) {
+            if(request.id.empty() || index==business_links_.end()) return reject("business_link_missing","This chat link was deleted.");
+        } else return reject("business_links_invalid","Invalid chat link action.");
+        if(request.operation!=PreviewBusinessChatLinkOperation::Delete && (request.message.text.size()>4096 || !valid_rich_body_bounds(request.message))) return reject("business_link_text_invalid","The preset message has invalid text or formatting.");
+        if(!business_links_error_.empty()) { const auto message=std::exchange(business_links_error_,{}); return reject("business_links_failed",message); }
+        if(request.operation==PreviewBusinessChatLinkOperation::Create) {
+            PreviewBusinessChatLink link; do { link.id="preview-link-"+std::to_string(++business_links_serial_); } while(std::any_of(business_links_.begin(),business_links_.end(),[&](const auto& value) { return value.id==link.id; }));
+            link.url="https://preview.invalid/business/"+business_links_scope_+"/"+link.id; link.title=request.title.trimmed(); link.message=std::move(request.message); result.changed_id=link.id; business_links_.insert(business_links_.begin(),std::move(link));
+        } else if(request.operation==PreviewBusinessChatLinkOperation::Update) { index->title=request.title.trimmed(); index->message=std::move(request.message); result.changed_id=index->id; }
+        else { result.changed_id=index->id; business_links_.erase(index); }
+        ++business_links_revision_; result.ack.ok=true; result.snapshot=business_chat_links(user_id_); return result;
+    }
+    bool configure_business_chat_links(bool available,std::optional<bool> premium,int limit) { std::lock_guard lock(mutex_); if(limit < -1 || limit>10000) return false; business_links_available_=available; business_links_premium_=premium; if(limit>=0) business_links_limit_=limit; ++business_links_revision_; return true; }
+    bool plan_business_chat_link_error(std::string error) { std::lock_guard lock(mutex_); business_links_error_=std::move(error); return true; }
+    bool seed_business_chat_links(const std::string& actor,std::vector<PreviewBusinessChatLink> values) {
+        std::lock_guard lock(mutex_); if(actor!=user_id_ || int(values.size())>business_links_limit_) return false; std::set<std::string> ids;
+        for(const auto& value:values) { const QUrl url(QString::fromStdString(value.url)); if(value.id.empty() || !ids.insert(value.id).second || value.clicks<0 || value.message.text.size()>4096 || !valid_rich_body_bounds(value.message) || !url.isValid() || url.scheme()!="https" || url.host()!="preview.invalid") return false; }
+        business_links_=std::move(values); ++business_links_revision_; return true;
+    }
+
     bool template_premium()const{return business_template_premium_.value_or(features_.premium);}
     PreviewBusinessTemplateSnapshot template_snapshot(const PreviewBusinessTemplateSnapshot& value)const{
         auto result=value;result.premium=template_premium();result.max_text_length=result.premium?8192:4096;return result;
@@ -1685,6 +1723,12 @@ private:
     PushHandler push_handler_;
     ProfileResult profile_;
     bool business_templates_available_=true;
+    bool business_links_available_=true;
+    std::optional<bool> business_links_premium_;
+    int business_links_limit_=100;
+    std::string business_links_scope_="provider-"+std::to_string(business_link_provider_serial.fetch_add(1)),business_links_error_;
+    unsigned long long business_links_revision_=1,business_links_serial_=0;
+    std::vector<PreviewBusinessChatLink> business_links_;
     std::optional<bool> business_template_premium_;
     std::string business_template_scope_,next_business_template_error_;
     unsigned long long business_template_revision_=0,business_template_message_serial_=0;
@@ -1831,6 +1875,12 @@ bool preview_seed_qr_appearance(backend::ChatBackend& backend,const std::string&
 bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string error,std::string message,int delay){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_qr_appearance_save(std::move(error),std::move(message),delay);return false;}
 PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
 std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
+
+std::optional<PreviewBusinessChatLinksSnapshot> preview_business_chat_links(const backend::ChatBackend& backend,const std::string& actor) { if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->business_chat_links(actor); return std::nullopt; }
+PreviewBusinessChatLinkResult preview_mutate_business_chat_link(backend::ChatBackend& backend,const PreviewBusinessChatLinksSnapshot& expected,PreviewBusinessChatLinkMutation request) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->mutate_business_chat_link(expected,std::move(request)); PreviewBusinessChatLinkResult result; result.ack.error_code="business_links_unavailable"; result.ack.error_message="Chat links are unavailable for this account."; return result; }
+bool preview_configure_business_chat_links(backend::ChatBackend& backend,bool available,std::optional<bool> premium,int limit) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_business_chat_links(available,premium,limit); return false; }
+bool preview_plan_business_chat_link_error(backend::ChatBackend& backend,std::string error) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->plan_business_chat_link_error(std::move(error)); return false; }
+bool preview_seed_business_chat_links(backend::ChatBackend& backend,const std::string& actor,std::vector<PreviewBusinessChatLink> values) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_business_chat_links(actor,std::move(values)); return false; }
 
 std::optional<std::vector<PreviewBusinessTemplateSnapshot>> preview_business_templates(backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->business_templates(actor,scope);return std::nullopt;}
 bool preview_business_templates_available(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->business_templates_available();return false;}

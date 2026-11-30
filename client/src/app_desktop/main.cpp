@@ -11109,6 +11109,13 @@ private:
             add("Clear Selection","header_checklist",[this,selectionValid] { if(selectionValid()) messages_->clearMessageSelection(); });
             return;
         }
+        if (has_project_direct_chat_service()) {
+            static const QRegularExpression businessLink(R"(\btelegram-like://business/([0-9a-f]{32})(?![0-9A-Za-z/]))");
+            const auto link = businessLink.match(qstr(message->text));
+            if (link.hasMatch()) add("Open Chat Link", "link", [this, id = str(link.captured(1))] {
+                open_project_business_link(id);
+            });
+        }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
         if(own && !message->contact_card && !message->poll && !message->checklist) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
@@ -20605,6 +20612,153 @@ protected:
         return true;
     }
 
+    struct NativeBusinessLinksContext {
+        QPointer<QDialog> page;
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        std::optional<desktop_ui::PreviewBusinessChatLinksSnapshot> snapshot;
+        std::function<bool()> valid;
+        std::function<void()> refresh;
+    };
+
+    static std::optional<desktop_ui::PreviewBusinessChatLinksSnapshot> business_links_view(
+        const std::string& actor, const backend::BusinessLinks& source) {
+        if (!source.ok) return std::nullopt;
+        desktop_ui::PreviewBusinessChatLinksSnapshot view;
+        view.actor = actor;
+        view.revision = source.revision;
+        view.premium = source.premium;
+        view.can_edit = source.premium;
+        view.can_delete = source.premium;
+        view.limit = source.limit;
+        view.message_limit = source.message_limit;
+        for (const auto& url : source.personal_links) view.personal_links.push_back(qstr(url));
+        for (const auto& row : source.links) view.links.push_back({
+            row.id, row.url, qstr(row.title), project_contact_note_editor({row.text, row.formatting.spans, row.formatting.blocks}), row.clicks,
+        });
+        return view;
+    }
+
+    std::optional<desktop_ui::PreviewBusinessChatLinksSnapshot> load_business_links(NativeBusinessLinksContext& state) {
+        if (uses_project_backend()) return business_links_view(state.actor, state.provider->business_links());
+        return desktop_ui::preview_business_chat_links(*state.provider, state.actor);
+    }
+
+    desktop_ui::PreviewBusinessChatLinkResult mutate_business_link(NativeBusinessLinksContext& state,
+        const desktop_ui::PreviewBusinessChatLinksSnapshot& expected, desktop_ui::PreviewBusinessChatLinkMutation mutation) {
+        if (!uses_project_backend()) return desktop_ui::preview_mutate_business_chat_link(*state.provider, expected, std::move(mutation));
+        using Operation = desktop_ui::PreviewBusinessChatLinkOperation;
+        backend::BusinessLinkMutation request;
+        request.operation = mutation.operation == Operation::Create ? backend::BusinessLinkOperation::Create
+            : mutation.operation == Operation::Update ? backend::BusinessLinkOperation::Update : backend::BusinessLinkOperation::Delete;
+        request.revision = expected.revision;
+        request.link.id = std::move(mutation.id);
+        request.link.title = str(mutation.title);
+        request.link.text = str(mutation.message.text);
+        request.link.formatting = project_text_formatting(mutation.message);
+        const auto result = state.provider->business_links(request);
+        auto view = result.ok ? business_links_view(state.actor, result) : load_business_links(state);
+        return {result, std::move(view), request.link.id};
+    }
+
+    void open_project_business_link(const std::string& id) {
+        if (!has_project_direct_chat_service()) return;
+        const auto original = store_.selected_conversation_id();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        std::thread([owner = QPointer<DesktopWindow>(this), provider, generation, original, id] {
+            const auto resolution = provider->resolve_business_link(id);
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, original, resolution] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
+                    || owner->store_.selected_conversation_id() != original) return;
+                if (!resolution.ok) {
+                    owner->show_native_toast(resolution.error_message.empty() ? QStringLiteral("Couldn't open this chat link.")
+                        : qstr(resolution.error_message));
+                    return;
+                }
+                owner->request_project_direct_chat(resolution.target_user_id,
+                    [owner, original] { return owner && owner->store_.selected_conversation_id() == original; },
+                    [owner, resolution](const auto& result) {
+                        if (!owner || !owner->select_project_direct_chat(result)) return;
+                        if (resolution.text.empty()) return;
+                        if (!owner->composer_->text().isEmpty()) {
+                            owner->show_native_toast("The existing draft was kept.");
+                            return;
+                        }
+                        owner->composer_->setRichState(project_contact_note_editor({
+                            resolution.text, resolution.formatting.spans, resolution.formatting.blocks,
+                        }));
+                    });
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    std::optional<desktop_ui::PreviewBusinessChatLink> current_business_chat_link(const std::shared_ptr<NativeBusinessLinksContext>& state,const std::string& id) {
+        if(!state || !state->valid()) return std::nullopt;
+        const auto latest=load_business_links(*state); if(!latest) return std::nullopt;
+        for(const auto& link:latest->links) if(link.id==id) return link; return std::nullopt;
+    }
+
+    QDialog* show_business_chat_link_editor(const std::shared_ptr<NativeBusinessLinksContext>& state,std::optional<desktop_ui::PreviewBusinessChatLink> original={}) {
+        if(!state || !state->valid()) return nullptr;
+        auto sheet=native_settings_sheet(original ? QStringLiteral("Edit Chat Link") : QStringLiteral("New Chat Link"),"businessChatLinkEditorModal",460); sheet.dialog->resize(364,460); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog);
+        auto expected=std::make_shared<std::optional<desktop_ui::PreviewBusinessChatLinksSnapshot>>(state->snapshot); const auto valid=[state,page] { return page && page->isVisible() && state->valid(); };
+        native_settings_help(sheet.body,QStringLiteral("Set the text visitors see in their message field."));
+        auto* field=new NativePollInput(QStringLiteral("Preset message"),-1,76,180); field->setObjectName("businessChatLinkMessage"); field->setMaximumLength(*expected ? (*expected)->message_limit : 4096); field->setFormattingEnabled(true); field->setPrivateMimeFormattingEnabled(true); field->setQuoteObjectsEnabled(true); if(original) field->setRichState(original->message); field->formattingContextValid=valid; auto cursor=field->textCursor(); cursor.movePosition(QTextCursor::End); field->setTextCursor(cursor);
+        field->submitForModifiers=[](Qt::KeyboardModifiers modifiers) { const bool ctrl=modifiers&(Qt::ControlModifier|Qt::MetaModifier),shift=modifiers&Qt::ShiftModifier,enter=QSettings().value("chat/send_on_enter",true).toBool(); return !(modifiers&Qt::AltModifier) && ((ctrl&&shift) || (ctrl&&!enter) || (!ctrl&&!shift&&enter)); };
+        auto* emoji=new NativeFieldEmojiToggle(); emoji->setObjectName("businessChatLinkEmoji"); emoji->setAccessibleName("Choose emoji"); emoji->setFixedSize(30,30); auto* messageRow=new QHBoxLayout(); messageRow->setContentsMargins(22,8,12,8); messageRow->addWidget(field,1); messageRow->addWidget(emoji,0,Qt::AlignTop); sheet.body->addLayout(messageRow); field->setEmojiButton(emoji);
+        auto* name=new NativeFloatingLineEdit(); name->setObjectName("businessChatLinkName"); name->setPlaceholderText(QStringLiteral("Link name")); name->setText(original ? original->title : QString()); auto* nameRow=new QHBoxLayout(); nameRow->setContentsMargins(22,6,22,8); nameRow->addWidget(name); sheet.body->addLayout(nameRow);
+        field->submitted=[name] { name->setFocus(); }; field->changed=[page,field,initial=original ? original->message : NativeRichTextState{}] { if(page) page->setProperty("nativeBlockBackdropDismiss",field->appliedRichState()!=initial); };
+        ensure_modal_host(); auto* selector=new NativePollEmojiSelector(sheet.dialog,modal_host_,[this,valid,page] { return valid() && modal_host_->activeDialog()==page; },[this] { QStringList result; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) result.push_back(token); return result; },[this](const QString& token) { remember_recent_composer_token(token); }); selector->bind(field,emoji);
+        auto* error=new QLabel(); error->setObjectName("businessChatLinkError"); error->setWordWrap(true); error->setContentsMargins(22,6,22,6); sheet.body->addWidget(error); sheet.body->addStretch();
+        auto* actions=new QHBoxLayout(); actions->setContentsMargins(12,8,12,10); actions->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("businessChatLinkCancel"); auto* save=new QPushButton("Save"); save->setObjectName("businessChatLinkSave"); for(auto* button:{cancel,save}) { button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } sheet.body->addLayout(actions); save->setEnabled(expected->has_value());
+        const auto submit=[this,state,page,valid,expected,original,field,name,error,save] {
+            if(!valid()) { if(page) page->reject(); return; } if(!*expected) { error->setText("Chat links are unavailable for this account."); return; }
+            desktop_ui::PreviewBusinessChatLinkMutation request; request.operation=original ? desktop_ui::PreviewBusinessChatLinkOperation::Update : desktop_ui::PreviewBusinessChatLinkOperation::Create; request.id=original ? original->id : std::string(); request.title=name->text().trimmed(); request.message=field->appliedRichState();
+            save->setEnabled(false); const auto result=mutate_business_link(*state,**expected,std::move(request)); if(!valid()) return;
+            if(!result.ack.ok) { if(result.snapshot) *expected=result.snapshot; const bool missing=result.ack.error_code=="business_link_missing" || (original && result.snapshot && std::none_of(result.snapshot->links.begin(),result.snapshot->links.end(),[&](const auto& link) { return link.id==original->id; })); error->setText(missing ? QString("This chat link was deleted.") : qstr(result.ack.error_message)); save->setEnabled(!missing && expected->has_value()); return; }
+            state->snapshot=result.snapshot; if(state->refresh) state->refresh(); page->accept(); show_native_toast(QStringLiteral("Chat link saved."),state->page);
+        };
+        QObject::connect(save,&QPushButton::clicked,page,submit); QObject::connect(name,&QLineEdit::returnPressed,page,submit); QObject::connect(cancel,&QPushButton::clicked,page,&QDialog::reject);
+        sheet.dialog->setAccessibleDescription("Edit the preset message and title for this chat link."); present_dialog(sheet.dialog); field->setFocus(); return sheet.dialog;
+    }
+
+    void show_business_chat_link_menu(const std::shared_ptr<NativeBusinessLinksContext>& state,const std::string& id,QPoint position) {
+        const auto link=current_business_chat_link(state,id); if(!link) { if(state && state->refresh) state->refresh(); return; }
+        auto* menu=new QMenu(state->page); menu->setObjectName("businessChatLinkMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu);
+        const auto stillCurrent=[this,state,id,url=link->url] { const auto current=current_business_chat_link(state,id); return current && current->url==url; };
+        const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) { auto* result=menu->addAction(line_icon(icon,24,native_settings_body_ink()),text); QObject::connect(result,&QAction::triggered,state->page,[state,stillCurrent,action] { if(state->valid() && stillCurrent()) action(); }); return result; };
+        add("Copy Link","copy",[this,state,link] { QApplication::clipboard()->setText(qstr(link->url)); show_native_toast(QStringLiteral("Chat link copied."),state->page); });
+        add("Share Link","share",[this,state,link,stillCurrent] { auto owner=std::make_shared<NativeInvitePageContext>(); owner->page=state->page; owner->provider=state->provider; owner->valid=state->valid; desktop_ui::PreviewInviteLink share; share.id=link->id; share.url=link->url; show_invite_share_dialog(owner,share,stillCurrent); });
+        add("QR Code","qrcode",[this,state,link,stillCurrent] { auto qr=std::make_shared<NativePeerQrState>(); qr->link=qstr(link->url); qr->title=QStringLiteral("Chat Link QR Code"); qr->about=QStringLiteral("Scan this code to open the chat link."); show_native_peer_qr_dialog(qr,[state,stillCurrent] { return state->valid() && stillCurrent(); },"businessChatLinkQrModal"); });
+        add("Edit","edit",[this,state,id] { const auto current=current_business_chat_link(state,id); if(current) { state->snapshot=load_business_links(*state); show_business_chat_link_editor(state,current); } });
+        add("Delete","delete",[this,state,id] {
+            auto expected=load_business_links(*state); if(!expected) return;
+            auto* box=new NativeMessageDialog(this,{},QStringLiteral("Delete this chat link? It will stop opening for customers."),QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel",true); box->setObjectName("businessChatLinkDeleteModal"); box->setAttribute(Qt::WA_DeleteOnClose); const QPointer<NativeMessageDialog> page(box);
+            box->setConfirmationHandler([this,state,id,expected,page] { if(!page || !state->valid()) { if(page) page->reject(); return; } desktop_ui::PreviewBusinessChatLinkMutation request; request.operation=desktop_ui::PreviewBusinessChatLinkOperation::Delete; request.id=id; const auto result=mutate_business_link(*state,*expected,std::move(request)); if(!state->valid()) return; if(!result.ack.ok) { page->setErrorMessage(qstr(result.ack.error_message)); return; } state->snapshot=result.snapshot; if(state->refresh) state->refresh(); page->accept(); }); present_dialog(box);
+        }); menu->popup(position);
+    }
+
+    QDialog* show_native_business_links() {
+        auto sheet=native_settings_sheet(QStringLiteral("Chat Links"),"businessChatLinksModal",620); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog); const auto provider=client_; const auto actor=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
+        auto state=std::make_shared<NativeBusinessLinksContext>(); state->page=page; state->provider=provider; state->actor=actor; state->valid=[this,page,provider,actor,scope,generation] { return page && page->isVisible() && !shutting_down_ && provider && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_; };
+        sheet.body->addWidget(desktop_ui::nativeBusinessCover("writing",QStringLiteral("Create a link that opens a chat with a preset message.")));
+        auto* create=native_settings_row(sheet.body,QStringLiteral("Create Link"),{},"add"); create->setObjectName("businessChatLinkCreate"); create->setEnabled(false);
+        auto* list=new NativeConversationList(); list->setObjectName("businessChatLinksList"); list->setFixedHeight(0); list->setPeerListStyle(true); list->setItemDelegate(new ContactsDelegate(list)); list->setSelectionMode(QAbstractItemView::SingleSelection); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); sheet.body->addWidget(list);
+        auto* footer=new QLabel(); footer->setObjectName("businessChatLinksPersonal"); footer->setWordWrap(true); footer->setContentsMargins(22,10,22,12); footer->setTextFormat(Qt::RichText); footer->setTextInteractionFlags(Qt::TextBrowserInteraction); footer->setOpenExternalLinks(false); sheet.body->addWidget(footer);
+        auto* error=new QLabel(); error->setObjectName("businessChatLinksError"); error->setWordWrap(true); error->setContentsMargins(22,8,22,8); sheet.body->addWidget(error); sheet.body->addStretch(); const std::weak_ptr<NativeBusinessLinksContext> weak(state);
+        state->refresh=[this,weak,list,footer,error,create] { const auto state=weak.lock(); if(!state || !state->valid()) return; state->snapshot=load_business_links(*state); state->page->setProperty("businessChatLinksKnown",state->snapshot.has_value()); const auto selected=list->currentItem() ? list->currentItem()->data(Qt::UserRole).toString() : QString(); QPointer<QScrollArea> scroll; for(auto* candidate:state->page->findChildren<QScrollArea*>()) if(candidate->widget() && candidate->widget()->isAncestorOf(list)) { scroll=candidate; break; } const int offset=scroll ? scroll->verticalScrollBar()->value() : 0; const auto restorePosition=qScopeGuard([weak,list,selected,scroll,offset] { for(int i=0;i<list->count();++i) if(list->item(i)->data(Qt::UserRole).toString()==selected) { list->setCurrentRow(i); break; } if(scroll) QTimer::singleShot(0,scroll,[weak,scroll,offset] { if(auto state=weak.lock(); state && state->valid() && scroll) scroll->verticalScrollBar()->setValue(offset); }); }); list->clear(); error->clear(); if(!state->snapshot) { list->setFixedHeight(0); footer->clear(); create->setEnabled(false); error->setText("Chat links are unavailable for this account service."); return; }
+            const auto& snapshot=*state->snapshot; create->setVisible(int(snapshot.links.size())<snapshot.limit); create->setEnabled(true);
+            for(const auto& link:snapshot.links) { const auto clicks=link.clicks ? QString::number(link.clicks)+(link.clicks==1 ? " click" : " clicks") : QStringLiteral("No clicks"); const auto title=link.title.isEmpty() ? qstr(link.url) : link.title; const auto detail=link.message.text.isEmpty() ? clicks : link.message.text+QString::fromUtf8(" \xc2\xb7 ")+clicks; auto* item=new QListWidgetItem(QIcon(line_icon("link",32,native_settings_body_ink())),title+"\n"+detail,list); item->setData(Qt::UserRole,qstr(link.id)); item->setSizeHint(QSize(0,60)); }
+            list->setFixedHeight(int(snapshot.links.size())*60); QStringList anchors; for(const auto& url:snapshot.personal_links) anchors.push_back("<a href=\""+url.toHtmlEscaped()+"\">"+url.toHtmlEscaped()+"</a>"); footer->setText(anchors.isEmpty() ? QString() : QStringLiteral("Your profile link is {links}.").toHtmlEscaped().replace("{links}",anchors.join(" or "))); state->page->setProperty("businessChatLinksCount",int(snapshot.links.size())); state->page->setProperty("businessChatLinksLimit",snapshot.limit);
+        };
+        QObject::connect(footer,&QLabel::linkActivated,page,[this,state](const QString& url) { if(!state->valid() || !state->snapshot) return; for(const auto& value:state->snapshot->personal_links) if(QUrl(value)==QUrl(url)) { QApplication::clipboard()->setText(value); show_native_toast(QStringLiteral("Chat link copied."),state->page); return; } });
+        QObject::connect(create,&QPushButton::clicked,page,[this,state] { if(!state->valid() || !state->snapshot) return; if(!state->snapshot->premium) { show_native_promo_feature_preview("business_links"); return; } show_business_chat_link_editor(state); });
+        QObject::connect(list,&QListWidget::itemClicked,page,[this,state,list](QListWidgetItem* item) { if(item) show_business_chat_link_menu(state,str(item->data(Qt::UserRole).toString()),list->viewport()->mapToGlobal(list->visualItemRect(item).center())); });
+        list->setContextMenuPolicy(Qt::CustomContextMenu); QObject::connect(list,&QListWidget::customContextMenuRequested,page,[this,state,list](QPoint at) { if(auto* item=list->itemAt(at)) show_business_chat_link_menu(state,str(item->data(Qt::UserRole).toString()),list->viewport()->mapToGlobal(at)); });
+        present_dialog(sheet.dialog); state->refresh(); return sheet.dialog;
+    }
+
     QDialog* show_native_business_page() {
         auto* dialog=new QDialog(this);dialog->setObjectName("businessModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(desktop_ui::nativePromoSourceLabel("lng_business_title"));dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -20619,7 +20773,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -34116,6 +34270,90 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop configured both Business automatic replies and received the live deliveries\n";
+            }
+            {
+                show_settings_hub();
+                auto* settings = first_top_level("settingsHubModal");
+                require(settings, "the chat link test could not open Settings");
+                settings->findChild<QPushButton*>("settingsHubBusinessRow")->click();
+                auto* hub = first_top_level("businessModal");
+                auto* business = hub ? hub->findChild<QWidget*>("businessPage") : nullptr;
+                require(business && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
+                    "Business did not load the chat link entitlement");
+                auto* entry = hub->findChild<QAbstractButton*>("premiumFeature_business_links");
+                require(entry, "the chat link entry was missing");
+                entry->click();
+                auto* page = first_top_level("businessChatLinksModal");
+                require(page && page->property("businessChatLinksKnown").toBool(), "the link list could not load the service");
+                page->findChild<QPushButton*>("businessChatLinkCreate")->click();
+                auto* editor = first_top_level("businessChatLinkEditorModal");
+                require(editor, "the real chat link editor did not open");
+                const auto linkBody = desktop_ui::NativeRichTextState{"Desktop link preset", {{0, 7, "**"}}, {}};
+                editor->findChild<NativeTaggedTextEdit*>("businessChatLinkMessage")->setRichState(linkBody);
+                editor->findChild<QLineEdit*>("businessChatLinkName")->setText("Desk inquiries");
+                editor->findChild<QPushButton*>("businessChatLinkSave")->click();
+                const auto saved = client_->business_links();
+                require(saved.ok && saved.links.size() == 1 && saved.links[0].title == "Desk inquiries"
+                    && saved.links[0].url.starts_with("telegram-like://business/") && saved.links[0].formatting.spans.size() == 1,
+                    "the service did not persist the chat link and its formatting");
+                const auto activate = [&](const QString& name) {
+                    auto* list = page->findChild<QListWidget*>("businessChatLinksList");
+                    require(list && list->count() == 1, "the saved chat link was absent from the list");
+                    emit list->itemClicked(list->item(0));
+                    auto* menu = qobject_cast<QMenu*>(first_top_level("businessChatLinkMenu"));
+                    require(menu, "the saved chat link actions were missing");
+                    const QPointer<QMenu> guard(menu);
+                    const auto actions = menu->actions();
+                    const auto found = std::find_if(actions.begin(), actions.end(),
+                        [&](const auto* action) { return action->text() == name; });
+                    require(found != actions.end(), "the requested chat link action was missing");
+                    (*found)->trigger();
+                    if (guard) guard->close();
+                };
+                activate("Copy Link");
+                require(QApplication::clipboard()->text() == qstr(saved.links[0].url), "Copy Link used a different URL");
+                auto peer = backend::make_backend("project");
+                require(peer && peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && peer->login("bob", "bob_pw", "workflow-business-links").ok, "the link recipient could not connect");
+                const auto resolved = peer->resolve_business_link(saved.links[0].id);
+                require(resolved.ok && resolved.target_user_id == "u_alice" && resolved.text == "Desktop link preset"
+                    && client_->business_links().links[0].clicks == 1, "the other account could not resolve the real link");
+                activate("Delete");
+                auto* confirmation = first_top_level("businessChatLinkDeleteModal");
+                require(confirmation, "deleting the chat link did not request confirmation");
+                QPushButton* confirm = nullptr;
+                for (auto* button : confirmation->findChildren<QPushButton*>()) if (button->text() == "Delete") confirm = button;
+                require(confirm, "chat link deletion confirmation was missing");
+                confirm->click();
+                require(peer->resolve_business_link(saved.links[0].id).error_code == "business_link_missing",
+                    "the deleted chat link was still resolvable");
+                modal_host_->dismissAll();
+
+                backend::BusinessLinkMutation preset;
+                preset.link.title = "Ask Bob";
+                preset.link.text = "Question from a chat link";
+                preset.link.formatting = project_text_formatting({"Question from a chat link", {{0, 8, "**"}}, {}});
+                const auto peer_links = peer->business_links(preset);
+                require(peer_links.ok && peer_links.links.size() == 1, "the second account could not create a chat link");
+                const auto shared = peer->send_message("conv_slow", peer_links.links[0].url);
+                require(shared.ok && wait_for([&] {
+                    const auto* current = store_.selected_conversation();
+                    return current && current->conversation_id == "conv_slow"
+                        && std::any_of(current->messages.begin(), current->messages.end(),
+                            [&](const auto& message) { return message.message_id == shared.message_id; });
+                }), "the Desktop did not receive the other account's chat link");
+                QMenu chat_actions(this);
+                populate_message_context_menu(&chat_actions, qstr(shared.message_id));
+                QAction* open = nullptr;
+                for (auto* action : chat_actions.actions()) if (action->text() == "Open Chat Link") open = action;
+                require(open, "the received message did not offer Open Chat Link");
+                open->trigger();
+                require(wait_for([&] { return store_.selected_conversation_id() == "conv_alice_bob"
+                    && composer_->richState().text == "Question from a chat link"
+                    && !composer_->richState().spans.empty(); }),
+                    "opening the received link did not prepare its rich text in the destination chat");
+                composer_->setText({});
+                std::cout << "[ok ] desktop created, opened and revoked Business chat links against the service\n";
             }
             {
                 auto peer = backend::make_backend("project");

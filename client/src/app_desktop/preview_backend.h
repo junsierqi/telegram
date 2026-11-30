@@ -12,6 +12,41 @@
 
 namespace telegram_like::client::app_desktop {
 
+// Isolated Business link catalog. URLs are supplied by this provider, never
+// inferred Telegram registrations. account_scope is a provider-instance nonce.
+struct PreviewBusinessChatLink {
+    std::string id,url;
+    QString title;
+    NativeRichTextState message;
+    int clicks=0;
+    bool operator==(const PreviewBusinessChatLink&)const=default;
+};
+struct PreviewBusinessChatLinksSnapshot {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    bool premium=true,can_edit=true,can_delete=true;
+    int limit=100,message_limit=4096; // 4096 is fixture policy, not a wire limit.
+    QStringList personal_links;
+    std::vector<PreviewBusinessChatLink> links;
+};
+enum class PreviewBusinessChatLinkOperation {Create,Update,Delete};
+struct PreviewBusinessChatLinkMutation {
+    PreviewBusinessChatLinkOperation operation=PreviewBusinessChatLinkOperation::Create;
+    std::string id;
+    QString title;
+    NativeRichTextState message;
+};
+struct PreviewBusinessChatLinkResult {
+    backend::AckResult ack;
+    std::optional<PreviewBusinessChatLinksSnapshot> snapshot;
+    std::string changed_id;
+};
+[[nodiscard]] std::optional<PreviewBusinessChatLinksSnapshot> preview_business_chat_links(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] PreviewBusinessChatLinkResult preview_mutate_business_chat_link(backend::ChatBackend&,const PreviewBusinessChatLinksSnapshot& expected,PreviewBusinessChatLinkMutation);
+[[nodiscard]] bool preview_configure_business_chat_links(backend::ChatBackend&,bool available,std::optional<bool> premium={},int limit=-1);
+[[nodiscard]] bool preview_plan_business_chat_link_error(backend::ChatBackend&,std::string error);
+[[nodiscard]] bool preview_seed_business_chat_links(backend::ChatBackend&,const std::string& actor,std::vector<PreviewBusinessChatLink> links);
+
 // UI-local template service for the isolated preview provider. These snapshots
 // are not Python wire contracts or ordinary conversation messages.
 struct PreviewBusinessTemplateMessage {

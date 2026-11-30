@@ -273,6 +273,8 @@ public:
     [[nodiscard]] backend::BusinessHours business_hours(const std::optional<backend::BusinessHoursUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessAutomation business_automation(const std::string& kind,
         const std::optional<backend::BusinessAutomationRule>& update = {}) override;
+    [[nodiscard]] backend::BusinessLinks business_links(const std::optional<backend::BusinessLinkMutation>& update = {}) override;
+    [[nodiscard]] backend::BusinessLinkResolution resolve_business_link(const std::string& id) override;
     [[nodiscard]] backend::BusinessTimezones business_timezones() override;
     [[nodiscard]] backend::PeerBusinessHours peer_business_hours(const std::string& conversation_id) override;
     [[nodiscard]] backend::PeerProfileDetails peer_profile_details(const std::string& conversation_id) override;

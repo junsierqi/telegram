@@ -2583,6 +2583,61 @@ backend::BusinessAutomation ControlPlaneClient::business_automation(const std::s
     return result;
 }
 
+backend::BusinessLinks ControlPlaneClient::business_links(const std::optional<backend::BusinessLinkMutation>& update) {
+    std::string payload = "{}";
+    if (update) {
+        const auto& link = update->link;
+        const auto operation = update->operation == backend::BusinessLinkOperation::Create ? "create"
+            : update->operation == backend::BusinessLinkOperation::Update ? "update" : "delete";
+        std::ostringstream formatting;
+        write_text_formatting(formatting, link.formatting, [](auto& out, const auto& value) { out << quote(value); });
+        payload = "{\"operation\":" + quote(operation) + ",\"revision\":" + std::to_string(update->revision)
+            + ",\"id\":" + quote(link.id) + ",\"title\":" + quote(link.title) + ",\"text\":" + quote(link.text)
+            + ",\"formatting\":" + formatting.str() + '}';
+    }
+    backend::BusinessLinks result;
+    const auto body = parse_domain_response(send_and_wait(update ? "business_link_mutate_request" : "business_links_get_request",
+        payload), "business_links_response", result);
+    if (!body) return result;
+    const auto* links = find_member(*body, "links");
+    const auto* personal = find_member(*body, "personal_links");
+    if (!links || !links->is_array() || !personal || !personal->is_array()) return result;
+    for (const auto& value : *links->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) return result;
+        backend::BusinessLink item;
+        item.id = extract_string(*row, "id");
+        item.url = extract_string(*row, "url");
+        item.title = extract_string(*row, "title");
+        item.text = extract_string(*row, "text");
+        item.clicks = int(std::clamp(extract_number(*row, "clicks"), 0LL, 2147483647LL));
+        item.formatting = read_text_formatting(*row);
+        if (item.id.empty() || item.url.empty()) return result;
+        result.links.push_back(std::move(item));
+    }
+    for (const auto& value : *personal->as_array()) {
+        if (const auto* url = value.as_string()) result.personal_links.push_back(*url);
+    }
+    result.revision = extract_number(*body, "revision");
+    result.premium = extract_bool(*body, "premium");
+    result.limit = int(std::clamp(extract_number(*body, "limit"), 0LL, 1000LL));
+    result.message_limit = int(std::clamp(extract_number(*body, "message_limit"), 0LL, 65536LL));
+    result.ok = true;
+    return result;
+}
+
+backend::BusinessLinkResolution ControlPlaneClient::resolve_business_link(const std::string& id) {
+    backend::BusinessLinkResolution result;
+    const auto body = parse_domain_response(send_and_wait("business_link_resolve_request", "{\"id\":" + quote(id) + '}'),
+        "business_link_resolve_response", result);
+    if (!body) return result;
+    result.target_user_id = extract_string(*body, "target_user_id");
+    result.text = extract_string(*body, "text");
+    result.formatting = read_text_formatting(*body);
+    result.ok = !result.target_user_id.empty();
+    return result;
+}
+
 backend::BusinessTimezones ControlPlaneClient::business_timezones() {
     backend::BusinessTimezones result;
     const auto body = parse_domain_response(send_and_wait("business_timezones_request", "{}"), "business_timezones_response", result);

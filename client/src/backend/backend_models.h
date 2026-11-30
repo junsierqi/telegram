@@ -743,6 +743,38 @@ struct BusinessAutomation : AckResult {
     bool template_available = false;
 };
 
+struct BusinessLink {
+    std::string id;
+    std::string url;
+    std::string title;
+    std::string text;
+    TextFormatting formatting;
+    int clicks = 0;
+};
+
+enum class BusinessLinkOperation { Create, Update, Delete };
+
+struct BusinessLinkMutation {
+    BusinessLinkOperation operation = BusinessLinkOperation::Create;
+    long long revision = 0;
+    BusinessLink link;
+};
+
+struct BusinessLinks : AckResult {
+    long long revision = 0;
+    bool premium = false;
+    int limit = 0;
+    int message_limit = 0;
+    std::vector<BusinessLink> links;
+    std::vector<std::string> personal_links;
+};
+
+struct BusinessLinkResolution : AckResult {
+    std::string target_user_id;
+    std::string text;
+    TextFormatting formatting;
+};
+
 struct PeerBusinessHours : AckResult {
     bool available = false;
     bool open_now = false;

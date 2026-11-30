@@ -178,6 +178,7 @@ from .services.voice_privacy import VoicePrivacyService
 from .services.business_hours import BusinessHoursService
 from .services.quick_replies import QuickReplyService
 from .services.business_automation import BusinessAutomationService
+from .services.business_links import BusinessLinkService
 from .services.notification_rules import NotificationRulesService
 from .services.chat import ChatService
 from .services.rich_text import notification_text
@@ -245,6 +246,7 @@ class ServerApplication:
         self.business_hours = BusinessHoursService(self.state)
         self.quick_replies = QuickReplyService(self.state)
         self.business_automation = BusinessAutomationService(self.state, self.business_hours)
+        self.business_links = BusinessLinkService(self.state)
         self.chat_service = ChatService(
             self.state, attachment_store=attachments, voice_privacy=self.voice_privacy,
             business_automation=self.business_automation,
@@ -1277,6 +1279,33 @@ class ServerApplication:
                     result = self.business_automation.get(session.user_id, payload.kind)
                 return make_response(MessageType.BUSINESS_AUTOMATION_RESPONSE, correlation_id=correlation_id,
                                      session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.BUSINESS_LINKS_GET_REQUEST, MessageType.BUSINESS_LINK_MUTATE_REQUEST,
+                            MessageType.BUSINESS_LINK_RESOLVE_REQUEST):
+            try:
+                response_type = MessageType.BUSINESS_LINKS_RESPONSE
+                if message_type == MessageType.BUSINESS_LINK_MUTATE_REQUEST:
+                    result, changed = self.business_links.mutate(session.user_id, payload)
+                    if changed:
+                        self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.BUSINESS_LINKS_CHANGED,
+                            payload=result, correlation_id="push_business_links")
+                elif message_type == MessageType.BUSINESS_LINK_RESOLVE_REQUEST:
+                    limited = self._rate_check(
+                        op=message_type.value, key=session.user_id, correlation_id=correlation_id,
+                        session_id=session_id, actor_user_id=session.user_id,
+                    )
+                    if limited is not None:
+                        return limited
+                    result = self.business_links.resolve(session.user_id, payload.id)
+                    response_type = MessageType.BUSINESS_LINK_RESOLVE_RESPONSE
+                else:
+                    result = self.business_links.list(session.user_id)
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)

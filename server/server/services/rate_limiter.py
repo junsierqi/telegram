@@ -46,6 +46,7 @@ DEFAULT_LIMITS: dict[str, RateConfig] = {
     "email_address_update_request": RateConfig.per_minute(8.0, burst=10.0),
     "email_login_request":     RateConfig.per_minute(6.0, burst=8.0),
     "invite_link_redeem_request": RateConfig.per_minute(15.0, burst=10.0),
+    "business_link_resolve_request": RateConfig.per_minute(20.0, burst=10.0),
     "phone_otp_request":       RateConfig.per_minute(2.0, burst=3.0),
     "phone_otp_verify_request": RateConfig.per_minute(20.0, burst=20.0),
     "presence_query_request":  RateConfig(rate=5.0,  burst=10.0),
