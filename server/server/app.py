@@ -79,6 +79,7 @@ from .protocol import (
     AttachmentUploadChunkRequestPayload,
     AttachmentUploadChunkAckPayload,
     AttachmentUploadCompleteRequestPayload,
+    AvatarUploadRequestPayload,
     PhoneOtpRequestPayload,
     PhoneOtpRequestResponsePayload,
     PhoneOtpVerifyRequestPayload,
@@ -635,6 +636,26 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type == MessageType.AVATAR_UPLOAD_REQUEST:
+            try:
+                assert isinstance(payload, AvatarUploadRequestPayload)
+                avatar, conversation = self.chat_service.upload_avatar(session.user_id, payload.conversation_id, payload.content_b64)
+                if conversation is not None:
+                    self._fanout_to_conversation(
+                        conversation_id=conversation.conversation_id, origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.CONVERSATION_UPDATED, payload=conversation,
+                        correlation_id=f"push_avatar_{conversation.conversation_id}",
+                    )
+                return make_response(
+                    MessageType.AVATAR_UPLOAD_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id,
+                    payload=ConversationAvatarUpdateResponsePayload(payload.conversation_id, avatar),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type in (

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 15
+POSTGRES_SCHEMA_VERSION = 16
 
 
 class PostgresStateRepository:
@@ -218,6 +218,15 @@ class PostgresStateRepository:
                     )
                     """
                 )
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS avatar_blobs (
+                      photo_id TEXT PRIMARY KEY,
+                      user_id TEXT REFERENCES users(user_id) ON DELETE CASCADE,
+                      conversation_id TEXT REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+                      content_b64 TEXT NOT NULL,
+                      CHECK ((user_id IS NULL) <> (conversation_id IS NULL))
+                    )
+                """)
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS remote_sessions (
@@ -397,6 +406,7 @@ class PostgresStateRepository:
                 )
                 cur.execute("DELETE FROM remote_sessions")
                 cur.execute("DELETE FROM attachments")
+                cur.execute("DELETE FROM avatar_blobs")
                 cur.execute("DELETE FROM contacts")
                 cur.execute("DELETE FROM sessions")
                 cur.execute("DELETE FROM devices")
@@ -541,6 +551,10 @@ class PostgresStateRepository:
                         )
                         for a in payload.get("attachments", [])
                     ],
+                )
+                cur.executemany(
+                    "INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (%s, %s, %s, %s)",
+                    [(p["photo_id"], p["user_id"], p["conversation_id"], p["content_b64"]) for p in payload.get("avatar_blobs", [])],
                 )
                 cur.executemany(
                     """
@@ -779,6 +793,8 @@ class PostgresStateRepository:
                     dict(zip(("user_id", "device_id", "platform", "token", "registered_at_ms"), row))
                     for row in cur.fetchall()
                 ]
+                cur.execute("SELECT photo_id, user_id, conversation_id, content_b64 FROM avatar_blobs")
+                avatar_blobs = [dict(zip(("photo_id", "user_id", "conversation_id", "content_b64"), row)) for row in cur.fetchall()]
                 return {
                     "push_tokens": push_tokens,
                     "contact_aliases": contact_aliases,
@@ -796,4 +812,5 @@ class PostgresStateRepository:
                     "remote_sessions": remote_sessions,
                     "contacts": contacts,
                     "attachments": attachments,
+                    "avatar_blobs": avatar_blobs,
                 }

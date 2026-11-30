@@ -32,10 +32,11 @@ from ..protocol import (
     ServiceError,
     SharedMediaEntryDescriptor,
 )
-from ..state import AttachmentRecord, ConversationRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord
+from ..state import AttachmentRecord, AvatarBlobRecord, ConversationRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord
 from .attachment_store import AttachmentBlobStore
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
+MAX_AVATAR_SIZE_BYTES = 2 * 1_048_576
 MAX_CONVERSATION_CHANGES = 512
 CHANNEL_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
 INVITE_TOKEN_PATTERN = re.compile(r"iv1_[A-Za-z0-9_-]{32}", re.ASCII)
@@ -497,6 +498,17 @@ class ChatService:
     def fetch_attachment(
         self, *, attachment_id: str, requester_user_id: str
     ) -> AttachmentFetchResponsePayload:
+        photo = self._state.avatar_blobs.get(attachment_id)
+        if photo is not None:
+            if photo.conversation_id:
+                self._require_participant(photo.conversation_id, requester_user_id)
+            elif photo.user_id != requester_user_id:
+                raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+            return AttachmentFetchResponsePayload(
+                attachment_id=attachment_id, conversation_id=photo.conversation_id or "", uploader_user_id=photo.user_id or "",
+                filename="avatar.png", mime_type="image/png", size_bytes=len(base64.b64decode(photo.content_b64)),
+                content_b64=photo.content_b64,
+            )
         attachment = self._state.attachments.get(attachment_id)
         if attachment is None:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
@@ -532,6 +544,12 @@ class ChatService:
         if not isinstance(attachment.mime_type, str) or not attachment.mime_type.startswith("image/") or attachment.size_bytes <= 0:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
 
+    def _remove_bound_avatar(self, photo_id: str, user_id: str | None, conversation_id: str | None) -> AvatarBlobRecord | None:
+        photo = self._state.avatar_blobs.get(photo_id)
+        if photo is None or photo.user_id != user_id or photo.conversation_id != conversation_id:
+            return None
+        return self._state.avatar_blobs.pop(photo_id)
+
     def update_profile_avatar(self, actor: str, attachment_id: str) -> str:
         with self._membership_lock:
             self._require_avatar_attachment(attachment_id, actor)
@@ -539,11 +557,14 @@ class ChatService:
             previous = user.avatar_attachment_id
             if previous == attachment_id:
                 return previous
+            old_blob = self._remove_bound_avatar(previous, actor, None)
             user.avatar_attachment_id = attachment_id
             try:
                 self._state.save_runtime_state()
             except Exception:
                 user.avatar_attachment_id = previous
+                if old_blob is not None:
+                    self._state.avatar_blobs[previous] = old_blob
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the profile photo. Try again.") from None
             return attachment_id
 
@@ -561,13 +582,65 @@ class ChatService:
             previous = conversation.avatar_attachment_id
             if previous == attachment_id:
                 return self._descriptor(conversation), False
+            old_blob = self._remove_bound_avatar(previous, None, conversation_id)
             conversation.avatar_attachment_id = attachment_id
             try:
                 self._save_conversation_change(conversation)
             except ServiceError:
                 conversation.avatar_attachment_id = previous
+                if old_blob is not None:
+                    self._state.avatar_blobs[previous] = old_blob
                 raise
             return self._descriptor(conversation), True
+
+    def upload_avatar(self, actor: str, conversation_id: str, content_b64: str) -> tuple[str, ConversationDescriptor | None]:
+        if not isinstance(conversation_id, str) or not isinstance(content_b64, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if len(content_b64) > ((MAX_AVATAR_SIZE_BYTES + 2) // 3) * 4:
+            raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+        if content_b64:
+            try:
+                image = base64.b64decode(content_b64, validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD) from exc
+            if len(image) > MAX_AVATAR_SIZE_BYTES:
+                raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+            if len(image) < 45 or not image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            width = int.from_bytes(image[16:20], "big")
+            height = int.from_bytes(image[20:24], "big")
+            if not (0 < width <= 1024 and width == height and image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")):
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        with self._membership_lock:
+            conversation = self._require_participant(conversation_id, actor) if conversation_id else None
+            if conversation is not None:
+                if conversation.effective_peer_kind not in ("channel", "group"):
+                    raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+                if self._role_of(conversation, actor) not in ("owner", "admin"):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            target = conversation if conversation is not None else self._state.users[actor]
+            previous = target.avatar_attachment_id
+            replacement = "photo_" + secrets.token_hex(16) if content_b64 else ""
+            if replacement == previous:
+                return previous, None
+            previous_blob = self._remove_bound_avatar(previous, None if conversation_id else actor, conversation_id or None)
+            if replacement:
+                self._state.avatar_blobs[replacement] = AvatarBlobRecord(
+                    replacement, None if conversation_id else actor, conversation_id or None, content_b64,
+                )
+            target.avatar_attachment_id = replacement
+            try:
+                if conversation is None:
+                    self._state.save_runtime_state()
+                else:
+                    self._save_conversation_change(conversation)
+            except Exception:
+                target.avatar_attachment_id = previous
+                self._state.avatar_blobs.pop(replacement, None)
+                if previous_blob is not None:
+                    self._state.avatar_blobs[previous] = previous_blob
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the photo. Try again.") from None
+            return replacement, self._descriptor(conversation) if conversation is not None else None
 
     def create_conversation(
         self,

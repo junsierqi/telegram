@@ -162,6 +162,14 @@ class AttachmentRecord:
 
 
 @dataclass(slots=True)
+class AvatarBlobRecord:
+    photo_id: str
+    user_id: str | None
+    conversation_id: str | None
+    content_b64: str
+
+
+@dataclass(slots=True)
 class BlockedUserEntry:
     """M98: blocker_user_id put target_user_id on their block list at this
     timestamp. Stored as a flat list rather than a set so iteration order
@@ -271,6 +279,7 @@ class InMemoryState:
         self.account_settings: dict[str, dict[str, object]] = {}
         self.account_features: dict[str, dict[str, object]] = {}
         self.attachments: dict[str, AttachmentRecord] = {}
+        self.avatar_blobs: dict[str, AvatarBlobRecord] = {}
         # One registration per account, device and platform.
         self.push_tokens: list[PushTokenRecord] = []
         # M98: per-user block relations and conversation mute preferences.
@@ -361,6 +370,7 @@ class InMemoryState:
                 for user_id, features in self.account_features.items()
             },
             "attachments": [asdict(att) for att in self.attachments.values()],
+            "avatar_blobs": [asdict(photo) for photo in self.avatar_blobs.values()],
             "blocked_users": [
                 {"owner_user_id": owner, **asdict(entry)}
                 for owner, entries in self.blocked_users.items() for entry in entries
@@ -559,6 +569,7 @@ class InMemoryState:
                 )
                 for entry in attachments
             }
+        self.avatar_blobs = {entry["photo_id"]: AvatarBlobRecord(**entry) for entry in payload.get("avatar_blobs", [])}
 
     def sessions_for_user(self, user_id: str) -> list[SessionRecord]:
         return [session for session in self.sessions.values() if session.user_id == user_id]
@@ -643,6 +654,13 @@ class InMemoryState:
               size_bytes INTEGER NOT NULL,
               content_b64 TEXT NOT NULL,
               storage_key TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS avatar_blobs (
+              photo_id TEXT PRIMARY KEY,
+              user_id TEXT,
+              conversation_id TEXT,
+              content_b64 TEXT NOT NULL,
+              CHECK ((user_id IS NULL) <> (conversation_id IS NULL))
             );
             """
         )
@@ -837,6 +855,9 @@ class InMemoryState:
                     for a in self.attachments.values()
                 ],
             )
+            conn.execute("DELETE FROM avatar_blobs")
+            conn.executemany("INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
+                             [(p.photo_id, p.user_id, p.conversation_id, p.content_b64) for p in self.avatar_blobs.values()])
 
     def _load_sqlite_state(self) -> None:
         if self._db_file is None or not self._db_file.exists():
@@ -956,6 +977,8 @@ class InMemoryState:
                         """
                     ).fetchall()
                 ],
+                "avatar_blobs": [dict(zip(("photo_id", "user_id", "conversation_id", "content_b64"), row))
+                                 for row in conn.execute("SELECT photo_id, user_id, conversation_id, content_b64 FROM avatar_blobs")],
             }
             contacts: dict[str, list[str]] = {}
             for owner, target in conn.execute(

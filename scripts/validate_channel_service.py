@@ -14,6 +14,9 @@ from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
 
+AVATAR_FIXTURE = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1kAAAAASUVORK5CYII="
+
+
 def error(peer, operation, payload, code):
     reply = peer.request(operation, payload)
     assert reply["type"] == "error" and reply["payload"]["code"] == code, (operation, reply["payload"])
@@ -224,7 +227,7 @@ def check_avatar_references(**storage):
     app = ServerApplication(**storage)
     channel_avatar = MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST
     profile_avatar = MessageType.PROFILE_AVATAR_UPDATE_REQUEST
-    image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1kAAAAASUVORK5CYII=")
+    image = b64decode(AVATAR_FIXTURE)
 
     def upload(peer, conversation_id, data, mimetype):
         result = peer.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
@@ -268,6 +271,49 @@ def check_avatar_references(**storage):
         assert b64decode(restored.chat_service.fetch_attachment(attachment_id=avatar, requester_user_id="u_bob").content_b64) == image
 
 
+def check_dedicated_avatar_upload(**storage):
+    app = ServerApplication(**storage)
+    upload = MessageType.AVATAR_UPLOAD_REQUEST
+    fetch = MessageType.ATTACHMENT_FETCH_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        created = alice.request(MessageType.CONVERSATION_CREATE, {"peer_kind": "channel", "title": "Dedicated photos",
+                                                                  "participant_user_ids": ["u_bob"]})
+        cid = created["payload"]["conversation_id"]
+        profile = {"content_b64": AVATAR_FIXTURE}
+        channel = {**profile, "conversation_id": cid}
+        result = alice.request(upload, profile)
+        assert result["type"] == "avatar_upload_response"
+        profile_id = result["payload"]["avatar_attachment_id"]
+        assert alice.request(fetch, {"attachment_id": profile_id})["payload"]["content_b64"] == AVATAR_FIXTURE
+        error(bob, fetch, {"attachment_id": profile_id}, "attachment_access_denied")
+        error(bob, upload, channel, "conversation_permission_denied")
+        error(alice, upload, {**channel, "content_b64": "QmFkIGZpbGU="}, "invalid_attachment_payload")
+        previous = alice.request(upload, channel)["payload"]["avatar_attachment_id"]
+        assert not snapshot(bob, cid)["messages"]
+        assert bob.request(fetch, {"attachment_id": previous})["payload"]["content_b64"] == AVATAR_FIXTURE
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, upload, channel, "unknown")
+        assert set(app.state.avatar_blobs) == {profile_id, previous}
+        assert snapshot(bob, cid)["avatar_attachment_id"] == previous
+        replacement = alice.request(upload, channel)["payload"]["avatar_attachment_id"]
+        assert replacement != previous
+        error(bob, fetch, {"attachment_id": previous}, "unknown_attachment")
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert snapshot(bob, cid)["avatar_attachment_id"] == replacement
+        assert not snapshot(bob, cid)["messages"]
+        assert bob.request(fetch, {"attachment_id": replacement})["payload"]["content_b64"] == AVATAR_FIXTURE
+        assert alice.request(fetch, {"attachment_id": profile_id})["payload"]["content_b64"] == AVATAR_FIXTURE
+        assert alice.request(upload, {"conversation_id": cid, "content_b64": ""})["payload"]["avatar_attachment_id"] == ""
+        error(bob, fetch, {"attachment_id": replacement}, "unknown_attachment")
+        assert set(app.state.avatar_blobs) == {profile_id}
+
+
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="channel-service-") as directory:
         check_channel(state_file=str(Path(directory) / "state.json"))
@@ -275,7 +321,10 @@ if __name__ == "__main__":
         check_public_channel(db_file=str(Path(directory) / "public.sqlite3"))
         check_channel_ownership(db_file=str(Path(directory) / "ownership.sqlite3"))
         check_avatar_references(db_file=str(Path(directory) / "avatars.sqlite3"))
+        check_dedicated_avatar_upload(db_file=str(Path(directory) / "avatar-upload.sqlite3"))
+        check_dedicated_avatar_upload(state_file=str(Path(directory) / "avatar-upload.json"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
     print("[ok] public channel usernames, safe lookup, idempotent join and return to private")
     print("[ok] channel ownership transfers atomically and survives reload")
     print("[ok] avatar attachment ownership, media type, role, rollback, push and reload")
+    print("[ok] standalone account and channel photos, scoped reads, rotation, removal and reload")
