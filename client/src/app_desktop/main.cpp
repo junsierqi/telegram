@@ -12779,8 +12779,8 @@ protected:
                     if (loginPassword->isVisible()) loginPassword->setFocus();
                 }
             };
-            std::thread([host, port, tls, insecure, serverName, address, verification, newPassword, secondFactor, requestCode, complete] {
-                const auto api = backend::make_backend("project");
+            std::thread([provider, host, port, tls, insecure, serverName, address, verification,
+                         newPassword, secondFactor, requestCode, complete] {
                 backend::AckResult result;
                 if (provider) {
                     result = requestCode ? provider->request_email_address_update_code(str(address))
