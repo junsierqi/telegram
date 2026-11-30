@@ -90,6 +90,7 @@ class ErrorCode(StrEnum):
     EMAIL_UPDATE_UNAVAILABLE = "email_update_unavailable"
     EMAIL_DELIVERY_FAILED = "email_delivery_failed"
     GROUP_INVITE_RESTRICTED = "group_invite_restricted"
+    INVALID_GROUP_INVITE_EXCEPTIONS = "invalid_group_invite_exceptions"
     RATE_LIMITED = "rate_limited"
     TWO_FA_ALREADY_ENABLED = "two_fa_already_enabled"
     TWO_FA_NOT_ENABLED = "two_fa_not_enabled"
@@ -198,6 +199,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.EMAIL_UPDATE_UNAVAILABLE: "Email changes are unavailable on this server.",
     ErrorCode.EMAIL_DELIVERY_FAILED: "Could not send the verification email. Wait before retrying.",
     ErrorCode.GROUP_INVITE_RESTRICTED: "A selected account does not allow this group invitation.",
+    ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS: "Choose existing accounts and put each account in only one exception list.",
     ErrorCode.RATE_LIMITED: "Too many requests for this session; slow down and retry.",
     ErrorCode.TWO_FA_ALREADY_ENABLED: "Two-factor authentication is already enabled for this account.",
     ErrorCode.TWO_FA_NOT_ENABLED: "Two-factor authentication is not enabled for this account.",
@@ -733,6 +735,8 @@ class AccountSettingsUpdateRequestPayload:
 @dataclass(slots=True)
 class GroupInvitePrivacyUpdateRequestPayload:
     audience: str
+    always_allow_user_ids: list[str] | None = None
+    never_allow_user_ids: list[str] | None = None
 
 
 @dataclass(slots=True)
@@ -748,6 +752,8 @@ class AccountSettingsResponsePayload:
     proxy_host: str = ""
     proxy_port: int = 0
     proxy_secret: str = ""
+    group_invite_always_allow_user_ids: list[str] = field(default_factory=list)
+    group_invite_never_allow_user_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -1892,7 +1898,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     ):
         return EmptyPayload()
     if message_type == MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST:
-        return GroupInvitePrivacyUpdateRequestPayload(audience=payload["audience"])
+        return GroupInvitePrivacyUpdateRequestPayload(audience=payload["audience"],
+                                                       always_allow_user_ids=payload.get("always_allow_user_ids"),
+                                                       never_allow_user_ids=payload.get("never_allow_user_ids"))
     if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
         return AccountSettingsUpdateRequestPayload(
             notifications_enabled=bool(payload.get("notifications_enabled", True)),

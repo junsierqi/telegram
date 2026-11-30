@@ -883,7 +883,26 @@ class ServerApplication:
                     message="Choose a supported group invitation audience.", code=ErrorCode.INVALID_REGISTRATION_PAYLOAD,
                 )
             previous = self.state.account_settings.get(session.user_id)
-            self.state.account_settings[session.user_id] = {**(previous or {}), "who_can_add_to_groups": payload.audience}
+            settings = {**(previous or {}), "who_can_add_to_groups": payload.audience}
+            for key, proposed in (
+                ("group_invite_always_allow_user_ids", payload.always_allow_user_ids),
+                ("group_invite_never_allow_user_ids", payload.never_allow_user_ids),
+            ):
+                if proposed is not None:
+                    if (not isinstance(proposed, list) or any(not isinstance(user_id, str)
+                            or user_id == session.user_id or user_id not in self.state.users for user_id in proposed)):
+                        return self._error_response(
+                            correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                            message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
+                        )
+                    settings[key] = list(dict.fromkeys(proposed))
+            if set(settings.get("group_invite_always_allow_user_ids", ())).intersection(
+                    settings.get("group_invite_never_allow_user_ids", ())):
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    message=ServiceError(ErrorCode.INVALID_GROUP_INVITE_EXCEPTIONS),
+                )
+            self.state.account_settings[session.user_id] = settings
             try:
                 self.state.save_runtime_state()
             except Exception:
@@ -903,6 +922,7 @@ class ServerApplication:
         if message_type == MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST:
             assert isinstance(payload, AccountSettingsUpdateRequestPayload)
             settings = {
+                **self.state.account_settings.get(session.user_id, {}),
                 "notifications_enabled": bool(payload.notifications_enabled),
                 "message_preview_enabled": bool(payload.message_preview_enabled),
                 "who_can_add_to_groups": payload.who_can_add_to_groups
@@ -2748,6 +2768,8 @@ class ServerApplication:
             proxy_host=str(settings.get("proxy_host", "")),
             proxy_port=int(settings.get("proxy_port", 0) or 0),
             proxy_secret=str(settings.get("proxy_secret", "")),
+            group_invite_always_allow_user_ids=list(settings.get("group_invite_always_allow_user_ids", ())),
+            group_invite_never_allow_user_ids=list(settings.get("group_invite_never_allow_user_ids", ())),
         )
 
     def _account_features_payload(self, user_id: str) -> AccountFeaturesResponsePayload:

@@ -788,8 +788,12 @@ class ChatService:
         audience = settings.get("who_can_add_to_groups", "everybody")
         contacts = self._state.contacts.get(invitee, ())
         blocked = self._state.blocked_users.get(invitee, ())
-        if (audience == "nobody" or (audience == "contacts" and inviter not in contacts)
+        if (inviter in settings.get("group_invite_never_allow_user_ids", ())
                 or any(entry.target_user_id == inviter for entry in blocked)):
+            raise ServiceError(ErrorCode.GROUP_INVITE_RESTRICTED)
+        if inviter in settings.get("group_invite_always_allow_user_ids", ()):
+            return
+        if audience == "nobody" or (audience == "contacts" and inviter not in contacts):
             raise ServiceError(ErrorCode.GROUP_INVITE_RESTRICTED)
 
     def remove_participant(

@@ -66,6 +66,49 @@ def scenario(**storage):
         assert carol.actor in restored.state.conversations[group_id].participant_user_ids
 
 
+def check_invite_exceptions(**storage):
+    app = ServerApplication(**storage)
+    update = MessageType.GROUP_INVITE_PRIVACY_UPDATE_REQUEST
+    create = MessageType.CONVERSATION_CREATE
+    invite = {"participant_user_ids": ["u_bob"], "title": "Exception group"}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        allow = {"audience": "nobody", "always_allow_user_ids": ["u_alice", "u_alice"]}
+        saved = bob.request(update, allow)["payload"]
+        assert saved["group_invite_always_allow_user_ids"] == ["u_alice"]
+        for bad in ({"always_allow_user_ids": ["u_bob"]}, {"always_allow_user_ids": ["fake"]},
+                    {"always_allow_user_ids": "u_alice"}, {"never_allow_user_ids": ["u_alice"]}):
+            invalid = bob.request(update, {**allow, **bad})
+            assert invalid["payload"]["code"] == "invalid_group_invite_exceptions"
+        assert alice.request(create, invite)["type"] == "conversation_updated"
+        bob.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, {
+            "who_can_add_to_groups": "nobody", "notifications_enabled": False,
+        })
+        retained = bob.request(MessageType.ACCOUNT_SETTINGS_GET_REQUEST, {})["payload"]
+        assert retained["group_invite_always_allow_user_ids"] == ["u_alice"]
+        assert not retained["notifications_enabled"]
+
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(create, invite)["type"] == "conversation_updated"
+        bob.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": "u_alice"})
+        assert alice.request(create, invite)["payload"]["code"] == "group_invite_restricted"
+        bob.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": "u_alice"})
+        deny = {"audience": "everybody", "always_allow_user_ids": [], "never_allow_user_ids": ["u_alice"]}
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+            assert bob.request(update, deny)["type"] == "error"
+        assert alice.request(create, invite)["type"] == "conversation_updated"
+        changed = bob.request(update, deny)["payload"]
+        assert changed["group_invite_never_allow_user_ids"] == ["u_alice"]
+        assert not changed["group_invite_always_allow_user_ids"]
+        assert alice.request(create, invite)["payload"]["code"] == "group_invite_restricted"
+        assert bob.request(update, {"audience": "everybody"})["payload"]["group_invite_never_allow_user_ids"] == ["u_alice"]
+
+
 def check_membership_revocation(**storage):
     app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as other_device:
@@ -130,6 +173,8 @@ def check_membership_revocation(**storage):
 if __name__ == "__main__":
     with TemporaryDirectory(prefix="group-invite-privacy-") as directory:
         scenario(db_file=str(Path(directory) / "state.sqlite3"))
+        check_invite_exceptions(db_file=str(Path(directory) / "exceptions.sqlite3"))
         check_membership_revocation(db_file=str(Path(directory) / "revocation.sqlite3"))
     print("[ok] creation and member addition enforce the invitee's privacy and block list after reload")
+    print("[ok] invite exceptions override the audience, respect blocks and survive reload")
     print("[ok] revocation removes access on multiple devices without sending chat history")
