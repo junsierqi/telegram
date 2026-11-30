@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import re
+import secrets
 import threading
 import time
+from contextlib import contextmanager
 
 from ..protocol import (
     AttachmentFetchResponsePayload,
@@ -12,6 +15,12 @@ from ..protocol import (
     ConversationChangeDescriptor,
     ConversationDescriptor,
     ErrorCode,
+    InviteLinkCreateResponsePayload,
+    InviteLinkDescriptor,
+    InviteLinkListResponsePayload,
+    InviteLinkRedeemResponsePayload,
+    JoinRequestDescriptor,
+    JoinRequestListResponsePayload,
     MessageDeletedPayload,
     MessageDeliverPayload,
     MessageDescriptor,
@@ -23,12 +32,13 @@ from ..protocol import (
     ServiceError,
     SharedMediaEntryDescriptor,
 )
-from ..state import AttachmentRecord, ConversationRecord, InMemoryState
+from ..state import AttachmentRecord, ConversationRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord
 from .attachment_store import AttachmentBlobStore
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_CONVERSATION_CHANGES = 512
 CHANNEL_USERNAME_PATTERN = re.compile(r"[a-z][a-z0-9_]{4,31}", re.ASCII)
+INVITE_TOKEN_PATTERN = re.compile(r"iv1_[A-Za-z0-9_-]{32}", re.ASCII)
 
 # Chunked upload tunables (M88).
 DEFAULT_CHUNK_SIZE_BYTES = 1_048_576       # 1 MB suggested chunk
@@ -577,12 +587,9 @@ class ChatService:
             if new_user_id in conversation.participant_user_ids:
                 raise ServiceError(ErrorCode.CONVERSATION_PARTICIPANT_ALREADY_PRESENT)
             self._require_group_invite_allowed(actor_user_id, new_user_id)
-            conversation.participant_user_ids.append(new_user_id)
-            try:
-                self._save_conversation_change(conversation)
-            except ServiceError:
-                conversation.participant_user_ids.remove(new_user_id)
-                raise
+            with self._save_invite_changes(conversation, membership_changed=True):
+                conversation.participant_user_ids.append(new_user_id)
+                conversation.join_requests.pop(new_user_id, None)
             return self._descriptor(conversation)
 
     @staticmethod
@@ -617,12 +624,9 @@ class ChatService:
             channel = self._public_channel(username)
             if user_id in channel.participant_user_ids:
                 return self._descriptor(channel), False
-            channel.participant_user_ids.append(user_id)
-            try:
-                self._save_conversation_change(channel)
-            except ServiceError:
-                channel.participant_user_ids.remove(user_id)
-                raise
+            with self._save_invite_changes(channel, membership_changed=True):
+                channel.participant_user_ids.append(user_id)
+                channel.join_requests.pop(user_id, None)
             return self._descriptor(channel), True
 
     def set_public_channel_username(self, conversation_id: str, user_id: str, username: str) -> ConversationDescriptor:
@@ -655,6 +659,129 @@ class ChatService:
             conversation.change_seq = sequence
             conversation.changes = changes
             raise ServiceError(ErrorCode.UNKNOWN, "Could not save the conversation change. Try again.") from None
+
+    def _require_invite_manager(self, conversation_id: str, user_id: str) -> ConversationRecord:
+        conversation = self._require_participant(conversation_id, user_id)
+        if conversation.effective_peer_kind not in ("group", "channel"):
+            raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+        if self._role_of(conversation, user_id) not in ("owner", "admin"):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+        return conversation
+
+    @contextmanager
+    def _save_invite_changes(self, conversation: ConversationRecord, *, membership_changed: bool = False):
+        members = list(conversation.participant_user_ids)
+        links = dict(conversation.invite_links)
+        pending = dict(conversation.join_requests)
+        try:
+            yield
+            if membership_changed:
+                self._save_conversation_change(conversation)
+            else:
+                self._state.save_runtime_state()
+        except Exception as exc:
+            conversation.participant_user_ids = members
+            conversation.invite_links = links
+            conversation.join_requests = pending
+            if isinstance(exc, ServiceError):
+                raise
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the invitation change. Try again.") from None
+
+    def create_invite_link(
+        self, conversation_id: str, actor: str, approval_required: bool, expires_at_ms: int,
+    ) -> InviteLinkCreateResponsePayload:
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            if (type(approval_required) is not bool or type(expires_at_ms) is not int
+                    or (expires_at_ms != 0 and not self._now_ms() < expires_at_ms <= 2**63 - 1)):
+                raise ServiceError(ErrorCode.INVALID_INVITE_POLICY)
+            for _ in range(8):
+                try:
+                    token = "iv1_" + secrets.token_urlsafe(24)
+                except Exception:
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.") from None
+                invite_id = hashlib.sha256(token.encode("ascii")).hexdigest()
+                if not any(invite_id in record.invite_links for record in self._state.conversations.values()):
+                    break
+            else:
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not generate an invitation. Try again.")
+            with self._save_invite_changes(conversation):
+                conversation.invite_links[invite_id] = InviteLinkRecord(approval_required, expires_at_ms)
+            return InviteLinkCreateResponsePayload(conversation_id, invite_id, token, approval_required, expires_at_ms)
+
+    def revoke_invite_link(self, conversation_id: str, actor: str, invite_id: str) -> None:
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            if not isinstance(invite_id, str) or invite_id not in conversation.invite_links:
+                raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+            with self._save_invite_changes(conversation):
+                del conversation.invite_links[invite_id]
+                conversation.join_requests = {user_id: pending for user_id, pending in conversation.join_requests.items()
+                                              if pending.invite_id != invite_id}
+
+    def _require_active_invite(self, conversation: ConversationRecord, invite_id: str) -> InviteLinkRecord:
+        link = conversation.invite_links.get(invite_id)
+        if link is None or (link.expires_at_ms and link.expires_at_ms <= self._now_ms()):
+            raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+        return link
+
+    def list_invite_links(self, conversation_id: str, actor: str) -> InviteLinkListResponsePayload:
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            return InviteLinkListResponsePayload(conversation_id, [
+                InviteLinkDescriptor(invite_id, link.approval_required, link.expires_at_ms)
+                for invite_id, link in conversation.invite_links.items()
+            ])
+
+    def redeem_invite_link(self, token: str, user_id: str) -> tuple[InviteLinkRedeemResponsePayload, bool]:
+        if not isinstance(token, str) or not INVITE_TOKEN_PATTERN.fullmatch(token):
+            raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+        invite_id = hashlib.sha256(token.encode("ascii")).hexdigest()
+        with self._membership_lock:
+            conversation = next((record for record in self._state.conversations.values()
+                                 if invite_id in record.invite_links), None)
+            if conversation is None:
+                raise ServiceError(ErrorCode.INVITE_INVALID_OR_EXPIRED)
+            link = self._require_active_invite(conversation, invite_id)
+            identifier = conversation.conversation_id
+            if user_id in conversation.participant_user_ids:
+                return InviteLinkRedeemResponsePayload(identifier, "joined", self._descriptor(conversation)), False
+            if link.approval_required:
+                pending = conversation.join_requests.get(user_id)
+                if pending is None or pending.invite_id != invite_id:
+                    with self._save_invite_changes(conversation):
+                        conversation.join_requests[user_id] = JoinRequestRecord(invite_id, self._now_ms())
+                return InviteLinkRedeemResponsePayload(identifier, "pending"), False
+            with self._save_invite_changes(conversation, membership_changed=True):
+                conversation.participant_user_ids.append(user_id)
+                conversation.join_requests.pop(user_id, None)
+            return InviteLinkRedeemResponsePayload(identifier, "joined", self._descriptor(conversation)), True
+
+    def list_join_requests(self, conversation_id: str, actor: str) -> JoinRequestListResponsePayload:
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            requests = [JoinRequestDescriptor(user_id, pending.invite_id, pending.requested_at_ms)
+                        for user_id, pending in conversation.join_requests.items()]
+            return JoinRequestListResponsePayload(conversation_id, sorted(requests, key=lambda request: (request.requested_at_ms, request.user_id)))
+
+    def resolve_join_request(
+        self, conversation_id: str, actor: str, user_id: str, approved: bool,
+    ) -> ConversationDescriptor | None:
+        if not isinstance(user_id, str) or type(approved) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INVITE_POLICY)
+        with self._membership_lock:
+            conversation = self._require_invite_manager(conversation_id, actor)
+            pending = conversation.join_requests.get(user_id)
+            if pending is None or user_id not in self._state.users:
+                raise ServiceError(ErrorCode.JOIN_REQUEST_NOT_FOUND)
+            joining = approved and user_id not in conversation.participant_user_ids
+            if joining:
+                self._require_active_invite(conversation, pending.invite_id)
+            with self._save_invite_changes(conversation, membership_changed=joining):
+                del conversation.join_requests[user_id]
+                if joining:
+                    conversation.participant_user_ids.append(user_id)
+            return self._descriptor(conversation) if joining else None
 
     def _require_group_invite_allowed(self, inviter: str, invitee: str) -> None:
         settings = self._state.account_settings.get(invitee, {})

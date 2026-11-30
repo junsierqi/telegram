@@ -71,6 +71,18 @@ class SessionRecord:
 
 
 @dataclass(slots=True)
+class InviteLinkRecord:
+    approval_required: bool
+    expires_at_ms: int
+
+
+@dataclass(slots=True)
+class JoinRequestRecord:
+    invite_id: str
+    requested_at_ms: int
+
+
+@dataclass(slots=True)
 class ConversationRecord:
     conversation_id: str
     participant_user_ids: list[str] = field(default_factory=list)
@@ -90,6 +102,8 @@ class ConversationRecord:
     roles: dict[str, str] = field(default_factory=dict)
     peer_kind: str = ""
     channel_username: str = ""
+    invite_links: dict[str, InviteLinkRecord] = field(default_factory=dict)
+    join_requests: dict[str, JoinRequestRecord] = field(default_factory=dict)
 
     @property
     def effective_peer_kind(self) -> str:
@@ -432,6 +446,8 @@ class InMemoryState:
                     avatar_attachment_id=entry.get("avatar_attachment_id", ""),
                     peer_kind=entry.get("peer_kind", ""),
                     channel_username=entry.get("channel_username", ""),
+                    invite_links={key: InviteLinkRecord(**record) for key, record in entry.get("invite_links", {}).items()},
+                    join_requests={key: JoinRequestRecord(**record) for key, record in entry.get("join_requests", {}).items()},
                 )
                 for entry in conversations
             }
@@ -642,6 +658,10 @@ class InMemoryState:
             conn.execute("ALTER TABLE conversations ADD COLUMN peer_kind TEXT NOT NULL DEFAULT ''")
         if "channel_username" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN channel_username TEXT NOT NULL DEFAULT ''")
+        if "invite_links_json" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN invite_links_json TEXT NOT NULL DEFAULT '{}'")
+        if "join_requests_json" not in columns:
+            conn.execute("ALTER TABLE conversations ADD COLUMN join_requests_json TEXT NOT NULL DEFAULT '{}'")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS conversations_channel_username "
                      "ON conversations(channel_username) WHERE channel_username <> ''")
         if "avatar_attachment_id" not in columns:
@@ -742,8 +762,9 @@ class InMemoryState:
                 """
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
-                 change_seq, changes_json, roles_json, avatar_attachment_id, peer_kind, channel_username)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 change_seq, changes_json, roles_json, avatar_attachment_id, peer_kind, channel_username,
+                 invite_links_json, join_requests_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -758,6 +779,8 @@ class InMemoryState:
                         c.avatar_attachment_id,
                         c.peer_kind,
                         c.channel_username,
+                        json.dumps({key: asdict(record) for key, record in c.invite_links.items()}),
+                        json.dumps({key: asdict(record) for key, record in c.join_requests.items()}),
                     )
                     for c in self.conversations.values()
                 ],
@@ -874,12 +897,14 @@ class InMemoryState:
                         "avatar_attachment_id": row[8],
                         "peer_kind": row[9],
                         "channel_username": row[10],
+                        "invite_links": json.loads(row[11]),
+                        "join_requests": json.loads(row[12]),
                     }
                     for row in conn.execute(
                         """
                         SELECT conversation_id, participant_user_ids_json, messages_json,
                                title, read_markers_json, change_seq, changes_json, roles_json, avatar_attachment_id,
-                               peer_kind, channel_username
+                               peer_kind, channel_username, invite_links_json, join_requests_json
                         FROM conversations
                         """
                     ).fetchall()

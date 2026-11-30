@@ -20,6 +20,11 @@ from .protocol import (
     ConversationCreateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
+    InviteLinkCreateRequestPayload,
+    InviteLinkRedeemRequestPayload,
+    InviteLinkRevokePayload,
+    JoinRequestListRequestPayload,
+    JoinRequestResolvePayload,
     ConversationDescriptor,
     ConversationAccessRevokedPayload,
     ConversationParticipantRequestPayload,
@@ -1497,6 +1502,64 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.INVITE_LINK_CREATE_REQUEST, MessageType.INVITE_LINK_LIST_REQUEST,
+                            MessageType.INVITE_LINK_REVOKE_REQUEST, MessageType.INVITE_LINK_REDEEM_REQUEST,
+                            MessageType.JOIN_REQUEST_LIST_REQUEST, MessageType.JOIN_REQUEST_RESOLVE_REQUEST):
+            actor = session.user_id
+            descriptor = None
+            try:
+                if message_type == MessageType.INVITE_LINK_CREATE_REQUEST:
+                    assert isinstance(payload, InviteLinkCreateRequestPayload)
+                    response_type = MessageType.INVITE_LINK_CREATE_RESPONSE
+                    result = self.chat_service.create_invite_link(
+                        payload.conversation_id, actor, payload.approval_required, payload.expires_at_ms,
+                    )
+                elif message_type == MessageType.INVITE_LINK_LIST_REQUEST:
+                    assert isinstance(payload, JoinRequestListRequestPayload)
+                    response_type = MessageType.INVITE_LINK_LIST_RESPONSE
+                    result = self.chat_service.list_invite_links(payload.conversation_id, actor)
+                elif message_type == MessageType.INVITE_LINK_REVOKE_REQUEST:
+                    assert isinstance(payload, InviteLinkRevokePayload)
+                    self.chat_service.revoke_invite_link(payload.conversation_id, actor, payload.invite_id)
+                    response_type = MessageType.INVITE_LINK_REVOKE_RESPONSE
+                    result = payload
+                elif message_type == MessageType.INVITE_LINK_REDEEM_REQUEST:
+                    assert isinstance(payload, InviteLinkRedeemRequestPayload)
+                    limited = self._rate_check(
+                        op=message_type.value, key=actor, correlation_id=correlation_id,
+                        session_id=session_id, actor_user_id=actor,
+                    )
+                    if limited is not None:
+                        return limited
+                    result, joined = self.chat_service.redeem_invite_link(payload.token, actor)
+                    response_type = MessageType.INVITE_LINK_REDEEM_RESPONSE
+                    descriptor = result.conversation if joined else None
+                elif message_type == MessageType.JOIN_REQUEST_LIST_REQUEST:
+                    assert isinstance(payload, JoinRequestListRequestPayload)
+                    response_type = MessageType.JOIN_REQUEST_LIST_RESPONSE
+                    result = self.chat_service.list_join_requests(payload.conversation_id, actor)
+                else:
+                    assert isinstance(payload, JoinRequestResolvePayload)
+                    descriptor = self.chat_service.resolve_join_request(
+                        payload.conversation_id, actor, payload.user_id, payload.approved,
+                    )
+                    response_type = MessageType.JOIN_REQUEST_RESOLVE_RESPONSE
+                    result = payload
+                if descriptor is not None:
+                    self._fanout_to_conversation(
+                        conversation_id=descriptor.conversation_id, origin_session_id=session_id,
+                        actor_user_id=actor, message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=descriptor, correlation_id=f"push_join_{descriptor.conversation_id}",
+                    )
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=actor, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=actor, message=exc,
                 )
 
         if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST,

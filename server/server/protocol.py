@@ -54,6 +54,9 @@ class ErrorCode(StrEnum):
     CHANNEL_NOT_FOUND = "channel_not_found"
     INVALID_CHANNEL_USERNAME = "invalid_channel_username"
     CHANNEL_USERNAME_TAKEN = "channel_username_taken"
+    INVITE_INVALID_OR_EXPIRED = "invite_invalid_or_expired"
+    INVALID_INVITE_POLICY = "invalid_invite_policy"
+    JOIN_REQUEST_NOT_FOUND = "join_request_not_found"
     UNKNOWN_MESSAGE = "unknown_message"
     MESSAGE_EDIT_DENIED = "message_edit_denied"
     MESSAGE_DELETE_DENIED = "message_delete_denied"
@@ -159,6 +162,9 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
     ErrorCode.INVALID_CHANNEL_USERNAME: "Use 5 to 32 letters, digits or underscores starting with a letter.",
     ErrorCode.CHANNEL_USERNAME_TAKEN: "That channel username is already in use.",
+    ErrorCode.INVITE_INVALID_OR_EXPIRED: "This invitation is invalid, expired or revoked.",
+    ErrorCode.INVALID_INVITE_POLICY: "Choose valid invitation settings.",
+    ErrorCode.JOIN_REQUEST_NOT_FOUND: "This join request is no longer pending.",
     ErrorCode.UNKNOWN_MESSAGE: "No message matches that id in this conversation.",
     ErrorCode.MESSAGE_EDIT_DENIED: "Only the original sender can edit this message.",
     ErrorCode.MESSAGE_DELETE_DENIED: "Only the original sender can delete this message.",
@@ -267,6 +273,18 @@ class MessageType(StrEnum):
     CHANNEL_LOOKUP_RESPONSE = "channel_lookup_response"
     CHANNEL_JOIN_REQUEST = "channel_join_request"
     CHANNEL_USERNAME_UPDATE_REQUEST = "channel_username_update_request"
+    INVITE_LINK_CREATE_REQUEST = "invite_link_create_request"
+    INVITE_LINK_CREATE_RESPONSE = "invite_link_create_response"
+    INVITE_LINK_REVOKE_REQUEST = "invite_link_revoke_request"
+    INVITE_LINK_REVOKE_RESPONSE = "invite_link_revoke_response"
+    INVITE_LINK_LIST_REQUEST = "invite_link_list_request"
+    INVITE_LINK_LIST_RESPONSE = "invite_link_list_response"
+    INVITE_LINK_REDEEM_REQUEST = "invite_link_redeem_request"
+    INVITE_LINK_REDEEM_RESPONSE = "invite_link_redeem_response"
+    JOIN_REQUEST_LIST_REQUEST = "join_request_list_request"
+    JOIN_REQUEST_LIST_RESPONSE = "join_request_list_response"
+    JOIN_REQUEST_RESOLVE_REQUEST = "join_request_resolve_request"
+    JOIN_REQUEST_RESOLVE_RESPONSE = "join_request_resolve_response"
     CONVERSATION_REMOVE_PARTICIPANT = "conversation_remove_participant"
     CONVERSATION_UPDATED = "conversation_updated"
     MESSAGE_SEND = "message_send"
@@ -926,6 +944,78 @@ class ChannelLookupResponsePayload:
 class ChannelUsernameUpdateRequestPayload:
     conversation_id: str
     username: str
+
+
+@dataclass(slots=True)
+class InviteLinkCreateRequestPayload:
+    conversation_id: str
+    approval_required: bool = False
+    expires_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class InviteLinkCreateResponsePayload:
+    conversation_id: str
+    invite_id: str
+    token: str
+    approval_required: bool
+    expires_at_ms: int
+
+
+@dataclass(slots=True)
+class InviteLinkRevokePayload:
+    conversation_id: str
+    invite_id: str
+
+
+@dataclass(slots=True)
+class InviteLinkDescriptor:
+    invite_id: str
+    approval_required: bool
+    expires_at_ms: int
+
+
+@dataclass(slots=True)
+class InviteLinkListResponsePayload:
+    conversation_id: str
+    links: list[InviteLinkDescriptor]
+
+
+@dataclass(slots=True)
+class InviteLinkRedeemRequestPayload:
+    token: str
+
+
+@dataclass(slots=True)
+class InviteLinkRedeemResponsePayload:
+    conversation_id: str
+    status: str
+    conversation: ConversationDescriptor | None = None
+
+
+@dataclass(slots=True)
+class JoinRequestListRequestPayload:
+    conversation_id: str
+
+
+@dataclass(slots=True)
+class JoinRequestDescriptor:
+    user_id: str
+    invite_id: str
+    requested_at_ms: int
+
+
+@dataclass(slots=True)
+class JoinRequestListResponsePayload:
+    conversation_id: str
+    requests: list[JoinRequestDescriptor]
+
+
+@dataclass(slots=True)
+class JoinRequestResolvePayload:
+    conversation_id: str
+    user_id: str
+    approved: bool
 
 
 @dataclass(slots=True)
@@ -1652,6 +1742,19 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:
         return ChannelUsernameUpdateRequestPayload(conversation_id=payload["conversation_id"], username=payload["username"])
+    if message_type == MessageType.INVITE_LINK_CREATE_REQUEST:
+        return InviteLinkCreateRequestPayload(conversation_id=payload["conversation_id"],
+                                              approval_required=payload.get("approval_required", False),
+                                              expires_at_ms=payload.get("expires_at_ms", 0))
+    if message_type == MessageType.INVITE_LINK_REVOKE_REQUEST:
+        return InviteLinkRevokePayload(conversation_id=payload["conversation_id"], invite_id=payload["invite_id"])
+    if message_type == MessageType.INVITE_LINK_REDEEM_REQUEST:
+        return InviteLinkRedeemRequestPayload(token=payload["token"])
+    if message_type in (MessageType.JOIN_REQUEST_LIST_REQUEST, MessageType.INVITE_LINK_LIST_REQUEST):
+        return JoinRequestListRequestPayload(conversation_id=payload["conversation_id"])
+    if message_type == MessageType.JOIN_REQUEST_RESOLVE_REQUEST:
+        return JoinRequestResolvePayload(conversation_id=payload["conversation_id"], user_id=payload["user_id"],
+                                         approved=payload["approved"])
     if message_type in (
         MessageType.CONVERSATION_ADD_PARTICIPANT,
         MessageType.CONVERSATION_REMOVE_PARTICIPANT,

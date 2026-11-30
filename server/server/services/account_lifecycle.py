@@ -147,6 +147,7 @@ class AccountLifecycleService:
         # the deleted account just shows up as "Deleted Account").
         messages_tombstoned = 0
         for conv in self._state.conversations.values():
+            conv.join_requests.pop(user_id, None)
             # Replace participant references too — the deleted user shouldn't
             # remain in the participant list.
             if user_id in conv.participant_user_ids:
