@@ -96,6 +96,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device",
                             formatting={"spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": []})
     app.state.account_settings["u_alice"] = {"notifications_enabled": False}
+    create_poll = app.polls_service.create
+
+    def provision_checklist_fixture(**values):
+        message = create_poll(**values)
+        if values["sender_user_id"] == "u_alice" and values["question"] == "Desktop timed quiz":
+            # Exercise the free account first, then provision the checklist entitlement.
+            app.state.account_features.setdefault("u_alice", {})["premium"] = True
+        return message
+
+    app.polls_service.create = provision_checklist_fixture
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     friend = app.auth_service.register(username="contacts_ui_friend", password="fixture-contact-password",
                                        display_name="Contact Service Fixture", device_id="contacts-ui-fixture")
@@ -225,6 +235,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop exported selected account data from Advanced settings" in result.stdout
             assert "desktop created, voted on and closed a live multi-answer poll" in result.stdout
             assert "desktop created a timed quiz with private results and saved feedback" in result.stdout
+            assert "desktop created, updated and scheduled live checklists" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
@@ -366,6 +377,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert poll["closed"] and poll["multiple_choice"] and poll["votes"] == {"u_bob": [1], "u_alice": [0, 1]}
         quiz, = [message["poll"] for message in timed_group.messages if message["text"] == "Desktop timed quiz"]
         assert quiz["hide_results"] and quiz["correct_options"] == [0] and quiz["votes"] == {"u_bob": [1]}
+        checklist, = [message["checklist"] for message in timed_group.messages if message["text"] == "Workflow checklist"]
+        assert checklist["revision"] == 4 and not checklist["allow_add"] and checklist["allow_mark"]
+        assert [entry["done_by"] for entry in checklist["tasks"][:2]] == ["u_bob", "u_alice"]
+        assert checklist["tasks"][2]["text"] == "Review changes"
+        queued_checklist, = [message for message in timed_group.messages if message["text"] == "Scheduled desktop checklist"]
+        assert queued_checklist["scheduled"] and queued_checklist["checklist"]["tasks"][0]["text"] == "Queue this task"
         report, = [record for record in restored.conversation_reports
                    if record["comment"] == "Report this post from the actual desktop menu"]
         reported_post, = [message for message in joined_fixture.messages if message["text"] == "Broadcast from the owner"]
@@ -373,7 +390,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 45 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 46 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

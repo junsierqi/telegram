@@ -120,6 +120,7 @@ class ErrorCode(StrEnum):
     POLL_INVALID_OPTION = "poll_invalid_option"
     POLL_TOO_FEW_OPTIONS = "poll_too_few_options"
     POLL_CLOSE_DENIED = "poll_close_denied"
+    CHECKLIST_CONFLICT = "checklist_conflict"
     # M103 group permissions + admin roles
     CONVERSATION_PERMISSION_DENIED = "conversation_permission_denied"
     CONVERSATION_OWNER_ROLE_IMMUTABLE = "conversation_owner_role_immutable"
@@ -243,6 +244,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.POLL_INVALID_OPTION: "The selected option index is out of range for this poll.",
     ErrorCode.POLL_TOO_FEW_OPTIONS: "A poll must have at least two options.",
     ErrorCode.POLL_CLOSE_DENIED: "Only the poll author can close the poll.",
+    ErrorCode.CHECKLIST_CONFLICT: "The checklist changed on another device. Reload it before trying again.",
     ErrorCode.CONVERSATION_PERMISSION_DENIED: "Your role in this conversation does not allow that action.",
     ErrorCode.CONVERSATION_OWNER_ROLE_IMMUTABLE: "The conversation owner's role cannot be changed.",
     ErrorCode.CONVERSATION_INVALID_ROLE: "Role must be one of: owner, admin, member.",
@@ -480,6 +482,10 @@ class MessageType(StrEnum):
     POLL_VOTE_REQUEST = "poll_vote_request"
     POLL_CLOSE_REQUEST = "poll_close_request"
     POLL_GET_REQUEST = "poll_get_request"
+    CHECKLIST_CREATE_REQUEST = "checklist_create_request"
+    CHECKLIST_GET_REQUEST = "checklist_get_request"
+    CHECKLIST_UPDATE_REQUEST = "checklist_update_request"
+    CHECKLIST_UPDATED = "checklist_updated"
     POLL_UPDATED = "poll_updated"
     # M103 group permissions + admin roles
     CONVERSATION_ROLE_UPDATE_REQUEST = "conversation_role_update_request"
@@ -1073,6 +1079,7 @@ class MessageDescriptor:
     # current tallies, vote rule, and closed flag. Embedded directly so
     # one round-trip surfaces both the chat history and the poll status.
     poll: "PollDescriptor | None" = None
+    checklist: "ChecklistDescriptor | None" = None
     contact_card: ContactCardPayload | None = None
     formatting: dict[str, Any] | None = None
 
@@ -1097,6 +1104,7 @@ class ConversationChangeDescriptor:
     scheduled: bool = False
     formatting: dict[str, Any] | None = None
     poll: PollDescriptor | None = None
+    checklist: "ChecklistDescriptor | None" = None
 
 
 @dataclass(slots=True)
@@ -1499,6 +1507,7 @@ class MessageDeliverPayload:
     scheduled: bool = False
     contact_card: ContactCardPayload | None = None
     formatting: dict[str, Any] | None = None
+    checklist: "ChecklistDescriptor | None" = None
 
 
 @dataclass(slots=True)
@@ -2009,6 +2018,43 @@ class PollUpdatedPayload:
     question: str = ""
     created_at_ms: int = 0
     created: bool = False
+
+
+@dataclass(slots=True)
+class ChecklistTask:
+    task_id: int
+    text: str
+    done_by: str = ""
+    done_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class ChecklistDescriptor:
+    tasks: list[ChecklistTask]
+    allow_add: bool
+    allow_mark: bool
+    revision: int
+
+
+@dataclass(slots=True)
+class ChecklistCreateRequestPayload:
+    conversation_id: str
+    title: str
+    tasks: list[str]
+    allow_add: bool
+    allow_mark: bool
+    silent: bool
+    scheduled_at_ms: int
+
+
+@dataclass(slots=True)
+class ChecklistUpdateRequestPayload:
+    conversation_id: str
+    message_id: str
+    revision: int
+    task_id: int
+    done: bool | None
+    new_task: str
 
 
 # ---- M103 group permissions + admin roles ----
@@ -2532,6 +2578,17 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return PollCloseRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
             message_id=payload.get("message_id", ""),
+        )
+    if message_type == MessageType.CHECKLIST_CREATE_REQUEST:
+        return ChecklistCreateRequestPayload(
+            payload.get("conversation_id", ""), payload.get("title", ""), payload.get("tasks", []),
+            payload.get("allow_add", True), payload.get("allow_mark", True),
+            payload.get("silent", False), payload.get("scheduled_at_ms", 0),
+        )
+    if message_type in (MessageType.CHECKLIST_GET_REQUEST, MessageType.CHECKLIST_UPDATE_REQUEST):
+        return ChecklistUpdateRequestPayload(
+            payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("revision", 0),
+            payload.get("task_id", 0), payload.get("done"), payload.get("new_task", ""),
         )
     if message_type == MessageType.CONVERSATION_ROLE_UPDATE_REQUEST:
         return ConversationRoleUpdateRequestPayload(

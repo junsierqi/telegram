@@ -142,6 +142,27 @@ struct PollSettings {
     std::string explanation;
 };
 
+struct ChecklistTask {
+    int id {0};
+    std::string text;
+    std::string done_by;
+    long long done_at_ms {0};
+};
+
+struct ChecklistSnapshot {
+    std::vector<ChecklistTask> tasks;
+    bool allow_add {false};
+    bool allow_mark {false};
+    int revision {0};
+};
+
+struct ChecklistUpdate {
+    int revision {0};
+    int task_id {0};
+    std::optional<bool> done;
+    std::string new_task;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -166,6 +187,7 @@ struct MessageResult {
     std::string error_message;
     std::optional<ContactCard> contact_card;
     TextFormatting formatting;
+    std::optional<ChecklistSnapshot> checklist;
 };
 
 struct MessageReactionResult {
@@ -240,6 +262,7 @@ struct SyncedMessage {
     std::optional<ContactCard> contact_card;
     TextFormatting formatting;
     std::optional<PollSnapshot> poll;
+    std::optional<ChecklistSnapshot> checklist;
 };
 
 struct ReadMarker {
@@ -266,6 +289,7 @@ struct SyncedChange {
     bool scheduled {false};
     TextFormatting formatting;
     std::optional<PollSnapshot> poll;
+    std::optional<ChecklistSnapshot> checklist;
 };
 
 struct GroupPolicy {

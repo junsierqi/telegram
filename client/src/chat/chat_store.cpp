@@ -3,6 +3,7 @@
 #include "transport/contact_card_codec.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/poll_codec.h"
+#include "transport/checklist_codec.h"
 #include "transport/json_value.h"
 
 #include <algorithm>
@@ -213,6 +214,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
     message.poll = source.poll;
+    message.checklist = source.checklist;
     return message;
 }
 
@@ -241,6 +243,7 @@ Message message_from_result(const std::string& conversation_id,
     message.scheduled = source.scheduled;
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
+    message.checklist = source.checklist;
     return message;
 }
 
@@ -393,6 +396,8 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                                 change.pinned);
             } else if (change.kind == "poll_updated" && change.poll) {
                 apply_poll_snapshot(source.conversation_id, change.message_id, *change.poll);
+            } else if (change.kind == "checklist_updated" && change.checklist) {
+                apply_checklist_snapshot(source.conversation_id, change.message_id, *change.checklist);
             }
             if (change.version > conversation.sync_version) {
                 conversation.sync_version = change.version;
@@ -546,6 +551,19 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
     const std::string conversation_id = extract_payload_string(envelope_json, "conversation_id");
     if (conversation_id.empty()) return;
 
+    std::optional<backend::ChecklistSnapshot> checklist;
+    if (type == "checklist_updated" || type == "message_deliver") {
+        JsonValue root;
+        if (JsonParser(envelope_json).parse(root) && root.is_object()) {
+            const auto* payload = find_member(*root.as_object(), "payload");
+            if (payload && payload->is_object()) checklist = transport::read_checklist(*payload->as_object());
+        }
+        if (type == "checklist_updated") {
+            if (checklist) apply_checklist_snapshot(conversation_id, extract_payload_string(envelope_json, "message_id"),
+                std::move(*checklist));
+            return;
+        }
+    }
     if (type == "poll_updated") {
         JsonValue root;
         if (!JsonParser(envelope_json).parse(root) || !root.is_object()) return;
@@ -575,6 +593,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.text = extract_payload_string(envelope_json, "text");
         message.contact_card = transport::read_envelope_contact_card(envelope_json);
         message.formatting = transport::read_envelope_text_formatting(envelope_json);
+        message.checklist = std::move(checklist);
         message.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
         message.delivery_state = "sent";
         message.attachment_id = extract_payload_string(envelope_json, "attachment_id");
@@ -969,6 +988,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 out << ",\"poll\":";
                 transport::write_poll(out, *message.poll, write_string);
             }
+            if (message.checklist) {
+                out << ",\"checklist\":";
+                transport::write_checklist(out, *message.checklist, write_string);
+            }
             out << "}";
         }
         out << "]}";
@@ -1094,6 +1117,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.contact_card = transport::read_contact_card(msg_object);
                     message.formatting = transport::read_text_formatting(msg_object);
                     message.poll = transport::read_poll(msg_object);
+                    message.checklist = transport::read_checklist(msg_object);
                     preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
                 }
             }
@@ -1135,6 +1159,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
         message.contact_card.reset();
         message.formatting = {};
         message.poll.reset();
+        message.checklist.reset();
     }
 }
 
@@ -1155,6 +1180,8 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
             if (!message.poll || message.poll->revision < it->poll->revision) message.poll = it->poll;
             else if (!message.poll->my_choices) message.poll->my_choices = it->poll->my_choices;
         }
+        if (!message.deleted && it->checklist && (!message.checklist || message.checklist->revision < it->checklist->revision))
+            message.checklist = it->checklist;
         *it = std::move(message);
         if (!conversation.messages.empty()) {
             const auto& last_id = conversation.messages.back().message_id;
@@ -1201,6 +1228,23 @@ void ChatStore::apply_poll_update(const backend::PollActionResult& update) {
     const bool unread = message.sender_user_id != current_user_id_
         && (message.conversation_id != selected_conversation_id_ || !selected_read_active_);
     upsert_message(std::move(message), unread);
+}
+
+void ChatStore::apply_checklist_snapshot(const std::string& conversation_id, const std::string& message_id,
+                                       backend::ChecklistSnapshot checklist) {
+    auto peer = std::find_if(conversations_.begin(), conversations_.end(),
+        [&](const auto& item) { return item.conversation_id == conversation_id; });
+    if (peer == conversations_.end()) return;
+    auto message = std::find_if(peer->messages.begin(), peer->messages.end(),
+        [&](const auto& item) { return item.message_id == message_id; });
+    if (message == peer->messages.end() || message->deleted) return;
+    if (!message->checklist || message->checklist->revision <= checklist.revision)
+        message->checklist = std::move(checklist);
+}
+
+void ChatStore::apply_checklist_update(const std::string& conversation_id, const backend::MessageResult& update) {
+    if (update.ok && update.checklist)
+        apply_checklist_snapshot(conversation_id, update.message_id, *update.checklist);
 }
 
 void ChatStore::apply_message_deleted(const std::string& conversation_id,const std::string& message_id) {

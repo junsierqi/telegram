@@ -260,6 +260,18 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual MessageResult create_checklist(const std::string&, const std::string&,
+        const std::vector<std::string>&, bool, bool, bool, long long) {
+        MessageResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
+    virtual MessageResult checklist(const std::string&, const std::string&,
+        const std::optional<ChecklistUpdate>& = {}) {
+        MessageResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual PollActionResult vote_poll(const std::string& conversation_id, const std::string& message_id, const std::vector<int>& option_indices) = 0;
     virtual PollActionResult close_poll(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual RemoteSessionStateResult remote_invite(const std::string& requester_device_id, const std::string& target_device_id) = 0;

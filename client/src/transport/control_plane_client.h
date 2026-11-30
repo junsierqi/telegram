@@ -282,6 +282,10 @@ public:
     [[nodiscard]] PollActionResult get_poll(const std::string& conversation_id, const std::string& message_id) override;
     [[nodiscard]] PollActionResult create_configured_poll(const std::string& conversation_id, const std::string& question,
         const std::vector<std::string>& options, bool multiple_choice, const backend::PollSettings& settings) override;
+    [[nodiscard]] MessageResult create_checklist(const std::string& conversation_id, const std::string& title,
+        const std::vector<std::string>& tasks, bool allow_add, bool allow_mark, bool silent, long long scheduled_at_ms) override;
+    [[nodiscard]] MessageResult checklist(const std::string& conversation_id, const std::string& message_id,
+        const std::optional<backend::ChecklistUpdate>& update = {}) override;
     [[nodiscard]] PollActionResult vote_poll(const std::string& conversation_id,
                                              const std::string& message_id,
                                              const std::vector<int>& option_indices);

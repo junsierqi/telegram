@@ -91,6 +91,15 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
         if (poll->close_at_ms > 0) result.insert("deadline_unix_ms", static_cast<qint64>(poll->close_at_ms));
         row.insert("poll", result);
     }
+    if (const auto& checklist = message.checklist) {
+        QJsonArray tasks;
+        for (const auto& task : checklist->tasks) {
+            QJsonObject row{{"id", task.id}, {"text", from_string(task.text)}, {"done", task.done_at_ms > 0}};
+            if (task.done_at_ms > 0) row.insert("done_at_unix_ms", static_cast<qint64>(task.done_at_ms));
+            tasks.append(row);
+        }
+        row.insert("checklist", QJsonObject{{"tasks", tasks}});
+    }
     return row;
 }
 
@@ -107,6 +116,12 @@ QByteArray message_html(const backend::SyncedMessage& message, const QString& fi
             if (!poll->results_hidden) html += " (" + QString::number(option.vote_count) + ")";
             html += "</li>";
         }
+        html += "</ul>";
+    }
+    if (const auto& checklist = message.checklist) {
+        html += "<ul>";
+        for (const auto& task : checklist->tasks)
+            html += QString("<li>") + (task.done_at_ms > 0 ? "[x] " : "[ ] ") + QString::fromStdString(task.text).toHtmlEscaped() + "</li>";
         html += "</ul>";
     }
     if (!file.isEmpty()) html += "<p><a download href=\"" + file + "\">" + name + "</a></p>";

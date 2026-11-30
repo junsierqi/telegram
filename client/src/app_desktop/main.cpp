@@ -8558,6 +8558,7 @@ public:
             }
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this, &DesktopWindow::show_poll_results);
+        connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this, &DesktopWindow::show_checklist_tasks);
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
             if(peer)for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&message.mime_type=="image/gif"&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0){toggle_inline_gif(id);return;}
@@ -10970,8 +10971,9 @@ private:
         }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
-        if(own && !message->contact_card && !message->poll) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
+        if(own && !message->contact_card && !message->poll && !message->checklist) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
         if (message->poll) add("View poll", "poll", [this, messageId] { show_poll_results(messageId); });
+        if (message->checklist) add("Open checklist", "header_checklist", [this, messageId] { show_checklist_tasks(messageId); });
         if(const auto& card=message->contact_card; card && !card->user_id.empty()) {
             add("View Contact","account",[this,id=qstr(card->user_id),name=qstr(card->display_name)] {
                 open_info_user(id,name);
@@ -31558,6 +31560,80 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "desktop results did not show the saved description, deadline or result privacy");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created a timed quiz with private results and saved feedback\n";
+                header_features_owner_.reset();
+                request_header_account_features();
+                require(wait_for([this] { return header_premium_.value_or(false); }), "checklist account entitlement did not load");
+                const auto open_checklist = [&] {
+                    show_header_peer_menu();
+                    auto* menu = header_peer_menu_.data();
+                    QAction* action = nullptr;
+                    if (menu) for (auto* item : menu->actions()) if (item->text() == "Create Checklist") action = item;
+                    require(action, "entitled group member could not open the checklist editor from its menu");
+                    menu->close();
+                    action->trigger();
+                    return first_top_level("createChecklistModal");
+                };
+                auto* checklist_editor = open_checklist();
+                require(checklist_editor, "the checklist editor did not open");
+                checklist_editor->findChild<QTextEdit*>("checklistTitle")->setPlainText("Workflow checklist");
+                checklist_editor->findChildren<QTextEdit*>("checklistTask").front()->setPlainText("Build");
+                checklist_editor->findChildren<QTextEdit*>("checklistTask")[1]->setPlainText("Test");
+                checklist_editor->findChild<QCheckBox*>("checklistAllowAdd")->click();
+                checklist_editor->findChild<QPushButton*>("checklistCreate")->click();
+                std::string checklist_id;
+                require(wait_for([&] {
+                    for (const auto& item : store_.selected_conversation()->messages) {
+                        if (item.text == "Workflow checklist" && item.checklist) checklist_id = item.message_id;
+                    }
+                    return !checklist_id.empty() && !first_top_level("createChecklistModal");
+                }), "checklist did not appear in the real group timeline");
+                const auto first_checklist = member->checklist(groupId, checklist_id);
+                require(first_checklist.checklist && !first_checklist.checklist->allow_add && first_checklist.checklist->allow_mark,
+                        "the service lost the checklist collaboration switches");
+                show_checklist_tasks(qstr(checklist_id));
+                auto* checklist_results = first_top_level("checklistTasksModal");
+                require(checklist_results, "checklist tasks view did not open");
+                auto* checklist_rows = checklist_results->findChild<QListWidget*>("liveChecklistTasks");
+                require(wait_for([&] { return checklist_rows && checklist_rows->count() == 2; }), "tasks view did not load");
+                require(member->checklist(groupId, checklist_id, backend::ChecklistUpdate{1, 1, true, {}}).ok,
+                        "authorized group participant could not mark a checklist task");
+                require(wait_for([&] { return checklist_rows->item(0)->checkState() == Qt::Checked; }),
+                        "collaborative task update did not reach the open desktop checklist");
+                checklist_rows->item(1)->setCheckState(Qt::Checked);
+                auto* checklist_status = checklist_results->findChild<QLabel*>("checklistStatus");
+                require(wait_for([&] { return checklist_status && checklist_status->text() == "2 of 2 complete"; }),
+                        "the desktop task update was not confirmed");
+                auto* checklist_entry = checklist_results->findChild<QLineEdit*>("newChecklistTask");
+                checklist_entry->setText("Review changes");
+                checklist_results->findChild<QPushButton*>("appendChecklistTask")->click();
+                require(wait_for([&] { return checklist_rows->count() == 3 && checklist_entry->text().isEmpty(); }),
+                        "owner could not append a task and keep existing checklist state");
+                modal_host_->dismissAll();
+                checklist_editor = open_checklist();
+                require(checklist_editor, "scheduled checklist did not open");
+                checklist_editor->findChild<QTextEdit*>("checklistTitle")->setPlainText("Scheduled desktop checklist");
+                checklist_editor->findChildren<QTextEdit*>("checklistTask").front()->setPlainText("Queue this task");
+                auto* schedule_button = checklist_editor->findChild<QPushButton*>("checklistCreate");
+                QMetaObject::invokeMethod(schedule_button, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, QPoint(2, 2)));
+                auto* send_menu = schedule_button->findChild<QMenu*>("checklistSendMenu");
+                require(send_menu, "checklist did not show its scheduling menu");
+                QAction* schedule = nullptr;
+                for (auto* action : send_menu->actions()) if (action->text() == "Schedule message") schedule = action;
+                require(schedule, "scheduling menu omitted Schedule message");
+                send_menu->close();
+                schedule->trigger();
+                auto* checklist_date = dynamic_cast<NativeDateTimeDialog*>(first_top_level("checklistScheduleModal"));
+                require(checklist_date, "checklist did not open the real scheduling picker");
+                checklist_date->submitButton()->click();
+                require(wait_for([] { return !first_top_level("createChecklistModal"); }), "scheduled checklist was not acknowledged");
+                const auto queued = client_->list_scheduled_messages(groupId);
+                require(queued.ok && std::any_of(queued.messages.begin(), queued.messages.end(), [](const auto& item) {
+                    return item.text == "Scheduled desktop checklist" && item.checklist && item.scheduled;
+                }), "scheduled checklist could not be read from the real queue");
+                require(composer_->toPlainText() == draft_before_poll, "checklist controls changed the previous message draft");
+                modal_host_->dismissAll();
+                if (native_toast_) native_toast_->hide();
+                std::cout << "[ok ] desktop created, updated and scheduled live checklists\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
@@ -36331,18 +36407,179 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             bool good=false; for(const auto& task:state->tasks) { const auto raw=task.field->toPlainText(); if(raw.size()>64 || raw.contains('\n')) return {"Please shorten each task to 64 characters and keep up to 30 tasks.",task.field}; good|=!raw.trimmed().isEmpty(); }
             return good ? std::pair<QString,QWidget*>{} : std::pair<QString,QWidget*>{"Please enter at least one task.",state->tasks.front().field};
         };
-        const auto submit=[this,dialog,valid,problem,reminder](bool schedule,bool silent) {
+        const auto send = [this, dialog, provider, valid, title, state, id, create, scroll](qint64 when, bool silent) {
+            if (!valid() || !create->isEnabled()) return;
+            if (args_.backend_provider != "project" || desktop_ui::is_preview_backend(*provider)) {
+                show_native_toast(when ? "Scheduling checklists isn't available for this account yet."
+                    : silent ? "Sending checklists without sound isn't available for this account yet."
+                    : "Creating checklists isn't available for this account yet.", dialog);
+                return;
+            }
+            const auto allow_add = dialog->findChild<QCheckBox*>("checklistAllowAdd")->isChecked();
+            const auto allow_mark = dialog->findChild<QCheckBox*>("checklistAllowMark")->isChecked();
+            std::vector<std::string> tasks;
+            for (const auto& task : state->tasks) {
+                const auto text = task.field->toPlainText().trimmed();
+                if (!text.isEmpty()) tasks.push_back(str(text));
+            }
+            const auto page = QPointer<NativePollDialog>(dialog);
+            create->setEnabled(false);
+            scroll->setEnabled(false);
+            run_project_invite_task(page, [id, title = str(title->toPlainText()), tasks, allow_add, allow_mark, when, silent](auto& backend) {
+                return backend.create_checklist(id, title, tasks, allow_add, allow_mark, silent, when);
+            }, [this, page, id, valid, create, scroll](const auto& result) {
+                if (!valid()) { page->reject(); return; }
+                if (!result.ok) {
+                    create->setEnabled(true);
+                    scroll->setEnabled(true);
+                    show_native_toast(qstr(result.error_message.empty() ? "The checklist could not be sent." : result.error_message), page);
+                    return;
+                }
+                page->accept();
+                if (result.scheduled) {
+                    if (scheduled_history_active()) refresh_project_scheduled_scope();
+                    show_native_toast("Checklist scheduled", this);
+                } else {
+                    store_.apply_sent_message(id, result);
+                    save_cache();
+                    render_store();
+                }
+            });
+        };
+        const auto submit=[this,dialog,valid,problem,reminder,send](bool schedule,bool silent) {
             if(!valid()) { dialog->reject(); return; } const auto issue=problem(); if(!issue.first.isEmpty()) { show_native_toast(issue.first,dialog); if(issue.second) issue.second->setFocus(); return; }
             if(schedule) {
                 auto* picker=make_native_date_time_dialog("checklistScheduleModal",reminder ? "Remind me on..." : "Send this message on...","Schedule",QDateTime::currentMSecsSinceEpoch()+600000); picker->contextValid=valid; QObject::connect(dialog,&QDialog::finished,picker,&QDialog::reject);
-                picker->commit=[this,dialog,valid,silent](qint64 when) { if(!valid()) return false; dialog->setProperty("checklistScheduledAt",when); dialog->setProperty("checklistSilent",silent); QTimer::singleShot(0,dialog,[this,dialog,valid] { if(valid()) show_native_toast("Scheduling checklists isn't available for this account yet.",dialog); }); return true; }; present_dialog(picker); return;
+                picker->commit=[dialog,valid,silent,send](qint64 when) { if(!valid()) return false; dialog->setProperty("checklistScheduledAt",when); dialog->setProperty("checklistSilent",silent); QTimer::singleShot(0,dialog,[send,when,silent] { send(when,silent); }); return true; }; present_dialog(picker); return;
             }
-            dialog->setProperty("checklistScheduledAt",qint64(0)); dialog->setProperty("checklistSilent",silent); show_native_toast(silent ? "Sending checklists without sound isn't available for this account yet." : "Creating checklists isn't available for this account yet.",dialog);
+            dialog->setProperty("checklistScheduledAt",qint64(0)); dialog->setProperty("checklistSilent",silent); send(0,silent);
         };
         QObject::connect(create,&QPushButton::clicked,dialog,[submit,scheduledMode] { submit(scheduledMode,false); });
         create->setContextMenuPolicy(Qt::CustomContextMenu); QObject::connect(create,&QWidget::customContextMenuRequested,dialog,[this,create,submit,valid,problem,scheduledMode,reminder](QPoint point) { if(!valid() || !problem().first.isEmpty()) return; auto* menu=new QMenu(create); menu->setObjectName("checklistSendMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu); if(!reminder) add_peer_menu_action(menu,"Send without sound","mute",[submit,scheduledMode] { submit(scheduledMode,true); }); add_peer_menu_action(menu,reminder ? "Set a reminder" : "Schedule message","send_schedule",[submit] { submit(true,false); }); menu->popup(create->mapToGlobal(point)); });
         dialog->paletteChanged=[state,title,titleCount,warning,refresh] { warning(titleCount,32-title->toPlainText().size(),12); const auto shade=native_resolved_color("shadowFg",QColor(0,0,0,24)); for(const auto& task:state->tasks) { if(auto* shadow=task.row->findChild<QWidget*>("checklistTaskShadow")) shadow->setStyleSheet(QString("background:rgba(%1,%2,%3,%4);").arg(shade.red()).arg(shade.green()).arg(shade.blue()).arg(shade.alpha())); task.remove->setIcon(desktop_assets::native_icon("compose_close",24,native_settings_muted_ink())); } if(*refresh) (*refresh)(); };
         dialog->refreshNativePalette(); dialog->resize(364,420); present_dialog(dialog); title->setFocus(); fit();
+    }
+
+    void show_checklist_tasks(const QString& message_id) {
+        const auto* peer = store_.selected_conversation();
+        if (!peer || !client_ || scheduled_history_active()) return;
+        if (auto* existing = first_top_level("checklistTasksModal")) { existing->raise(); return; }
+        const auto conversation = peer->conversation_id;
+        const auto target = str(message_id);
+        const auto current_message = [this, conversation, target]() -> const desktop_ui::DesktopMessage* {
+            const auto* current = store_.selected_conversation();
+            if (!current || current->conversation_id != conversation) return nullptr;
+            for (const auto& row : current->messages) if (row.message_id == target && !row.deleted && row.checklist) return &row;
+            return nullptr;
+        };
+        const auto* message = current_message();
+        if (!message) return;
+        const auto actor = store_.current_user_id();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const bool owner = message->sender_user_id == actor;
+        const auto sheet = native_settings_sheet("Checklist", "checklistTasksModal", 470);
+        const auto page = QPointer<QDialog>(sheet.dialog);
+        const auto valid = [this, page, provider, generation, actor, current_message] {
+            return page && !shutting_down_ && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && current_message();
+        };
+        native_settings_section(sheet.body, qstr(message->text));
+        auto* status = new QLabel("Loading checklist…");
+        status->setObjectName("checklistStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 8, 22, 8);
+        sheet.body->addWidget(status);
+        auto* tasks = new QListWidget();
+        tasks->setObjectName("liveChecklistTasks");
+        tasks->setAccessibleName("Checklist tasks");
+        tasks->setWordWrap(true);
+        tasks->setMinimumHeight(140);
+        tasks->setMaximumHeight(300);
+        sheet.body->addWidget(tasks);
+        auto* entry = new QWidget();
+        auto* controls = new QHBoxLayout(entry);
+        controls->setContentsMargins(22, 8, 22, 8);
+        auto* new_task = new QLineEdit();
+        new_task->setObjectName("newChecklistTask");
+        new_task->setMaxLength(64);
+        new_task->setPlaceholderText("Add a task");
+        auto* add = new NativeBoxButton("Add");
+        add->setObjectName("appendChecklistTask");
+        controls->addWidget(new_task, 1);
+        controls->addWidget(add);
+        entry->hide();
+        sheet.body->addWidget(entry);
+        struct ChecklistViewState { int revision = 0; bool busy = true; };
+        const auto state = std::make_shared<ChecklistViewState>();
+        const auto paint = [tasks, entry, status, state, owner](const backend::ChecklistSnapshot& data) {
+            state->revision = data.revision;
+            const QSignalBlocker blocker(tasks);
+            tasks->clear();
+            int completed = 0;
+            for (const auto& task : data.tasks) {
+                auto* row = new QListWidgetItem(qstr(task.text), tasks);
+                row->setData(Qt::UserRole, task.id);
+                row->setCheckState(task.done_at_ms > 0 ? Qt::Checked : Qt::Unchecked);
+                if (!owner && !data.allow_mark) row->setFlags(row->flags() & ~Qt::ItemIsUserCheckable);
+                completed += task.done_at_ms > 0;
+            }
+            status->setText(QString("%1 of %2 complete").arg(completed).arg(data.tasks.size()));
+            entry->setVisible((owner || data.allow_add) && data.tasks.size() < 30);
+        };
+        const auto complete = [this, page, valid, current_message, conversation, status, tasks, entry, state, paint](const auto& result) {
+            if (!valid()) { if (page) page->reject(); return; }
+            state->busy = false;
+            tasks->setEnabled(true);
+            entry->setEnabled(true);
+            if (result.ok) {
+                store_.apply_checklist_update(conversation, result);
+                save_cache();
+                render_store();
+            }
+            paint(*current_message()->checklist);
+            if (!result.ok || !result.error_message.empty())
+                status->setText(qstr(result.error_message.empty() ? "The checklist could not be updated." : result.error_message));
+        };
+        const auto submit = [this, page, valid, state, tasks, entry, new_task, conversation, target, complete](backend::ChecklistUpdate update) {
+            if (!valid() || state->busy) return;
+            state->busy = true;
+            tasks->setEnabled(false);
+            entry->setEnabled(false);
+            update.revision = state->revision;
+            run_project_invite_task(page, [conversation, target, update](auto& backend) {
+                auto result = backend.checklist(conversation, target, update);
+                if (result.error_code != "checklist_conflict") return result;
+                auto latest = backend.checklist(conversation, target);
+                if (latest.ok) latest.error_message = result.error_message;
+                return latest.ok ? latest : result;
+            }, [new_task, complete, appended = !update.new_task.empty()](const auto& result) {
+                if (appended && result.ok && result.error_message.empty()) new_task->clear();
+                complete(result);
+            });
+        };
+        connect(tasks, &QListWidget::itemChanged, page, [submit](QListWidgetItem* item) {
+            submit({0, item->data(Qt::UserRole).toInt(), item->checkState() == Qt::Checked, {}});
+        });
+        connect(add, &QPushButton::clicked, page, [submit, new_task] {
+            const auto title = new_task->text().trimmed();
+            if (!title.isEmpty()) submit({0, 0, {}, str(title)});
+        });
+        connect(new_task, &QLineEdit::returnPressed, add, &QPushButton::click);
+        present_dialog(page);
+        run_project_invite_task(page, [conversation, target](auto& backend) {
+            return backend.checklist(conversation, target);
+        }, complete);
+        auto* updates = new QTimer(page);
+        updates->setInterval(250);
+        connect(updates, &QTimer::timeout, page, [page, valid, current_message, state, paint] {
+            if (!page->isVisible()) return;
+            if (!valid()) { page->reject(); return; }
+            const auto& checklist = *current_message()->checklist;
+            if (!state->busy && checklist.revision > state->revision) paint(checklist);
+        });
+        updates->start();
     }
 
     void show_poll_results(const QString& message_id) {

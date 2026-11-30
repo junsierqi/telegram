@@ -15,6 +15,8 @@ from typing import Callable
 from ..protocol import (
     AttachmentFetchResponsePayload,
     ChannelLookupResponsePayload,
+    ChecklistDescriptor,
+    ChecklistTask,
     ContactCardPayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
@@ -527,6 +529,99 @@ class ChatService:
                 conversation.change_seq, conversation.changes = sequence, changes
                 raise
 
+    @staticmethod
+    def _checklist_text(value: str, max_units: int) -> str:
+        if (not isinstance(value, str) or not value.strip()
+                or len(value.encode("utf-16-le", errors="surrogatepass")) > max_units * 2):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, f"Enter text of at most {max_units} characters.")
+        return value.strip()
+
+    @staticmethod
+    def _checklist_descriptor(message: dict) -> ChecklistDescriptor | None:
+        data = message.get("checklist")
+        if not isinstance(data, dict) or message.get("deleted"):
+            return None
+        return ChecklistDescriptor(
+            [ChecklistTask(**item) for item in data["tasks"]], data["allow_add"], data["allow_mark"], data["revision"],
+        )
+
+    def _checklist_message(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
+        return MessageDeliverPayload(
+            conversation_id=conversation_id, message_id=message["message_id"],
+            sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=message["created_at_ms"],
+            silent=bool(message.get("silent")), scheduled=bool(message.get("scheduled")),
+            scheduled_at_ms=message.get("scheduled_at_ms", 0), checklist=self._checklist_descriptor(message),
+        )
+
+    def create_checklist(self, conversation_id: str, actor: str, title: str, tasks: list[str],
+                         allow_add: bool, allow_mark: bool, silent: bool, scheduled_at_ms: int) -> MessageDeliverPayload:
+        if not isinstance(conversation_id, str) or not conversation_id:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        conversation = self.require_message_delivery(conversation_id, actor)
+        if conversation.effective_peer_kind == "channel" or not self._state.account_features.get(actor, {}).get("premium", False):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Checklist creation requires Premium in this chat.")
+        if (not isinstance(tasks, list) or not 1 <= len(tasks) <= 30
+                or any(type(value) is not bool for value in (allow_add, allow_mark, silent))
+                or type(scheduled_at_ms) is not int):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        timestamp = self._now_ms()
+        if scheduled_at_ms != 0 and not timestamp < scheduled_at_ms <= 253_402_300_799_999:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a future time.")
+        title = self._checklist_text(title, 32)
+        task_list = [{"task_id": index, "text": self._checklist_text(text, 64)}
+                     for index, text in enumerate(tasks, 1)]
+        message = {
+            "message_id": self._allocate_message_id(conversation), "sender_user_id": actor,
+            "text": title, "created_at_ms": scheduled_at_ms or timestamp, "silent": silent,
+            "scheduled": bool(scheduled_at_ms), "scheduled_at_ms": scheduled_at_ms,
+            "checklist": {"tasks": task_list, "allow_add": allow_add, "allow_mark": allow_mark, "revision": 1},
+        }
+        self._commit_new_message(conversation, message, timestamp)
+        return self._checklist_message(conversation_id, message)
+
+    def checklist(self, conversation_id: str, message_id: str, actor: str, *,
+                  revision: int = 0, task_id: int = 0, done: bool | None = None,
+                  new_task: str = "", mutate: bool = False) -> MessageDeliverPayload:
+        if not isinstance(conversation_id, str) or not isinstance(message_id, str) or not conversation_id or not message_id:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            message = self._find_visible_message(conversation, message_id, actor)
+            data = message.get("checklist")
+            if not isinstance(data, dict) or message.get("deleted"):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if not mutate:
+                return self._checklist_message(conversation_id, message)
+            if (type(revision) is not int or type(task_id) is not int or not isinstance(new_task, str)
+                    or (done is None and task_id != 0)
+                    or (done is not None and (type(done) is not bool or task_id < 1 or new_task))):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            if revision != data["revision"]:
+                raise ServiceError(ErrorCode.CHECKLIST_CONFLICT)
+            author = actor == message["sender_user_id"]
+            tasks = data["tasks"]
+            if done is None:
+                if not author and not data["allow_add"]:
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                if len(tasks) >= 30:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "The checklist already has 30 tasks.")
+                tasks = tasks + [{"task_id": max(item["task_id"] for item in tasks) + 1,
+                                  "text": self._checklist_text(new_task, 64)}]
+            else:
+                if not author and not data["allow_mark"]:
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                task = next((item for item in tasks if item["task_id"] == task_id), None)
+                if task is None:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                if bool(task.get("done_at_ms")) == done:
+                    return self._checklist_message(conversation_id, message)
+                updated = {**task, "done_by": actor if done else "", "done_at_ms": self._now_ms() if done else 0}
+                tasks = [updated if item is task else item for item in tasks]
+            with self._save_message_mutation(conversation, message):
+                message["checklist"] = {**data, "tasks": tasks, "revision": revision + 1}
+                self._record_change(conversation, kind="checklist_updated", message_id=message_id)
+            return self._checklist_message(conversation_id, message)
+
     @contextmanager
     def _reveal_history(self, conversation: ConversationRecord):
         previous = {}
@@ -681,6 +776,7 @@ class ChatService:
                 created_at_ms=due_at, reply_to_message_id=str(message.get("reply_to_message_id", "")),
                 silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
                 formatting=message.get("formatting"),
+                checklist=self._checklist_descriptor(message),
             )
 
     def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
@@ -744,6 +840,7 @@ class ChatService:
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
             reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
             formatting=message.get("formatting"),
+            checklist=self._checklist_descriptor(message),
         ), changes, reopened
 
     # ---- chunked upload (M88) ----
@@ -2279,6 +2376,9 @@ class ChatService:
         changed_polls = {}
         if changes and any(change.get("kind") == "poll_updated" for change in changes):
             changed_polls = {message["message_id"]: message for message in conversation.messages if "poll" in message}
+        changed_checklists = {}
+        if changes and any(change.get("kind") == "checklist_updated" for change in changes):
+            changed_checklists = {message["message_id"]: message for message in conversation.messages if "checklist" in message}
         hidden = self.hidden_message_ids(conversation.conversation_id, viewer_user_id)
         visible_messages = [
             message for message in source_messages
@@ -2307,6 +2407,7 @@ class ChatService:
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
                     poll=self._poll_descriptor(message, viewer_user_id),
+                    checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
                     silent=bool(message.get("silent", False)),
@@ -2339,6 +2440,8 @@ class ChatService:
                     formatting=change.get("formatting"),
                     poll=self._poll_descriptor(changed_polls.get(change.get("message_id"), {}), viewer_user_id)
                     if change.get("kind") == "poll_updated" else None,
+                    checklist=self._checklist_descriptor(changed_checklists.get(change.get("message_id"), {}))
+                    if change.get("kind") == "checklist_updated" else None,
                 )
                 for change in ([] if changes is None else changes)
                 if change.get("message_id") not in hidden and change.get("last_read_message_id") not in hidden

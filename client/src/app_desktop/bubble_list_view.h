@@ -98,6 +98,7 @@ public:
         ContactProfileRole,
         TextFormattingRole,
         PollMessageRole,
+        ChecklistMessageRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -279,6 +280,7 @@ signals:
     void attachmentDownloadRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
     void pollRequested(const QString& message_id);
+    void checklistRequested(const QString& message_id);
     void olderHistoryRequested();
     void replyTargetUnavailable(const QString& message_id);
 

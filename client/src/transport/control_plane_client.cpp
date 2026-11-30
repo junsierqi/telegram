@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 #include "transport/poll_codec.h"
+#include "transport/checklist_codec.h"
 #include "transport/contact_card_codec.h"
 #include "transport/text_formatting_codec.h"
 
@@ -178,6 +179,7 @@ std::string text_preview(std::string_view content, std::size_t limit = 80) {
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.contact_card = read_contact_card(payload);
     result.formatting = read_text_formatting(payload);
+    result.checklist = read_checklist(payload);
     result.ok = true;
     result.message_id = extract_string(payload, "message_id");
     result.sender_user_id = extract_string(payload, "sender_user_id");
@@ -290,6 +292,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.contact_card = read_contact_card(*m_obj);
             m.formatting = read_text_formatting(*m_obj);
             m.poll = read_poll(*m_obj);
+            m.checklist = read_checklist(*m_obj);
             m.forwarded_from_conversation_id = extract_string(*m_obj, "forwarded_from_conversation_id");
             m.forwarded_from_message_id = extract_string(*m_obj, "forwarded_from_message_id");
             m.forwarded_from_sender_user_id = extract_string(*m_obj, "forwarded_from_sender_user_id");
@@ -335,6 +338,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             change.scheduled = extract_bool(*change_obj, "scheduled");
             change.formatting = read_text_formatting(*change_obj);
             change.poll = read_poll(*change_obj);
+            change.checklist = read_checklist(*change_obj);
             c.changes.push_back(std::move(change));
         }
     }
@@ -2459,6 +2463,49 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
         + ",\"correct_options\":" + int_array(settings.correct_options)
         + ",\"explanation\":" + quote(settings.explanation) + "}}";
     return parse_poll_action(send_and_wait("poll_create_configured_request", payload));
+}
+
+static MessageResult parse_checklist_result(const std::optional<std::string>& response,
+    const std::string& conversation, const std::string& message = {}) {
+    MessageResult result;
+    if (!response) { result.error_code = "transport_error"; return result; }
+    const auto body = parse_payload(*response);
+    if (!body) { result.error_code = "bad_response"; return result; }
+    if (extract_type(*response) != "checklist_updated") {
+        result.error_code = extract_string(*body, "code");
+        result.error_message = extract_string(*body, "message");
+        return result;
+    }
+    fill_message_result(result, *body);
+    result.ok = result.checklist.has_value() && !result.message_id.empty()
+        && extract_string(*body, "conversation_id") == conversation
+        && (message.empty() || result.message_id == message);
+    if (!result.ok) result.error_code = "bad_response";
+    return result;
+}
+
+MessageResult ControlPlaneClient::create_checklist(const std::string& conversation_id, const std::string& title,
+    const std::vector<std::string>& tasks, bool allow_add, bool allow_mark, bool silent, long long scheduled_at_ms) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"title\":" + quote(title)
+        + ",\"tasks\":" + quote_string_array(tasks)
+        + ",\"allow_add\":" + (allow_add ? "true" : "false")
+        + ",\"allow_mark\":" + (allow_mark ? "true" : "false")
+        + ",\"silent\":" + (silent ? "true" : "false")
+        + ",\"scheduled_at_ms\":" + std::to_string(scheduled_at_ms) + '}';
+    return parse_checklist_result(send_and_wait("checklist_create_request", payload), conversation_id);
+}
+
+MessageResult ControlPlaneClient::checklist(const std::string& conversation_id, const std::string& message_id,
+    const std::optional<backend::ChecklistUpdate>& update) {
+    auto payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id);
+    if (update) {
+        payload += ",\"revision\":" + std::to_string(update->revision) + ",\"task_id\":" + std::to_string(update->task_id)
+            + ",\"new_task\":" + quote(update->new_task) + ",\"done\":"
+            + (update->done ? (*update->done ? "true" : "false") : "null");
+    }
+    payload += '}';
+    return parse_checklist_result(send_and_wait(update ? "checklist_update_request" : "checklist_get_request", payload),
+        conversation_id, message_id);
 }
 
 PollActionResult ControlPlaneClient::vote_poll(const std::string& conversation_id,

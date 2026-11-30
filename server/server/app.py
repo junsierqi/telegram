@@ -20,6 +20,8 @@ from .protocol import (
     CallHistoryListRequestPayload,
     CallInviteRequestPayload,
     CallStatePayload,
+    ChecklistCreateRequestPayload,
+    ChecklistUpdateRequestPayload,
     ContactListResponsePayload,
     ContactEditRequestPayload,
     ContactShareRequestPayload,
@@ -704,6 +706,45 @@ class ServerApplication:
                 return self._error_response(
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
+
+        if message_type in (MessageType.CHECKLIST_CREATE_REQUEST, MessageType.CHECKLIST_GET_REQUEST,
+                            MessageType.CHECKLIST_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.CHECKLIST_CREATE_REQUEST:
+                    assert isinstance(payload, ChecklistCreateRequestPayload)
+                    result = self.chat_service.create_checklist(payload.conversation_id, session.user_id,
+                        payload.title, payload.tasks, payload.allow_add, payload.allow_mark, payload.silent,
+                        payload.scheduled_at_ms)
+                    if result.scheduled:
+                        self._push_scheduled_snapshot(result.conversation_id, session.user_id, session_id)
+                    else:
+                        self._fanout_to_conversation(
+                            conversation_id=result.conversation_id, origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                            payload=result, correlation_id=f"push_{result.message_id}",
+                        )
+                        if not result.silent:
+                            self._enqueue_mock_pushes_for_offline_recipients(
+                                conversation_id=result.conversation_id, sender_user_id=session.user_id,
+                                body_summary=result.text,
+                            )
+                else:
+                    assert isinstance(payload, ChecklistUpdateRequestPayload)
+                    mutate = message_type == MessageType.CHECKLIST_UPDATE_REQUEST
+                    result = self.chat_service.checklist(payload.conversation_id, payload.message_id, session.user_id,
+                        revision=payload.revision, task_id=payload.task_id, done=payload.done,
+                        new_task=payload.new_task, mutate=mutate)
+                    if mutate:
+                        self._fanout_to_conversation(
+                            conversation_id=result.conversation_id, origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.CHECKLIST_UPDATED,
+                            payload=result, correlation_id=f"push_checklist_{result.message_id}",
+                        )
+                return make_response(MessageType.CHECKLIST_UPDATED, correlation_id=correlation_id,
+                                     session_id=session_id, actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
 
         if message_type in (
             MessageType.POLL_CREATE_REQUEST,

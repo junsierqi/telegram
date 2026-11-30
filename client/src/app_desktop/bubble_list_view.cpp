@@ -634,9 +634,15 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
                 if (!m.poll->results_hidden) status += " · " + QString::number(m.poll->total_voters);
                 return QString::fromStdString(m.text) + "\n" + status;
             }
+            if (m.checklist) {
+                const auto& tasks = m.checklist->tasks;
+                const auto completed = std::count_if(tasks.begin(), tasks.end(), [](const auto& task) { return task.done_at_ms > 0; });
+                return QString::fromStdString(m.text) + "\n" + QString("%1 of %2 complete").arg(completed).arg(tasks.size());
+            }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
         case PollMessageRole: return !m.deleted && m.poll.has_value();
+        case ChecklistMessageRole: return !m.deleted && m.checklist.has_value();
         case TextFormattingRole:
             return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
@@ -890,7 +896,8 @@ QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,co
 
 QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
     if(!index.isValid() || (!index.data(BubbleMessageModel::ContactProfileRole).toBool()
-            && !index.data(BubbleMessageModel::PollMessageRole).toBool())) return {};
+            && !index.data(BubbleMessageModel::PollMessageRole).toBool()
+            && !index.data(BubbleMessageModel::ChecklistMessageRole).toBool())) return {};
     auto option=original;
     option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width());
@@ -2147,6 +2154,7 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         if(delegate_->contactCardRect(option,idx).contains(event->pos())) {
             const auto id = model_->messageIdAt(idx.row());
             if (idx.data(BubbleMessageModel::PollMessageRole).toBool()) emit pollRequested(id);
+            else if (idx.data(BubbleMessageModel::ChecklistMessageRole).toBool()) emit checklistRequested(id);
             else emit contactProfileRequested(id);
             event->accept();
             return;
