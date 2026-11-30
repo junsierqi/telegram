@@ -250,6 +250,13 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     c.pinned = extract_bool(object, "pinned");
     c.archived = extract_bool(object, "archived");
     c.muted_until_ms = extract_number(object, "muted_until_ms");
+    c.channel_username = extract_string(object, "channel_username");
+    c.channel_description = extract_string(object, "channel_description");
+    if (const auto* roles = find_member(object, "roles"); roles && roles->is_object()) {
+        for (const auto& [user, role] : *roles->as_object()) {
+            if (role.is_string()) c.roles.emplace(user, *role.as_string());
+        }
+    }
     const auto* participants = find_member(object, "participant_user_ids");
     if (participants && participants->is_array()) {
         for (const auto& p : *participants->as_array()) {
@@ -1560,6 +1567,39 @@ ConversationActionResult ControlPlaneClient::create_conversation(
         result.error_code = "transport_error";
         return result;
     }
+    return parse_conversation_action_response(*response);
+}
+
+ConversationActionResult ControlPlaneClient::create_channel(
+    const std::string& title, const std::string& description, const std::string& username) {
+    const auto response = send_and_wait("conversation_create", "{\"peer_kind\":\"channel\",\"title\":" + quote(title)
+        + ",\"channel_description\":" + quote(description) + ",\"channel_username\":" + quote(username) + "}");
+    if (!response) return {false, {}, "transport_error", {}};
+    return parse_conversation_action_response(*response);
+}
+
+backend::ChannelLookupResult ControlPlaneClient::lookup_channel(const std::string& username) {
+    backend::ChannelLookupResult result;
+    const auto response = send_and_wait("channel_lookup_request", "{\"username\":" + quote(username) + "}");
+    if (!response) return result;
+    const auto payload = parse_payload(*response);
+    if (!payload) return result;
+    if (extract_type(*response) != "channel_lookup_response") {
+        result.error_message = extract_string(*payload, "message");
+        return result;
+    }
+    result.conversation_id = extract_string(*payload, "conversation_id");
+    result.ok = !result.conversation_id.empty();
+    result.title = extract_string(*payload, "title");
+    result.username = extract_string(*payload, "username");
+    result.description = extract_string(*payload, "description");
+    result.joined = extract_bool(*payload, "joined");
+    return result;
+}
+
+ConversationActionResult ControlPlaneClient::join_channel(const std::string& username) {
+    const auto response = send_and_wait("channel_join_request", "{\"username\":" + quote(username) + "}");
+    if (!response) return {false, {}, "transport_error", {}};
     return parse_conversation_action_response(*response);
 }
 

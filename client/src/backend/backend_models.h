@@ -1,5 +1,6 @@
 #pragma once
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -197,6 +198,9 @@ struct SyncedConversation {
     long long muted_until_ms {0};
     std::string peer_kind;
     bool full_snapshot {false};
+    std::map<std::string, std::string> roles;
+    std::string channel_username;
+    std::string channel_description;
 };
 
 struct SyncResult {
@@ -212,6 +216,16 @@ struct ConversationActionResult {
     bool ok {false};
     SyncedConversation conversation;
     std::string error_code;
+    std::string error_message;
+};
+
+struct ChannelLookupResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::string title;
+    std::string username;
+    std::string description;
+    bool joined {false};
     std::string error_message;
 };
 

@@ -33,7 +33,7 @@ public:
     ControlPlaneClient();
     ~ControlPlaneClient() override;
     [[nodiscard]] backend::BackendCapabilities capabilities() const noexcept override {
-        return {true, false, false, false, true};
+        return {true, false, false, true, true};
     }
 
     ControlPlaneClient(const ControlPlaneClient&) = delete;
@@ -174,6 +174,10 @@ public:
     [[nodiscard]] ConversationActionResult add_conversation_participant(
         const std::string& conversation_id,
         const std::string& user_id);
+    [[nodiscard]] ConversationActionResult create_channel(const std::string& title, const std::string& description,
+                                                            const std::string& username) override;
+    [[nodiscard]] backend::ChannelLookupResult lookup_channel(const std::string& username) override;
+    [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult remove_conversation_participant(
         const std::string& conversation_id,
         const std::string& user_id);

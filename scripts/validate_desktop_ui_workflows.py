@@ -151,6 +151,11 @@ def main() -> int:
                 return 1
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
+            assert "desktop created, found and joined real channels with posting permissions" in result.stdout
+            channel, = [record for record in app.state.conversations.values() if record.channel_username == "desktop_service_feed"]
+            assert channel.channel_description == "Description saved from the desktop"
+            assert any(message["text"] == "Broadcast published from desktop" and message["sender_user_id"] == "u_alice"
+                       for message in channel.messages), "desktop broadcast was not saved by the service"
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             # One guarded status warmup and three explicit list requests from the first process.
@@ -200,7 +205,7 @@ def main() -> int:
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        print("passed 12/12 desktop UI workflow scenarios")
+        print("passed 13/13 desktop UI workflow scenarios")
         return 0
     finally:
         server.shutdown()

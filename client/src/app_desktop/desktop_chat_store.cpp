@@ -365,6 +365,9 @@ void DesktopChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.conversation_id = source.conversation_id;
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
+        conversation.roles = source.roles;
+        conversation.channel_username = source.channel_username;
+        conversation.channel_description = source.channel_description;
         conversation.participant_user_ids = source.participant_user_ids;
         conversation.read_markers = source.read_markers;
         conversation.sync_version = source.version;
@@ -411,6 +414,9 @@ void DesktopChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         }
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
+        conversation.roles = source.roles;
+        conversation.channel_username = source.channel_username;
+        conversation.channel_description = source.channel_description;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -469,6 +475,9 @@ void DesktopChatStore::apply_history_page(const backend::SyncResult& sync) {
         auto& conversation = ensure_conversation(source.conversation_id);
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
+        conversation.roles = source.roles;
+        conversation.channel_username = source.channel_username;
+        conversation.channel_description = source.channel_description;
         conversation.participant_user_ids = source.participant_user_ids;
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
@@ -652,6 +661,15 @@ void DesktopChatStore::apply_push(const std::string& type, const std::string& en
         auto& conversation = ensure_conversation(conversation_id);
         const std::string peer_kind = string_or_empty(*payload->as_object(), "peer_kind");
         if (!peer_kind.empty()) conversation.peer_kind = peer_kind;
+        const auto& fields = *payload->as_object();
+        if (const auto* roles = find_member(fields, "roles"); roles && roles->is_object()) {
+            conversation.roles.clear();
+            for (const auto& [user, role] : *roles->as_object()) {
+                if (role.is_string()) conversation.roles.emplace(user, *role.as_string());
+            }
+        }
+        if (find_member(fields, "channel_username")) conversation.channel_username = string_or_empty(fields, "channel_username");
+        if (find_member(fields, "channel_description")) conversation.channel_description = string_or_empty(fields, "channel_description");
         const std::string title = string_or_empty(*payload->as_object(), "title");
         if (!title.empty()) conversation.title = title;
         if (const auto* participants = find_member(*payload->as_object(), "participant_user_ids");
@@ -995,6 +1013,20 @@ bool DesktopChatStore::save_to_file(const std::string& path, std::string* error)
         write_string(out, conversation.conversation_id);
         out << ",\"peer_kind\":";
         write_string(out, conversation.peer_kind);
+        out << ",\"channel_username\":";
+        write_string(out, conversation.channel_username);
+        out << ",\"channel_description\":";
+        write_string(out, conversation.channel_description);
+        out << ",\"roles\":{";
+        bool first_role = true;
+        for (const auto& [user, role] : conversation.roles) {
+            if (!first_role) out << ',';
+            first_role = false;
+            write_string(out, user);
+            out << ':';
+            write_string(out, role);
+        }
+        out << '}';
         out << ",\"title\":";
         write_string(out, conversation.title);
         out << ",\"unread_count\":" << conversation.unread_count;
@@ -1115,6 +1147,13 @@ bool DesktopChatStore::load_from_file(const std::string& path, std::string* erro
             if (conversation.conversation_id.empty()) continue;
             conversation.title = string_or_empty(conv_object, "title");
             conversation.peer_kind = string_or_empty(conv_object, "peer_kind");
+            conversation.channel_username = string_or_empty(conv_object, "channel_username");
+            conversation.channel_description = string_or_empty(conv_object, "channel_description");
+            if (const auto* roles = find_member(conv_object, "roles"); roles && roles->is_object()) {
+                for (const auto& [user, role] : *roles->as_object()) {
+                    if (role.is_string()) conversation.roles.emplace(user, *role.as_string());
+                }
+            }
             conversation.unread_count = extract_size(conv_object, "unread_count");
             conversation.last_message_id = string_or_empty(conv_object, "last_message_id");
             conversation.sync_version = static_cast<int>(extract_size(conv_object, "sync_version"));

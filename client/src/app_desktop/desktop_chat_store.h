@@ -51,6 +51,9 @@ struct DesktopConversation {
     bool archived {false};
     long long muted_until_ms {0};
     std::string peer_kind;
+    std::map<std::string, std::string> roles;
+    std::string channel_username;
+    std::string channel_description;
 };
 
 struct DesktopMessageSearchResult {

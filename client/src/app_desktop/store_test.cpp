@@ -500,10 +500,34 @@ int main() {
         static_assert(std::is_base_of_v<backend::ChatBackend, transport::ControlPlaneClient>);
         auto adapter = backend::make_backend();
         require(adapter && adapter->capabilities().account_password, "project adapter is unavailable");
-        require(!adapter->capabilities().qr_login && !adapter->capabilities().broadcast_channels,
-                "project adapter claims unsupported capabilities");
+        require(!adapter->capabilities().qr_login && adapter->capabilities().broadcast_channels,
+                "project adapter capability flags do not match its channel and QR support");
         require(!backend::make_backend("telegram"), "uninstalled Telegram connector must not fall back to custom TCP");
         std::cout << "[ok ] backend interface, legacy aliases and unsupported provider boundary\n";
+
+        DesktopChatStore channelStore;
+        channelStore.set_account_scope("project|server-a|channel");
+        backend::SyncResult channelSnapshot;
+        channelSnapshot.ok = true;
+        backend::SyncedConversation channel;
+        channel.conversation_id = "channel-fixture";
+        channel.peer_kind = "channel";
+        channel.channel_username = "channel_fixture";
+        channel.channel_description = "Durable description";
+        channel.roles = {{"u_alice", "owner"}, {"u_bob", "admin"}};
+        channelSnapshot.conversations = {channel};
+        channelStore.apply_sync(channelSnapshot);
+        channelStore.apply_push("conversation_updated", R"({"payload":{"conversation_id":"channel-fixture","roles":{"u_alice":"owner"}}})");
+        const auto channelCache = cache_path + ".channel";
+        require(channelStore.save_to_file(channelCache), "channel metadata cache save failed");
+        DesktopChatStore restoredChannel;
+        restoredChannel.set_account_scope("project|server-a|channel");
+        require(restoredChannel.load_from_file(channelCache), "channel metadata cache reload failed");
+        const auto* retained = restoredChannel.selected_conversation();
+        require(retained && retained->roles.size() == 1 && retained->roles.at("u_alice") == "owner"
+                && retained->channel_username == "channel_fixture" && retained->channel_description == "Durable description",
+                "channel cache lost metadata or retained a demoted administrator");
+        std::remove(channelCache.c_str());
 
         DesktopChatStore owner;
         owner.set_account_scope("project|server-a|alice");

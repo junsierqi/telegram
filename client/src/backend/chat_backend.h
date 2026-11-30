@@ -96,6 +96,17 @@ public:
     virtual AccountFeaturesResult account_features_get() = 0;
     virtual AccountFeaturesResult account_features_update(const std::string& emoji_status, const std::string& story_title, const std::string& story_text, const std::string& gift_title, const std::string& gift_recipient_user_id) = 0;
     virtual ConversationActionResult create_conversation(const std::vector<std::string>& participant_user_ids, const std::string& title) = 0;
+    virtual ConversationActionResult create_channel(const std::string&, const std::string&, const std::string&) {
+        return {false, {}, "unsupported", "Channel creation is unavailable."};
+    }
+    virtual ChannelLookupResult lookup_channel(const std::string&) {
+        ChannelLookupResult result;
+        result.error_message = "Channel search is unavailable.";
+        return result;
+    }
+    virtual ConversationActionResult join_channel(const std::string&) {
+        return {false, {}, "unsupported", "Joining channels is unavailable."};
+    }
     virtual ConversationActionResult add_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
     virtual ConversationActionResult remove_conversation_participant(const std::string& conversation_id, const std::string& user_id) = 0;
     virtual ConversationActionResult leave_conversation(const std::string& conversation_id, bool confirmed) = 0;
