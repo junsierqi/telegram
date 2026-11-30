@@ -35297,7 +35297,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(entry, "the Business Location entry was missing");
                 const auto open_location = [&] {
                     entry->click();
-                    auto* page = first_top_level("projectBusinessLocationModal");
+                    auto* page = qobject_cast<QDialog*>(first_top_level("projectBusinessLocationModal"));
                     require(page && wait_for([&] {
                         return page->findChild<QPushButton*>("projectBusinessLocationSave")->isEnabled();
                     }), "Business Location settings did not load");
