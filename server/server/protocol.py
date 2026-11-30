@@ -1153,6 +1153,8 @@ class PollDescriptor:
     explanation: str = ""
     public_votes: bool = False
     open_answers: bool = False
+    shuffle_options: bool = False
+    option_order: list[int] | None = None
 
 
 @dataclass(slots=True)

@@ -133,6 +133,14 @@ struct PollSnapshot {
     std::string explanation;
     bool public_votes = false;
     bool open_answers = false;
+    bool shuffle_options = false;
+    std::vector<int> option_order;
+
+    [[nodiscard]] int option_at(int position) const {
+        if (option_order.size() != options.size()) return position;
+        const int index = option_order[position];
+        return index >= 0 && index < int(options.size()) ? index : position;
+    }
 };
 
 struct PollSettings {
@@ -144,6 +152,7 @@ struct PollSettings {
     std::string explanation;
     bool public_votes = false;
     bool open_answers = false;
+    bool shuffle_options = false;
 };
 
 struct PollVoter {

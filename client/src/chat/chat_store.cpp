@@ -1207,6 +1207,9 @@ void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const st
     if (message == peer->messages.end() || message->deleted) return;
     if (message->poll) {
         if (message->poll->revision > poll.revision) return;
+        if (poll.shuffle_options && poll.option_order.empty()
+            && message->poll->option_order.size() == poll.options.size())
+            poll.option_order = message->poll->option_order;
         if (!poll.my_choices) {
             poll.my_choices = message->poll->my_choices;
             if (poll.correct_options.empty()) {

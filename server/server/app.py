@@ -3425,7 +3425,9 @@ class ServerApplication:
                 poll = payload.poll
                 user_payload = replace(payload, poll=replace(poll, my_choices=None,
                     correct_options=poll.correct_options if poll.closed else [],
-                    explanation=poll.explanation if poll.closed else ""))
+                    explanation=poll.explanation if poll.closed else "",
+                    option_order=self.polls_service.option_order(payload.message_id, user_id, len(poll.options))
+                    if poll.shuffle_options and user_id != payload.sender_user_id else None))
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue

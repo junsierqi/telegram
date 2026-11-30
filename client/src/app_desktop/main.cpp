@@ -15952,7 +15952,7 @@ protected:
         sheet.body->addWidget(error);
         sheet.body->addWidget(save);
         sheet.body->addStretch();
-        const auto submit = [this, id, version, page, title, description, error, save] {
+        const auto submit = [this, id, initial, page, title, description, error, save] {
             if (!modal_host_ || modal_host_->activeDialog() != page || !save->isEnabled()) return;
             if (title->text().trimmed().isEmpty() || title->text().trimmed().toUcs4().size() > 128
                 || description->toPlainText().trimmed().toUcs4().size() > 255) {
@@ -33110,6 +33110,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* allow_options = public_editor->findChild<QAbstractButton*>("pollAddOptions");
                 require(allow_options && allow_options->isCheckable(), "public voting did not enable the new option setting");
                 allow_options->click();
+                auto* shuffle_public = public_editor->findChild<QAbstractButton*>("pollShuffle");
+                require(shuffle_public, "the poll editor omitted Shuffle Options");
+                shuffle_public->click();
                 create_public->click();
                 std::string public_id;
                 require(wait_for([&] {
@@ -33160,6 +33163,54 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "adding options changed a preexisting vote or failed to persist the new answer");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop and a second account added poll options without changing existing votes\n";
+                const auto authored_shuffle = client_->get_poll(groupId, public_id);
+                require(authored_shuffle.poll && authored_shuffle.poll->shuffle_options && authored_shuffle.poll->option_order.empty(),
+                        "the author did not keep the original order after enabling shuffle");
+                backend::PollSettings shuffled_options;
+                shuffled_options.shuffle_options = true;
+                const std::string shuffled_chat = "conv_alice_bob";
+                store_.set_selected_conversation(shuffled_chat);
+                conversation_->setText(qstr(shuffled_chat));
+                render_store();
+                const auto shuffled = member->create_configured_poll(shuffled_chat, "Shuffled options from another account",
+                    {"One", "Two", "Three", "Four", "Five", "Six"}, false, shuffled_options);
+                require(shuffled.ok && wait_for([&] {
+                    for (const auto& item : store_.selected_conversation()->messages)
+                        if (item.message_id == shuffled.message_id && item.poll && item.poll->option_order.size() == 6) return true;
+                    return false;
+                }), "the service did not send a viewer-specific option order in a live poll");
+                const auto shuffle = client_->get_poll(shuffled_chat, shuffled.message_id);
+                require(shuffle.poll && shuffle.poll->option_order.size() == 6, "the service could not read back the stable option order");
+                show_poll_results(qstr(shuffled.message_id));
+                auto* shuffled_page = first_top_level("pollResultsModal");
+                require(shuffled_page, "the shuffled poll could not be opened");
+                const auto& order = shuffle.poll->option_order;
+                require(wait_for([&] {
+                    int previous = -1;
+                    for (int index : order) {
+                        const auto* choice = shuffled_page->findChild<QAbstractButton*>("pollChoice" + QString::number(index));
+                        if (!choice || !choice->isVisible()) return false;
+                        const int y = choice->mapTo(shuffled_page, QPoint()).y();
+                        if (y <= previous) return false;
+                        previous = y;
+                    }
+                    return true;
+                }), "the desktop did not arrange the poll options in the viewer's canonical display order");
+                shuffled_page->findChild<QAbstractButton*>("pollChoice" + QString::number(order.front()))->click();
+                shuffled_page->findChild<QPushButton*>("pollVote")->click();
+                require(wait_for([&] {
+                    for (const auto& item : store_.selected_conversation()->messages)
+                        if (item.message_id == shuffled.message_id && item.poll && item.poll->my_choices == std::vector<int>{order.front()}) return true;
+                    return false;
+                }), "voting for the first visible choice used its display slot as the option ID");
+                const auto authored_vote = member->get_poll(shuffled_chat, shuffled.message_id);
+                require(authored_vote.poll && authored_vote.poll->options[order.front()].vote_count == 1,
+                        "the author did not receive the vote for the selected canonical option");
+                modal_host_->dismissAll();
+                store_.set_selected_conversation(groupId);
+                conversation_->setText(qstr(groupId));
+                render_store();
+                std::cout << "[ok ] desktop displayed shuffled options and voted for the correct option identity\n";
                 request_header_account_features();
                 require(wait_for([this] { return header_premium_.value_or(false); }), "checklist account entitlement did not load");
                 const auto open_checklist = [&] {
@@ -39021,8 +39072,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         controls->addWidget(vote);
         sheet.body->addLayout(controls);
         auto painted_revision = std::make_shared<int>(-1);
+        auto confirmed_choices = std::make_shared<QSet<int>>();
         const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, add_option,
-                           is_author, group, options, conversation, target, painted_revision](
+                           is_author, group, options, conversation, target, painted_revision, confirmed_choices](
                               const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
@@ -39039,6 +39091,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 for (auto* button : group->buttons())
                     if (button->isChecked()) pending_choices.insert(group->id(button));
             }
+            const bool keep_pending = remote && !poll.closed && !group->buttons().isEmpty()
+                && pending_choices != *confirmed_choices;
+            confirmed_choices->clear();
+            if (poll.my_choices)
+                for (const auto index : *poll.my_choices) confirmed_choices->insert(index);
             if (!remote) {
                 store_.apply_poll_update(result);
                 save_cache();
@@ -39064,7 +39121,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 deadline->setText("Ends " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(poll.close_at_ms), QLocale::ShortFormat));
             const bool may_vote = !poll.closed && (poll.revoting || !poll.my_choices || poll.my_choices->empty());
             group->setExclusive(!poll.multiple_choice);
-            for (int index = 0; index < int(poll.options.size()); ++index) {
+            for (int position = 0; position < int(poll.options.size()); ++position) {
+                const int index = poll.option_at(position);
                 const auto& option = poll.options[index];
                 auto title = qstr(option.text);
                 if (!poll.results_hidden) title += "  ·  " + QString::number(option.vote_count);
@@ -39074,9 +39132,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? static_cast<QAbstractButton*>(new NativeCheckBox(title)) : new NativeRadioButton(title);
                 button->setObjectName("pollChoice" + QString::number(index));
                 button->setEnabled(may_vote);
-                if ((!pending_choices.isEmpty() && pending_choices.contains(index))
-                    || (pending_choices.isEmpty() && poll.my_choices
-                        && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end()))
+                if (keep_pending ? pending_choices.contains(index) : confirmed_choices->contains(index))
                     button->setChecked(true);
                 group->addButton(button, index);
                 if (poll.public_votes && !poll.results_hidden && option.vote_count > 0) {
@@ -39303,7 +39359,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if (scheduled_history_active() || rich_choices || state->question->requiresRichSubmission()
                     || state->description->requiresRichSubmission() || state->descriptionMedia->media().present()
-                    || state->shuffle->isChecked()
                     || (state->quiz->isChecked() && (state->solution->requiresRichSubmission() || state->solutionMedia->media().present()))) {
                 fail("This poll includes an option the account service does not support yet.");
                 return;
@@ -39314,13 +39369,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             settings.revoting = state->revoting->isChecked();
             settings.public_votes = state->publicVotes && state->publicVotes->isChecked();
             settings.open_answers = state->addOptions && state->addOptions->isChecked();
+            settings.shuffle_options = state->shuffle->isChecked();
             if (state->quiz->isChecked()) settings.explanation = str(state->solution->richState().text.trimmed());
             if (state->duration->isChecked()) {
                 settings.close_at_ms = state->closeDate ? state->closeDate
                     : QDateTime::currentMSecsSinceEpoch() + qint64(state->closePeriod) * 1000;
                 settings.hide_results = state->hideResults->toggleButton()->isChecked();
             }
-            const bool configured = !settings.description.empty() || !settings.revoting || settings.public_votes || settings.open_answers
+            const bool configured = !settings.description.empty() || !settings.revoting || settings.public_votes
+                || settings.open_answers || settings.shuffle_options
                 || !settings.correct_options.empty() || settings.close_at_ms > 0;
             create->setEnabled(false);
             scroll->setEnabled(false);

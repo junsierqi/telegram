@@ -39,10 +39,16 @@ def verify(**storage):
         error(alice, add_option, {**changes, "message_id": anonymous["message_id"], "text": "Wednesday"},
               "conversation_permission_denied")
         error(alice, public, {**create, "settings": {"open_answers": True}}, "invalid_input_payload")
-        created = alice.request(public, {**create, "settings": {"public_votes": True, "open_answers": True}})["payload"]
+        created = alice.request(public, {**create, "settings": {
+            "public_votes": True, "open_answers": True, "shuffle_options": True,
+        }})["payload"]
         assert created["poll"]["public_votes"] and "voters" not in created["poll"]
-        assert created["poll"]["open_answers"]
+        assert created["poll"]["open_answers"] and created["poll"]["shuffle_options"] and created["poll"]["option_order"] is None
         changes["message_id"] = created["message_id"]
+        member_order = bob.request(MessageType.POLL_GET_REQUEST, changes)["payload"]["poll"]["option_order"]
+        assert sorted(member_order) == [0, 1]
+        assert any(frame["type"] == "poll_updated" and frame["payload"]["message_id"] == created["message_id"]
+                   and frame["payload"]["poll"]["option_order"] == member_order for frame in bob.pending)
         for account, picks in [(alice, [0, 1]), (bob, [0])]:
             assert account.request(MessageType.POLL_VOTE_REQUEST, {**changes, "option_indices": picks})["type"] != "error"
         request = {**changes, "option": 0, "limit": 1}
@@ -66,6 +72,8 @@ def verify(**storage):
         expanded = bob.request(add_option, addition)["payload"]["poll"]
         assert [item["text"] for item in expanded["options"]] == ["Monday", "Tuesday", "Wednesday"]
         assert [item["vote_count"] for item in expanded["options"]] == [1, 2, 0]
+        assert sorted(expanded["option_order"]) == [0, 1, 2]
+        assert [index for index in expanded["option_order"] if index < 2] == member_order
         assert alice.request(MessageType.POLL_GET_REQUEST, changes)["payload"]["poll"]["my_choices"] == [0, 1]
         assert any(frame["type"] == "poll_updated" and len(frame["payload"]["poll"]["options"]) == 3 for frame in alice.pending)
         for index in range(9):

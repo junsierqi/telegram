@@ -1,24 +1,7 @@
-"""Validator for profile + group avatars (M101).
-
-Avatars are stored as a pointer to an attachment_id from the chunked
-upload pipeline, not as inline bytes. Server-side validation in this
-milestone is light: we accept any string (including empty) for now and
-trust the client to provide an attachment that's been uploaded. The
-real bytes round-trip via ATTACHMENT_FETCH and is exercised in
-validate_attachments.py.
-
-Scenarios:
-  1. Set + clear profile avatar; profile_response surfaces the new
-     pointer (and "" after clearing).
-  2. Set + clear conversation avatar; conversation_sync surfaces the
-     new pointer.
-  3. Conversation avatar update by a non-participant returns
-     CONVERSATION_ACCESS_DENIED.
-  4. Conversation avatar update against an unknown conversation_id
-     returns UNKNOWN_CONVERSATION.
-"""
+"""Validate the existing attachment-based profile and group photo routes."""
 from __future__ import annotations
 
+import base64
 import sys
 import tempfile
 from pathlib import Path
@@ -27,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
+from scripts.validate_stories import png  # noqa: E402
 
 
 def _login(app, user, pw, dev, seq):
@@ -86,19 +70,42 @@ def _conv_in_sync(sync_resp, conv_id):
     return None
 
 
+def _create_group(app, session, sequence):
+    response = app.dispatch({
+        **make_envelope(MessageType.CONVERSATION_CREATE, correlation_id=f"avatar_group_{sequence}",
+                        session_id=session["session_id"], actor_user_id=session["user_id"], sequence=sequence),
+        "payload": {"title": "Avatar fixture group", "participant_user_ids": ["u_bob"]},
+    })
+    assert response["type"] == "conversation_updated"
+    return response["payload"]["conversation_id"]
+
+
+def _upload_image(app, session, conversation, sequence):
+    image = png()
+    response = app.dispatch({
+        **make_envelope(MessageType.MESSAGE_SEND_ATTACHMENT, correlation_id=f"avatar_image_{sequence}",
+                        session_id=session["session_id"], actor_user_id=session["user_id"], sequence=sequence),
+        "payload": {"conversation_id": conversation, "filename": "avatar.png", "mime_type": "image/png",
+                    "size_bytes": len(image), "content_b64": base64.b64encode(image).decode("ascii")},
+    })
+    assert response["type"] == "message_deliver", response["payload"].get("code")
+    return response["payload"]["attachment_id"]
+
+
 def scenario_profile_avatar_round_trip():
     print("[scenario] profile avatar set + clear via profile_response")
     app = ServerApplication()
     alice = _login(app, "alice", "alice_pw", "dev_a", 1)
-    r = _set_profile_avatar(app, alice, "att_avatar_001", 2)
-    assert r["type"] == "profile_avatar_update_response", r
-    assert r["payload"] == {"user_id": "u_alice", "avatar_attachment_id": "att_avatar_001"}
-    p = _profile(app, alice, 3)
-    assert p["payload"]["avatar_attachment_id"] == "att_avatar_001", p
+    image = _upload_image(app, alice, "conv_alice_bob", 2)
+    r = _set_profile_avatar(app, alice, image, 3)
+    assert r["type"] == "profile_avatar_update_response"
+    assert r["payload"] == {"user_id": "u_alice", "avatar_attachment_id": image}
+    p = _profile(app, alice, 4)
+    assert p["payload"]["avatar_attachment_id"] == image
     # Clear it.
-    r2 = _set_profile_avatar(app, alice, "", 4)
+    r2 = _set_profile_avatar(app, alice, "", 5)
     assert r2["payload"]["avatar_attachment_id"] == ""
-    p2 = _profile(app, alice, 5)
+    p2 = _profile(app, alice, 6)
     assert p2["payload"]["avatar_attachment_id"] == ""
     print("[ok ] profile avatar set + clear round-trip")
 
@@ -107,16 +114,18 @@ def scenario_conversation_avatar_round_trip():
     print("[scenario] conversation avatar set + clear via sync")
     app = ServerApplication()
     alice = _login(app, "alice", "alice_pw", "dev_a", 1)
-    r = _set_conv_avatar(app, alice, "conv_alice_bob", "att_group_001", 2)
-    assert r["type"] == "conversation_avatar_update_response", r
-    assert r["payload"]["avatar_attachment_id"] == "att_group_001"
-    sync = _sync(app, alice, 3)
-    conv = _conv_in_sync(sync, "conv_alice_bob")
-    assert conv is not None and conv["avatar_attachment_id"] == "att_group_001", conv
+    group = _create_group(app, alice, 2)
+    image = _upload_image(app, alice, group, 3)
+    r = _set_conv_avatar(app, alice, group, image, 4)
+    assert r["type"] == "conversation_avatar_update_response"
+    assert r["payload"]["avatar_attachment_id"] == image
+    sync = _sync(app, alice, 5)
+    conv = _conv_in_sync(sync, group)
+    assert conv is not None and conv["avatar_attachment_id"] == image
     # Clear.
-    _set_conv_avatar(app, alice, "conv_alice_bob", "", 4)
-    sync2 = _sync(app, alice, 5)
-    assert _conv_in_sync(sync2, "conv_alice_bob")["avatar_attachment_id"] == ""
+    _set_conv_avatar(app, alice, group, "", 6)
+    sync2 = _sync(app, alice, 7)
+    assert _conv_in_sync(sync2, group)["avatar_attachment_id"] == ""
     print("[ok ] group avatar set + clear surfaces in sync")
 
 
@@ -153,7 +162,6 @@ def scenario_conv_avatar_unknown():
 
 
 def scenario_avatars_survive_reload():
-    conversation = "conv_alice_bob"
     with tempfile.TemporaryDirectory(prefix="avatar-reload-") as directory:
         for options in (
             {"state_file": str(Path(directory) / "state.json")},
@@ -161,18 +169,21 @@ def scenario_avatars_survive_reload():
         ):
             app = ServerApplication(**options)
             alice = _login(app, "alice", "alice_pw", "avatars-alice", 1)
-            assert _set_profile_avatar(app, alice, "fixture-user-avatar", 2)["type"] == "profile_avatar_update_response"
-            assert _set_conv_avatar(app, alice, conversation, "fixture-chat-avatar", 3)["type"] == "conversation_avatar_update_response"
+            group = _create_group(app, alice, 2)
+            profile_photo = _upload_image(app, alice, "conv_alice_bob", 3)
+            group_photo = _upload_image(app, alice, group, 4)
+            assert _set_profile_avatar(app, alice, profile_photo, 5)["type"] == "profile_avatar_update_response"
+            assert _set_conv_avatar(app, alice, group, group_photo, 6)["type"] == "conversation_avatar_update_response"
 
             restored = ServerApplication(**options)
-            assert _profile(restored, alice, 4)["payload"]["avatar_attachment_id"] == "fixture-user-avatar"
-            assert _conv_in_sync(_sync(restored, alice, 5), conversation)["avatar_attachment_id"] == "fixture-chat-avatar"
-            assert _set_profile_avatar(restored, alice, "", 6)["type"] == "profile_avatar_update_response"
-            assert _set_conv_avatar(restored, alice, conversation, "", 7)["type"] == "conversation_avatar_update_response"
+            assert _profile(restored, alice, 7)["payload"]["avatar_attachment_id"] == profile_photo
+            assert _conv_in_sync(_sync(restored, alice, 8), group)["avatar_attachment_id"] == group_photo
+            assert _set_profile_avatar(restored, alice, "", 9)["type"] == "profile_avatar_update_response"
+            assert _set_conv_avatar(restored, alice, group, "", 10)["type"] == "conversation_avatar_update_response"
 
             cleared = ServerApplication(**options)
-            assert _profile(cleared, alice, 8)["payload"]["avatar_attachment_id"] == ""
-            assert _conv_in_sync(_sync(cleared, alice, 9), conversation)["avatar_attachment_id"] == ""
+            assert _profile(cleared, alice, 11)["payload"]["avatar_attachment_id"] == ""
+            assert _conv_in_sync(_sync(cleared, alice, 12), group)["avatar_attachment_id"] == ""
     print("[ok ] profile and conversation avatar references survive reload and clear")
 
 

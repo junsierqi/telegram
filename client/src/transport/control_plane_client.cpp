@@ -2884,7 +2884,8 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
         + ",\"correct_options\":" + int_array(settings.correct_options)
         + ",\"explanation\":" + quote(settings.explanation)
         + (settings.public_votes ? ",\"public_votes\":true" : "")
-        + (settings.open_answers ? ",\"open_answers\":true" : "") + "}}";
+        + (settings.open_answers ? ",\"open_answers\":true" : "")
+        + (settings.shuffle_options ? ",\"shuffle_options\":true" : "") + "}}";
     return parse_poll_action(send_and_wait("poll_create_configured_request", payload));
 }
 

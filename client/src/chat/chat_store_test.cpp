@@ -49,8 +49,10 @@ int main(int argc,char** argv){
         poll.poll->my_choices = std::vector<int>{1};
         poll.poll->public_votes = true;
         poll.poll->open_answers = true;
+        poll.poll->shuffle_options = true;
+        poll.poll->option_order = {1, 0};
         store.apply_poll_update(poll);
-        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2,"public_votes":true,"open_answers":true}}})");
+        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2,"public_votes":true,"open_answers":true,"shuffle_options":true}}})");
         poll.created = false;
         store.apply_poll_update(poll);
         store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_policy":{"allowed":8192}}})");
@@ -71,6 +73,7 @@ int main(int argc,char** argv){
         const auto saved_poll = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == poll.message_id; });
         require(saved_poll != messages.end() && saved_poll->poll && saved_poll->poll->revision == 3
             && saved_poll->poll->total_voters == 2 && saved_poll->poll->public_votes && saved_poll->poll->open_answers
+            && saved_poll->poll->shuffle_options && saved_poll->poll->option_order == std::vector<int>({1, 0})
             && saved_poll->poll->my_choices == std::vector<int>{1},
             "Cached poll lost newer tallies or the current account's choices");
         const auto saved_checklist = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == checklist.message_id; });

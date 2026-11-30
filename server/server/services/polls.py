@@ -25,6 +25,7 @@ distinct indices per request; single-choice polls require exactly one.
 """
 from __future__ import annotations
 
+import hashlib
 import heapq
 import threading
 import time
@@ -130,7 +131,7 @@ class PollsService:
         if settings is None:
             return {}
         allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results",
-                   "public_votes", "open_answers"}
+                   "public_votes", "open_answers", "shuffle_options"}
         if not isinstance(settings, dict) or any(key not in allowed for key in settings):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         description = settings.get("description", "")
@@ -141,18 +142,21 @@ class PollsService:
         hide = settings.get("hide_results", False)
         public_votes = settings.get("public_votes", False)
         open_answers = settings.get("open_answers", False)
+        shuffle_options = settings.get("shuffle_options", False)
         if (not isinstance(description, str) or len(description.encode("utf-16-le", errors="surrogatepass")) > 2048
                 or not isinstance(explanation, str) or len(explanation.encode("utf-16-le", errors="surrogatepass")) > 400
                 or not isinstance(correct, list) or len(correct) > (count if multiple_choice else 1)
                 or any(type(index) is not int or not 0 <= index < count for index in correct)
                 or type(revoting) is not bool or type(hide) is not bool or type(close) is not int or type(public_votes) is not bool
                 or type(open_answers) is not bool or (open_answers and (not public_votes or correct))
+                or type(shuffle_options) is not bool
                 or (close != 0 and not now < close <= now + 365 * 86400 * 1000)
                 or (hide and not close) or (explanation and not correct)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return {"description": description.strip(), "explanation": explanation.strip(),
                 "correct_options": sorted(set(correct)), "revoting": revoting,
-                "close_at_ms": close, "hide_results": hide, "public_votes": public_votes, "open_answers": open_answers}
+                "close_at_ms": close, "hide_results": hide, "public_votes": public_votes, "open_answers": open_answers,
+                "shuffle_options": shuffle_options}
 
     def add_option(self, conversation_id: str, message_id: str, actor: str, text: str) -> dict:
         if not isinstance(conversation_id, str) or not isinstance(message_id, str) or not isinstance(text, str):
@@ -207,7 +211,7 @@ class PollsService:
             end = request.offset + request.limit
             for user_id in selected[request.offset:end]:
                 profile = self._state.users.get(user_id)
-                page.append({"user_id": user_id if profile else "",
+                page.append({"user_id": profile.public_user_id if profile else "",
                              "display_name": profile.public_display_name if profile else "Deleted Account"})
             return {
                 "option": request.option, "revision": revision, "voters": page, "total": len(selected),
@@ -349,6 +353,13 @@ class PollsService:
         return PollDescriptor(options=options, **raw)
 
     @staticmethod
+    def option_order(message_id: str, viewer: str, option_count: int) -> list[int] | None:
+        if not viewer:
+            return None
+        seed = f"{message_id}\0{viewer}\0".encode("utf-8")
+        return sorted(range(option_count), key=lambda index: hashlib.sha256(seed + bytes([index])).digest())
+
+    @staticmethod
     def descriptor_from_message(message: dict, viewer: str = "") -> dict | None:
         """Build the wire-shape PollDescriptor (as a dict) for clients.
         Returns None for non-poll messages so MessageDescriptor can leave
@@ -359,6 +370,7 @@ class PollsService:
         votes = poll.get("votes", {}).copy()
         available = not poll.get("hide_results", False) or poll["closed"]
         correct = poll.get("correct_options", [])
+        shuffle_options = bool(poll.get("shuffle_options", False))
         reveal_quiz = poll["closed"] or bool(viewer and (viewer in votes or viewer == message["sender_user_id"]))
         tallies = [0] * len(poll.get("options", []))
         for picks in votes.values() if available else ():
@@ -384,6 +396,9 @@ class PollsService:
             "explanation": str(poll.get("explanation", "")) if reveal_quiz else "",
             "public_votes": bool(poll.get("public_votes", False)),
             "open_answers": bool(poll.get("open_answers", False)),
+            "shuffle_options": shuffle_options,
+            "option_order": PollsService.option_order(message["message_id"], viewer, len(tallies))
+            if shuffle_options and viewer != message["sender_user_id"] else None,
         }
 
     def describe(self) -> str:

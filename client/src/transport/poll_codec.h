@@ -3,6 +3,7 @@
 #include "backend/backend_models.h"
 #include "transport/json_value.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <ostream>
@@ -36,6 +37,7 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     result.results_hidden = flag("results_hidden");
     result.public_votes = flag("public_votes");
     result.open_answers = flag("open_answers");
+    result.shuffle_options = flag("shuffle_options");
     result.quiz = flag("quiz");
     const auto* deadline_field = find_member(*object, "close_at_ms");
     const auto* deadline = deadline_field ? std::get_if<double>(&deadline_field->storage) : nullptr;
@@ -61,6 +63,13 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     };
     result.my_choices = read_choices("my_choices");
     if (auto correct = read_choices("correct_options")) result.correct_options = std::move(*correct);
+    if (result.shuffle_options) {
+        if (auto order = read_choices("option_order"); order && order->size() == result.options.size()) {
+            auto sorted = *order;
+            std::sort(sorted.begin(), sorted.end());
+            if (std::adjacent_find(sorted.begin(), sorted.end()) == sorted.end()) result.option_order = std::move(*order);
+        }
+    }
     return result;
 }
 
@@ -86,10 +95,12 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
     };
     if (poll.my_choices) write_choices("my_choices", *poll.my_choices);
     if (!poll.correct_options.empty()) write_choices("correct_options", poll.correct_options);
+    if (!poll.option_order.empty()) write_choices("option_order", poll.option_order);
     out << ",\"revoting\":" << (poll.revoting ? "true" : "false")
         << ",\"results_hidden\":" << (poll.results_hidden ? "true" : "false")
         << ",\"public_votes\":" << (poll.public_votes ? "true" : "false")
         << ",\"open_answers\":" << (poll.open_answers ? "true" : "false")
+        << ",\"shuffle_options\":" << (poll.shuffle_options ? "true" : "false")
         << ",\"quiz\":" << (poll.quiz ? "true" : "false") << ",\"close_at_ms\":" << poll.close_at_ms
         << ",\"description\":";
     write_string(out, poll.description);
