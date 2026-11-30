@@ -118,6 +118,8 @@ class ChatService:
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._business_automation = business_automation
         self.forward_privacy = PeoplePrivacy(state, "forward_privacy", ErrorCode.FORWARD_PRIVACY_CONFLICT, "forwarded message privacy")
+        self.profile_photo_privacy = PeoplePrivacy(state, "profile_photo_privacy",
+            ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT, "profile photo privacy", default_audience="nobody")
         self._is_online = is_online or (lambda _: False)
         self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
@@ -1303,7 +1305,7 @@ class ChatService:
         if photo is not None:
             if photo.conversation_id:
                 self._require_participant(photo.conversation_id, requester_user_id)
-            elif photo.user_id != requester_user_id:
+            elif self.profile_photo_for(photo.user_id or "", requester_user_id) != attachment_id:
                 raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
             return AttachmentFetchResponsePayload(
                 attachment_id=attachment_id, conversation_id=photo.conversation_id or "", uploader_user_id=photo.user_id or "",
@@ -1340,6 +1342,22 @@ class ChatService:
             size_bytes=attachment.size_bytes,
             content_b64=content_b64,
         )
+
+    def profile_photo_for(self, owner: str, viewer: str) -> str:
+        if not isinstance(viewer, str):
+            return ""
+        account = self._state.users.get(owner)
+        if account is None or not account.avatar_attachment_id:
+            return ""
+        if owner == viewer:
+            return account.avatar_attachment_id
+        photo = self._state.avatar_blobs.get(account.avatar_attachment_id)
+        if photo is None or photo.user_id != owner or photo.conversation_id:
+            return ""
+        blocked = any(entry.target_user_id == other
+                      for user, other in ((owner, viewer), (viewer, owner))
+                      for entry in self._state.blocked_users.get(user, ()))
+        return photo.photo_id if not blocked and self.profile_photo_privacy.shares(owner, viewer) else ""
 
     def _require_avatar_attachment(self, attachment_id: str, actor: str, conversation_id: str | None = None) -> None:
         if not isinstance(attachment_id, str):

@@ -3,17 +3,19 @@ from ..state import InMemoryState
 
 
 class PeoplePrivacy:
-    def __init__(self, state: InMemoryState, key: str, conflict: ErrorCode, title: str):
+    def __init__(self, state: InMemoryState, key: str, conflict: ErrorCode, title: str,
+                 *, default_audience: str = "everybody"):
         self._state = state
         self._key = key
         self._conflict = conflict
         self._title = title
+        self._default_audience = default_audience
 
     def get(self, actor: str) -> dict:
         with self._state.account_settings_lock:
             saved = self._state.account_settings.get(actor, {}).get(self._key, {})
             result = {
-                "audience": saved.get("audience", "everybody"),
+                "audience": saved.get("audience", self._default_audience),
                 "always": list(saved.get("always", ())),
                 "never": list(saved.get("never", ())),
                 "revision": saved.get("revision", 0),

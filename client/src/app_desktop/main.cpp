@@ -12681,10 +12681,20 @@ private:
             }
             return;
         }
-        if (type == "presence_privacy_changed" || type == "call_privacy_changed" || type == "forward_privacy_changed") {
+        if (type == "peer_profile_photo_changed") {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            if (const auto* peer = right_info_peer(); peer && payload.value("user_id").toString() == peer_user_id_for(*peer)) {
+                clear_project_peer_profile_sections();
+                refresh_project_peer_profile_sections();
+            }
+            return;
+        }
+        if (type == "presence_privacy_changed" || type == "call_privacy_changed"
+            || type == "forward_privacy_changed" || type == "profile_photo_privacy_changed") {
             if (auto* page = first_top_level("privacySettingsModal")) {
                 const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload"
-                    : type == "forward_privacy_changed" ? "projectForwardPrivacyReload" : "projectPresencePrivacyReload";
+                    : type == "forward_privacy_changed" ? "projectForwardPrivacyReload"
+                    : type == "profile_photo_privacy_changed" ? "projectPhotoPrivacyReload" : "projectPresencePrivacyReload";
                 if (auto* reload = page->findChild<QAction*>(id)) reload->trigger();
             }
             return;
@@ -18148,43 +18158,58 @@ protected:
     }
 
     void bind_project_people_privacy(QDialog* page, NativeSettingsRow* row, const QString& id) {
-        const bool calls = id == "calls", forwards = id == "forwards";
-        row->setObjectName(calls ? "liveCallPrivacy" : forwards ? "liveForwardPrivacy" : "livePresencePrivacy");
+        struct Rule {
+            const char* id;
+            const char* title;
+            const char* question;
+            const char* help;
+            const char* row_name;
+            const char* reload_name;
+            decltype(&backend::ChatBackend::presence_privacy) rpc;
+        };
+        static constexpr Rule rules[] = {
+            {"last_seen", "Last Seen & Online", "Who can see my last seen time",
+             "When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
+             "livePresencePrivacy", "projectPresencePrivacyReload", &backend::ChatBackend::presence_privacy},
+            {"calls", "Calls", "Who can call me",
+             "Your exceptions override this setting. Audio and video calls use a relay.",
+             "liveCallPrivacy", "projectCallPrivacyReload", &backend::ChatBackend::call_privacy},
+            {"forwards", "Forwarded Messages", "Who can link to my account when forwarding my messages",
+             "People outside this audience can forward a message with your display name.",
+             "liveForwardPrivacy", "projectForwardPrivacyReload", &backend::ChatBackend::forward_privacy},
+            {"photo", "Profile Photos", "Who can see my profile photo",
+             "People outside this audience see your initials. Account exceptions override this setting.",
+             "liveProfilePhotoPrivacy", "projectPhotoPrivacyReload", &backend::ChatBackend::profile_photo_privacy},
+        };
+        const auto match = std::find_if(std::begin(rules), std::end(rules), [&id](const Rule& rule) { return id == rule.id; });
+        if (match == std::end(rules)) return;
+        const auto rule = *match;
+        row->setObjectName(rule.row_name);
         row->setValue({});
-        const auto rpc = calls ? &backend::ChatBackend::call_privacy
-            : forwards ? &backend::ChatBackend::forward_privacy : &backend::ChatBackend::presence_privacy;
-        const auto read = [rpc](backend::ChatBackend& api) { return (api.*rpc)(std::nullopt); };
+        const auto read = [rpc = rule.rpc](backend::ChatBackend& api) { return (api.*rpc)(std::nullopt); };
         const auto refresh = [this, read, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
             if (!page || !row) return;
             run_project_invite_task(page, read,
                 [row](const auto& saved) { if (row && saved.ok) row->setValue(people_privacy_summary(saved.rule)); });
         };
         auto* reload = new QAction(page);
-        reload->setObjectName(calls ? "projectCallPrivacyReload" : forwards ? "projectForwardPrivacyReload" : "projectPresencePrivacyReload");
+        reload->setObjectName(rule.reload_name);
         connect(reload, &QAction::triggered, page, refresh);
         refresh();
-        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, calls, forwards, rpc, read] {
+        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, rule, read] {
             row->setEnabled(false);
             run_project_invite_task(page, read,
-                [this, page, row, refresh, calls, forwards, rpc](const auto& saved) {
+                [this, page, row, refresh, rule](const auto& saved) {
                     row->setEnabled(true);
                     if (!saved.ok) {
                         show_native_toast("Could not load these privacy settings.", page);
                         return;
                     }
                     row->setValue(people_privacy_summary(saved.rule));
-                    const auto settings = calls
-                        ? ProjectPeoplePrivacy{"calls", "Calls", "Who can call me",
-                            "Your exceptions override this setting. Audio and video calls use a relay.",
-                            saved.rule.audience, saved.rule.exceptions}
-                        : forwards ? ProjectPeoplePrivacy{"forwards", "Forwarded Messages", "Who can link to my account when forwarding my messages",
-                            "People outside this audience can forward a message with your display name.",
-                            saved.rule.audience, saved.rule.exceptions}
-                        : ProjectPeoplePrivacy{"last_seen", "Last Seen & Online", "Who can see my last seen time",
-                            "Your exceptions override this setting. When you hide your last seen from someone, their last seen is also hidden from you unless you have Premium.",
-                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time};
-                    show_project_people_privacy(settings,
-                        [rpc, revision=saved.rule.revision](auto& api, const auto& audience, const auto& exceptions, std::optional<bool> hide) {
+                    show_project_people_privacy({rule.id, rule.title, rule.question, rule.help,
+                            saved.rule.audience, saved.rule.exceptions, true, saved.rule.hide_read_time},
+                        [rpc = rule.rpc, revision = saved.rule.revision](auto& api, const auto& audience,
+                                                                        const auto& exceptions, std::optional<bool> hide) {
                             return static_cast<backend::AckResult>((api.*rpc)(backend::PeoplePrivacyRule{revision, audience, exceptions, hide}));
                         }, [page, refresh] { QTimer::singleShot(0, page, refresh); });
                 });
@@ -18424,9 +18449,11 @@ protected:
                 bind_group_invite_privacy(sheet.dialog, row);
                 continue;
             }
-            if ((title == "Last Seen & Online" || title == "Calls" || title == "Forwarded Messages") && uses_project_backend()) {
+            if ((title == "Last Seen & Online" || title == "Calls" || title == "Forwarded Messages"
+                    || title == "Profile Photos") && uses_project_backend()) {
                 const auto id = title == "Calls" ? QStringLiteral("calls") :
-                    title == "Forwarded Messages" ? QStringLiteral("forwards") : QStringLiteral("last_seen");
+                    title == "Forwarded Messages" ? QStringLiteral("forwards") :
+                    title == "Profile Photos" ? QStringLiteral("photo") : QStringLiteral("last_seen");
                 bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), id);
                 continue;
             }
@@ -35435,6 +35462,62 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "allowing links changed an existing name-only forward");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved forwarded message privacy and displayed name-only attribution for remote forwards\n";
+                show_native_privacy_page();
+                auto* photo_page = first_top_level("privacySettingsModal");
+                auto* photo_row = photo_page ? photo_page->findChild<NativeSettingsRow*>("liveProfilePhotoPrivacy") : nullptr;
+                require(photo_row && wait_for([&] { return photo_row->value() == "Nobody"; }),
+                        "the live photo privacy settings did not preserve the prior private default");
+                const auto set_profile_photo_privacy = [&](const QString& value, const QString& label) {
+                    photo_row->click();
+                    require(wait_for([] {
+                        const auto* panel = first_top_level("privacyRuleModal");
+                        return panel && panel->property("privacyRuleId").toString() == "photo";
+                    }), "the photo privacy editor did not open");
+                    auto* panel = first_top_level("privacyRuleModal");
+                    QAbstractButton* selected_audience = nullptr;
+                    for (auto* option : panel->findChildren<QAbstractButton*>("privacyRuleOption"))
+                        if (option->property("privacyOption").toString() == value) selected_audience = option;
+                    require(selected_audience, "the photo privacy editor omitted the requested audience");
+                    selected_audience->click();
+                    panel->findChild<QPushButton*>("privacyRuleSave")->click();
+                    require(wait_for([&] { return !first_top_level("privacyRuleModal") && photo_row->value() == label; }),
+                            "the photo privacy settings did not save");
+                };
+                require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty(),
+                        "a private account photo was offered to the other account");
+                set_profile_photo_privacy("everybody", "Everybody");
+                const auto shared_photo = member->peer_profile_details("conv_alice_bob").avatar_attachment_id;
+                require(!shared_photo.empty() && member->fetch_attachment(shared_photo).ok,
+                        "saving photo privacy did not publish the account photo");
+                set_profile_photo_privacy("nobody", "Nobody");
+                require(member->peer_profile_details("conv_alice_bob").avatar_attachment_id.empty()
+                        && !member->fetch_attachment(shared_photo).ok, "the service still granted the cached photo identifier after revoke");
+                modal_host_->dismissAll();
+
+                QImage peer_photo(48, 48, QImage::Format_RGB32);
+                const QColor peer_photo_color("#8b3c7e");
+                peer_photo.fill(peer_photo_color);
+                QByteArray peer_photo_bytes;
+                QBuffer peer_photo_buffer(&peer_photo_bytes);
+                require(peer_photo_buffer.open(QIODevice::WriteOnly) && peer_photo.save(&peer_photo_buffer, "PNG")
+                        && member->upload_avatar({}, peer_photo_bytes.toStdString()).ok, "the other profile could not upload its photo");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                set_details_panel_visible(true);
+                const auto bob_photo_privacy = member->profile_photo_privacy();
+                require(bob_photo_privacy.ok && peer_project_avatar_.isNull(), "a private peer photo was already painted");
+                const auto shared = member->profile_photo_privacy(backend::PeoplePrivacyRule{bob_photo_privacy.rule.revision, "everybody", {}});
+                require(shared.ok && wait_for([&] {
+                    const auto image = detail_avatar_label_->pixmap().toImage();
+                    return !peer_project_avatar_.isNull() && !image.isNull()
+                        && image.pixelColor(image.width() / 2, image.height() / 2) == peer_photo_color;
+                }), "the real peer profile did not render the newly published photo");
+                require(member->profile_photo_privacy(backend::PeoplePrivacyRule{shared.rule.revision, "nobody", {}}).ok
+                        && wait_for([&] { return peer_project_avatar_.isNull(); }),
+                        "the visible profile retained a photo after its owner revoked it");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop profile photo privacy published and immediately withdrew real peer image bytes\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
@@ -37535,6 +37618,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void clear_project_peer_profile_sections() {
         if (peer_business_hours_conversation_.empty()) return;
+        peer_project_avatar_ = {};
+        peer_project_avatar_owner_.clear();
+        if (const auto* peer = right_info_peer()) {
+            detail_avatar_label_->setPixmap(avatar_pixmap_for(peer_avatar_seed(*peer), peer_display_title(*peer),
+                                                            detail_avatar_label_->width()));
+        }
         ++peer_business_hours_request_;
         peer_business_hours_conversation_.clear();
         peer_business_hours_checked_ = 0;
@@ -37570,6 +37659,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::thread([this, owner = QPointer<DesktopWindow>(this), provider, generation, scope, conversation, request,
                      story_owner, can_have_peer_stories] {
             const auto details = provider->peer_profile_details(conversation);
+            const auto photo = details.ok && can_have_peer_stories && !details.avatar_attachment_id.empty()
+                ? decode_project_avatar(provider->fetch_attachment(details.avatar_attachment_id)) : QImage();
             const auto result = details.ok ? details.business_hours : provider->peer_business_hours(conversation);
             bool has_visible_stories = false;
             bool profile_stories_only = false;
@@ -37585,10 +37676,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QMetaObject::invokeMethod(qApp, [this, owner, provider, generation, scope, conversation, request, result,
                                           has_visible_stories, profile_stories_only,
                                           status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
-                                          address = qstr(details.business_location.address), birthday = details.birthday] {
+                                          address = qstr(details.business_location.address), birthday = details.birthday,
+                                          photo, story_owner] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
                     || peer_business_hours_conversation_ != conversation || !info_context_valid()) return;
+                peer_project_avatar_ = photo;
+                peer_project_avatar_owner_ = story_owner;
+                peer_project_avatar_generation_ = generation;
+                if (const auto* peer = right_info_peer()) {
+                    detail_avatar_label_->setPixmap(avatar_pixmap_for(peer_avatar_seed(*peer), peer_display_title(*peer),
+                                                                    detail_avatar_label_->width()));
+                }
                 detail_project_stories_->setVisible(has_visible_stories);
                 detail_project_stories_->setProperty("profileStoriesOnly", profile_stories_only);
                 const auto status_now = QDateTime::currentMSecsSinceEpoch();
@@ -39389,9 +39488,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    static QPixmap avatar_pixmap_for(const std::string& seed,
+    QPixmap avatar_pixmap_for(const std::string& seed,
                                      const QString& label,
-                                     int side,bool square=false) {
+                                     int side,bool square=false) const {
+        if (!square && side > 0 && peer_project_avatar_generation_ == session_generation_
+            && seed == peer_project_avatar_owner_ && !peer_project_avatar_.isNull())
+            return project_avatar_pixmap(peer_project_avatar_, side);
         QString initials;
         const auto qsource = label.trimmed().isEmpty() ? qstr(seed).trimmed() : label.trimmed();
         if (!qsource.isEmpty()) {
@@ -44495,6 +44597,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_business_location_section_ = nullptr;
     QLabel* detail_business_location_address_ = nullptr;
     QLabel* detail_project_birthday_ = nullptr;
+    QImage peer_project_avatar_;
+    std::string peer_project_avatar_owner_;
+    quint64 peer_project_avatar_generation_ = 0;
     backend::BirthdaySettings project_birthday_;
     std::uint64_t project_birthday_generation_ = 0;
     std::string business_intro_peer_;
