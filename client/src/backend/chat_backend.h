@@ -149,6 +149,10 @@ public:
     virtual ConversationActionResult create_channel(const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel creation is unavailable."};
     }
+    virtual ConversationActionResult create_group_with_avatar(const std::vector<std::string>&,
+        const std::string&, std::optional<int>, const std::string&) {
+        return {false, {}, "unsupported_provider", {}};
+    }
     virtual ConversationActionResult update_channel_profile(const std::string&, const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel editing is unavailable."};
     }

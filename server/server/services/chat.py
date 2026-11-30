@@ -967,8 +967,9 @@ class ChatService:
                 raise
             return self._descriptor(conversation), True
 
-    def upload_avatar(self, actor: str, conversation_id: str, content_b64: str) -> tuple[str, ConversationDescriptor | None]:
-        if not isinstance(conversation_id, str) or not isinstance(content_b64, str):
+    @staticmethod
+    def _validate_avatar_image(content_b64: str) -> None:
+        if not isinstance(content_b64, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if len(content_b64) > ((MAX_AVATAR_SIZE_BYTES + 2) // 3) * 4:
             raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
@@ -985,6 +986,11 @@ class ChatService:
             height = int.from_bytes(image[20:24], "big")
             if not (0 < width <= 1024 and width == height and image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")):
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+
+    def upload_avatar(self, actor: str, conversation_id: str, content_b64: str) -> tuple[str, ConversationDescriptor | None]:
+        if not isinstance(conversation_id, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        self._validate_avatar_image(content_b64)
         with self._membership_lock:
             conversation = self._require_participant(conversation_id, actor) if conversation_id else None
             if conversation is not None:
@@ -1026,7 +1032,9 @@ class ChatService:
         channel_username: str = "",
         channel_description: str = "",
         auto_delete_seconds: int | None = None,
+        avatar_content_b64: str = "",
     ) -> ConversationDescriptor:
+        self._validate_avatar_image(avatar_content_b64)
         with self._membership_lock:
             if peer_kind not in ("group", "channel"):
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -1062,6 +1070,7 @@ class ChatService:
             if period is None:
                 period = self._default_auto_delete(creator_user_id) if peer_kind == "group" else 0
             conversation_id = "conv_chat_" + secrets.token_hex(16)
+            photo_id = "photo_" + secrets.token_hex(16) if avatar_content_b64 else ""
             record = ConversationRecord(
                 conversation_id=conversation_id,
                 participant_user_ids=participants,
@@ -1071,16 +1080,23 @@ class ChatService:
                 channel_username=channel_username,
                 channel_description=channel_description,
                 auto_delete_seconds=period,
+                avatar_attachment_id=photo_id,
             )
             # M103: creator becomes the owner. Other participants are
             # implicit members (no entry until promoted).
             record.roles[creator_user_id] = "owner"
             self._state.conversations[conversation_id] = record
+            if photo_id:
+                self._state.avatar_blobs[photo_id] = AvatarBlobRecord(
+                    photo_id, None, conversation_id, avatar_content_b64,
+                )
             try:
                 with self._apply_invitation_archive(record, creator_user_id, participants[1:]):
                     self._state.save_runtime_state()
             except Exception:
                 self._state.conversations.pop(conversation_id, None)
+                if photo_id:
+                    self._state.avatar_blobs.pop(photo_id, None)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not create the conversation. Try again.") from None
             return self._descriptor(record)
 

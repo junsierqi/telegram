@@ -291,6 +291,7 @@ class MessageType(StrEnum):
     HEARTBEAT_ACK = "heartbeat_ack"
     CONVERSATION_SYNC = "conversation_sync"
     CONVERSATION_CREATE = "conversation_create"
+    CONVERSATION_CREATE_WITH_AVATAR = "conversation_create_with_avatar"
     CONVERSATION_OPEN_DIRECT_REQUEST = "conversation_open_direct_request"
     SAVED_MESSAGES_HISTORY_UPDATE_REQUEST = "saved_messages_history_update_request"
     SAVED_MESSAGES_HISTORY_UPDATED = "saved_messages_history_updated"
@@ -1361,6 +1362,7 @@ class ConversationCreateRequestPayload:
     channel_username: str = ""
     channel_description: str = ""
     auto_delete_seconds: int | None = None
+    avatar_content_b64: str = ""
 
 
 @dataclass(slots=True)
@@ -2003,7 +2005,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             device_id=payload["device_id"],
             two_fa_code=payload.get("two_fa_code", ""),
         )
-    if message_type == MessageType.CONVERSATION_CREATE:
+    if message_type in (MessageType.CONVERSATION_CREATE, MessageType.CONVERSATION_CREATE_WITH_AVATAR):
         return ConversationCreateRequestPayload(
             participant_user_ids=payload.get("participant_user_ids", []),
             title=payload.get("title", ""),
@@ -2011,6 +2013,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             channel_username=payload.get("channel_username", ""),
             channel_description=payload.get("channel_description", ""),
             auto_delete_seconds=payload.get("auto_delete_seconds"),
+            avatar_content_b64=payload["avatar_content_b64"] if message_type == MessageType.CONVERSATION_CREATE_WITH_AVATAR else "",
         )
     if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
         return ConversationOpenDirectRequestPayload(target_user_id=payload["target_user_id"])

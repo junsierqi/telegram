@@ -16257,7 +16257,7 @@ protected:
         });
 
         QObject::connect(create, &QPushButton::clicked, this,
-            [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions] {
+            [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions,avatar] {
                 if (channel_mode) {
                     if (name->toPlainText().trimmed().isEmpty()) { nameField->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
                     show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg);
@@ -16328,8 +16328,20 @@ protected:
                 QPointer<QPushButton> create_guard(create);
                 const auto timerSelection=dlg->property("groupAutoDeleteOverride");
                 const auto timer=timerSelection.isValid() ? std::optional<int>(timerSelection.toInt()) : std::nullopt;
-                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,timer,ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
-                    auto result = client->create_group(ids, title, timer);
+                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,timer,photo=avatar->property("selectedAvatarImage").value<QImage>(),ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
+                    backend::ConversationActionResult result;
+                    if(photo.isNull()) {
+                        result=client->create_group(ids,title,timer);
+                    } else {
+                        QByteArray png;
+                        QBuffer buffer(&png);
+                        const auto image=photo.scaled(512,512,Qt::IgnoreAspectRatio,Qt::SmoothTransformation);
+                        if(buffer.open(QIODevice::WriteOnly) && image.save(&buffer,"PNG")) {
+                            result=client->create_group_with_avatar(ids,title,timer,png.toStdString());
+                        } else {
+                            result.error_message="Could not prepare the group photo.";
+                        }
+                    }
                     if(result.ok && ttl_seconds && desktop_ui::is_preview_backend(*client)) {
                         const auto ttl=desktop_ui::preview_set_auto_delete(*client,result.conversation.conversation_id,ttl_seconds); if(ttl.ok) result=ttl;
                     }
@@ -30978,6 +30990,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && wait_for([&] { return group->property("groupDraftAutoDeleteSeconds").toInt()==86400; }),
                     "group wizard did not load the account timer");
                 name->setPlainText("Group created with its selected auto-delete period");
+                auto* avatar=group->findChild<QLabel*>("createAvatarCircle");
+                require(avatar,"group wizard omitted its photo field");
+                QImage groupPhoto(128,128,QImage::Format_RGB32);
+                groupPhoto.fill(QColor("#4488bb"));
+                avatar->setProperty("selectedAvatarImage",groupPhoto);
                 QTimer::singleShot(0,group,[] {
                     auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());
                     if(!menu) return;
@@ -31012,9 +31029,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] {
                     const auto* active=store_.selected_conversation();
                     return active && active->title=="Group created with its selected auto-delete period"
-                        && active->auto_delete_seconds==604800 && !first_top_level("newGroupModal");
-                }), "group creation did not save the selected timer with its members");
+                        && active->auto_delete_seconds==604800 && !active->avatar_attachment_id.empty()
+                        && !first_top_level("newGroupModal");
+                }), "group creation did not save the selected timer and photo with its members");
+                const auto* active=store_.selected_conversation();
+                const auto storedPhoto=client_->fetch_attachment(active->avatar_attachment_id);
+                const auto decoded=QImage::fromData(QByteArray::fromStdString(storedPhoto.content),"PNG");
+                require(storedPhoto.ok && !decoded.isNull() && decoded.pixelColor(255,255)==QColor("#4488bb"),
+                    "the group photo downloaded from the service did not match the wizard photo");
                 std::cout << "[ok ] desktop created a group with the selected auto-delete period\n";
+                std::cout << "[ok ] desktop created a group with its selected avatar bytes\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();

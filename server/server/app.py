@@ -1925,7 +1925,7 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type == MessageType.CONVERSATION_CREATE:
+        if message_type in (MessageType.CONVERSATION_CREATE, MessageType.CONVERSATION_CREATE_WITH_AVATAR):
             try:
                 assert isinstance(payload, ConversationCreateRequestPayload)
                 descriptor = self.chat_service.create_conversation(
@@ -1936,6 +1936,7 @@ class ServerApplication:
                     channel_username=payload.channel_username,
                     channel_description=payload.channel_description,
                     auto_delete_seconds=payload.auto_delete_seconds,
+                    avatar_content_b64=payload.avatar_content_b64,
                 )
                 self._fanout_to_conversation(
                     conversation_id=descriptor.conversation_id,

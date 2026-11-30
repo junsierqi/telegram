@@ -314,6 +314,41 @@ def check_dedicated_avatar_upload(**storage):
         assert set(app.state.avatar_blobs) == {profile_id}
 
 
+def check_conversation_creation_with_avatar(**storage):
+    app = ServerApplication(**storage)
+    create = MessageType.CONVERSATION_CREATE_WITH_AVATAR
+    fetch = MessageType.ATTACHMENT_FETCH_REQUEST
+    group = {"title": "Photo from the group wizard", "participant_user_ids": ["u_bob"],
+             "auto_delete_seconds": 604_800, "avatar_content_b64": AVATAR_FIXTURE}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        before = set(app.state.conversations), set(app.state.avatar_blobs)
+        error(alice, create, {**group, "avatar_content_b64": "bm90IGFuIGltYWdl"}, "invalid_attachment_payload")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, create, group, "unknown")
+        assert (set(app.state.conversations), set(app.state.avatar_blobs)) == before
+        created = alice.request(create, group)
+        assert created["type"] == "conversation_updated"
+        cid, photo = (created["payload"][key] for key in ("conversation_id", "avatar_attachment_id"))
+        member = snapshot(bob, cid)
+        assert member["avatar_attachment_id"] == photo and member["auto_delete_seconds"] == 604_800
+        assert not member["messages"]
+        assert bob.request(fetch, {"attachment_id": photo})["payload"]["content_b64"] == AVATAR_FIXTURE
+        assert any(frame["type"] == "conversation_updated" and frame["payload"]["avatar_attachment_id"] == photo
+                   for frame in bob.pending)
+        channel = alice.request(create, {"peer_kind": "channel", "title": "Private photo test",
+                                         "avatar_content_b64": AVATAR_FIXTURE})
+        assert channel["type"] == "conversation_updated"
+        private_photo = channel["payload"]["avatar_attachment_id"]
+        error(bob, fetch, {"attachment_id": private_photo}, "conversation_access_denied")
+    if storage:
+        app = ServerApplication(**storage)
+    assert app.state.conversations[cid].avatar_attachment_id == photo
+    assert app.state.conversations[cid].auto_delete_seconds == 604_800
+    assert app.chat_service.fetch_attachment(attachment_id=photo, requester_user_id="u_bob").content_b64 == AVATAR_FIXTURE
+
+
 def check_channel_deletion(**storage):
     app = ServerApplication(**storage)
     operation = MessageType.CHANNEL_DELETE_REQUEST
@@ -386,6 +421,8 @@ if __name__ == "__main__":
         check_avatar_references(db_file=str(Path(directory) / "avatars.sqlite3"))
         check_dedicated_avatar_upload(db_file=str(Path(directory) / "avatar-upload.sqlite3"))
         check_dedicated_avatar_upload(state_file=str(Path(directory) / "avatar-upload.json"))
+        check_conversation_creation_with_avatar(db_file=str(Path(directory) / "create-avatar.sqlite3"))
+        check_conversation_creation_with_avatar(state_file=str(Path(directory) / "create-avatar.json"))
         check_channel_deletion(db_file=str(Path(directory) / "channel-deleted.sqlite3"))
         check_channel_deletion(state_file=str(Path(directory) / "channel-deleted.json"))
     print("[ok] channel type, subscription, broadcasts, permissions and storage reload")
@@ -393,4 +430,5 @@ if __name__ == "__main__":
     print("[ok] channel ownership transfers atomically and survives reload")
     print("[ok] avatar attachment ownership, media type, role, rollback, push and reload")
     print("[ok] standalone account and channel photos, scoped reads, rotation, removal and reload")
+    print("[ok] group and channel creation with an atomic avatar, permission checks and reload")
     print("[ok] channel owner confirmation, denied admins, cross-device removal, rollback and restart")

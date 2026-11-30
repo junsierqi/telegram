@@ -1725,9 +1725,21 @@ ConversationActionResult ControlPlaneClient::create_conversation(
 
 ConversationActionResult ControlPlaneClient::create_group(const std::vector<std::string>& participants,
     const std::string& title, std::optional<int> auto_delete_seconds) {
+    return create_group_request(participants,title,auto_delete_seconds,{});
+}
+
+ConversationActionResult ControlPlaneClient::create_group_with_avatar(const std::vector<std::string>& participants,
+    const std::string& title, std::optional<int> auto_delete_seconds, const std::string& photo_png) {
+    if (photo_png.empty()) return {false, {}, "invalid_attachment_payload", {}};
+    return create_group_request(participants,title,auto_delete_seconds,photo_png);
+}
+
+ConversationActionResult ControlPlaneClient::create_group_request(const std::vector<std::string>& participants,
+    const std::string& title, std::optional<int> auto_delete_seconds, const std::string& photo_png) {
     auto payload = "{\"participant_user_ids\":" + quote_string_array(participants) + ",\"title\":" + quote(title);
     if (auto_delete_seconds) payload += ",\"auto_delete_seconds\":" + std::to_string(*auto_delete_seconds);
-    auto response = send_and_wait("conversation_create", payload + "}");
+    if (!photo_png.empty()) payload += ",\"avatar_content_b64\":" + quote(base64_encode(photo_png));
+    auto response = send_and_wait(photo_png.empty() ? "conversation_create" : "conversation_create_with_avatar", payload + "}");
     if (!response) {
         ConversationActionResult result;
         result.error_code = "transport_error";
