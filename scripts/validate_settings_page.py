@@ -1,4 +1,4 @@
-"""Validator for M139 — Telegram-style settings page polish + runtime theme toggle.
+"""Source checks for the desktop theme controls and startup preference loading.
 
 Static analysis on:
   - design_tokens.h: `set_active_theme(bool)` + `is_dark_theme()` helpers
@@ -6,8 +6,8 @@ Static analysis on:
   - app_desktop/main.cpp:
     - settings nav has icon-prefixed entries including the new
       "Appearance" category.
-    - Appearance page wires QRadioButton{Light,Dark} to a lambda that
-      flips `set_active_theme(...)`, applies the cached main-window
+    - Chat Settings wires theme cards to queued theme application that
+      calls `set_active_theme(...)`, applies the cached main-window
       Telegram stylesheet, saves to QSettings, and re-renders the bubble view.
     - main() reads the persisted preference from QSettings BEFORE
       constructing the window so the first paint matches the saved
@@ -58,11 +58,9 @@ def main() -> int:
         assert glyph, f"nav entry {label!r} has empty glyph"
     print(f"[ok ] {len(pairs)} icon-prefixed nav entries; Appearance present")
 
-    print("[scenario] Appearance page constructs Light/Dark radios + apply lambda")
-    assert "QRadioButton(\"Light\")" in m, "Appearance page missing Light radio"
-    assert "QRadioButton(\"Dark\")" in m, "Appearance page missing Dark radio"
-    assert "appearance_light_" in m and "appearance_dark_" in m, \
-        "appearance_light_ / appearance_dark_ members must be wired"
+    print("[scenario] Chat Settings exposes theme cards and queued theme application")
+    assert 'setObjectName("chatThemeCard")' in m, "Chat Settings theme cards missing"
+    assert "schedule_theme_scheme" in m, "Theme controls must schedule application of the selected scheme"
     # The toggle lambda must call set_active_theme + re-apply a cached,
     # window-scoped stylesheet + save to QSettings + re-render. Applying
     # QApplication::setStyleSheet(...) directly from the switch path made
@@ -75,7 +73,7 @@ def main() -> int:
     assert "appearance/dark_theme" in m, \
         "toggle must persist preference under QSettings key 'appearance/dark_theme'"
     assert "render_store()" in m, "toggle must re-render the bubble view via render_store()"
-    print("[ok ] Light/Dark toggle invokes set_active_theme + cached window stylesheet + persist + render")
+    print("[ok ] scheme selection applies the cached window stylesheet, persists and re-renders")
 
     print("[scenario] main() seeds active_theme from QSettings before window construction")
     main_func_match = re.search(
