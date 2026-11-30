@@ -4,6 +4,8 @@ from __future__ import annotations
 import base64
 import sys
 import tempfile
+import sqlite3
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -150,7 +152,39 @@ def test_json_mode_still_works() -> None:
         del app
 
 
+def test_snapshot_failure_preserves_prior_state():
+    with tempfile.TemporaryDirectory(prefix="snapshot-failure-") as tmp:
+        json_path = Path(tmp) / "runtime.json"
+        app = ServerApplication(state_file=str(json_path))
+        app.state.users["u_alice"].display_name = "Saved Before Failure"
+        app.state.save_runtime_state()
+        app.state.users["u_alice"].display_name = "Uncommitted Update"
+        with patch("server.server.state.os.replace", side_effect=OSError("fixture replacement failure")):
+            try:
+                app.state.save_runtime_state()
+            except OSError:
+                pass
+            else:
+                raise AssertionError("JSON replacement failure swallowed")
+        assert ServerApplication(state_file=str(json_path)).state.users["u_alice"].display_name == "Saved Before Failure"
+        assert list(Path(tmp).glob(".runtime.json.*.tmp")) == []
+
+        sqlite_path = Path(tmp) / "state.sqlite"
+        app = ServerApplication(db_file=str(sqlite_path))
+        app.state.users["u_alice"].display_name = "Saved Before Failure"
+        app.state.save_runtime_state()
+        app.state.users["u_alice"].display_name = None
+        try:
+            app.state.save_runtime_state()
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Fixture did not violate the SQLite constraint")
+        assert ServerApplication(db_file=str(sqlite_path)).state.users["u_alice"].display_name == "Saved Before Failure"
+
+
 SCENARIOS = [
+    ("snapshot_failure_preserves_prior_state", test_snapshot_failure_preserves_prior_state),
     ("sqlite_persists_core_state", test_sqlite_persists_core_state),
     ("json_mode_still_works", test_json_mode_still_works),
 ]

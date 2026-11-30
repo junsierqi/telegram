@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -267,7 +269,21 @@ class InMemoryState:
         if self._state_file is None:
             return
         self._state_file.parent.mkdir(parents=True, exist_ok=True)
-        self._state_file.write_text(json.dumps(self._runtime_payload(), indent=2) + "\n", encoding="utf-8")
+        payload = json.dumps(self._runtime_payload(), indent=2) + "\n"
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self._state_file.parent,
+                prefix=f".{self._state_file.name}.", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary_path = Path(stream.name)
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, self._state_file)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def persist_session(self, record: SessionRecord) -> None:
         if self._pg_repository is not None:
@@ -765,6 +781,7 @@ class InMemoryState:
             return
         with self._connect_sqlite() as conn:
             self._ensure_sqlite_schema(conn)
+            conn.execute("BEGIN")
             user_rows = conn.execute(
                 "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id FROM users"
             ).fetchall()

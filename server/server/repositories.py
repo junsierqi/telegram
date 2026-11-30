@@ -562,6 +562,7 @@ class PostgresStateRepository:
         self.ensure_schema()
         with self._connect() as conn:
             with conn.cursor() as cur:
+                cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id FROM users")
                 users = [
                     {
