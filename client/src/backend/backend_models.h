@@ -226,6 +226,19 @@ struct ContactEntry {
     bool online {false};
 };
 
+struct ConversationDraft {
+    std::string conversation_id;
+    std::string text;
+    std::string reply_to_message_id;
+    long long updated_at_ms {0};
+};
+
+struct DraftListResult {
+    bool ok {false};
+    std::vector<ConversationDraft> drafts;
+    std::string error_code;
+};
+
 struct BlockedUser {
     std::string user_id;
     std::string display_name;

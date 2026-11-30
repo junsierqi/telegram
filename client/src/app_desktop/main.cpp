@@ -9589,6 +9589,7 @@ public:
             if (voice_ != nullptr) voice_->setVisible(empty && logged_in_);
             if (send_ != nullptr) send_->setVisible(!empty);
             show_service_command_suggestions(text);
+            queue_server_draft();
         });
         QObject::connect(attach_, &QPushButton::clicked, [this] {
             QMenu menu(this);
@@ -26801,6 +26802,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             conversation_->setText("conv_alice_bob");
             set_right_info_mode(RightInfoMode::Media);
             render_store();
+            require(composer_->text() == "Draft from another device", "saved server draft was not restored in the composer");
+            composer_->setText("Draft edited on desktop");
+            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+                    "edited desktop draft was not sent");
+            auto updatedDrafts = client_->list_drafts();
+            require(updatedDrafts.ok && std::any_of(updatedDrafts.drafts.begin(), updatedDrafts.drafts.end(),
+                [](const auto& draft) { return draft.conversation_id == "conv_alice_bob" &&
+                                              draft.text == "Draft edited on desktop"; }),
+                    "desktop edit was not visible on the server");
+            composer_->clear();
+            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+                    "desktop draft clear was not sent");
+            const auto clearedDrafts = client_->list_drafts();
+            require(clearedDrafts.ok && clearedDrafts.drafts.empty(), "server draft remained after composer clear");
+            std::cout << "[ok ] server draft restored, edited and cleared from the desktop composer\n";
             auto link_count = [this] {
                 int count = 0;
                 for (int i = 0; i < detail_links_list_->count(); ++i) {
@@ -30666,7 +30682,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
 
-            QMetaObject::invokeMethod(qApp, [this, auth_generation, window_guard, pending_updates, auth, sync, cursors, client = std::move(next_client),
+            const auto drafts = next_client->list_drafts();
+            QMetaObject::invokeMethod(qApp, [this, auth_generation, window_guard, pending_updates, auth, sync, drafts, cursors, client = std::move(next_client),
                                              create_account, selected_conversation, host, port, user,
                                              password, display_name, device] {
                 if (!window_guard || shutting_down_ || session_generation_ != auth_generation) return;
@@ -30702,6 +30719,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 remembered.setValue(QStringLiteral("auth/device"), qstr(device));
                 save_cache();
                 render_store();
+                draft_sync_supported_ = drafts.ok;
+                draft_sync_generation_ = auth_generation;
+                draft_sync_pending_.clear();
+                draft_sync_in_flight_ = false;
+                restore_server_drafts(drafts);
                 if (login_status_) {
                     login_status_->setText(QStringLiteral("Connected."));
                 }
@@ -31091,6 +31113,73 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         menu.exec(globalPos);
     }
 
+    void queue_server_draft() {
+        if (!draft_sync_supported_ || draft_sync_generation_ != session_generation_ ||
+            composer_restoring_ || scheduled_history_active() || !client_ ||
+            composer_draft_peer_.empty() || composer_draft_peer_ != store_.selected_conversation_id()) return;
+
+        const auto snapshot = composer_snapshot();
+        const auto peer = qstr(composer_draft_peer_);
+        if (snapshot.mode == "Edit" || snapshot.mode == "Forward") return;
+        if (native_requires_rich_submission(composer_snapshot_state(snapshot))) {
+            draft_sync_pending_.remove(peer);
+            return;
+        }
+        draft_sync_pending_[peer] = backend::ConversationDraft{
+            composer_draft_peer_, str(snapshot.text), snapshot.mode == "Reply" ? str(snapshot.target) : "", 0};
+        const auto version = ++draft_sync_version_;
+        QTimer::singleShot(350, this, [this, version] {
+            if (version == draft_sync_version_) flush_server_drafts();
+        });
+    }
+
+    void flush_server_drafts() {
+        if (shutting_down_ || !client_ || draft_sync_in_flight_ || draft_sync_pending_.isEmpty() ||
+            draft_sync_generation_ != session_generation_) return;
+        draft_sync_in_flight_ = true;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const QPointer<DesktopWindow> owner(this);
+        auto pending = std::exchange(draft_sync_pending_, {});
+        std::thread([owner, provider, generation, pending = std::move(pending)] {
+            bool failed = false;
+            for (const auto& draft : pending) {
+                const auto result = provider->save_draft(draft.conversation_id, draft.text, draft.reply_to_message_id);
+                failed |= !result.ok;
+            }
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, failed] {
+                if (!owner || owner->shutting_down_ || owner->client_ != provider ||
+                    owner->session_generation_ != generation) return;
+                owner->draft_sync_in_flight_ = false;
+                if (failed) owner->statusBar()->showMessage(QStringLiteral("Could not sync draft."), 3500);
+                owner->flush_server_drafts();
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void restore_server_drafts(const backend::DraftListResult& result) {
+        if (!result.ok || !composer_) return;
+        for (const auto& draft : result.drafts) {
+            const auto peer = qstr(draft.conversation_id);
+            if (draft.text.empty() || composer_drafts_.contains(peer)) continue;
+            const auto& chats = store_.conversation_view();
+            if (std::none_of(chats.begin(), chats.end(), [&](const auto& chat) {
+                    return chat.conversation_id == draft.conversation_id;
+                })) continue;
+
+            ComposerSnapshot snapshot;
+            snapshot.text = qstr(draft.text);
+            snapshot.target = qstr(draft.reply_to_message_id);
+            if (!snapshot.target.isEmpty()) snapshot.mode = "Reply";
+            snapshot.position = snapshot.anchor = static_cast<int>(snapshot.text.size());
+            if (composer_draft_peer_ == draft.conversation_id) {
+                if (!compose_snapshot_has_content(composer_snapshot())) apply_composer_snapshot(snapshot);
+            } else {
+                composer_drafts_.insert(peer, ComposerDraftState{std::move(snapshot), {}});
+            }
+        }
+    }
+
     void sync_composer_conversation() {
         if(!composer_) return;
         if(forward_inflight_ && forward_generation_!=session_generation_) { forward_inflight_=false; send_->setEnabled(true); }
@@ -31170,6 +31259,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
+        if (mode == "Reply") queue_server_draft();
     }
 
     void hide_composer_reply_bar() {
@@ -31181,6 +31271,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
+        queue_server_draft();
     }
 
 
@@ -33929,6 +34020,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     NativeComposePreview* composer_reply_preview_ {nullptr};
     QLabel* composer_status_label_ {nullptr};
     QHash<QString,ComposerDraftState> composer_drafts_;
+    QHash<QString, backend::ConversationDraft> draft_sync_pending_;
+    std::uint64_t draft_sync_generation_ = 0;
+    std::uint64_t draft_sync_version_ = 0;
+    bool draft_sync_supported_ = false;
+    bool draft_sync_in_flight_ = false;
     QHash<QString,ComposerDraftState> scheduled_drafts_;
     ComposerSnapshot scheduled_regular_draft_;
     std::optional<ComposerSnapshot> scheduled_regular_before_;

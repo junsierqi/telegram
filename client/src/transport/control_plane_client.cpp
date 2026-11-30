@@ -1803,6 +1803,30 @@ AckResult ControlPlaneClient::set_conversation_mute(const std::string& conversat
                               "conversation_mute_update_response");
 }
 
+backend::DraftListResult ControlPlaneClient::list_drafts() {
+    const auto response = send_and_wait("draft_list_request", "{}");
+    if (!response) return {false, {}, "transport_error"};
+    const auto payload = parse_payload(*response);
+    if (!payload) return {false, {}, "bad_response"};
+    if (extract_type(*response) != "draft_list_response")
+        return {false, {}, extract_string(*payload, "code")};
+    const auto* drafts = find_member(*payload, "drafts");
+    if (!drafts || !drafts->is_array()) return {false, {}, "bad_response"};
+
+    backend::DraftListResult result;
+    for (const auto& value : *drafts->as_array()) {
+        const auto* object = value.as_object();
+        if (!object) return {false, {}, "bad_response"};
+        auto id = extract_string(*object, "conversation_id");
+        if (id.empty()) return {false, {}, "bad_response"};
+        result.drafts.push_back({std::move(id), extract_string(*object, "text"),
+                                extract_string(*object, "reply_to_message_id"),
+                                extract_number(*object, "updated_at_ms")});
+    }
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::save_draft(const std::string& conversation_id,
                                          const std::string& text,
                                          const std::string& reply_to_message_id) {

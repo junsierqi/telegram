@@ -197,6 +197,7 @@ public:
     [[nodiscard]] AckResult unblock_user(const std::string& target_user_id);
     [[nodiscard]] AckResult set_conversation_mute(const std::string& conversation_id,
                                                   long long muted_until_ms);
+    [[nodiscard]] backend::DraftListResult list_drafts() override;
     [[nodiscard]] AckResult save_draft(const std::string& conversation_id,
                                        const std::string& text,
                                        const std::string& reply_to_message_id = {});

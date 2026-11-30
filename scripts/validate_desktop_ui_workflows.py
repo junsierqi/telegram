@@ -44,6 +44,7 @@ def main() -> int:
         return 0
 
     app = ServerApplication()
+    app.drafts_service.save("u_alice", "conv_alice_bob", "Draft from another device")
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     for index in range(65):
         app.chat_service.send_message(

@@ -84,6 +84,7 @@ public:
     virtual AckResult block_user(const std::string& target_user_id) = 0;
     virtual AckResult unblock_user(const std::string& target_user_id) = 0;
     virtual AckResult set_conversation_mute(const std::string& conversation_id, long long muted_until_ms) = 0;
+    virtual DraftListResult list_drafts() { return {false, {}, "unsupported"}; }
     virtual AckResult save_draft(const std::string& conversation_id, const std::string& text, const std::string& reply_to_message_id = {}) = 0;
     virtual AckResult clear_draft(const std::string& conversation_id) = 0;
     virtual AckResult set_conversation_pinned(const std::string& conversation_id, bool pinned) = 0;
