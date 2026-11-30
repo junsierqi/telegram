@@ -1,0 +1,74 @@
+"""Exercise group member permissions through the real TCP server."""
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.validate_channel_service import error, snapshot
+from scripts.validate_connection_resume import Peer, local_server
+from server.server.app import ServerApplication
+from server.server.protocol import MessageType
+from server.server.services.group_policy import GroupPermission
+
+
+def check_group_policy(**storage):
+    app = ServerApplication(**storage)
+    policy = MessageType.GROUP_POLICY_REQUEST
+    send = MessageType.MESSAGE_SEND
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        created = alice.request(MessageType.CONVERSATION_CREATE, {
+            "title": "Group policy fixture", "participant_user_ids": ["u_bob"],
+        })["payload"]
+        cid = created["conversation_id"]
+        target = {"conversation_id": cid}
+        default = bob.request(policy, target)["payload"]
+        assert default == created["group_policy"] and default["revision"] == 0
+        assert not default["allowed"] & GroupPermission.ADD_MEMBERS
+        wanted = {**target, "allowed": int(GroupPermission.TEXT | GroupPermission.FILE),
+                  "slowmode_seconds": 10, "revision": 0}
+        error(bob, policy, wanted, "conversation_permission_denied")
+        error(alice, policy, {**wanted, "slowmode_seconds": 23}, "invalid_group_policy")
+        error(alice, policy, {**wanted, "allowed": 1 << 22}, "invalid_group_policy")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, policy, wanted, "unknown")
+        assert bob.request(policy, target)["payload"] == default
+
+        saved = alice.request(policy, wanted)["payload"]
+        assert saved["revision"] == 1 and saved["allowed"] == wanted["allowed"]
+        assert snapshot(bob, cid)["group_policy"] == saved
+        assert any(frame["type"] == "conversation_updated" and frame["payload"]["group_policy"] == saved
+                   for frame in bob.pending)
+        error(alice, policy, wanted, "group_policy_conflict")
+        assert alice.request(policy, {**wanted, "revision": 1})["payload"] == saved
+
+        first = bob.request(send, {**target, "text": "One allowed member message"})
+        assert first["type"] == "message_deliver"
+        message_id = first["payload"]["message_id"]
+        error(bob, send, {**target, "text": "Too soon"}, "group_slow_mode")
+        error(bob, MessageType.MESSAGE_PIN, {**target, "message_id": message_id}, "conversation_permission_denied")
+        assert alice.request(MessageType.MESSAGE_PIN, {**target, "message_id": message_id})["type"] == "message_pin_updated"
+        error(bob, MessageType.POLL_CREATE_REQUEST, {**target, "question": "A poll", "options": ["A", "B"]},
+              "group_send_forbidden")
+        error(bob, MessageType.MESSAGE_SEND_ATTACHMENT, {
+            **target, "filename": "a.png", "mime_type": "image/png", "size_bytes": 1, "content_b64": "YQ==",
+        }, "group_send_forbidden")
+        assert alice.request(send, {**target, "text": "Owner bypasses slow mode"})["type"] == "message_deliver"
+        with patch.object(app.chat_service, "_now_ms", return_value=first["payload"]["created_at_ms"] + 11_000):
+            assert bob.request(send, {**target, "text": "Allowed after delay"})["type"] == "message_deliver"
+    if storage:
+        app = ServerApplication(**storage)
+    with local_server(app) as endpoint, Peer(endpoint) as bob:
+        bob.login("bob")
+        assert bob.request(policy, target)["payload"] == saved
+        assert snapshot(bob, cid)["group_policy"]["slowmode_seconds"] == 10
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory(prefix="group-policy-") as temp:
+        check_group_policy(db_file=str(Path(temp) / "groups.sqlite"))
+        check_group_policy(state_file=str(Path(temp) / "groups.json"))
+    print("[ok] group permissions, conflict, slow mode, live fanout and storage reload")

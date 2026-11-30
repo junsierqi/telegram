@@ -30,6 +30,7 @@ from .protocol import (
     ChannelDeleteRequestPayload,
     AutoDeleteRequestPayload,
     AutoDeleteResponsePayload,
+    GroupPolicyRequestPayload,
     SavedMessagesHistoryUpdateRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
@@ -1854,6 +1855,26 @@ class ServerApplication:
                     MessageType.AUTO_DELETE_RESPONSE, correlation_id=correlation_id, session_id=session_id,
                     actor_user_id=session.user_id,
                     payload=AutoDeleteResponsePayload(payload.conversation_id, seconds),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.GROUP_POLICY_REQUEST:
+            try:
+                assert isinstance(payload, GroupPolicyRequestPayload)
+                policy, updated = self.chat_service.group_policy(payload.conversation_id, session.user_id,
+                                                                  payload.allowed, payload.slowmode_seconds, payload.revision)
+                if updated is not None:
+                    self._fanout_to_conversation(
+                        conversation_id=updated.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                        payload=updated, correlation_id=f"push_group_policy_{updated.conversation_id}_{policy.revision}",
+                    )
+                return make_response(
+                    MessageType.GROUP_POLICY_RESPONSE, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=policy,
                 ).to_dict()
             except ServiceError as exc:
                 return self._error_response(

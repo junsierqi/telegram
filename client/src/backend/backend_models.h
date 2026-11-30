@@ -236,6 +236,20 @@ struct SyncedChange {
     TextFormatting formatting;
 };
 
+struct GroupPolicy {
+    int allowed {0};
+    int supported {0};
+    int slowmode_seconds {0};
+    int revision {0};
+};
+
+struct GroupPolicyResult {
+    bool ok {false};
+    GroupPolicy policy;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct SyncedConversation {
     std::string conversation_id;
     std::string title;

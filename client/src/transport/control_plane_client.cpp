@@ -1775,6 +1775,29 @@ ConversationActionResult ControlPlaneClient::create_channel_request(const std::s
     return parse_conversation_action_response(*response);
 }
 
+backend::GroupPolicyResult ControlPlaneClient::group_policy(const std::string& conversation_id,
+    const std::optional<backend::GroupPolicy>& update) {
+    std::string payload="{\"conversation_id\":" + quote(conversation_id);
+    if (update) {
+        payload += ",\"allowed\":" + std::to_string(update->allowed)
+            + ",\"slowmode_seconds\":" + std::to_string(update->slowmode_seconds)
+            + ",\"revision\":" + std::to_string(update->revision);
+    }
+    const auto response=send_and_wait("group_policy_request",payload + "}");
+    if (!response) return {false, {}, "transport_error", {}};
+    const auto object=parse_payload(*response);
+    if (!object) return {false, {}, "bad_response", {}};
+    if (extract_type(*response)!="group_policy_response") {
+        return {false, {}, extract_string(*object,"code"), extract_string(*object,"message")};
+    }
+    return {true, {
+        static_cast<int>(extract_number(*object,"allowed")),
+        static_cast<int>(extract_number(*object,"supported")),
+        static_cast<int>(extract_number(*object,"slowmode_seconds")),
+        static_cast<int>(extract_number(*object,"revision")),
+    }, {}, {}};
+}
+
 backend::ChannelLookupResult ControlPlaneClient::lookup_channel(const std::string& username) {
     backend::ChannelLookupResult result;
     const auto response = send_and_wait("channel_lookup_request", "{\"username\":" + quote(username) + "}");

@@ -53,6 +53,10 @@ class ErrorCode(StrEnum):
     INVALID_PROFILE_BIO = "invalid_profile_bio"
     INVALID_PROFILE_USERNAME = "invalid_profile_username"
     CHANNEL_POST_FORBIDDEN = "channel_post_forbidden"
+    GROUP_SEND_FORBIDDEN = "group_send_forbidden"
+    GROUP_SLOW_MODE = "group_slow_mode"
+    INVALID_GROUP_POLICY = "invalid_group_policy"
+    GROUP_POLICY_CONFLICT = "group_policy_conflict"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
     CHANNEL_NOT_FOUND = "channel_not_found"
     INVALID_CHANNEL_USERNAME = "invalid_channel_username"
@@ -171,6 +175,10 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_PROFILE_BIO: "Your bio is longer than the allowed limit or contains invalid text.",
     ErrorCode.INVALID_PROFILE_USERNAME: "Use 5 to 32 letters, digits or underscores, starting with a letter.",
     ErrorCode.CHANNEL_POST_FORBIDDEN: "Only the channel owner and administrators can manage posts.",
+    ErrorCode.GROUP_SEND_FORBIDDEN: "Group permissions do not allow this type of message.",
+    ErrorCode.GROUP_SLOW_MODE: "Slow mode is enabled for this group.",
+    ErrorCode.INVALID_GROUP_POLICY: "Choose supported group permissions and a valid slow mode interval.",
+    ErrorCode.GROUP_POLICY_CONFLICT: "Permissions changed on another device. Reopen the page to edit the latest settings.",
     ErrorCode.CHANNEL_OWNER_CANNOT_LEAVE: "The owner cannot leave this channel.",
     ErrorCode.CHANNEL_NOT_FOUND: "No public channel has that username.",
     ErrorCode.INVALID_CHANNEL_USERNAME: "Use 5 to 32 letters, digits or underscores starting with a letter.",
@@ -300,6 +308,8 @@ class MessageType(StrEnum):
     CHANNEL_DELETE_REQUEST = "channel_delete_request"
     AUTO_DELETE_REQUEST = "auto_delete_request"
     AUTO_DELETE_RESPONSE = "auto_delete_response"
+    GROUP_POLICY_REQUEST = "group_policy_request"
+    GROUP_POLICY_RESPONSE = "group_policy_response"
     CONVERSATION_ADD_PARTICIPANT = "conversation_add_participant"
     CONVERSATION_ACCESS_REVOKED = "conversation_access_revoked"
     CHANNEL_LOOKUP_REQUEST = "channel_lookup_request"
@@ -1069,6 +1079,23 @@ class ConversationChangeDescriptor:
 
 
 @dataclass(slots=True)
+class GroupPolicyRequestPayload:
+    conversation_id: str
+    allowed: int | None = None
+    slowmode_seconds: int | None = None
+    revision: int | None = None
+
+
+@dataclass(slots=True)
+class GroupPolicyPayload:
+    conversation_id: str
+    allowed: int
+    supported: int
+    slowmode_seconds: int
+    revision: int
+
+
+@dataclass(slots=True)
 class ConversationDescriptor:
     conversation_id: str
     participant_user_ids: list[str]
@@ -1098,6 +1125,7 @@ class ConversationDescriptor:
     channel_username: str = ""
     channel_description: str = ""
     auto_delete_seconds: int = 0
+    group_policy: GroupPolicyPayload | None = None
 
 
 @dataclass(slots=True)
@@ -2033,6 +2061,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.AUTO_DELETE_REQUEST:
         return AutoDeleteRequestPayload(conversation_id=payload.get("conversation_id", ""),
                                         seconds=payload.get("seconds"), conversation_ids=payload.get("conversation_ids"))
+    if message_type == MessageType.GROUP_POLICY_REQUEST:
+        return GroupPolicyRequestPayload(conversation_id=payload["conversation_id"],
+                                         allowed=payload.get("allowed"), slowmode_seconds=payload.get("slowmode_seconds"),
+                                         revision=payload.get("revision"))
     if message_type in (MessageType.CHANNEL_LOOKUP_REQUEST, MessageType.CHANNEL_JOIN_REQUEST):
         return ChannelLookupRequestPayload(username=payload["username"])
     if message_type == MessageType.CHANNEL_USERNAME_UPDATE_REQUEST:

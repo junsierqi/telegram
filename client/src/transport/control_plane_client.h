@@ -200,6 +200,8 @@ public:
         const std::string& title, std::optional<int> auto_delete_seconds, const std::string& photo_png) override;
     [[nodiscard]] ConversationActionResult create_channel_with_avatar(const std::string& title,
         const std::string& description, const std::string& username, const std::string& photo_png) override;
+    [[nodiscard]] backend::GroupPolicyResult group_policy(const std::string& conversation_id,
+        const std::optional<backend::GroupPolicy>& update = std::nullopt) override;
     [[nodiscard]] ConversationActionResult update_channel_profile(const std::string& conversation_id,
         const std::string& title, const std::string& description, const std::string& username) override;
     [[nodiscard]] ConversationActionResult transfer_channel_ownership(const std::string& conversation_id,

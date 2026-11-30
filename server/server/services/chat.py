@@ -20,6 +20,7 @@ from ..protocol import (
     ConversationDescriptor,
     ConversationPreferencesChangedPayload,
     ErrorCode,
+    GroupPolicyPayload,
     InviteLinkCreateResponsePayload,
     InviteLinkDescriptor,
     InviteLinkListResponsePayload,
@@ -46,6 +47,10 @@ from ..state import (
 from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
 from .rich_text import message_formatting
+from .group_policy import (
+    DEFAULT_GROUP_PERMISSIONS, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
+    GroupPermission, attachment_permission,
+)
 
 MAX_ATTACHMENT_SIZE_BYTES = 1_048_576  # 1 MB
 MAX_AVATAR_SIZE_BYTES = 2 * 1_048_576
@@ -125,6 +130,71 @@ class ChatService:
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
+
+    @staticmethod
+    def _group_policy(conversation: ConversationRecord) -> GroupPolicyPayload:
+        default = DEFAULT_GROUP_PERMISSIONS
+        if not conversation.roles:
+            default |= int(GroupPermission.ADD_MEMBERS)
+        policy = conversation.group_policy
+        return GroupPolicyPayload(conversation.conversation_id, policy.get("allowed", default),
+                                  int(SUPPORTED_GROUP_PERMISSIONS), policy.get("slowmode_seconds", 0),
+                                  policy.get("revision", 0))
+
+    def group_policy(self, conversation_id: str, actor: str, allowed: int | None,
+                     slowmode_seconds: int | None, revision: int | None) -> tuple[GroupPolicyPayload, ConversationDescriptor | None]:
+        if not isinstance(conversation_id, str):
+            raise ServiceError(ErrorCode.INVALID_GROUP_POLICY)
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            if conversation.effective_peer_kind != "group":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            current = self._group_policy(conversation)
+            if allowed is None and slowmode_seconds is None and revision is None:
+                return current, None
+            if self._role_of(conversation, actor) not in ("owner", "admin"):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if (type(allowed) is not int or allowed < 0 or allowed & ~int(SUPPORTED_GROUP_PERMISSIONS)
+                    or type(slowmode_seconds) is not int or slowmode_seconds not in GROUP_SLOW_MODE_INTERVALS
+                    or type(revision) is not int or revision < 0):
+                raise ServiceError(ErrorCode.INVALID_GROUP_POLICY)
+            if revision != current.revision:
+                raise ServiceError(ErrorCode.GROUP_POLICY_CONFLICT)
+            if allowed == current.allowed and slowmode_seconds == current.slowmode_seconds:
+                return current, None
+            previous = conversation.group_policy
+            conversation.group_policy = {"allowed": allowed, "slowmode_seconds": slowmode_seconds, "revision": revision + 1}
+            try:
+                self._save_conversation_change(conversation)
+            except ServiceError:
+                conversation.group_policy = previous
+                raise
+            return self._group_policy(conversation), self._descriptor(conversation)
+
+    def _require_group_send(self, conversation: ConversationRecord, message: dict, now: int,
+                            *, enforce_interval: bool = True) -> None:
+        if conversation.effective_peer_kind != "group" or not conversation.group_policy:
+            return
+        actor = message["sender_user_id"]
+        if self._role_of(conversation, actor) in ("owner", "admin"):
+            return
+        if message.get("attachment_id"):
+            filename, mime, _ = self._attachment_meta(message)
+            required = attachment_permission(filename, mime)
+        elif message.get("poll"):
+            required = GroupPermission.POLL
+        else:
+            required = GroupPermission.TEXT
+        policy = self._group_policy(conversation)
+        if not policy.allowed & required:
+            raise ServiceError(ErrorCode.GROUP_SEND_FORBIDDEN)
+        if not enforce_interval or not policy.slowmode_seconds:
+            return
+        last_time = max((int(row.get("created_at_ms", 0)) for row in conversation.messages
+                         if row["sender_user_id"] == actor and not row.get("scheduled")), default=0)
+        remaining = last_time + policy.slowmode_seconds * 1000 - now
+        if remaining > 0:
+            raise ServiceError(ErrorCode.GROUP_SLOW_MODE, f"Try again in {(remaining + 999) // 1000} seconds.")
 
     @staticmethod
     def _validate_auto_delete_seconds(seconds: int) -> None:
@@ -399,6 +469,7 @@ class ChatService:
                 actor = message["sender_user_id"]
                 if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
                     raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
+                self._require_group_send(conversation, message, now_ms, enforce_interval=not message.get("scheduled"))
                 if source_id := message.get("forwarded_from_conversation_id"):
                     source = self._require_participant(source_id, actor)
                     if self._find_visible_message(source, message["forwarded_from_message_id"], actor).get("deleted"):
@@ -620,6 +691,7 @@ class ChatService:
 
     def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
                                    due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str]]:
+        self._require_group_send(conversation, message, now)
         preferences = (
             self._archive_service.incoming_message(
                 conversation, message["sender_user_id"],
@@ -1345,8 +1417,9 @@ class ChatService:
             # conversations with an empty roles map are exempt — gating
             # only applies once a conversation has been explicitly stamped
             # with roles via create_conversation, including two-person groups.
-            if ((conversation.roles or conversation.effective_peer_kind == "channel")
-                    and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
+            requires_manager = (conversation.effective_peer_kind == "channel"
+                                or not self._group_policy(conversation).allowed & GroupPermission.ADD_MEMBERS)
+            if requires_manager and self._role_of(conversation, actor_user_id) not in ("owner", "admin"):
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             if new_user_id not in self._state.users:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
@@ -1927,19 +2000,21 @@ class ChatService:
         message_id: str,
         pinned: bool,
     ) -> MessagePinUpdatedPayload:
-        conversation = self.require_post_management(conversation_id, actor_user_id)
-        message = self._find_visible_message(conversation, message_id, actor_user_id)
-        if message.get("deleted"):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        message["pinned"] = bool(pinned)
-        self._record_change(
-            conversation,
-            kind="message_pin_updated",
-            message_id=message_id,
-            sender_user_id=actor_user_id,
-            pinned=bool(pinned),
-        )
-        self._state.save_runtime_state()
+        with self._delivery_lock:
+            conversation = self.require_post_management(conversation_id, actor_user_id)
+            if (conversation.effective_peer_kind == "group"
+                    and not self._group_policy(conversation).allowed & GroupPermission.PIN
+                    and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            if message.get("deleted"):
+                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            with self._save_message_mutation(conversation, message):
+                message["pinned"] = bool(pinned)
+                self._record_change(
+                    conversation, kind="message_pin_updated", message_id=message_id,
+                    sender_user_id=actor_user_id, pinned=bool(pinned),
+                )
         return MessagePinUpdatedPayload(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -2221,6 +2296,7 @@ class ChatService:
             channel_username=conversation.channel_username,
             channel_description=conversation.channel_description,
             auto_delete_seconds=conversation.auto_delete_seconds,
+            group_policy=self._group_policy(conversation) if conversation.effective_peer_kind == "group" else None,
             full_snapshot=messages is None,
         )
 

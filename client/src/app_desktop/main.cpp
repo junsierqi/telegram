@@ -11650,18 +11650,35 @@ private:
         present_dialog(dialog); name->setFocus();
     }
 
-    void show_peer_permissions(const std::string& id,std::function<void()> applied={},std::function<bool()> routeValid={}) {
+    void show_peer_permissions(const std::string& id,std::function<void()> applied={},std::function<bool()> routeValid={},
+                               std::optional<backend::GroupPolicy> projectPolicy={}) {
         if(!routeValid) routeValid=[this,id] { return store_.selected_conversation_id()==id; };
         const auto provider=client_; if(!provider || !routeValid()) return;
-        const auto details=desktop_ui::preview_peer_details(*provider,id); if(!details.can_manage.value_or(false) || !details.group_permissions) return;
+        const auto details=desktop_ui::preview_peer_details(*provider,id);
+        if(!projectPolicy && (!details.can_manage.value_or(false) || !details.group_permissions)) return;
         const auto user=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
-        const auto valid=[this,provider,id,user,scope,generation,routeValid] { return client_==provider && session_generation_==generation && routeValid() && store_.current_user_id()==user && store_.account_scope()==scope && desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false); };
+        const auto valid=[this,provider,id,user,scope,generation,routeValid,project=projectPolicy.has_value()] {
+            if(client_!=provider || session_generation_!=generation || !routeValid()
+                || store_.current_user_id()!=user || store_.account_scope()!=scope) return false;
+            if(!project) return desktop_ui::preview_peer_details(*provider,id).can_manage.value_or(false);
+            const auto* peer=loaded_info_conversation(id);
+            return peer && peer->peer_kind=="group" && can_manage_project_invites(*peer);
+        };
+        if(!valid()) return;
         auto* dialog=new QDialog(this); dialog->setObjectName("peerPermissionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setWindowTitle("Permissions"); dialog->resize(364,560); dialog->setFixedWidth(364);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Permissions"); heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); heading->setStyleSheet("font-size:16px;font-weight:600;background:transparent;"); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true); scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); scroll->setWidget(content); root->addWidget(scroll,1);
         native_settings_section(body,"What can members of this group do?");
-        auto draft=std::make_shared<desktop_ui::PreviewGroupPermissions>(*details.group_permissions); auto textRow=std::make_shared<QPointer<NativeSettingsToggleRow>>(); auto linkCheck=std::make_shared<QPointer<NativeCheckBox>>();
-        const auto change=[draft,textRow,linkCheck](int bit,bool on) { if(on) draft->allowed|=1u<<bit; else draft->allowed&=~(1u<<bit); if(bit==0 && !on) { draft->allowed&=~(1u<<8); if(*linkCheck) (*linkCheck)->setChecked(false); } if(bit==8 && on) { draft->allowed|=1u; if(*textRow) (*textRow)->toggleButton()->setChecked(true); } };
+        auto draft=std::make_shared<desktop_ui::PreviewGroupPermissions>();
+        if(projectPolicy) {
+            draft->allowed=projectPolicy->allowed;
+            draft->slowmode_seconds=projectPolicy->slowmode_seconds;
+        } else {
+            *draft=*details.group_permissions;
+        }
+        const auto supported=projectPolicy ? static_cast<unsigned>(projectPolicy->supported) : 0x3fffu;
+        auto textRow=std::make_shared<QPointer<NativeSettingsToggleRow>>(); auto linkCheck=std::make_shared<QPointer<NativeCheckBox>>();
+        const auto change=[draft,textRow,linkCheck,supported](int bit,bool on) { if(!(supported&(1u<<bit))) return; if(on) draft->allowed|=1u<<bit; else draft->allowed&=~(1u<<bit); if(bit==0 && !on) { draft->allowed&=~(1u<<8); if(*linkCheck) (*linkCheck)->setChecked(false); } if(bit==8 && on) { draft->allowed|=1u; if(*textRow) (*textRow)->toggleButton()->setChecked(true); } };
         const auto addToggle=[&](const QString& title,int bit) { auto* row=new NativeSettingsToggleRow(title); row->setObjectName("groupPermission"+QString::number(bit)); row->setFixedHeight(36); row->setProperty("nativeSettingsTextTop",8); row->toggleButton()->setProperty("nativeRightsToggle",true); row->toggleButton()->setChecked((draft->allowed&(1u<<bit))!=0); QObject::connect(row->toggleButton(),&QPushButton::toggled,dialog,[change,bit](bool on) { change(bit,on); }); body->addWidget(row); return row; };
         *textRow=addToggle("Send messages",0);
         auto* media=new QWidget(); media->setFixedHeight(36); auto* mediaLayout=new QHBoxLayout(media); mediaLayout->setContentsMargins(0,0,0,0); mediaLayout->setSpacing(0);
@@ -11669,18 +11686,63 @@ private:
         auto* allArea=new NativeSettingsRow(""); allArea->setObjectName("groupPermissionMediaToggleArea"); allArea->setFixedSize(70,36); allArea->setAccessibleName("Toggle all media permissions"); auto* all=new NightModeToggle(allArea); all->setObjectName("groupPermissionMediaToggle"); all->setProperty("nativeRightsToggle",true); all->move(16,8); all->setAttribute(Qt::WA_TransparentForMouseEvents); all->setFocusPolicy(Qt::NoFocus); mediaLayout->addWidget(allArea); body->addWidget(media);
         auto* nested=new QWidget(); auto* nestedLayout=new QVBoxLayout(nested); nestedLayout->setContentsMargins(0,0,0,0); nestedLayout->setSpacing(0); auto* wrap=new NativeSlideWrap(nested); wrap->setObjectName("groupPermissionMediaWrap"); wrap->setShown(false,false); body->addWidget(wrap);
         auto checks=std::make_shared<QVector<QPointer<NativeCheckBox>>>(); const QStringList names={"Photos","Video files","Video messages","Music","Voice messages","Files","Stickers & GIFs","Embed links","Send polls"};
-        const auto refresh=[draft,expand,all] { int count=0; for(int i=1;i<=9;++i) count+=(draft->allowed&(1u<<i))!=0; expand->setCount(count); const QSignalBlocker blocker(all); all->setChecked(count>0); all->setAccessibleDescription(QString::number(count)+" of 9 media types allowed"); };
+        const auto refresh=[draft,expand,all,supported] {
+            int count=0,maximum=0;
+            for(int i=1;i<=9;++i) {
+                count+=(draft->allowed&(1u<<i))!=0;
+                maximum+=(supported&(1u<<i))!=0;
+            }
+            expand->setCount(count);
+            const QSignalBlocker blocker(all);
+            all->setChecked(count>0);
+            all->setAccessibleDescription(QString("%1 of %2 supported media types allowed").arg(count).arg(maximum));
+        };
         for(int i=0;i<names.size();++i) { const int bit=i+1; auto* check=new NativeCheckBox(names[i]); check->setObjectName("groupPermission"+QString::number(bit)); check->setContentsMargins(22,8,22,8); check->setProperty("nativeIndicatorTop",0); check->setProperty("nativeIndicatorTextTop",1); check->setProperty("nativeIndicatorTextSkip",15); check->setFixedHeight(38); check->setStyleSheet("background:transparent;font-size:14px;"); check->setChecked((draft->allowed&(1u<<bit))!=0); checks->push_back(check); if(bit==8) *linkCheck=check; QObject::connect(check,&QCheckBox::toggled,dialog,[change,refresh,bit](bool on) { change(bit,on); refresh(); }); nestedLayout->addWidget(check); }
         refresh(); QObject::connect(expand,&QPushButton::clicked,dialog,[wrap,expanded=std::make_shared<bool>(false),expand] { *expanded=!*expanded; expand->setExpanded(*expanded); wrap->setShown(*expanded); });
-        QObject::connect(allArea,&QPushButton::clicked,all,&QPushButton::click); QObject::connect(all,&QPushButton::toggled,dialog,[checks](bool on) { for(auto check:*checks) if(check) check->setChecked(on); });
+        QObject::connect(allArea,&QPushButton::clicked,all,&QPushButton::click); QObject::connect(all,&QPushButton::toggled,dialog,[checks](bool on) { for(auto check:*checks) if(check && check->isEnabled()) check->setChecked(on); });
         addToggle("Add members",10); addToggle("Pin messages",11); addToggle("Edit own tags",12); addToggle("Change group info",13);
+        for(int bit=0;bit<14;++bit) {
+            if(supported & (1u<<bit)) continue;
+            if(auto* control=dialog->findChild<QWidget*>("groupPermission"+QString::number(bit))) {
+                control->setEnabled(false);
+                control->setToolTip("This setting is unavailable on the connected service.");
+            }
+        }
         body->addSpacing(20); native_settings_section(body,"Slow mode");
         body->addWidget(new NativeSlowmodeLabels());
         auto* sliderWrap=new QWidget(); auto* sliderLayout=new QVBoxLayout(sliderWrap); sliderLayout->setContentsMargins(22,5,20,10); auto* slider=new NativeSettingsScaleSlider(); slider->setObjectName("groupPermissionSlowmode"); slider->setProperty("nativePseudoDiscreteSlider",true); slider->setRange(0,6); slider->setPageStep(1); slider->setFixedHeight(15); slider->setAccessibleName("Slow mode interval"); const QList<int> intervals={0,10,30,60,300,900,3600}; slider->setValue(intervals.indexOf(draft->slowmode_seconds)); sliderLayout->addWidget(slider); body->addWidget(sliderWrap);
         auto* help=new NativeSettingsHelpDivider(); help->setObjectName("groupPermissionSlowmodeHelp"); body->addWidget(help); const auto updateHelp=[draft,help,slider] { const int seconds=draft->slowmode_seconds; const QString period=seconds<60 ? QString::number(seconds)+" seconds" : QString::number(seconds/60)+(seconds==60 ? " minute" : " minutes"); help->setText(seconds ? "Members will be able to send only one message every "+period+"." : "Members will be able to send only one message per this interval."); slider->setAccessibleDescription(seconds ? period : "Off"); }; updateHelp(); QObject::connect(slider,&QSlider::valueChanged,dialog,[draft,intervals,updateHelp](int index) { draft->slowmode_seconds=intervals[index]; updateHelp(); }); body->addStretch();
         auto* error=new QLabel(); error->setObjectName("groupPermissionsError"); error->setWordWrap(true); error->setContentsMargins(22,0,22,0); error->hide(); root->addWidget(error);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(12,8,12,8); footer->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setObjectName("groupPermissionsCancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("groupPermissionsSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setAutoDefault(false); button->setFixedHeight(34); footer->addWidget(button); } root->addLayout(footer);
-        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,provider,id,draft,dialog,error,applied] { if(!valid()) { dialog->reject(); return; } const auto result=desktop_ui::preview_set_group_permissions(*provider,id,*draft); if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); return; } store_.apply_sync(provider->conversation_sync()); render_store(); if(applied) applied(); dialog->accept(); });
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,provider,id,draft,dialog,error,applied,projectPolicy,save] {
+            if(!valid()) { dialog->reject(); return; }
+            if(projectPolicy) {
+                auto policy=*projectPolicy;
+                policy.allowed=static_cast<int>(draft->allowed)&policy.supported;
+                policy.slowmode_seconds=draft->slowmode_seconds;
+                save->setEnabled(false);
+                run_project_invite_task(dialog,[id,policy](auto& api) { return api.group_policy(id,policy); },
+                    [dialog,error,applied,save,valid](const auto& result) {
+                        if(!valid()) { dialog->reject(); return; }
+                        save->setEnabled(true);
+                        if(!result.ok) {
+                            error->setText(result.error_message.empty() ? "Could not save group permissions." : qstr(result.error_message));
+                            error->show();
+                            return;
+                        }
+                        if(applied) applied();
+                        dialog->accept();
+                    });
+                return;
+            }
+            const auto result=desktop_ui::preview_set_group_permissions(*provider,id,*draft);
+            if(!result.ok) { error->setText(qstr(result.error_message)); error->show(); return; }
+            store_.apply_sync(provider->conversation_sync());
+            render_store();
+            if(applied) applied();
+            dialog->accept();
+        });
         present_dialog(dialog);
     }
 
@@ -15576,6 +15638,22 @@ protected:
         const auto sheet = native_settings_sheet("Invitations", "projectInviteManagerModal", 520);
         auto* page = sheet.dialog;
         page->setProperty("projectInviteManagedPeer", qstr(id));
+        if(conversation->peer_kind=="group") {
+            auto* permissions=native_settings_row(sheet.body,"Permissions");
+            permissions->setObjectName("projectGroupPermissions");
+            connect(permissions,&QPushButton::clicked,page,[this,page,id,permissions] {
+                permissions->setEnabled(false);
+                run_project_invite_task(page,[id](auto& api) { return api.group_policy(id); },
+                    [this,page,id,permissions](const auto& result) {
+                        permissions->setEnabled(true);
+                        if(!result.ok) {
+                            show_native_toast(result.error_message.empty() ? "Could not load group permissions." : qstr(result.error_message),page);
+                            return;
+                        }
+                        show_peer_permissions(id,{},[parent=QPointer<QDialog>(page)] { return bool(parent); },result.policy);
+                    });
+            });
+        }
         auto* controls = new QWidget(page);
         auto* layout = new QVBoxLayout(controls);
         auto* approval = new QCheckBox("Require approval");
@@ -31095,6 +31173,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "the group photo downloaded from the service did not match the wizard photo");
                 std::cout << "[ok ] desktop created a group with the selected auto-delete period\n";
                 std::cout << "[ok ] desktop created a group with its selected avatar bytes\n";
+                const auto groupId=active->conversation_id;
+                show_peer_management();
+                auto* manager=first_top_level("projectInviteManagerModal");
+                auto* permissions=manager ? manager->findChild<QPushButton*>("projectGroupPermissions") : nullptr;
+                require(permissions,"real group management omitted Permissions");
+                const auto openPermissions=[&]() {
+                    permissions->click();
+                    require(wait_for([] { return first_top_level("peerPermissionsModal")!=nullptr; }),
+                        "group settings could not load its saved permissions");
+                    return first_top_level("peerPermissionsModal");
+                };
+                auto* page=openPermissions();
+                auto* textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
+                auto* slowmode=page->findChild<QSlider*>("groupPermissionSlowmode");
+                require(textRow && textRow->toggleButton()->isChecked() && slowmode && slowmode->value()==0,
+                    "new group did not show the server's existing permissions");
+                textRow->toggleButton()->click();
+                page->findChild<QPushButton*>("groupPermissionsCancel")->click();
+                const auto original=client_->group_policy(groupId);
+                require(original.ok && (original.policy.allowed&1),"Cancel changed the real member policy");
+                page=openPermissions();
+                textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
+                slowmode=page->findChild<QSlider*>("groupPermissionSlowmode");
+                textRow->toggleButton()->click();
+                slowmode->setValue(1);
+                page->findChild<QPushButton*>("groupPermissionsSave")->click();
+                require(wait_for([] { return !first_top_level("peerPermissionsModal"); }),"group permissions did not save");
+                auto member=backend::make_backend();
+                require(member && member->connect(str(host_->text()),static_cast<unsigned short>(port_->value()))
+                    && member->login("bob","bob_pw","desktop-group-policy-member").ok,"independent group member could not connect");
+                const auto restricted=member->group_policy(groupId);
+                require(restricted.ok && !(restricted.policy.allowed&1) && restricted.policy.slowmode_seconds==10
+                    && member->send_message(groupId,"Forbidden by the desktop group settings").error_code=="group_send_forbidden",
+                    "member did not receive or obey the desktop group permissions");
+                page=openPermissions();
+                textRow=dynamic_cast<NativeSettingsToggleRow*>(page->findChild<QWidget*>("groupPermission0"));
+                require(textRow && !textRow->toggleButton()->isChecked(),"permissions reopened with stale toggle state");
+                textRow->toggleButton()->click();
+                page->findChild<QPushButton*>("groupPermissionsSave")->click();
+                require(wait_for([] { return !first_top_level("peerPermissionsModal"); }),"restored send permission did not save");
+                require(member->send_message(groupId,"Allowed by the desktop group settings").ok
+                    && member->send_message(groupId,"Within slow mode delay").error_code=="group_slow_mode",
+                    "the service did not enforce the selected slow mode for the group member");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop saved group permissions and enforced slow mode for another account\n";
             }
             const auto former_client = client_;
             const auto before_advanced = advanced_log_->toPlainText();
@@ -36174,6 +36297,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto text = str(rich ? formatted.text : composer_->text());
         const auto formatting=project_text_formatting(formatted);
+        const auto* peer=store_.selected_conversation();
+        const bool keepUntilAck=rich || (peer && peer->peer_kind=="group" && !desktop_ui::is_preview_backend(*client_));
+        if(keepUntilAck && !send_->isEnabled()) return;
         const auto conversation = str(conversation_->text());
         if (conversation.empty()) {
             statusBar()->showMessage("Select a chat first");
@@ -36189,16 +36315,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             ? std::string()
             : store_.add_pending_message(conversation,text,0,{},formatting);
         const auto submitted=composer_snapshot(); const bool inScheduledView=scheduled_history_active();
-        if(!scheduled && !rich) { composer_->clear(); hide_composer_reply_bar(); }
+        if(!scheduled && !keepUntilAck) { composer_->clear(); hide_composer_reply_bar(); }
         save_cache();
         render_store();
         send_->setEnabled(false);
 
         auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled,rich,formatting] {
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled,rich,formatting,keepUntilAck] {
             const auto sent = rich ? client->send_formatted_message(conversation,{},text,formatting,silent,scheduled_at_ms)
                                    : client->send_message(conversation,text,silent,scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled,rich] {
+            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled,keepUntilAck] {
                 if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 send_->setEnabled(true);
@@ -36208,13 +36334,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     save_cache();
                     render_store();
-                    statusBar()->showMessage("Send failed");
+                    statusBar()->showMessage(sent.error_message.empty() ? "Send failed" : qstr(sent.error_message));
                 } else {
                     if (!local_message_id.empty()) {
                         store_.resolve_pending_message(conversation, local_message_id, sent);
                     }
                     if(scheduled) store_.apply_sent_message(conversation,sent);
-                    if(scheduled || rich) finish_scheduled_composer(conversation,submitted,inScheduledView);
+                    if(scheduled || keepUntilAck) finish_scheduled_composer(conversation,submitted,inScheduledView);
                     if (!sent.attachment_id.empty() && store_.selected_conversation_id()==conversation) {
                         attachment_id_->setText(qstr(sent.attachment_id));
                     }
@@ -36251,13 +36377,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!client_ || target.isEmpty() || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
         const auto conversation=str(conversation_->text()); if(conversation.empty()) return;
         const bool rich=!formatted.text.isEmpty();
-        if(rich && !reply_->isEnabled()) return;
-        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled && !rich) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
-        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,rich](const backend::MessageResult& sent) {
+        const auto* peer=store_.selected_conversation();
+        const bool keepUntilAck=rich || (peer && peer->peer_kind=="group" && !desktop_ui::is_preview_backend(*client_));
+        if(keepUntilAck && !reply_->isEnabled()) return;
+        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled && !keepUntilAck) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
+        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,keepUntilAck](const backend::MessageResult& sent) {
             set_message_action_enabled(true);
-            if(!sent.ok) { statusBar()->showMessage("Reply failed"); return; }
+            if(!sent.ok) { statusBar()->showMessage(sent.error_message.empty() ? "Reply failed" : qstr(sent.error_message)); return; }
             if(scheduled) store_.apply_sent_message(conversation,sent);
-            if(scheduled || rich) { finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
+            if(scheduled || keepUntilAck) { finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
             if(store_.selected_conversation_id()==conversation) message_action_id_->setText(qstr(sent.message_id));
             if(sent.scheduled) statusBar()->showMessage("Message scheduled");
         },rich ? std::optional{project_text_formatting(formatted)} : std::nullopt);
