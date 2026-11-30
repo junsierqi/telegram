@@ -998,12 +998,17 @@ class ChatService:
         peer_kind: str = "group",
         channel_username: str = "",
         channel_description: str = "",
+        auto_delete_seconds: int | None = None,
     ) -> ConversationDescriptor:
         with self._membership_lock:
             if peer_kind not in ("group", "channel"):
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
             if not isinstance(title, str) or not isinstance(other_user_ids, list):
                 raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
+            if auto_delete_seconds is not None:
+                if peer_kind != "group":
+                    raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+                self._validate_auto_delete_seconds(auto_delete_seconds)
             if peer_kind == "channel":
                 title, channel_description = self._validate_channel_profile(title, channel_description)
                 if channel_username != "":
@@ -1026,6 +1031,9 @@ class ChatService:
             if peer_kind == "group" and len(participants) < 2:
                 raise ServiceError(ErrorCode.CONVERSATION_TOO_FEW_PARTICIPANTS)
 
+            period = auto_delete_seconds
+            if period is None:
+                period = self._default_auto_delete(creator_user_id) if peer_kind == "group" else 0
             conversation_id = "conv_chat_" + secrets.token_hex(16)
             record = ConversationRecord(
                 conversation_id=conversation_id,
@@ -1035,7 +1043,7 @@ class ChatService:
                 peer_kind=peer_kind,
                 channel_username=channel_username,
                 channel_description=channel_description,
-                auto_delete_seconds=self._default_auto_delete(creator_user_id) if peer_kind == "group" else 0,
+                auto_delete_seconds=period,
             )
             # M103: creator becomes the owner. Other participants are
             # implicit members (no entry until promoted).

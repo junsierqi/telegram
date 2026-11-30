@@ -1906,6 +1906,7 @@ class ServerApplication:
                     peer_kind=payload.peer_kind,
                     channel_username=payload.channel_username,
                     channel_description=payload.channel_description,
+                    auto_delete_seconds=payload.auto_delete_seconds,
                 )
                 self._fanout_to_conversation(
                     conversation_id=descriptor.conversation_id,

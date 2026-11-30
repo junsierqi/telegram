@@ -1338,6 +1338,7 @@ class ConversationCreateRequestPayload:
     peer_kind: str = "group"
     channel_username: str = ""
     channel_description: str = ""
+    auto_delete_seconds: int | None = None
 
 
 @dataclass(slots=True)
@@ -1985,6 +1986,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             peer_kind=payload.get("peer_kind", "group"),
             channel_username=payload.get("channel_username", ""),
             channel_description=payload.get("channel_description", ""),
+            auto_delete_seconds=payload.get("auto_delete_seconds"),
         )
     if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
         return ConversationOpenDirectRequestPayload(target_user_id=payload["target_user_id"])

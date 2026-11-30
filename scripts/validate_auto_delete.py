@@ -43,6 +43,10 @@ def check_auto_delete(**storage):
             "title": "TTL group", "participant_user_ids": [bob.actor],
         })["payload"]["conversation_id"]
         assert snapshot(bob, group)["auto_delete_seconds"] == 5
+        override = {"title": "Explicit group timer", "participant_user_ids": [bob.actor], "auto_delete_seconds": 0}
+        explicit_group = alice.request(MessageType.CONVERSATION_CREATE, override)["payload"]["conversation_id"]
+        assert snapshot(bob, explicit_group)["auto_delete_seconds"] == 0
+        error(alice, MessageType.CONVERSATION_CREATE, {**override, "auto_delete_seconds": True}, "invalid_registration_payload")
         channel = alice.request(MessageType.CONVERSATION_CREATE, {
             "title": "Channel does not inherit private defaults", "peer_kind": "channel",
         })["payload"]["conversation_id"]
