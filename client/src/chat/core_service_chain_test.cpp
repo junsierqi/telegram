@@ -1,0 +1,181 @@
+#include "backend/chat_backend.h"
+#include "chat/chat_store.h"
+
+#include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <filesystem>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+namespace {
+namespace backend = telegram_like::client::backend;
+namespace chat = telegram_like::client::chat;
+constexpr auto peer = "conv_alice_bob";
+constexpr auto edited_text = "edited while C++ disconnected";
+
+void require(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message); // Remains active in Release.
+}
+
+std::string original_text() {
+    constexpr auto value = u8"core \u4e2d\u6587 \U0001f642 \"quoted\" \\path\nsecond line";
+    return {reinterpret_cast<const char*>(value)};
+}
+
+const chat::Conversation& conversation(const chat::ChatStore& store) {
+    const auto& list = store.conversation_view();
+    const auto found = std::find_if(list.begin(), list.end(), [](const auto& c) { return c.conversation_id == peer; });
+    require(found != list.end(), "Shared Store lost conversation");
+    return *found;
+}
+
+std::size_t count(const chat::ChatStore& store, const std::string& id) {
+    const auto& messages = conversation(store).messages;
+    return std::count_if(messages.begin(), messages.end(), [&](const auto& m) { return m.message_id == id; });
+}
+
+const chat::Message& message(const chat::ChatStore& store, const std::string& id) {
+    require(count(store, id) == 1, "Canonical message missing or duplicated");
+    const auto& messages = conversation(store).messages;
+    return *std::find_if(messages.begin(), messages.end(), [&](const auto& m) { return m.message_id == id; });
+}
+
+struct Client {
+    // The callback queue outlives backend disconnect/join, including exceptions.
+    std::mutex mutex;
+    std::condition_variable ready;
+    std::deque<std::pair<std::string, std::string>> events;
+    std::shared_ptr<backend::ChatBackend> api = backend::make_backend();
+    Client() {
+        require(bool(api), "Project provider unavailable");
+        api->set_timeout_ms(5000);
+        api->set_push_handler([this](const std::string& type, const std::string& json) {
+            { std::lock_guard lock(mutex); events.emplace_back(type, json); }
+            ready.notify_one();
+        });
+    }
+    ~Client() { api->disconnect(); }
+    void await_message(chat::ChatStore& store, const std::string& id) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        while (count(store, id) == 0) {
+            std::unique_lock lock(mutex);
+            require(ready.wait_until(lock, deadline, [&] { return !events.empty(); }), "Actual C++ push timed out");
+            auto event = std::move(events.front()); events.pop_front(); lock.unlock();
+            store.apply_push(event.first, event.second); // Only this thread mutates Store.
+        }
+    }
+};
+
+void initialize(Client& client, chat::ChatStore& store, unsigned short port, const std::string& user) {
+    require(client.api->connect("127.0.0.1", port), "Initial connection failed");
+    require(client.api->login(user, user + "_pw", "core-chain-" + user).ok, "Real login failed");
+    store.set_account_scope("core-chain/" + user);
+    store.set_current_user("u_" + user);
+    store.set_selected_read_active(false);
+    const auto sync = client.api->conversation_sync();
+    require(sync.ok && sync.full_snapshot, "Initial real snapshot failed");
+    store.apply_sync(sync);
+    store.set_selected_conversation(peer);
+}
+
+void catch_up(Client& client, chat::ChatStore& store) {
+    const auto delta = client.api->conversation_sync_since(store.sync_cursors());
+    require(delta.ok && !delta.full_snapshot, "Cursor catchup did not return incremental response");
+    store.apply_incremental_sync(delta);
+}
+
+void recover(Client& client, chat::ChatStore& store, const std::filesystem::path& cache,
+             unsigned short port, const std::string& original, const std::string& offline) {
+    store.set_selected_read_active(false);
+    require(store.load_from_file(cache.string()), "Real cache reload failed");
+    require(message(store, original).text == original_text(), "Cached UTF8/escaping did not survive");
+    const auto& cached = message(store, original).formatting.spans;
+    require(cached.size() == 1 && cached.front().tags == "**", "Cache lost message formatting");
+    require(count(store, offline) == 0, "Offline message appeared in pre-restart cache");
+    const auto previous_version = conversation(store).sync_version;
+    require(previous_version >= 0, "Cache contained invalid sync version");
+    require(client.api->connect("127.0.0.1", port), "Reconnect failed");
+    // No login: this existing backend retains its issued credential in memory.
+    const auto delta = client.api->conversation_sync_since(store.sync_cursors());
+    require(delta.ok && !delta.full_snapshot, "Persisted session/incremental recovery failed");
+    for (const auto& c : delta.conversations) {
+        if (c.conversation_id == peer) require(!c.full_snapshot, "Recovery silently replaced full conversation");
+    }
+    store.apply_incremental_sync(delta);
+    const auto size = conversation(store).messages.size();
+    store.apply_incremental_sync(delta);
+    require(conversation(store).messages.size() == size, "Repeated delta duplicated messages");
+    require(conversation(store).sync_version > previous_version, "Recovery did not advance sync version");
+    const auto& edit = message(store, original);
+    require(edit.edited && edit.text == edited_text, "Offline edit was not merged");
+    require(edit.formatting.spans.size() == 1 && edit.formatting.spans.front().tags == "__", "Incremental edit lost formatting");
+    const auto& reply = message(store, offline);
+    require(reply.text == "offline silent reply" && reply.silent && reply.reply_to_message_id == original,
+            "Persisted reply/silent metadata was not recovered");
+    const auto& markers = conversation(store).read_markers;
+    require(std::any_of(markers.begin(), markers.end(), [&](const auto& m) {
+        return m.user_id == "u_bob" && m.last_read_message_id == offline;
+    }), "Persisted read marker was not recovered");
+    const auto quiet = client.api->conversation_sync_since(store.sync_cursors());
+    require(quiet.ok && !quiet.full_snapshot && quiet.conversations.empty(), "Caught-up cursor was not quiet");
+}
+
+unsigned short port_number(const std::string& text) {
+    std::size_t end = 0;
+    const auto n = std::stoul(text, &end);
+    require(end == text.size() && n > 0 && n <= 65535, "Invalid fixture port");
+    return static_cast<unsigned short>(n);
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 3, "Usage: core_service_chain_test port owned-cache-directory");
+        const auto directory = std::filesystem::path(argv[2]);
+        require(std::filesystem::is_directory(directory), "Owned cache directory missing");
+        Client alice, bob;
+        chat::ChatStore a, b;
+        initialize(alice, a, port_number(argv[1]), "alice");
+        initialize(bob, b, port_number(argv[1]), "bob");
+        backend::TextFormatting format;
+        format.spans.push_back({0, 1, "**"});
+        const auto pending = a.add_pending_message(peer, original_text(), 1234, {}, format);
+        require(count(a, pending) == 1, "Pending state missing");
+        const auto sent = alice.api->send_formatted_message(peer, {}, original_text(), format, false, 0);
+        require(sent.ok && sent.text == original_text() && sent.created_at_ms > 0, "Canonical UTF8 send failed");
+        a.resolve_pending_message(peer, pending, sent);
+        require(count(a, pending) == 0 && count(a, sent.message_id) == 1, "ACK did not replace pending exactly once");
+        bob.await_message(b, sent.message_id);
+        require(message(b, sent.message_id).text == original_text(), "Actual push changed text");
+        require(message(b, sent.message_id).formatting.spans.size() == 1, "Actual push lost message formatting");
+        catch_up(alice, a); catch_up(bob, b);
+        require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
+        alice.api->disconnect(); bob.api->disconnect();
+        std::cout << "ready " << sent.message_id << std::endl;
+        std::string new_port, original, offline;
+        require(bool(std::cin >> new_port >> original >> offline) && original == sent.message_id, "Resume command missing");
+        chat::ChatStore restored_a, restored_b;
+        recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
+        recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
+        require(restored_a.current_user_id() == "u_alice" && restored_a.account_scope() == "core-chain/alice", "Cache account identity lost");
+        require(restored_b.current_user_id() == "u_bob" && restored_b.account_scope() == "core-chain/bob", "Bob cache identity lost");
+        require(restored_a.delivery_state(peer, original).state == chat::DeliveryState::Read, "Shared core delivery state missed read marker");
+        require(message(restored_a, original).formatting.spans.size() == 1
+            && message(restored_b, original).formatting.spans.size() == 1, "Cache or restart lost message formatting");
+        const auto fresh = alice.api->send_message(peer, "after actual restart");
+        require(fresh.ok, "Send after recovery failed");
+        restored_a.apply_sent_message(peer, fresh);
+        bob.await_message(restored_b, fresh.message_id);
+        require(message(restored_b, fresh.message_id).text == "after actual restart", "Post-restart push missing");
+        std::cout << "complete" << std::endl;
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "core service chain failed: " << error.what() << '\n';
+        return 1;
+    }
+}

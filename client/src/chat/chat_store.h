@@ -1,0 +1,182 @@
+#pragma once
+
+#include "backend/backend_models.h"
+
+#include <cstddef>
+#include <iosfwd>
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace telegram_like::client::chat {
+
+struct Message {
+    std::string message_id;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string text;
+    long long created_at_ms {0};
+    bool edited {false};
+    bool deleted {false};
+    std::string delivery_state;
+    std::string delivery_error;
+    std::string attachment_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes {0};
+    std::string preview_text;
+    std::string reply_to_message_id;
+    std::string forwarded_from_conversation_id;
+    std::string forwarded_from_message_id;
+    std::string forwarded_from_sender_user_id;
+    std::string reaction_summary;
+    bool pinned {false};
+    bool silent {false};
+    long long scheduled_at_ms {0};
+    bool scheduled {false};
+    std::optional<backend::ContactCard> contact_card;
+    backend::TextFormatting formatting;
+};
+
+struct Conversation {
+    std::string conversation_id;
+    std::string title;
+    std::vector<std::string> participant_user_ids;
+    std::vector<backend::ReadMarker> read_markers;
+    std::vector<Message> messages;
+    std::size_t unread_count {0};
+    std::string last_message_id;
+    int sync_version {0};
+    std::string history_next_before_message_id;
+    bool history_has_more {false};
+    bool pinned {false};
+    bool archived {false};
+    long long muted_until_ms {0};
+    std::string peer_kind;
+    std::map<std::string, std::string> roles;
+    std::string channel_username;
+    std::string channel_description;
+    int auto_delete_seconds {0};
+    std::string avatar_attachment_id;
+};
+
+struct MessageSearchResult {
+    std::size_t index {0};
+    std::string message_id;
+    std::string sender_user_id;
+    std::string snippet;
+    long long created_at_ms {0};
+};
+
+enum class DeliveryState { Unknown, Received, Pending, Failed, Sent, Read };
+struct DeliverySnapshot {
+    DeliveryState state=DeliveryState::Unknown;
+    std::vector<std::string> readers;
+    bool operator==(const DeliverySnapshot&)const=default;
+};
+
+// Portable client state. Adapters serialize access; borrowed views are invalidated
+// by mutations. Presentation, network clients and GUI ownership live elsewhere.
+class ChatStore {
+public:
+    void clear();
+    void set_account_scope(std::string scope);
+    [[nodiscard]] const std::string& account_scope() const noexcept { return account_scope_; }
+    void set_current_user(std::string user_id);
+    [[nodiscard]] const std::string& current_user_id() const { return current_user_id_; }
+    void set_selected_conversation(std::string conversation_id);
+    void set_selected_read_active(bool active);
+    [[nodiscard]] bool selected_read_active() const noexcept { return selected_read_active_; }
+    void ensure_local_conversation(std::string conversation_id,
+                                   std::string title,
+                                   std::vector<std::string> participants);
+
+    void apply_sync(const backend::SyncResult& sync);
+    void apply_incremental_sync(const backend::SyncResult& sync);
+    void apply_history_page(const backend::SyncResult& sync);
+    void apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result);
+    void apply_sent_message(const std::string& conversation_id,
+                            const backend::MessageResult& message);
+    [[nodiscard]] std::string add_pending_message(const std::string& conversation_id,
+                                                  const std::string& text,
+                                                  long long created_at_ms = 0,
+                                                  const std::string& reply_to_message_id = {},
+                                                  const backend::TextFormatting& formatting = {});
+    [[nodiscard]] std::string add_pending_attachment_message(const std::string& conversation_id,
+                                                             const std::string& caption,
+                                                             const std::string& filename,
+                                                             const std::string& mime_type,
+                                                             long long size_bytes,
+                                                             long long created_at_ms = 0);
+    void resolve_pending_message(const std::string& conversation_id,
+                                 const std::string& local_message_id,
+                                 const backend::MessageResult& message);
+    void fail_pending_message(const std::string& conversation_id,
+                              const std::string& local_message_id,
+                              const std::string& error);
+    void apply_push(const std::string& type, const std::string& envelope_json);
+    void apply_reaction_summary(const std::string& conversation_id,
+                                const std::string& message_id,
+                                const std::string& reaction_summary);
+    void apply_pin_state(const std::string& conversation_id,
+                         const std::string& message_id,
+                         bool pinned);
+    void apply_message_edited(const std::string& conversation_id,
+                              const std::string& message_id,
+                              const std::string& text,
+                              const backend::TextFormatting& formatting = {});
+    void apply_message_deleted(const std::string& conversation_id,
+                               const std::string& message_id);
+    void apply_conversation_flags(const std::string& conversation_id,
+                                  bool pinned,
+                                  bool archived,
+                                  long long muted_until_ms);
+    void mark_conversation_read(const std::string& conversation_id,
+                                const std::string& message_id);
+
+    [[nodiscard]] const std::string& selected_conversation_id() const noexcept;
+    [[nodiscard]] const Conversation* selected_conversation() const;
+    [[nodiscard]] std::vector<Conversation> conversations() const;
+    // Borrowed UI-thread view; invalidated by store mutations. Avoids copying message histories for badge ticks.
+    [[nodiscard]] const std::vector<Conversation>& conversation_view() const noexcept { return conversations_; }
+    [[nodiscard]] std::vector<Conversation> filtered_conversations(const std::string& query) const;
+    [[nodiscard]] std::vector<MessageSearchResult> search_selected_messages(const std::string& query) const;
+    // Canonical facts and the stable adapter vocabulary for known messages.
+    [[nodiscard]] DeliverySnapshot delivery_state(const std::string& conversation_id,
+                                                   const std::string& message_id) const;
+    [[nodiscard]] std::string delivery_tick(const std::string& conversation_id,
+                                            const std::string& message_id) const;
+    [[nodiscard]] std::string last_message_id(const std::string& conversation_id) const;
+    [[nodiscard]] std::string last_history_message_id(const std::string& conversation_id) const;
+    [[nodiscard]] std::string history_next_before_message_id(const std::string& conversation_id) const;
+    [[nodiscard]] bool history_has_more(const std::string& conversation_id) const;
+    [[nodiscard]] std::string latest_attachment_id(const std::string& conversation_id) const;
+    [[nodiscard]] std::string latest_attachment_filename(const std::string& conversation_id) const;
+    [[nodiscard]] std::string attachment_filename(const std::string& conversation_id,
+                                                  const std::string& attachment_id) const;
+    [[nodiscard]] std::vector<backend::SyncCursor> sync_cursors() const;
+    // Qt-free codec entry points; native frontends own filesystem policy.
+    [[nodiscard]] bool save_to_stream(std::ostream&, std::string* error = nullptr) const;
+    [[nodiscard]] bool load_from_stream(std::istream&, std::string* error = nullptr);
+    [[nodiscard]] bool save_to_file(const std::string& path, std::string* error = nullptr) const;
+    [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
+
+private:
+    [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);
+    void upsert_message(Message message, bool count_unread);
+    void preserve_message_deletion(Message& message);
+    void apply_read_marker(const std::string& conversation_id,
+                           const std::string& reader_user_id,
+                           const std::string& last_read_message_id);
+
+    std::string account_scope_;
+    std::string current_user_id_;
+    std::string selected_conversation_id_;
+    bool selected_read_active_ {true};
+    int local_message_counter_ {0};
+    std::vector<Conversation> conversations_;
+    std::unordered_map<std::string,std::unordered_set<std::string>> deleted_message_ids_;
+};
+
+}  // namespace telegram_like::client::chat

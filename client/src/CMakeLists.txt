@@ -1,7 +1,8 @@
 add_library(chat_client_core STATIC
     app/application.cpp
     app/app_shell.cpp
-    app_desktop/desktop_chat_store.cpp
+    chat/chat_store.cpp
+    chat/chat_store.h
     remote_control/remote_session_controller.cpp
     net/socket_error.cpp
     net/socket_subsystem.cpp
@@ -46,6 +47,14 @@ target_link_libraries(app_chat
     PRIVATE
         chat_client_core
 )
+
+include("${PROJECT_SOURCE_DIR}/client/cmake/DesktopPresentation.cmake")
+
+add_executable(core_service_chain_test chat/core_service_chain_test.cpp)
+target_link_libraries(core_service_chain_test PRIVATE chat_client_core)
+
+add_executable(chat_store_core_test chat/chat_store_test.cpp)
+target_link_libraries(chat_store_core_test PRIVATE chat_client_core)
 
 find_package(Qt6 QUIET COMPONENTS Widgets Quick QuickControls2 Qml)
 if(Qt6_FOUND)
@@ -246,7 +255,7 @@ if(Qt6_FOUND)
 
     target_link_libraries(app_desktop
         PRIVATE
-            chat_client_core
+            chat_desktop_presentation
             Qt6::Widgets
     )
 
@@ -475,15 +484,6 @@ if(Qt6_FOUND)
 else()
     message(STATUS "Qt6 Widgets not found; app_desktop target disabled")
 endif()
-
-add_executable(app_desktop_store_test
-    app_desktop/store_test.cpp
-)
-
-target_link_libraries(app_desktop_store_test
-    PRIVATE
-        chat_client_core
-)
 
 add_executable(json_parser_test
     transport/json_parser_test.cpp

@@ -1,0 +1,45 @@
+#include "chat/chat_store.h"
+
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+#include <type_traits>
+
+namespace chat=telegram_like::client::chat;
+namespace backend=telegram_like::client::backend;
+namespace {
+void require(bool condition,const char* message){if(!condition)throw std::runtime_error(message);}
+backend::SyncResult fixture(){
+    backend::SyncResult result;result.ok=true;
+    backend::SyncedConversation conversation;conversation.conversation_id="room";conversation.title="Shared room";conversation.peer_kind="group";conversation.participant_user_ids={"alice","blake","charlie"};
+    backend::SyncedMessage first;first.message_id="opaque_z";first.sender_user_id="alice";first.text="first needle";first.created_at_ms=1700000000000;
+    auto second=first;second.message_id="opaque_a";second.sender_user_id="blake";second.text="incoming";second.attachment_id="attachment";second.filename="image.png";second.mime_type="image/png";
+    auto third=first;third.message_id="opaque_x";third.text="third needle";third.created_at_ms+=2000;
+    conversation.messages={first,second,third};conversation.read_markers={{"blake","opaque_z"},{"charlie","unknown_later_looking_id"},{"blake","opaque_z"}};result.conversations.push_back(conversation);return result;
+}
+}
+int main(int argc,char** argv){
+    try{
+        require(argc==2,"Expected isolated cache path");
+        static_assert(std::is_same_v<decltype(chat::Conversation{}.messages),std::vector<chat::Message>>);
+        chat::ChatStore store;store.set_account_scope("scope-a");store.set_current_user("alice");store.set_selected_read_active(false);const auto initial=fixture();store.apply_sync(initial);store.set_selected_conversation("room");
+        require(store.delivery_state("missing","opaque_z").state==chat::DeliveryState::Unknown&&store.delivery_tick("room","missing").empty(),"Unknown identity became a delivery claim");
+        const auto first=store.delivery_state("room","opaque_z");require(first.state==chat::DeliveryState::Read&&first.readers==std::vector<std::string>{"blake"}&&store.delivery_tick("room","opaque_z")=="read","Read facts were duplicated or inferred from opaque marker text");
+        require(store.delivery_state("room","opaque_x").state==chat::DeliveryState::Sent&&store.delivery_tick("room","opaque_x")=="sent","Unknown read marker fabricated progress");
+        require(store.delivery_state("room","opaque_a").state==chat::DeliveryState::Received&&store.delivery_state("room","opaque_a").readers.empty(),"Incoming message exposed outgoing delivery facts");
+        require(store.search_selected_messages("needle").size()==2,"Common message search behavior changed");
+        const auto pending=store.add_pending_message("room","pending needle",1700000004000,"opaque_a");require(store.delivery_state("room",pending).state==chat::DeliveryState::Pending&&store.delivery_tick("room",pending)=="pending","Pending state not common");
+        store.fail_pending_message("room",pending,"fixture rejected");require(store.delivery_state("room",pending).state==chat::DeliveryState::Failed&&store.delivery_tick("room",pending)=="failed","Failed state not common");
+        backend::MessageResult accepted;accepted.ok=true;accepted.message_id="ack_opaque";accepted.text="accepted needle";accepted.sender_user_id="alice";accepted.created_at_ms=1700000005000;store.resolve_pending_message("room",pending,accepted);require(store.delivery_state("room",pending).state==chat::DeliveryState::Unknown&&store.delivery_state("room","ack_opaque").state==chat::DeliveryState::Sent,"ACK did not replace pending identity");
+        const auto read=[](const char* user){return std::string("{\"type\":\"message_read_update\",\"payload\":{\"conversation_id\":\"room\",\"reader_user_id\":\"")+user+"\",\"last_read_message_id\":\"ack_opaque\"}}";};
+        store.apply_push("message_read_update",read("charlie"));store.apply_push("message_read_update",read("blake"));require(store.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Canonical read recipients changed ordering or actor isolation");
+        // Replay stale content without replacing independent authoritative read
+        // markers. Deleted metadata remains internal, excluded from searches.
+        store.apply_message_deleted("room","opaque_a");auto contentOnly=initial;contentOnly.conversations[0].read_markers.clear();store.apply_incremental_sync(contentOnly);const auto* conversation=store.selected_conversation();require(conversation,"Shared selected conversation disappeared");const auto deleted=std::find_if(conversation->messages.begin(),conversation->messages.end(),[](const auto& message){return message.message_id=="opaque_a";});require(deleted!=conversation->messages.end()&&deleted->deleted&&deleted->text.empty()&&store.search_selected_messages("image.png").empty()&&store.filtered_conversations("image/png").empty(),"Stale content resurrected a tombstone or exposed deleted attachment metadata");
+        std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
+        chat::ChatStore other;other.set_account_scope("scope-b");other.set_current_user("bob");require(!other.load_from_file(argv[1],&error)&&other.conversation_view().empty(),"Another account loaded shared cached data");
+        loaded.set_current_user("bob");require(loaded.conversation_view().empty()&&loaded.selected_conversation_id().empty()&&loaded.delivery_tick("room","ack_opaque").empty(),"Actor change retained prior account state");loaded.set_account_scope("scope-c");require(loaded.current_user_id().empty()&&loaded.account_scope()=="scope-c","Scope change failed to clear actor state");
+        std::cout<<"[ok] shared Qt-free chat store canonical delivery/readers/opaque IDs/pending-failure-ACK/search/tombstones/cache/actor-scope isolation\n";
+        return 0;
+    }catch(const std::exception& error){std::cerr<<"[FAIL] "<<error.what()<<'\n';return 1;}
+}
