@@ -32050,7 +32050,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                         provider,generation,user,id,deleteChat,project,self,submit] {
             if(!page) return;
             if(client_!=provider || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=id) { page->reject(); return; }
-            if (projectSaved) {
+            if (project) {
                 submit->setEnabled(false);
                 run_project_invite_task(page, [id, deleteChat, self, everyone = revoke && revoke->isChecked()](auto& backend) {
                         return self ? backend.clear_saved_messages(id, deleteChat)
