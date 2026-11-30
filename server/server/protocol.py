@@ -519,6 +519,7 @@ class MessageType(StrEnum):
     POLL_GET_REQUEST = "poll_get_request"
     POLL_VOTERS_REQUEST = "poll_voters_request"
     POLL_VOTERS_RESPONSE = "poll_voters_response"
+    POLL_ADD_OPTION_REQUEST = "poll_add_option_request"
     CHECKLIST_CREATE_REQUEST = "checklist_create_request"
     CHECKLIST_GET_REQUEST = "checklist_get_request"
     CHECKLIST_UPDATE_REQUEST = "checklist_update_request"
@@ -1144,6 +1145,7 @@ class PollDescriptor:
     correct_options: list[int] = field(default_factory=list)
     explanation: str = ""
     public_votes: bool = False
+    open_answers: bool = False
 
 
 @dataclass(slots=True)
@@ -2101,6 +2103,13 @@ class PollVoteRequestPayload:
 
 
 @dataclass(slots=True)
+class PollAddOptionRequestPayload:
+    conversation_id: str
+    message_id: str
+    text: str
+
+
+@dataclass(slots=True)
 class PollVotersRequestPayload:
     conversation_id: str
     message_id: str
@@ -2254,6 +2263,9 @@ def parse_request(message: dict[str, Any]) -> RequestMessage:
 
 
 def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) -> Any:
+    if message_type == MessageType.POLL_ADD_OPTION_REQUEST:
+        return PollAddOptionRequestPayload(payload.get("conversation_id", ""), payload.get("message_id", ""),
+                                           payload.get("text", ""))
     if message_type == MessageType.POLL_VOTERS_REQUEST:
         return PollVotersRequestPayload(
             payload.get("conversation_id", ""), payload.get("message_id", ""),

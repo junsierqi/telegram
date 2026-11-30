@@ -132,6 +132,7 @@ struct PollSnapshot {
     std::vector<int> correct_options;
     std::string explanation;
     bool public_votes = false;
+    bool open_answers = false;
 };
 
 struct PollSettings {
@@ -142,6 +143,7 @@ struct PollSettings {
     std::vector<int> correct_options;
     std::string explanation;
     bool public_votes = false;
+    bool open_answers = false;
 };
 
 struct PollVoter {

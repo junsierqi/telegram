@@ -303,6 +303,8 @@ public:
     [[nodiscard]] PollActionResult get_poll(const std::string& conversation_id, const std::string& message_id) override;
     [[nodiscard]] backend::PollVotersResult poll_voters(const std::string& conversation_id, const std::string& message_id,
                                                         int option, int offset, int revision) override;
+    [[nodiscard]] PollActionResult add_poll_option(const std::string& conversation_id, const std::string& message_id,
+                                                   const std::string& text) override;
     [[nodiscard]] PollActionResult create_configured_poll(const std::string& conversation_id, const std::string& question,
         const std::vector<std::string>& options, bool multiple_choice, const backend::PollSettings& settings) override;
     [[nodiscard]] MessageResult create_checklist(const std::string& conversation_id, const std::string& title,

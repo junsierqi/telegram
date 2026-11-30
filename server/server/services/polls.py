@@ -35,6 +35,8 @@ from typing import Callable
 from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, PollVotersRequestPayload, ServiceError
 from ..state import ConversationRecord, InMemoryState
 
+MAX_POLL_OPTIONS = 12
+
 
 class PollsService:
     def __init__(
@@ -77,7 +79,7 @@ class PollsService:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
         if not isinstance(question, str) or type(multiple_choice) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        if not isinstance(options, list) or len(options) > 12 or any(not isinstance(option, str) for option in options):
+        if not isinstance(options, list) or len(options) > MAX_POLL_OPTIONS or any(not isinstance(option, str) for option in options):
             raise ServiceError(ErrorCode.POLL_INVALID_OPTION)
         question = question.strip()
         if not question:
@@ -127,7 +129,8 @@ class PollsService:
     def _configuration(settings: dict | None, count: int, multiple_choice: bool, now: int) -> dict:
         if settings is None:
             return {}
-        allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results", "public_votes"}
+        allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results",
+                   "public_votes", "open_answers"}
         if not isinstance(settings, dict) or any(key not in allowed for key in settings):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         description = settings.get("description", "")
@@ -137,17 +140,50 @@ class PollsService:
         close = settings.get("close_at_ms", 0)
         hide = settings.get("hide_results", False)
         public_votes = settings.get("public_votes", False)
+        open_answers = settings.get("open_answers", False)
         if (not isinstance(description, str) or len(description.encode("utf-16-le", errors="surrogatepass")) > 2048
                 or not isinstance(explanation, str) or len(explanation.encode("utf-16-le", errors="surrogatepass")) > 400
                 or not isinstance(correct, list) or len(correct) > (count if multiple_choice else 1)
                 or any(type(index) is not int or not 0 <= index < count for index in correct)
                 or type(revoting) is not bool or type(hide) is not bool or type(close) is not int or type(public_votes) is not bool
+                or type(open_answers) is not bool or (open_answers and (not public_votes or correct))
                 or (close != 0 and not now < close <= now + 365 * 86400 * 1000)
                 or (hide and not close) or (explanation and not correct)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return {"description": description.strip(), "explanation": explanation.strip(),
                 "correct_options": sorted(set(correct)), "revoting": revoting,
-                "close_at_ms": close, "hide_results": hide, "public_votes": public_votes}
+                "close_at_ms": close, "hide_results": hide, "public_votes": public_votes, "open_answers": open_answers}
+
+    def add_option(self, conversation_id: str, message_id: str, actor: str, text: str) -> dict:
+        if not isinstance(conversation_id, str) or not isinstance(message_id, str) or not isinstance(text, str):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        text = text.strip()
+        if (not text or len(text.encode("utf-16-le", errors="surrogatepass")) > 200
+                or any(ord(char) == 0 or 0xD800 <= ord(char) <= 0xDFFF for char in text)):
+            raise ServiceError(ErrorCode.POLL_INVALID_OPTION, "Enter an option of up to 100 characters.")
+        with self._lock:
+            message, conversation = self._lookup_poll(conversation_id, message_id, actor)
+            poll = message["poll"]
+            if self._ended(poll):
+                raise ServiceError(ErrorCode.POLL_CLOSED)
+            if not poll.get("open_answers") or message.get("forwarded_from_message_id"):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "This poll does not accept new options.")
+            if len(poll["options"]) >= MAX_POLL_OPTIONS:
+                raise ServiceError(ErrorCode.POLL_INVALID_OPTION, "This poll has reached its option limit.")
+            if text.casefold() in {option.casefold() for option in poll["options"]}:
+                raise ServiceError(ErrorCode.POLL_INVALID_OPTION, "An option with this text already exists.")
+            revision = poll["revision"]
+            poll["options"].append(text)
+            poll["revision"] = revision + 1
+            try:
+                self._commit_update(conversation, message)
+            except Exception as error:
+                poll["options"].pop()
+                poll["revision"] = revision
+                if isinstance(error, ServiceError):
+                    raise
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save this option. Try again.") from None
+            return deepcopy(message)
 
     def voters(self, actor: str, request: PollVotersRequestPayload) -> dict:
         if (not isinstance(request.conversation_id, str) or not isinstance(request.message_id, str)
@@ -347,6 +383,7 @@ class PollsService:
             "correct_options": list(correct) if reveal_quiz else [],
             "explanation": str(poll.get("explanation", "")) if reveal_quiz else "",
             "public_votes": bool(poll.get("public_votes", False)),
+            "open_answers": bool(poll.get("open_answers", False)),
         }
 
     def describe(self) -> str:

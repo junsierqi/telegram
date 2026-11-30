@@ -147,6 +147,7 @@ from .protocol import (
     ConversationAvatarUpdateResponsePayload,
     PollCreateRequestPayload,
     PollVoteRequestPayload,
+    PollAddOptionRequestPayload,
     PollCloseRequestPayload,
     PollUpdatedPayload,
     ConversationRoleUpdateRequestPayload,
@@ -777,6 +778,7 @@ class ServerApplication:
             MessageType.POLL_CREATE_REQUEST,
             MessageType.POLL_CREATE_CONFIGURED_REQUEST,
             MessageType.POLL_VOTE_REQUEST,
+            MessageType.POLL_ADD_OPTION_REQUEST,
             MessageType.POLL_CLOSE_REQUEST,
             MessageType.POLL_GET_REQUEST,
         ):
@@ -803,6 +805,10 @@ class ServerApplication:
                         voter_user_id=session.user_id,
                         option_indices=payload.option_indices,
                     )
+                elif message_type == MessageType.POLL_ADD_OPTION_REQUEST:
+                    assert isinstance(payload, PollAddOptionRequestPayload)
+                    msg = self.polls_service.add_option(payload.conversation_id, payload.message_id,
+                                                        session.user_id, payload.text)
                 elif message_type == MessageType.POLL_CLOSE_REQUEST:
                     assert isinstance(payload, PollCloseRequestPayload)
                     self.chat_service.require_post_management(payload.conversation_id, session.user_id)

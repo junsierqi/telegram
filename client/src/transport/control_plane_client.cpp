@@ -2821,8 +2821,16 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
         + ",\"hide_results\":" + (settings.hide_results ? "true" : "false")
         + ",\"correct_options\":" + int_array(settings.correct_options)
         + ",\"explanation\":" + quote(settings.explanation)
-        + (settings.public_votes ? ",\"public_votes\":true" : "") + "}}";
+        + (settings.public_votes ? ",\"public_votes\":true" : "")
+        + (settings.open_answers ? ",\"open_answers\":true" : "") + "}}";
     return parse_poll_action(send_and_wait("poll_create_configured_request", payload));
+}
+
+PollActionResult ControlPlaneClient::add_poll_option(const std::string& conversation_id, const std::string& message_id,
+                                                    const std::string& text) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id)
+        + ",\"text\":" + quote(text) + '}';
+    return parse_poll_action(send_and_wait("poll_add_option_request", payload));
 }
 
 backend::PollVotersResult ControlPlaneClient::poll_voters(const std::string& conversation_id, const std::string& message_id,

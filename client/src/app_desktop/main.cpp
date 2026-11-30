@@ -32789,17 +32789,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created a timed quiz with private results and saved feedback\n";
                 header_features_owner_.reset();
-                create_poll_action->trigger();
+                std::clog << "[scenario] create and inspect a public poll" << std::endl;
+                show_native_poll_dialog();
                 auto* public_editor = first_top_level("createPollModal");
                 require(public_editor, "group menu failed to open the public poll editor");
-                public_editor->findChild<QTextEdit*>("pollQuestion")->setPlainText("Public votes from desktop");
+                auto* question = public_editor->findChild<QTextEdit*>("pollQuestion");
                 const auto public_options = public_editor->findChildren<QTextEdit*>("pollOption");
+                auto* create_public = public_editor->findChild<QPushButton*>("pollCreate");
+                require(question && public_options.size() >= 2 && create_public, "public poll form controls were missing");
+                question->setPlainText("Public votes from desktop");
                 public_options[0]->setPlainText("East");
                 public_options[1]->setPlainText("West");
                 auto* public_votes = public_editor->findChild<QAbstractButton*>("pollPublicVotes");
                 require(public_votes, "the group poll editor omitted Show Who Voted");
                 public_votes->click();
-                public_editor->findChild<QPushButton*>("pollCreate")->click();
+                auto* allow_options = public_editor->findChild<QAbstractButton*>("pollAddOptions");
+                require(allow_options && allow_options->isCheckable(), "public voting did not enable the new option setting");
+                allow_options->click();
+                std::clog << "[scenario] submit the public poll" << std::endl;
+                create_public->click();
                 std::string public_id;
                 require(wait_for([&] {
                     for (const auto& item : store_.selected_conversation()->messages) {
@@ -32808,6 +32816,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     return !public_id.empty() && !first_top_level("createPollModal");
                 }), "the desktop public poll flag did not come back from the service");
+                std::clog << "[scenario] load the real voter list" << std::endl;
                 require(member->vote_poll(groupId, public_id, {0}).ok, "another account could not vote in the public poll");
                 show_poll_results(qstr(public_id));
                 auto* public_results = first_top_level("pollResultsModal");
@@ -32823,8 +32832,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && voters->item(0)->data(Qt::UserRole).toString() == "u_bob"
                         && !voters->item(0)->text().isEmpty(),
                         "the desktop voter list did not display the real account for that answer");
-                modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created a public poll and loaded another account in the option's voter list\n";
+                qobject_cast<QDialog*>(voter_page)->reject();
+                require(member->add_poll_option(groupId, public_id, "North").ok,
+                        "a participant could not add an option with the desktop's saved rule");
+                require(wait_for([&] { return public_results->findChild<QAbstractButton*>("pollChoice2") != nullptr; }),
+                        "an open desktop poll did not show an option added by another account");
+                auto* add_option = public_results->findChild<QPushButton*>("pollAddOption");
+                require(add_option && add_option->isVisible(), "the desktop poll did not offer to add another option");
+                add_option->click();
+                auto* option_page = first_top_level("pollAddOptionModal");
+                require(option_page, "the poll option editor did not open");
+                auto* option_text = option_page->findChild<QLineEdit*>("pollAddOptionText");
+                auto* option_save = option_page->findChild<QPushButton*>("pollAddOptionSave");
+                require(option_text && option_save, "the poll option editor omitted text or save");
+                option_text->setText("South");
+                option_save->click();
+                require(wait_for([&] {
+                    return !first_top_level("pollAddOptionModal")
+                        && public_results->findChild<QAbstractButton*>("pollChoice3") != nullptr;
+                }), "the desktop did not add and display its new option");
+                const auto expanded = member->get_poll(groupId, public_id);
+                require(expanded.ok && expanded.poll && expanded.poll->options.size() == 4
+                        && expanded.poll->options[0].vote_count == 1 && expanded.poll->options[3].text == "South",
+                        "adding options changed a preexisting vote or failed to persist the new answer");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop and a second account added poll options without changing existing votes\n";
                 request_header_account_features();
                 require(wait_for([this] { return header_premium_.value_or(false); }), "checklist account entitlement did not load");
                 const auto open_checklist = [&] {
@@ -38487,16 +38520,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         controls->setContentsMargins(16, 8, 16, 8);
         auto* end = new NativeBoxButton("End poll");
         auto* vote = new NativeBoxButton("Vote");
+        auto* add_option = new NativeBoxButton("Add option");
         end->setObjectName("pollEnd");
         vote->setObjectName("pollVote");
+        add_option->setObjectName("pollAddOption");
         end->hide();
+        add_option->hide();
         vote->setEnabled(false);
         controls->addWidget(end);
         controls->addStretch();
+        controls->addWidget(add_option);
         controls->addWidget(vote);
         sheet.body->addLayout(controls);
-        const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, is_author, group, options, conversation, target](
-                              const backend::PollActionResult& result) {
+        auto painted_revision = std::make_shared<int>(-1);
+        const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, add_option,
+                           is_author, group, options, conversation, target, painted_revision](
+                              const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
                 status->setText(qstr(result.error_message.empty() ? "Could not load or update this poll." : result.error_message));
@@ -38505,15 +38544,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 end->setEnabled(true);
                 return;
             }
-            store_.apply_poll_update(result);
-            save_cache();
-            render_store();
+            const auto& poll = *result.poll;
+            if (poll.revision < *painted_revision) return;
+            QSet<int> pending_choices;
+            if (remote && !poll.closed) {
+                for (auto* button : group->buttons())
+                    if (button->isChecked()) pending_choices.insert(group->id(button));
+            }
+            if (!remote) {
+                store_.apply_poll_update(result);
+                save_cache();
+                render_store();
+            }
+            *painted_revision = poll.revision;
             for (auto* button : group->buttons()) group->removeButton(button);
             while (auto* item = options->takeAt(0)) {
                 if (auto* widget = item->widget()) widget->deleteLater();
                 delete item;
             }
-            const auto& poll = *result.poll;
             const auto text = poll.results_hidden ? QString("Results will appear when voting ends.")
                 : poll.total_voters == 1 ? QString("1 voter") : QString("%1 voters").arg(poll.total_voters);
             status->setText((poll.closed ? QString("Poll ended · ") : QString()) + text
@@ -38538,7 +38586,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? static_cast<QAbstractButton*>(new NativeCheckBox(title)) : new NativeRadioButton(title);
                 button->setObjectName("pollChoice" + QString::number(index));
                 button->setEnabled(may_vote);
-                if (poll.my_choices && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end())
+                if ((!pending_choices.isEmpty() && pending_choices.contains(index))
+                    || (pending_choices.isEmpty() && poll.my_choices
+                        && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end()))
                     button->setChecked(true);
                 group->addButton(button, index);
                 if (poll.public_votes && !poll.results_hidden && option.vote_count > 0) {
@@ -38562,7 +38612,56 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             vote->setEnabled(may_vote);
             end->setVisible(is_author && !poll.closed);
             end->setEnabled(!poll.closed);
+            add_option->setVisible(poll.open_answers && !poll.closed && poll.options.size() < 12);
         };
+        connect(add_option, &QPushButton::clicked, page, [this, page, valid, conversation, target, show] {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) return;
+            auto child = native_settings_sheet("Add Poll Option", "pollAddOptionModal", 270);
+            auto* input = new QLineEdit();
+            input->setPlaceholderText("New option");
+            input->setAccessibleName("New poll option");
+            input->setMaxLength(100);
+            input->setObjectName("pollAddOptionText");
+            auto* error = new QLabel();
+            error->setObjectName("pollAddOptionError");
+            error->setWordWrap(true);
+            error->hide();
+            auto* submit = new NativeBoxButton("Add option");
+            submit->setObjectName("pollAddOptionSave");
+            style_native_box_button(submit);
+            child.body->addWidget(input);
+            child.body->addWidget(error);
+            child.body->addWidget(submit);
+            child.body->addStretch();
+            const auto save = [this, panel = child.dialog, valid, conversation, target, input, submit, error, show] {
+                if (!valid() || !modal_host_ || modal_host_->activeDialog() != panel || !submit->isEnabled()) return;
+                const auto text = input->text().trimmed();
+                if (text.isEmpty()) {
+                    error->setText("Enter an option.");
+                    error->show();
+                    return;
+                }
+                submit->setEnabled(false);
+                error->hide();
+                run_project_invite_task(panel, [conversation, target, text = str(text)](auto& api) {
+                    return api.add_poll_option(conversation, target, text);
+                }, [panel, valid, submit, error, show](const auto& result) {
+                    if (!valid()) { panel->reject(); return; }
+                    if (!result.ok || !result.poll) {
+                        error->setText(qstr(result.error_message.empty() ? "Could not add this option." : result.error_message));
+                        error->show();
+                        submit->setEnabled(true);
+                        return;
+                    }
+                    panel->accept();
+                    show(result);
+                });
+            };
+            connect(submit, &QPushButton::clicked, child.dialog, save);
+            connect(input, &QLineEdit::returnPressed, child.dialog, save);
+            present_dialog(child.dialog);
+            input->setFocus();
+        });
         connect(vote, &QPushButton::clicked, page, [this, page, valid, group, vote, end, status, conversation, target, show] {
             if (!valid()) { page->reject(); return; }
             std::vector<int> choices;
@@ -38597,19 +38696,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         present_dialog(page);
         auto* updates = new QTimer(page);
         updates->setInterval(250);
-        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show] {
+        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision] {
             if (!page->isVisible()) return;
             if (!valid()) { page->reject(); return; }
-            if (page->property("pollClosed").toBool()) return;
             const auto* current = store_.selected_conversation();
             for (const auto& row : current->messages) {
-                if (row.message_id != target || !row.poll || !row.poll->closed) continue;
+                if (row.message_id != target || !row.poll || row.poll->revision <= *painted_revision) continue;
                 backend::PollActionResult update;
                 update.ok = true;
                 update.conversation_id = conversation;
                 update.message_id = target;
                 update.poll = row.poll;
-                show(update);
+                show(update, true);
                 break;
             }
         });
@@ -38717,7 +38815,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if (scheduled_history_active() || rich_choices || state->question->requiresRichSubmission()
                     || state->description->requiresRichSubmission() || state->descriptionMedia->media().present()
-                    || (state->addOptions && state->addOptions->isChecked())
                     || state->shuffle->isChecked()
                     || (state->quiz->isChecked() && (state->solution->requiresRichSubmission() || state->solutionMedia->media().present()))) {
                 fail("This poll includes an option the account service does not support yet.");
@@ -38728,13 +38825,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             settings.description = str(description);
             settings.revoting = state->revoting->isChecked();
             settings.public_votes = state->publicVotes && state->publicVotes->isChecked();
+            settings.open_answers = state->addOptions && state->addOptions->isChecked();
             if (state->quiz->isChecked()) settings.explanation = str(state->solution->richState().text.trimmed());
             if (state->duration->isChecked()) {
                 settings.close_at_ms = state->closeDate ? state->closeDate
                     : QDateTime::currentMSecsSinceEpoch() + qint64(state->closePeriod) * 1000;
                 settings.hide_results = state->hideResults->toggleButton()->isChecked();
             }
-            const bool configured = !settings.description.empty() || !settings.revoting || settings.public_votes
+            const bool configured = !settings.description.empty() || !settings.revoting || settings.public_votes || settings.open_answers
                 || !settings.correct_options.empty() || settings.close_at_ms > 0;
             create->setEnabled(false);
             scroll->setEnabled(false);
