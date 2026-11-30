@@ -534,11 +534,7 @@ class ChatService:
             if not isinstance(title, str) or not isinstance(other_user_ids, list):
                 raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
             if peer_kind == "channel":
-                title = title.strip()
-                if not 1 <= len(title) <= 128:
-                    raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
-                if not isinstance(channel_description, str) or len(channel_description.strip()) > 255:
-                    raise ServiceError(ErrorCode.INVALID_CHANNEL_DESCRIPTION)
+                title, channel_description = self._validate_channel_profile(title, channel_description)
                 if channel_username != "":
                     channel_username = self._normalize_channel_username(channel_username)
                     self._require_available_channel_username(channel_username)
@@ -568,7 +564,7 @@ class ChatService:
                 title=title,
                 peer_kind=peer_kind,
                 channel_username=channel_username,
-                channel_description=channel_description.strip(),
+                channel_description=channel_description,
             )
             # M103: creator becomes the owner. Other participants are
             # implicit members (no entry until promoted).
@@ -602,6 +598,14 @@ class ChatService:
                 conversation.participant_user_ids.append(new_user_id)
                 conversation.join_requests.pop(new_user_id, None)
             return self._descriptor(conversation)
+
+    @staticmethod
+    def _validate_channel_profile(title: str, description: str) -> tuple[str, str]:
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 128:
+            raise ServiceError(ErrorCode.CHANNEL_TITLE_REQUIRED)
+        if not isinstance(description, str) or len(description.strip()) > 255:
+            raise ServiceError(ErrorCode.INVALID_CHANNEL_DESCRIPTION)
+        return title.strip(), description.strip()
 
     @staticmethod
     def _normalize_channel_username(username: str) -> str:
@@ -661,6 +665,30 @@ class ChatService:
                 channel.channel_username = previous
                 raise
             return self._descriptor(channel)
+
+    def update_channel_profile(self, conversation_id: str, user_id: str, title: str, description: str,
+                               username: str) -> tuple[ConversationDescriptor, bool]:
+        with self._membership_lock:
+            channel = self._require_participant(conversation_id, user_id)
+            if channel.effective_peer_kind != "channel":
+                raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
+            if self._role_of(channel, user_id) != "owner":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            title, description = self._validate_channel_profile(title, description)
+            normalized = "" if isinstance(username, str) and not username.strip() else self._normalize_channel_username(username)
+            previous = channel.title, channel.channel_description, channel.channel_username
+            updated = title, description, normalized
+            if previous == updated:
+                return self._descriptor(channel), False
+            if normalized and normalized != channel.channel_username:
+                self._require_available_channel_username(normalized)
+            channel.title, channel.channel_description, channel.channel_username = updated
+            try:
+                self._save_conversation_change(channel)
+            except ServiceError:
+                channel.title, channel.channel_description, channel.channel_username = previous
+                raise
+            return self._descriptor(channel), True
 
     def _require_available_channel_username(self, username: str) -> None:
         if any(candidate.channel_username == username for candidate in self._state.conversations.values()):

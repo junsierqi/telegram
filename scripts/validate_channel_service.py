@@ -104,6 +104,7 @@ def check_public_channel(**storage):
     app = ServerApplication(**storage)
     create = MessageType.CONVERSATION_CREATE
     change = MessageType.CHANNEL_USERNAME_UPDATE_REQUEST
+    edit = MessageType.CHANNEL_PROFILE_UPDATE_REQUEST
     lookup = MessageType.CHANNEL_LOOKUP_REQUEST
     join = MessageType.CHANNEL_JOIN_REQUEST
     handle = {"username": "fixture_feed"}
@@ -151,11 +152,36 @@ def check_public_channel(**storage):
         assert app.state.conversations[channel_id].change_seq == before_retry
         assert bob.request(lookup, handle)["payload"]["joined"]
         error(bob, change, {**target, "username": ""}, "conversation_permission_denied")
-        assert alice.request(change, {**target, "username": ""})["type"] == "conversation_updated"
+        edit_fields = {**target, "title": " Revised channel ", "description": " Revised description ", "username": "@Revised_Feed"}
+        error(bob, edit, edit_fields, "conversation_permission_denied")
+        error(alice, edit, {**edit_fields, "description": "x" * 256}, "invalid_channel_description")
+        duplicate = {**edit_fields, "conversation_id": other["conversation_id"], **handle}
+        error(alice, edit, duplicate, "channel_username_taken")
+        assert snapshot(alice, other["conversation_id"])["title"] == "Private fixture"
+        old_profile_seq = app.state.conversations[channel_id].change_seq
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(alice, edit, edit_fields, "unknown")
+            assert bob.request(lookup, handle)["payload"]["description"] == "Durable description"
+        assert app.state.conversations[channel_id].change_seq == old_profile_seq
+        edited = alice.request(edit, edit_fields)
+        assert edited["type"] == "conversation_updated"
+        assert edited["payload"]["title"] == "Revised channel"
+        assert edited["payload"]["channel_description"] == "Revised description"
+        assert edited["payload"]["channel_username"] == "revised_feed"
+        assert alice.request(edit, edit_fields)["type"] == "conversation_updated"
+        assert app.state.conversations[channel_id].change_seq == old_profile_seq + 1
         error(bob, lookup, handle, "channel_not_found")
+        assert bob.request(lookup, {"username": "revised_feed"})["payload"]["description"] == "Revised description"
+        assert any(frame["type"] == "conversation_updated" and frame["payload"]["title"] == "Revised channel"
+                   for frame in bob.pending), "joined device did not receive the updated channel profile"
+        assert alice.request(change, {**target, "username": ""})["type"] == "conversation_updated"
+        error(bob, lookup, {"username": "revised_feed"}, "channel_not_found")
         assert snapshot(bob, channel_id)["channel_username"] == ""
         assert bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})["type"] == "conversation_updated"
         error(bob, join, handle, "channel_not_found")
+    if storage:
+        restored = ServerApplication(**storage).state.conversations[channel_id]
+        assert (restored.title, restored.channel_description, restored.channel_username) == ("Revised channel", "Revised description", "")
 
 
 def check_channel_ownership(**storage):
