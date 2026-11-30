@@ -124,6 +124,11 @@ bool native_video(const QModelIndex& index) {
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("video/");
 }
 
+bool native_video_note(const QModelIndex& index) {
+    return native_video(index) && index.data(BubbleMessageModel::FilenameRole).toString()
+        .startsWith(QStringLiteral("video-message."), Qt::CaseInsensitive);
+}
+
 bool native_gif(const QModelIndex& index) {
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString()=="image/gif"
@@ -1012,7 +1017,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                                                       int viewportWidth) const {
     LayoutMetrics m;
     const bool photo=native_media(index);
-    const bool gif=native_gif(index);const int mediaMaximum=gif?320:430;
+    const bool gif=native_gif(index), videoNote=native_video_note(index);
+    const int mediaMaximum=videoNote ? 240 : gif ? 320 : 430;
     const int avatarSpace=index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap;
     int contentMax = photo ? maxBubbleContentWidth(viewportWidth-avatarSpace)
         : std::max(kMinBubbleWidth,maxBubbleContentWidth(viewportWidth)-avatarSpace);
@@ -1044,7 +1050,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     // captions/names/quotes retain the surrounding message bubble.
     const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
     const QSize knownSize=index.data(BubbleMessageModel::MediaDimensionsRole).toSize();
-    const QSize mediaSize=knownSize.isEmpty() ? (thumb.isNull()?QSize(1,1):thumb.size()) : knownSize;
+    const QSize mediaSize=videoNote ? QSize(240,240) : knownSize.isEmpty()
+        ? (thumb.isNull()?QSize(1,1):thumb.size()) : knownSize;
     if (standalone_media(index)) {
         // Native maxMediaSize (GIF320 / photo-video430) / minPhotoSize100; downscale original media
         // before fitting the available column. Do not enlarge a normal small photo.
@@ -1074,6 +1081,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         if(native_video(index)||gif) m.thumbnailHeight=std::max(m.thumbnailHeight,std::min(m.thumbnailWidth*mediaSize.height()/mediaSize.width(),m.thumbnailHeight*4/3));
         else if(photo_resize_may_expand({m.thumbnailWidth,m.thumbnailHeight},thumb.size())) m.thumbnailHeight=std::max(m.thumbnailHeight,m.thumbnailWidth*thumb.height()/thumb.width());
         if(m.thumbnailWidth>=optimalWidth) m.thumbnailHeight=std::min(m.thumbnailHeight,optimalHeight);
+        if(videoNote) m.thumbnailHeight=m.thumbnailWidth;
         contentMax=std::max(1,m.thumbnailWidth-2*kBubblePaddingX);
     } else if (!thumb.isNull()) {
         const int maxW = std::min(240, contentMax);
@@ -1434,7 +1442,13 @@ void BubbleDelegate::paint(QPainter* painter,
             const QRect media(imageLeft,y,target.width(),target.height());
             if(photo) {
                 painter->save(); const auto rounded=standalonePhoto ? media : bubbleBody;
-                painter->setClipPath(native_bubble_path(QRectF(rounded),outgoing,attached_previous,attached_next,false));
+                if(native_video_note(index)) {
+                    QPainterPath circle;
+                    circle.addEllipse(media);
+                    painter->setClipPath(circle);
+                } else {
+                    painter->setClipPath(native_bubble_path(QRectF(rounded),outgoing,attached_previous,attached_next,false));
+                }
                 painter->setClipRect(media,Qt::IntersectClip);
             }
             if(thumb.isNull()) painter->fillRect(media,QColor(palette_.text_muted));

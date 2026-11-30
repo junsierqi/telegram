@@ -601,6 +601,29 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+class VideoNoteCapture final : public QObject {
+    Q_OBJECT
+public:
+    explicit VideoNoteCapture(QObject* parent = nullptr);
+    ~VideoNoteCapture() override;
+    static bool available();
+    bool start(bool synthetic);
+    void finish(bool send);
+    bool active() const;
+
+signals:
+    void frameReady(const QImage& frame, int milliseconds);
+    void finished(const QByteArray& mp4);
+    void errorOccurred(const QString& error);
+
+private:
+    void captureFrame();
+    struct Recording;
+    std::unique_ptr<Recording> recording_;
+    QTimer* frames_;
+    quint64 revision_ = 0;
+};
+
 class NativeEmojiVariantPicker;
 class NativeEmojiSearchBar;
 

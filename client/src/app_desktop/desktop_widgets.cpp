@@ -121,6 +121,15 @@
 #include <QtMultimedia/QVideoFrameFormat>
 #include <QtMultimedia/QAudioOutput>
 #include <QtMultimedia/QCameraDevice>
+#include <QtMultimedia/QCamera>
+#include <QtMultimedia/QMediaCaptureSession>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+#include <QtMultimedia/QAudioInput>
+#include <QtMultimedia/QMediaFormat>
+#include <QtMultimedia/QMediaRecorder>
+#include <QtMultimedia/QVideoFrameInput>
+#include <QTemporaryDir>
+#endif
 #endif
 #include <atomic>
 #include <cstring>
@@ -2367,6 +2376,182 @@ QByteArray VoiceCapture::stop(bool discard) {
     const auto result = state.completed;
     if (announced) emit activeChanged(false);
     return result;
+}
+
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+struct VideoNoteCapture::Recording {
+    std::unique_ptr<QTemporaryDir> folder = std::make_unique<QTemporaryDir>();
+    QImage camera_frame;
+    QElapsedTimer elapsed;
+    bool synthetic = false;
+    int frames = 0;
+    std::unique_ptr<QCamera> camera;
+    std::unique_ptr<QAudioInput> microphone;
+    QVideoSink camera_sink;
+    QVideoFrameInput video_input;
+    QMediaRecorder recorder;
+    QMediaCaptureSession camera_session;
+    QMediaCaptureSession output_session;
+};
+#else
+struct VideoNoteCapture::Recording {};
+#endif
+
+VideoNoteCapture::VideoNoteCapture(QObject* parent) : QObject(parent), frames_(new QTimer(this)) {
+    frames_->setInterval(50);
+    connect(frames_, &QTimer::timeout, this, &VideoNoteCapture::captureFrame);
+}
+
+VideoNoteCapture::~VideoNoteCapture() {
+    blockSignals(true);
+    finish(false);
+}
+
+bool VideoNoteCapture::available() {
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QMediaFormat format(QMediaFormat::MPEG4);
+    format.setVideoCodec(QMediaFormat::VideoCodec::H264);
+    return format.isSupported(QMediaFormat::Encode);
+#else
+    return false;
+#endif
+}
+
+bool VideoNoteCapture::active() const {
+    return recording_ != nullptr;
+}
+
+bool VideoNoteCapture::start(bool synthetic) {
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (active()) return false;
+    if (!available()) {
+        emit errorOccurred(tr("Video message recording is unavailable."));
+        return false;
+    }
+    const auto device = synthetic ? QCameraDevice() : QMediaDevices::defaultVideoInput();
+    if (!synthetic && device.isNull()) {
+        emit errorOccurred(tr("No camera is available."));
+        return false;
+    }
+    auto capture = std::make_unique<Recording>();
+    if (!capture->folder->isValid()) {
+        emit errorOccurred(tr("Could not prepare space for the recording."));
+        return false;
+    }
+    capture->synthetic = synthetic;
+    auto& state = *capture;
+    const auto revision = ++revision_;
+    const auto fail = [this, revision](const QString& message) {
+        QTimer::singleShot(0, this, [this, revision, message] {
+            if (!active() || revision != revision_) return;
+            finish(false);
+            emit errorOccurred(message.isEmpty() ? tr("Could not record the video message.") : message);
+        });
+    };
+    if (!synthetic) {
+        state.camera = std::make_unique<QCamera>(device);
+        state.camera_session.setCamera(state.camera.get());
+        state.camera_session.setVideoSink(&state.camera_sink);
+        connect(&state.camera_sink, &QVideoSink::videoFrameChanged, this, [this, revision](const QVideoFrame& frame) {
+            if (active() && revision == revision_) recording_->camera_frame = native_video_frame_image(frame);
+        });
+        connect(state.camera.get(), &QCamera::errorOccurred, this,
+            [fail](QCamera::Error error, const QString& message) { if (error != QCamera::NoError) fail(message); });
+        auto audio_device = QMediaDevices::defaultAudioInput();
+        if (!audio_device.isNull()) {
+            state.microphone = std::make_unique<QAudioInput>(audio_device);
+            state.output_session.setAudioInput(state.microphone.get());
+        }
+    }
+    QMediaFormat format(QMediaFormat::MPEG4);
+    format.setVideoCodec(QMediaFormat::VideoCodec::H264);
+    if (state.microphone) format.setAudioCodec(QMediaFormat::AudioCodec::AAC);
+    state.recorder.setMediaFormat(format);
+    state.recorder.setVideoResolution(320, 320);
+    state.recorder.setVideoFrameRate(20);
+    state.recorder.setEncodingMode(QMediaRecorder::ConstantBitRateEncoding);
+    state.recorder.setVideoBitRate(420000);
+    state.recorder.setAudioBitRate(64000);
+    state.recorder.setOutputLocation(QUrl::fromLocalFile(state.folder->filePath("video-message.mp4")));
+    state.output_session.setVideoFrameInput(&state.video_input);
+    state.output_session.setRecorder(&state.recorder);
+    connect(&state.recorder, &QMediaRecorder::errorOccurred, this,
+        [fail](QMediaRecorder::Error error, const QString& message) { if (error != QMediaRecorder::NoError) fail(message); });
+    recording_ = std::move(capture);
+    state.elapsed.start();
+    state.recorder.record();
+    if (state.camera) state.camera->start();
+    frames_->start();
+    return true;
+#else
+    Q_UNUSED(synthetic);
+    emit errorOccurred(tr("Video message recording is unavailable."));
+    return false;
+#endif
+}
+
+void VideoNoteCapture::captureFrame() {
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    if (!recording_) return;
+    auto& state = *recording_;
+    auto image = state.camera_frame;
+    if (state.synthetic) {
+        image = QImage(320, 320, QImage::Format_RGB32);
+        image.fill(QColor(45, 110 + (state.frames % 80), 195));
+    } else if (!image.isNull()) {
+        const auto size = std::min(image.width(), image.height());
+        image = image.copy((image.width() - size) / 2, (image.height() - size) / 2, size, size)
+                    .scaled(320, 320, Qt::IgnoreAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_RGB32);
+    }
+    if (!image.isNull()) {
+        QVideoFrame frame(image);
+        frame.setStartTime(qint64(state.frames) * 50000);
+        frame.setEndTime(qint64(state.frames + 1) * 50000);
+        if (state.video_input.sendVideoFrame(frame)) ++state.frames;
+    }
+    const auto elapsed = static_cast<int>(state.elapsed.elapsed());
+    const auto revision = revision_;
+    emit frameReady(image, elapsed);
+    if (active() && revision == revision_ && elapsed >= 60000) finish(true);
+    else if (active() && revision == revision_ && elapsed >= 5000 && state.frames == 0) {
+        finish(false);
+        emit errorOccurred(tr("No video frames arrived from the camera."));
+    }
+#endif
+}
+
+void VideoNoteCapture::finish(bool send) {
+    frames_->stop();
+    ++revision_;
+#if defined(DESKTOP_HAVE_AUDIO_CAPTURE) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    auto capture = std::move(recording_);
+    if (!capture) return;
+    const auto path = capture->recorder.actualLocation().toLocalFile();
+    const auto folder = std::move(capture->folder);
+    const bool captured = capture->frames >= 6;
+    if (capture->camera) capture->camera->stop();
+    capture->recorder.stop();
+    capture.reset();
+    if (!send) return;
+    if (!captured) {
+        emit errorOccurred(tr("The video message was too short."));
+        return;
+    }
+    QFile file(path);
+    constexpr qint64 maximum_bytes = 8 * 1024 * 1024;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > maximum_bytes) {
+        emit errorOccurred(tr("Could not read the recorded video message."));
+        return;
+    }
+    const auto content = file.read(maximum_bytes + 1);
+    if (content.size() < 16 || content.size() > maximum_bytes || content.mid(4, 4) != "ftyp") {
+        emit errorOccurred(tr("Could not finish the video message."));
+        return;
+    }
+    emit finished(content);
+#else
+    Q_UNUSED(send);
+#endif
 }
 
 // Source EmojiColorPicker geometry/picking:10px shadow margins,8px padding,

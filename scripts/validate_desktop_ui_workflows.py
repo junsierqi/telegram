@@ -276,6 +276,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop Bio privacy published, updated and withdrew the real peer bio" in result.stdout
             assert "desktop Messages privacy protected new conversations and allowed replies to the owner" in result.stdout
             assert "desktop picked a real group privacy exception and revoked visibility after membership ended" in result.stdout
+            assert "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
             assert "desktop set timed and permanent emoji status and cleared the saved state" in result.stdout
             assert "desktop created, reopened and renamed a durable rich quick reply" in result.stdout
             assert "desktop used a partial slash command to send the full rich quick reply to a real private chat" in result.stdout
@@ -554,6 +555,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         }
         assert restored.users["u_bob"].bio == "Updated peer bio"
         assert restored.account_settings["u_alice"]["message_privacy"] == {"audience": "everybody", "revision": 2}
+        video_note, = [row for row in restored.conversations["conv_alice_bob"].messages
+                       if row["sender_user_id"] == "u_alice"
+                       and (attachment := restored.attachments.get(row.get("attachment_id", ""))) is not None
+                       and attachment.filename == "video-message.mp4"]
+        video_bytes = restored.chat_service.fetch_attachment(attachment_id=video_note["attachment_id"], requester_user_id="u_bob")
+        assert video_bytes.mime_type == "video/mp4" and video_bytes.size_bytes > 16
         assert restored.account_settings["u_alice"]["call_privacy"] == {
             "audience": "nobody", "always": ["u_bob"], "never": [], "revision": 2,
             "always_group_ids": [], "never_group_ids": [],
@@ -565,7 +572,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 83 + int(native_audio) + int(native_video) + int(native_share)
+        scenarios = 84 + int(native_audio) + int(native_video) + int(native_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

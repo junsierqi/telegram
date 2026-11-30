@@ -9737,6 +9737,17 @@ public:
                          [this] { show_send_options_menu(); });
         QObject::connect(send_as_, &QToolButton::clicked, [this] { show_send_as_menu(); });
         QObject::connect(voice_, &QPushButton::clicked, [this] { start_voice_capture(); });
+        voice_->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(voice_, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+            if (!uses_project_backend() || !desktop_ui::VideoNoteCapture::available()) return;
+            QMenu menu(voice_);
+            menu.setObjectName("composerRecordingMenu");
+            configure_telegram_menu(&menu);
+            auto* video = menu.addAction("Record Video Message");
+            video->setObjectName("recordVideoNoteAction");
+            connect(video, &QAction::triggered, &menu, [this] { show_video_note_recorder(); });
+            menu.exec(voice_->mapToGlobal(point));
+        });
         QObject::connect(composer_, &ComposerField::textChanged, [this](const QString& text) {
             refresh_compose_stash();
             const bool empty = text.trimmed().isEmpty() && composer_reply_mode_!="Forward";
@@ -10269,6 +10280,94 @@ private:
         // bubble list. Route them to the status bar instead so they show
         // briefly without breaking the timeline.
         statusBar()->showMessage(line, 5000);
+    }
+
+    void show_video_note_recorder() {
+        if (!uses_project_backend() || scheduled_history_active() || selected_peer_read_only()) return;
+        if (voice_capture_->active()) return;
+        const auto conversation = store_.selected_conversation_id();
+        if (conversation.empty()) return;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const auto sheet = native_settings_sheet("Video Message", "videoNoteRecorderModal", 380);
+        auto* page = sheet.dialog;
+        const auto current = [this, provider, generation, scope, conversation] {
+            return !shutting_down_ && provider == client_ && session_generation_ == generation
+                && store_.account_scope() == scope && store_.selected_conversation_id() == conversation;
+        };
+        auto* snapshot = new QLabel();
+        snapshot->setObjectName("videoNotePreview");
+        snapshot->setFixedSize(184, 184);
+        snapshot->setAlignment(Qt::AlignCenter);
+        snapshot->setAccessibleName("Video message camera preview");
+        snapshot->setStyleSheet("background: #17191c; border-radius: 92px;");
+        sheet.body->addWidget(snapshot, 0, Qt::AlignHCenter);
+        auto* time = new QLabel("Starting camera…");
+        time->setAlignment(Qt::AlignCenter);
+        time->setWordWrap(true);
+        time->setObjectName("videoNoteRecorderStatus");
+        sheet.body->addWidget(time);
+        auto* actions = new QHBoxLayout();
+        auto* cancel = new NativeBoxButton("Cancel", page);
+        auto* send = new NativeBoxButton("Send", page);
+        cancel->setObjectName("videoNoteCancel");
+        send->setObjectName("videoNoteSend");
+        send->setEnabled(false);
+        for (auto* button : {cancel, send}) style_native_box_button(button);
+        actions->addStretch();
+        actions->addWidget(cancel);
+        actions->addWidget(send);
+        sheet.body->addLayout(actions);
+        auto* capture = new desktop_ui::VideoNoteCapture(page);
+        connect(page, &QDialog::finished, capture, [capture] { capture->finish(false); });
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(send, &QPushButton::clicked, page, [capture, send] {
+            send->setEnabled(false);
+            capture->finish(true);
+        });
+        connect(capture, &desktop_ui::VideoNoteCapture::frameReady, page,
+            [current, page, snapshot, time, send](const QImage& frame, int elapsed) {
+                if (!current()) {
+                    page->reject();
+                    return;
+                }
+                if (frame.isNull()) return;
+                snapshot->setPixmap(project_avatar_pixmap(frame, snapshot->width()));
+                time->setText(QTime(0, 0).addMSecs(elapsed).toString("m:ss"));
+                send->setEnabled(elapsed >= 400);
+            });
+        connect(capture, &desktop_ui::VideoNoteCapture::errorOccurred, page, [time, send](const QString& error) {
+            time->setText(error);
+            send->setEnabled(false);
+        });
+        connect(capture, &desktop_ui::VideoNoteCapture::finished, page,
+            [this, page, current, conversation, provider, generation, scope](const QByteArray& content) {
+                if (!current() || selected_peer_read_only()) {
+                    page->reject();
+                    return;
+                }
+                const auto pending = store_.add_pending_message(conversation, "[Video message]");
+                page->accept();
+                render_store();
+                std::thread([this, guard = QPointer<DesktopWindow>(this), conversation, provider, generation, scope,
+                             pending, bytes = content.toStdString()] {
+                    const auto result = provider->send_configured_attachment(conversation, "", "video-message.mp4",
+                        "video/mp4", bytes, {});
+                    QMetaObject::invokeMethod(qApp, [this, guard, conversation, provider, generation, scope, pending, result] {
+                        if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
+                            || scope != store_.account_scope()) return;
+                        if (result.ok) store_.resolve_pending_message(conversation, pending, result);
+                        else store_.fail_pending_message(conversation, pending, result.error_message);
+                        save_cache();
+                        render_store();
+                        if (!result.ok) show_native_toast(result.error_message.empty()
+                            ? "Could not send the video message." : qstr(result.error_message));
+                    }, Qt::QueuedConnection);
+                }).detach();
+            });
+        present_dialog(page);
+        capture->start(args_.ui_workflow_smoke || args_.gui_smoke);
     }
 
     void start_voice_capture() {
@@ -35948,6 +36047,63 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "the group-based permission survived after the shared membership ended");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop picked a real group privacy exception and revoked visibility after membership ended\n";
+                require(desktop_ui::VideoNoteCapture::available(), "the verification build has no video message encoder");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                const auto open_video_note_recording = [&] {
+                    const auto picked = std::make_shared<bool>(false);
+                    QTimer::singleShot(0, this, [this, picked] {
+                        auto* menu = voice_->findChild<QMenu*>("composerRecordingMenu");
+                        if (!menu) return;
+                        auto* action = menu->findChild<QAction*>("recordVideoNoteAction");
+                        menu->close();
+                        if (action) {
+                            *picked = true;
+                            action->trigger();
+                        }
+                    });
+                    QMetaObject::invokeMethod(voice_, "customContextMenuRequested", Qt::DirectConnection, Q_ARG(QPoint, QPoint(8, 8)));
+                    auto* page = first_top_level("videoNoteRecorderModal");
+                    require(*picked && page, "the real composer recording menu did not open the video recorder");
+                    auto* video_send = page->findChild<QPushButton*>("videoNoteSend");
+                    auto* preview = page->findChild<QLabel*>("videoNotePreview");
+                    require(video_send && preview && wait_for([&] { return video_send->isEnabled() && !preview->pixmap().isNull(); }),
+                            "the recorder did not produce frames for its preview");
+                    return page;
+                };
+                const auto sent_video_note = [&] {
+                    const auto* peer = store_.selected_conversation();
+                    if (!peer) return backend::MessageResult{};
+                    for (const auto& row : peer->messages) {
+                        if (row.sender_user_id == "u_alice" && row.filename == "video-message.mp4" && !row.attachment_id.empty()) {
+                            backend::MessageResult note;
+                            note.ok = true;
+                            note.message_id = row.message_id;
+                            note.attachment_id = row.attachment_id;
+                            return note;
+                        }
+                    }
+                    return backend::MessageResult{};
+                };
+                auto* video_note_page = open_video_note_recording();
+                video_note_page->findChild<QPushButton*>("videoNoteCancel")->click();
+                require(wait_for([] { return !first_top_level("videoNoteRecorderModal"); }) && !sent_video_note().ok,
+                        "canceling a recording still sent a video message");
+                video_note_page = open_video_note_recording();
+                video_note_page->findChild<QPushButton*>("videoNoteSend")->click();
+                require(wait_for([&] { return sent_video_note().ok; }),
+                        "the recorded video message did not reach the shared store after server ACK");
+                const auto sent_note = sent_video_note();
+                const auto peer_clip = member->fetch_attachment(sent_note.attachment_id);
+                require(peer_clip.ok && peer_clip.mime_type == "video/mp4" && peer_clip.content.size() > 16
+                        && peer_clip.content.compare(4, 4, "ftyp") == 0,
+                        "the receiving account could not load the recorded MP4");
+                require(open_photo_viewer(qstr(sent_note.message_id)) && wait_for([&] {
+                    return photo_viewer_ && photo_viewer_->currentImage().size() == QSize(320, 320);
+                }), "the actual chat video viewer could not decode the square video message");
+                if (photo_viewer_) photo_viewer_->close();
+                std::cout << "[ok ] desktop recorded, sent and decoded a round video message through the real service\n";
                 const auto open_status = [&] {
                     show_account_drawer();
                     auto* drawer_status = account_drawer_ ? account_drawer_->findChild<QLabel*>("drawerStatus") : nullptr;
