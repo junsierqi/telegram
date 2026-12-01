@@ -1,14 +1,12 @@
 """One-shot helper to run every validate_*.py and summarise results.
 
-Usage: python scripts/_sweep_validators.py
-Skips validators that require external services (Docker, PostgreSQL, live
-TLS proxy) — those are tracked as Pending Actions in 08-atlas-task-library.
-Also skips validators whose backing C++ binary isn't built on this host
-(useful for Linux CI where only client_core + non-Qt test exes ship
-without Qt).
+Run without arguments for the current checkout's available checks. Pass
+--build-dir to select the tested build, --qt-bin for its runtime, and
+--reference-root for checks that consume an upstream checkout.
 """
 from __future__ import annotations
 
+import argparse
 import glob
 import os
 import subprocess
@@ -24,15 +22,30 @@ EXTERNAL_ONLY = {
     "validate_tls_proxy_smoke.py",
 }
 
+SOURCE_REFERENCE = {
+    "validate_desktop_business_catalog.py",
+    "validate_desktop_business_hours.py",
+    "validate_desktop_keys_legend.py",
+    "validate_desktop_premium_catalog.py",
+}
+REFERENCE_RENDERER = "validate_desktop_native_typing.py"
+
+BINARY_ARGUMENTS = {
+    "validate_core_service_chain.py": "core_service_chain_test",
+    "validate_desktop_gui_smoke.py": "app_desktop",
+    "validate_desktop_prepared_archive.py": "app_desktop_prepared_archive_test",
+    "validate_desktop_preview_ui.py": "app_desktop",
+    "validate_desktop_ui_workflows.py": "app_desktop",
+    "validate_mobile_request_lifecycle.py": "mobile_request_lifecycle_test",
+}
+
 # Validator -> list of binary stems (any one present is enough) that must
 # exist somewhere under build-*/client/src/{Debug,Release,}/ for the
 # validator to be runnable.
 NEEDS_BINARY = {
-    "validate_core_service_chain.py":   ["core_service_chain_test"],
     "validate_cpp_chat_e2e.py":         ["app_chat"],
     "validate_cpp_tls_client.py":       ["app_chat"],
     "validate_cpp_remote_session.py":   ["remote_session_smoke"],
-    "validate_desktop_gui_smoke.py":    ["app_desktop"],
     "validate_desktop_smoke.py":        ["app_desktop"],
     "validate_desktop_two_client_flow.py": ["app_desktop"],
     "validate_windows_installer.py":    [],   # static; built artifact optional
@@ -49,27 +62,29 @@ NEEDS_PLATFORM = {
 }
 
 
-def _has_built_binary(stem: str) -> bool:
-    """True if any build-* directory contains <stem>(.exe)? somewhere under
-    client/src/. Walks build-verify, build-codex, build, build-linux, build-android."""
-    candidates = [
-        f"client/src/{cfg}/{stem}{ext}"
-        for cfg in ("", "Debug", "Release")
-        for ext in ((".exe",) if sys.platform == "win32" else ("", ".exe"))
-    ]
-    for build_root in REPO.glob("build*"):
-        if not build_root.is_dir():
-            continue
-        for rel in candidates:
-            if (build_root / rel).exists():
-                return True
-    return False
+def find_built_binary(stem: str, roots: list[Path]) -> Path | None:
+    filename = stem + (".exe" if sys.platform == "win32" else "")
+    candidates = [root / "client" / "src" / config / filename
+                  for root in roots for config in ("Release", "Debug", "")]
+    return max((path for path in candidates if path.is_file()),
+               key=lambda path: path.stat().st_mtime_ns, default=None)
 
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--build-dir", type=Path)
+parser.add_argument("--qt-bin", type=Path)
+parser.add_argument("--reference-root", type=Path)
+args = parser.parse_args()
+for option, directory in vars(args).items():
+    if directory is not None and not directory.is_dir():
+        parser.error(f"{option.replace('_', '-')} is not a directory: {directory}")
+roots = ([args.build_dir.resolve()] if args.build_dir
+         else sorted(path for path in REPO.glob("build*") if path.is_dir()))
 env = os.environ.copy()
-env["PATH"] = (
-    r"C:\Windows\System32;C:\Windows;C:\Windows\System32\Wbem;"
-    + env.get("PATH", "")
-)
+if args.qt_bin:
+    env["TELEGRAM_QT_BIN"] = str(args.qt_bin.resolve())
+if env.get("TELEGRAM_QT_BIN"):
+    env["PATH"] = os.pathsep.join((env["TELEGRAM_QT_BIN"], env.get("PATH", "")))
 # Force UTF-8 in the spawned validators' stdio. Otherwise Windows defaults
 # to cp1252 (because subprocess.run(...) sets stdout to a pipe, and Python
 # falls back to locale.getpreferredencoding() when stdout is not a tty).
@@ -100,12 +115,34 @@ for path in scripts:
         print(f"[--] {name:46s} SKIP_EXTERNAL")
         skipped += 1
         continue
-    needed = NEEDS_BINARY.get(name)
-    if needed:
-        if not any(_has_built_binary(stem) for stem in needed):
-            print(f"[--] {name:46s} SKIP_NO_BINARY ({', '.join(needed)})")
+    command = [sys.executable, path]
+    stem = BINARY_ARGUMENTS.get(name)
+    if stem:
+        binary = find_built_binary(stem, roots)
+        if stem == "core_service_chain_test" and not args.build_dir:
+            configured_core = env.get("TELEGRAM_CORE_SERVICE_CHAIN_BINARY")
+            if configured_core:
+                binary = (REPO / configured_core).resolve()
+        if not binary or not binary.is_file():
+            print(f"[--] {name:46s} SKIP_NO_BINARY ({stem})")
             skipped += 1
             continue
+        command.extend(("--binary", str(binary)))
+    needed = NEEDS_BINARY.get(name)
+    if needed and not any(find_built_binary(stem, roots) for stem in needed):
+        print(f"[--] {name:46s} SKIP_NO_BINARY ({', '.join(needed)})")
+        skipped += 1
+        continue
+    if name in SOURCE_REFERENCE:
+        if not args.reference_root:
+            print(f"[--] {name:46s} SKIP_NO_REFERENCE (use --reference-root)")
+            skipped += 1
+            continue
+        command.extend(("--reference-root", str(args.reference_root.resolve())))
+    if name == REFERENCE_RENDERER:
+        print(f"[--] {name:46s} SKIP_REFERENCE_RENDERER (run with the prepared renderer)")
+        skipped += 1
+        continue
     needed_platform = NEEDS_PLATFORM.get(name)
     if needed_platform and sys.platform not in needed_platform:
         print(f"[--] {name:46s} SKIP_PLATFORM ({sys.platform} not in {sorted(needed_platform)})")
@@ -113,7 +150,7 @@ for path in scripts:
         continue
     try:
         r = subprocess.run(
-            [sys.executable, path],
+            command,
             cwd=str(REPO), env=env,
             capture_output=True, text=True, timeout=200,
             encoding="utf-8", errors="replace",
@@ -145,7 +182,7 @@ for path in scripts:
         fail_names.append(name)
 
 print("-" * 78)
-print(f"summary: {passed} passed | {failed} failed | {skipped} skipped (external)")
+print(f"summary: {passed} passed | {failed} failed | {skipped} skipped")
 if fail_names:
     print("failures:", ", ".join(fail_names))
 sys.exit(0 if failed == 0 else 1)

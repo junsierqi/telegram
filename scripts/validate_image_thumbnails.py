@@ -111,16 +111,16 @@ def main() -> int:
     )
     assert fn, "request_thumbnails_for_visible_messages body not found"
     body = fn.group("b")
-    assert 'mime_type.rfind("image/", 0)' in body, \
-        "must filter by image/* MIME"
+    assert re.search(r'm\.inline_mime\(\)\.rfind\("image/",\s*0\)', body), \
+        "must filter by inline image MIME so files keep their document presentation"
     assert "thumbnail_cache_.contains" in body, \
         "must skip already-cached attachments"
     assert "thumbnail_inflight_" in body, \
         "must track in-flight fetches to avoid duplicate workers"
     assert "fetch_attachment(" in body, \
         "must call fetch_attachment(attachment_id) for cache misses"
-    assert "QImage" in body and "loadFromData" in body, \
-        "must decode the bytes via QImage::loadFromData"
+    assert "QImageReader" in body or ("QImage" in body and "loadFromData" in body), \
+        "must decode the attachment bytes as an image before caching"
     assert "QPixmap::fromImage" in body, \
         "must convert to QPixmap before caching"
     assert "messages_->setThumbnailCache" in body, \

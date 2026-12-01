@@ -41,8 +41,9 @@ def main() -> int:
         "detail_links_list_",
         "detail_voice_list_",
         "set_detail_media_rows(*conv",
-        "mime_starts_with(message.mime_type, \"image/\")",
-        "mime_starts_with(message.mime_type, \"audio/\")",
+        'message.inline_mime().starts_with("image/")',
+        'message.inline_mime().starts_with("video/")',
+        'message.inline_mime().starts_with("audio/")',
         "text_has_link(message.text)",
         "message_row_label(message",
     ):
@@ -69,7 +70,7 @@ def main() -> int:
             "profile footer Leave must use the browsed peer too")
     require("show_native_report_dialog({},right_info_peer_id());" in main_cpp,
             "profile footer Report must use the browsed peer")
-    leave = main_cpp.split("void confirm_and_leave_conversation(", 1)[1].split("static bool mime_starts_with", 1)[0]
+    leave = main_cpp.split("void confirm_and_leave_conversation(", 1)[1].split("static bool text_has_link", 1)[0]
     for token in ("loaded_info_conversation(conversation)", "info_context_generation_!=infoGeneration",
                   "right_info_peer_id()!=conversation", "store_.current_user_id()!=actor",
                   "store_.account_scope()!=scope", "client->leave_conversation(conversation, true)",
