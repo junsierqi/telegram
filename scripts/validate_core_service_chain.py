@@ -21,6 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer, process_server, send
 from server.server.protocol import MessageType
+from scripts.validate_sticker_library import upload_sticker
 
 
 def find_binary():
@@ -58,6 +59,14 @@ def validate(binary):
         lines = queue.Queue()
         try:
             with process_server(directory) as (address, before_pid):
+                with Peer(address) as publisher:
+                    publisher.login("bob")
+                    source = upload_sticker(publisher)
+                    published = publisher.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                        "actor": publisher.actor, "title": "Core sticker library", "short_name": "core_sticker_library",
+                        "attachment_ids": [source["attachment_id"]],
+                    })
+                    assert published["type"] == "sticker_set_publish_response", published["payload"]
                 child = subprocess.Popen([str(binary), str(address[1]), str(cache)], cwd=REPO,
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT, text=True, encoding='utf-8')

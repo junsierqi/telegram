@@ -35,7 +35,7 @@ struct StickerPage {
     std::uint64_t revision = 0;
     std::vector<StickerGroup> groups;
 };
-enum class StickerActionKind { SetFavorite, RemoveRecent, SetInstalled };
+enum class StickerActionKind { SetFavorite, RemoveRecent, SetInstalled, RecordRecent };
 struct StickerAction {
     std::string actor, scope, id;
     std::uint64_t revision = 0;

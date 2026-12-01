@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 30
+POSTGRES_SCHEMA_VERSION = 31
 
 
 class PostgresStateRepository:
@@ -209,6 +209,8 @@ class PostgresStateRepository:
                 cur.execute(
                     "CREATE TABLE IF NOT EXISTS gif_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
                 )
+                cur.execute("CREATE TABLE IF NOT EXISTS sticker_catalog (catalog_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                cur.execute("CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
@@ -293,7 +295,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist account-owned GIF libraries and revisions",
+                        "persist sticker catalogs and account-owned sticker libraries",
                     ),
                 )
 
@@ -422,6 +424,16 @@ class PostgresStateRepository:
                 cur.executemany(
                     "INSERT INTO gif_libraries (user_id, payload) VALUES (%s, %s)",
                     [(uid, json.dumps(value)) for uid, value in payload.get("gif_libraries", {}).items()],
+                )
+                cur.execute("DELETE FROM sticker_catalog")
+                cur.execute(
+                    "INSERT INTO sticker_catalog (catalog_id, payload) VALUES (%s, %s)",
+                    ("global", json.dumps(payload.get("sticker_catalog", {}))),
+                )
+                cur.execute("DELETE FROM sticker_libraries")
+                cur.executemany(
+                    "INSERT INTO sticker_libraries (user_id, payload) VALUES (%s, %s)",
+                    [(uid, json.dumps(value)) for uid, value in payload.get("sticker_libraries", {}).items()],
                 )
                 cur.execute("DELETE FROM call_history")
                 cur.execute("DELETE FROM stories")
@@ -885,6 +897,11 @@ class PostgresStateRepository:
                 account_features = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT user_id, payload FROM gif_libraries")
                 gif_libraries = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT payload FROM sticker_catalog WHERE catalog_id = %s", ("global",))
+                catalog = cur.fetchone()
+                sticker_catalog = json.loads(catalog[0]) if catalog else {}
+                cur.execute("SELECT user_id, payload FROM sticker_libraries")
+                sticker_libraries = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT payload FROM stories")
                 stories = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM call_history")
@@ -906,6 +923,8 @@ class PostgresStateRepository:
                     "account_settings": account_settings,
                     "account_features": account_features,
                     "gif_libraries": gif_libraries,
+                    "sticker_catalog": sticker_catalog,
+                    "sticker_libraries": sticker_libraries,
                     "stories": stories,
                     "call_history": call_history,
                     "history_views": history_views,

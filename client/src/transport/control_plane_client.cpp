@@ -3743,6 +3743,9 @@ void ControlPlaneClient::dispatcher_loop() {
         if (type == "gif_library_changed") {
             ++gif_catalog_change_sequence_;
         }
+        if (type == "sticker_library_changed" || type == "sticker_catalog_changed") {
+            ++sticker_catalog_change_sequence_;
+        }
         PushHandler handler_copy;
         {
             std::lock_guard lock(handler_mutex_);
@@ -4387,6 +4390,163 @@ bool ControlPlaneClient::gif_catalog_set_saved(const std::string& actor, const s
         ++gif_catalog_change_sequence_;
     }
     return true;
+}
+
+static std::optional<media::StickerItem> read_sticker_item(const JsonObject& body) {
+    const auto* favorite = find_member(body, "favorite");
+    const auto document = read_document_media(body);
+    long long size_bytes = 0;
+    if (!favorite || !std::holds_alternative<bool>(favorite->storage) || !document
+        || !domain_nonnegative_integer(body, "size_bytes", size_bytes)) {
+        return {};
+    }
+    media::StickerItem item;
+    item.id = extract_string(body, "id");
+    item.attachment_id = extract_string(body, "attachment_id");
+    item.filename = extract_string(body, "filename");
+    item.mime_type = extract_string(body, "mime_type");
+    item.document = *document;
+    item.size_bytes = static_cast<std::uint64_t>(size_bytes);
+    item.favorite = extract_bool(body, "favorite");
+    return media::valid_sticker_item(item) ? std::optional(item) : std::nullopt;
+}
+
+media::StickerPage ControlPlaneClient::sticker_catalog_query(const media::StickerRequest& request) {
+    media::StickerPage result;
+    result.request = request;
+    result.error = "The sticker catalogue could not be loaded.";
+    if (request.actor.empty() || request.actor.size() > 512 || request.query.size() > 4096
+        || request.set_id.size() > 512 || request.offset.size() > 4096
+        || (!request.query.empty() && !request.set_id.empty())) {
+        return result;
+    }
+    const auto payload = "{\"actor\":" + quote(request.actor) + ",\"query\":" + quote(request.query)
+        + ",\"set_id\":" + quote(request.set_id) + ",\"offset\":" + quote(request.offset) + '}';
+    AckResult status;
+    const auto body = parse_domain_response(send_and_wait("sticker_catalog_request", payload),
+        "sticker_catalog_response", status);
+    long long revision = 0;
+    if (!body || extract_string(*body, "user_id") != request.actor
+        || !domain_nonnegative_integer(*body, "revision", revision) || !revision) {
+        return result;
+    }
+    const auto scope = extract_string(*body, "scope");
+    const auto* groups = find_member(*body, "groups");
+    const auto* offset = find_member(*body, "next_offset");
+    if (scope.empty() || scope.size() > 512 || !groups || !groups->is_array()
+        || groups->as_array()->size() > 512 || !offset
+        || !std::holds_alternative<std::string>(offset->storage)
+        || extract_string(*body, "next_offset").size() > 4096) {
+        return result;
+    }
+    std::vector<media::StickerGroup> decoded;
+    std::size_t total = 0;
+    for (const auto& value : *groups->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) {
+            return result;
+        }
+        const auto kind = extract_string(*row, "kind");
+        const auto* installed = find_member(*row, "installed");
+        const auto* items = find_member(*row, "items");
+        if ((kind != "favorites" && kind != "recent" && kind != "pack")
+            || !installed || !std::holds_alternative<bool>(installed->storage)
+            || !items || !items->is_array() || items->as_array()->size() > 8192
+            || (total += items->as_array()->size()) > 8192) {
+            return result;
+        }
+        media::StickerGroup group;
+        group.kind = kind == "favorites" ? media::StickerGroupKind::Favorites
+            : kind == "recent" ? media::StickerGroupKind::Recent : media::StickerGroupKind::Pack;
+        group.id = extract_string(*row, "id");
+        group.title = extract_string(*row, "title");
+        group.installed = extract_bool(*row, "installed");
+        for (const auto& entry : *items->as_array()) {
+            const auto* object = entry.as_object();
+            const auto item = object ? read_sticker_item(*object) : std::nullopt;
+            if (!item) {
+                return result;
+            }
+            group.items.push_back(*item);
+        }
+        decoded.push_back(std::move(group));
+    }
+    if (!media::valid_sticker_groups(decoded)) {
+        return result;
+    }
+    result.state = media::StickerCatalogState::Ready;
+    result.scope = scope;
+    result.revision = static_cast<std::uint64_t>(revision);
+    result.next_offset = extract_string(*body, "next_offset");
+    result.groups = std::move(decoded);
+    result.error.clear();
+    return result;
+}
+
+std::optional<media::StickerItem> ControlPlaneClient::sticker_catalog_item(const std::string& actor,
+    const std::string& scope, std::uint64_t revision, const std::string& id) {
+    if (actor.empty() || actor.size() > 512 || scope.empty() || scope.size() > 512
+        || !revision || revision > 9007199254740991ULL || id.empty() || id.size() > 512) {
+        return {};
+    }
+    const auto payload = "{\"actor\":" + quote(actor) + ",\"scope\":" + quote(scope)
+        + ",\"revision\":" + std::to_string(revision) + ",\"id\":" + quote(id) + '}';
+    AckResult status;
+    const auto body = parse_domain_response(send_and_wait("sticker_catalog_item_request", payload),
+        "sticker_catalog_item_response", status);
+    long long actual_revision = 0;
+    if (!body || extract_string(*body, "user_id") != actor || extract_string(*body, "scope") != scope
+        || !domain_nonnegative_integer(*body, "revision", actual_revision)
+        || static_cast<std::uint64_t>(actual_revision) != revision) {
+        return {};
+    }
+    const auto* value = find_member(*body, "item");
+    const auto* object = value ? value->as_object() : nullptr;
+    const auto item = object ? read_sticker_item(*object) : std::nullopt;
+    return item && item->id == id ? item : std::nullopt;
+}
+
+media::StickerActionResult ControlPlaneClient::sticker_catalog_action(const media::StickerAction& action) {
+    using Status = media::StickerActionStatus;
+    std::string operation;
+    switch (action.kind) {
+    case media::StickerActionKind::SetFavorite: operation = "favorite"; break;
+    case media::StickerActionKind::RemoveRecent: operation = "remove_recent"; break;
+    case media::StickerActionKind::SetInstalled: operation = "install"; break;
+    case media::StickerActionKind::RecordRecent: operation = "record_recent"; break;
+    default: return {Status::Invalid, "Invalid sticker action."};
+    }
+    if (action.actor.empty() || action.actor.size() > 512 || action.scope.empty() || action.scope.size() > 512
+        || !action.revision || action.revision > 9007199254740991ULL || action.id.empty() || action.id.size() > 512) {
+        return {Status::Invalid, "Invalid sticker action context."};
+    }
+    const auto payload = "{\"actor\":" + quote(action.actor) + ",\"scope\":" + quote(action.scope)
+        + ",\"revision\":" + std::to_string(action.revision) + ",\"id\":" + quote(action.id)
+        + ",\"operation\":" + quote(operation) + ",\"enabled\":" + (action.enabled ? "true" : "false") + '}';
+    AckResult status;
+    const auto body = parse_domain_response(send_and_wait("sticker_library_update_request", payload),
+        "sticker_library_update_response", status);
+    if (!body) {
+        return {status.error_code == "sticker_library_conflict" ? Status::Stale
+            : status.error_code == "invalid_input_payload" || status.error_code == "unknown_attachment"
+                ? Status::Invalid : Status::Unavailable, status.error_message};
+    }
+    const auto* changed = find_member(*body, "changed");
+    const auto* enabled = find_member(*body, "enabled");
+    long long revision = 0;
+    if (extract_string(*body, "user_id") != action.actor || extract_string(*body, "scope") != action.scope
+        || extract_string(*body, "id") != action.id || extract_string(*body, "operation") != operation
+        || !changed || !std::holds_alternative<bool>(changed->storage)
+        || !enabled || !std::holds_alternative<bool>(enabled->storage)
+        || extract_bool(*body, "enabled") != action.enabled
+        || !domain_nonnegative_integer(*body, "revision", revision)
+        || static_cast<std::uint64_t>(revision) != action.revision + (extract_bool(*body, "changed") ? 1 : 0)) {
+        return {Status::Unavailable, "The service returned an invalid sticker action result."};
+    }
+    if (extract_bool(*body, "changed")) {
+        ++sticker_catalog_change_sequence_;
+    }
+    return {Status::Applied, {}};
 }
 
 }  // namespace telegram_like::client::transport

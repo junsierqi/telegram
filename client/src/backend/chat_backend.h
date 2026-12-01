@@ -3,6 +3,7 @@
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
 #include "media/gif_catalog.h"
+#include "media/sticker_catalog.h"
 #include "privacy/account_inactivity.h"
 #include <cstddef>
 #include <functional>
@@ -27,6 +28,19 @@ public:
     using PushHandler = std::function<void(const std::string&, const std::string&)>;
     using ChunkedUploadProgressCallback = std::function<void(std::size_t, std::size_t)>;
     virtual ~ChatBackend() = default;
+    virtual media::StickerPage sticker_catalog_query(const media::StickerRequest& request) {
+        media::StickerPage result;
+        result.request = request;
+        return result;
+    }
+    virtual std::optional<media::StickerItem> sticker_catalog_item(
+        const std::string&, const std::string&, std::uint64_t, const std::string&) {
+        return {};
+    }
+    virtual media::StickerActionResult sticker_catalog_action(const media::StickerAction&) {
+        return {};
+    }
+    [[nodiscard]] virtual std::uint64_t sticker_catalog_change_sequence() const noexcept { return 0; }
     virtual media::GifPage gif_catalog_query(const media::GifRequest& request) {
         media::GifPage result;
         result.request = request;

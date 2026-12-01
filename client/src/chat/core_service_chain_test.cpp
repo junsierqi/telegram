@@ -130,6 +130,60 @@ void verify_profile_photos(Client& alice, Client& bob) {
             "Clearing the profile left stale history");
 }
 
+std::pair<std::string, std::string> verify_sticker_library(Client& alice, Client& bob, unsigned short port) {
+    namespace media = telegram_like::client::media;
+    Client observer;
+    require(observer.api->connect("127.0.0.1", port)
+                && observer.api->login("alice", "alice_pw", "core-sticker-observer").ok,
+            "The second sticker device could not authenticate");
+    const auto sequence = observer.api->sticker_catalog_change_sequence();
+    const media::StickerRequest request{"u_alice", "Core sticker library", {}, {}, 1};
+    const auto page = alice.api->sticker_catalog_query(request);
+    require(page.state == media::StickerCatalogState::Ready && page.request == request,
+            "The pure C++ provider could not load the real sticker directory");
+    const auto pack = std::find_if(page.groups.begin(), page.groups.end(), [](const auto& group) {
+        return group.kind == media::StickerGroupKind::Pack;
+    });
+    require(pack != page.groups.end() && pack->items.size() == 1, "The published core sticker pack was missing");
+    const auto item = pack->items.front();
+    require(media::valid_sticker_item(item) && item.document.sticker->set_id == pack->id,
+            "The sticker directory did not retain the published set identity");
+    require(alice.api->sticker_catalog_query({"u_bob", {}, {}, {}, 1}).state
+                == media::StickerCatalogState::Unavailable,
+            "The sticker directory accepted a different actor");
+    const auto canonical = alice.api->sticker_catalog_item("u_alice", page.scope, page.revision, item.id);
+    require(canonical && *canonical == item, "The real sticker item metadata changed during lookup");
+    require(alice.api->sticker_catalog_action({"u_alice", page.scope, item.id, page.revision,
+                media::StickerActionKind::SetFavorite, true}).status == media::StickerActionStatus::Applied,
+            "The pure C++ provider could not favorite a real sticker");
+    {
+        std::unique_lock lock(observer.mutex);
+        require(observer.ready.wait_for(lock, std::chrono::seconds(5), [&] {
+            return observer.api->sticker_catalog_change_sequence() > sequence;
+        }), "The second device did not receive the sticker library change");
+    }
+    require(alice.api->sticker_catalog_action({"u_alice", page.scope, item.id, page.revision,
+                media::StickerActionKind::SetFavorite, false}).status == media::StickerActionStatus::Stale,
+            "The sticker provider accepted a stale mutation");
+    const auto favorites = observer.api->sticker_catalog_query({"u_alice", {}, {}, {}, 2});
+    require(favorites.state == media::StickerCatalogState::Ready && !favorites.groups.empty()
+                && favorites.groups.front().kind == media::StickerGroupKind::Favorites
+                && favorites.groups.front().items.size() == 1 && favorites.groups.front().items.front().favorite,
+            "The second device did not read the saved sticker favorite");
+    require(alice.api->sticker_catalog_action({"u_alice", favorites.scope, item.id, favorites.revision,
+                media::StickerActionKind::RecordRecent, true}).status == media::StickerActionStatus::Applied,
+            "The provider did not retain a recent sticker selection");
+    const auto bob_page = bob.api->sticker_catalog_query({"u_bob", {}, {}, {}, 1});
+    require(bob_page.state == media::StickerCatalogState::Ready
+                && bob.api->sticker_catalog_action({"u_bob", bob_page.scope, pack->id, bob_page.revision,
+                    media::StickerActionKind::SetInstalled, true}).status == media::StickerActionStatus::Applied,
+            "The provider did not install the published sticker set");
+    const auto contents = alice.api->fetch_attachment(item.attachment_id);
+    require(contents.ok && contents.mime_type == "image/webp" && contents.content.starts_with("RIFF"),
+            "The pure C++ provider did not download the published WebP bytes");
+    return {item.id, contents.content};
+}
+
 std::string verify_gif_library(Client& alice, Client& bob, unsigned short port) {
     namespace media = telegram_like::client::media;
     Client observer;
@@ -267,6 +321,7 @@ int main(int argc, char** argv) {
         verify_profile_photos(alice, bob);
         const auto personal_channel_id = verify_personal_channel(alice, bob);
         const auto saved_gif_id = verify_gif_library(alice, bob, port_number(argv[1]));
+        const auto saved_sticker = verify_sticker_library(alice, bob, port_number(argv[1]));
         const auto alice_policy = alice.api->account_inactivity_get();
         const auto bob_policy = bob.api->account_inactivity_get();
         require(alice_policy.ok && alice_policy.snapshot && !alice_policy.snapshot->configured
@@ -367,6 +422,14 @@ int main(int argc, char** argv) {
                 "Service process restart lost the personal channel avatar bytes");
         const auto cleared_channel = alice.api->update_personal_channel({}, restored_channel.revision);
         require(cleared_channel.ok && !cleared_channel.channel, "C++ personal channel could not be removed");
+        const auto restored_stickers = alice.api->sticker_catalog_query({"u_alice", {}, {}, {}, 5});
+        require(restored_stickers.state == telegram_like::client::media::StickerCatalogState::Ready
+                    && !restored_stickers.groups.empty() && !restored_stickers.groups.front().items.empty()
+                    && restored_stickers.groups.front().items.front().id == saved_sticker.first,
+                "The service restart lost the saved sticker favorite");
+        const auto restored_sticker_bytes = alice.api->fetch_attachment(saved_sticker.first);
+        require(restored_sticker_bytes.ok && restored_sticker_bytes.content == saved_sticker.second,
+                "The service restart changed the sticker asset bytes");
         const auto restored_policy = alice.api->account_inactivity_get();
         require(restored_policy.ok && restored_policy.snapshot &&
                     restored_policy.snapshot->days == saved_policy.snapshot->days &&

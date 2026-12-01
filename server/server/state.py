@@ -10,6 +10,9 @@ from threading import RLock
 
 from .crypto import hash_password
 from .media_library import GifLibraryRecord, SavedGifRecord
+from .sticker_library import (
+    StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
+)
 from .repositories import PostgresStateRepository
 
 TOMBSTONE_USER_ID = "u_deleted"
@@ -362,6 +365,9 @@ class InMemoryState:
         self.account_features: dict[str, dict[str, object]] = {}
         self.gif_libraries: dict[str, GifLibraryRecord] = {}
         self.gif_libraries_lock = RLock()
+        self.sticker_catalog = StickerCatalogRecord()
+        self.sticker_libraries: dict[str, StickerLibraryRecord] = {}
+        self.sticker_libraries_lock = RLock()
         self.stories: dict[str, StoryRecord] = {}
         self.stories_lock = RLock()
         self.attachments: dict[str, AttachmentRecord] = {}
@@ -461,6 +467,8 @@ class InMemoryState:
             },
             "stories": [asdict(story) for story in self.stories.copy().values()],
             "gif_libraries": {user_id: asdict(value) for user_id, value in self.gif_libraries.copy().items()},
+            "sticker_catalog": asdict(self.sticker_catalog),
+            "sticker_libraries": {user_id: asdict(value) for user_id, value in self.sticker_libraries.copy().items()},
             "attachments": [asdict(att) for att in self.attachments.values()],
             "avatar_blobs": [asdict(photo) for photo in self.avatar_blobs.values()],
             "blocked_users": [
@@ -642,6 +650,16 @@ class InMemoryState:
             )
             for user_id, value in payload.get("gif_libraries", {}).items()
         }
+        catalog = payload.get("sticker_catalog", {})
+        self.sticker_catalog = StickerCatalogRecord(
+            revision=catalog.get("revision", 1),
+            sets={key: StickerSetRecord(**value) for key, value in catalog.get("sets", {}).items()},
+            assets={key: StickerAssetRecord(**value) for key, value in catalog.get("assets", {}).items()},
+        )
+        self.sticker_libraries = {
+            str(user_id): StickerLibraryRecord(**value)
+            for user_id, value in payload.get("sticker_libraries", {}).items()
+        }
         self.stories = {entry["story_id"]: StoryRecord(**entry) for entry in payload.get("stories", [])}
 
         self.blocked_users = {}
@@ -764,6 +782,8 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS account_settings (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS gif_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS sticker_catalog (catalog_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history_views (
@@ -863,7 +883,8 @@ class InMemoryState:
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
-                          "conversation_reports", "account_settings", "account_features", "gif_libraries", "stories", "call_history", "history_views", "push_tokens"):
+                          "conversation_reports", "account_settings", "account_features", "gif_libraries",
+                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "history_views", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -892,6 +913,14 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO gif_libraries (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(asdict(value))) for uid, value in self.gif_libraries.copy().items()],
+            )
+            conn.execute(
+                "INSERT INTO sticker_catalog (catalog_id, payload) VALUES (?, ?)",
+                ("global", json.dumps(asdict(self.sticker_catalog))),
+            )
+            conn.executemany(
+                "INSERT INTO sticker_libraries (user_id, payload) VALUES (?, ?)",
+                [(uid, json.dumps(asdict(value))) for uid, value in self.sticker_libraries.copy().items()],
             )
             conn.executemany(
                 "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (?, ?, ?)",
@@ -1236,6 +1265,12 @@ class InMemoryState:
             payload["gif_libraries"] = {
                 uid: json.loads(value)
                 for uid, value in conn.execute("SELECT user_id, payload FROM gif_libraries")
+            }
+            catalog = conn.execute("SELECT payload FROM sticker_catalog WHERE catalog_id = ?", ("global",)).fetchone()
+            payload["sticker_catalog"] = json.loads(catalog[0]) if catalog else {}
+            payload["sticker_libraries"] = {
+                uid: json.loads(value)
+                for uid, value in conn.execute("SELECT user_id, payload FROM sticker_libraries")
             }
             payload["stories"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM stories")]
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]

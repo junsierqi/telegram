@@ -47,7 +47,19 @@ enum class MessageType : std::uint16_t {
     kGifCatalogItemResponse = 39,
     kGifLibraryUpdateRequest = 40,
     kGifLibraryUpdateResponse = 41,
-    kGifLibraryChanged = 42
+    kGifLibraryChanged = 42,
+    kStickerCatalogRequest = 43,
+    kStickerCatalogResponse = 44,
+    kStickerCatalogItemRequest = 45,
+    kStickerCatalogItemResponse = 46,
+    kStickerLibraryUpdateRequest = 47,
+    kStickerLibraryUpdateResponse = 48,
+    kStickerLibraryChanged = 49,
+    kStickerCatalogChanged = 50,
+    kStickerSetPublishRequest = 51,
+    kStickerSetPublishResponse = 52,
+    kStickerSetWithdrawRequest = 53,
+    kStickerSetWithdrawResponse = 54
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
@@ -134,6 +146,30 @@ enum class MessageType : std::uint16_t {
         return "gif_library_update_response";
     case MessageType::kGifLibraryChanged:
         return "gif_library_changed";
+    case MessageType::kStickerCatalogRequest:
+        return "sticker_catalog_request";
+    case MessageType::kStickerCatalogResponse:
+        return "sticker_catalog_response";
+    case MessageType::kStickerCatalogItemRequest:
+        return "sticker_catalog_item_request";
+    case MessageType::kStickerCatalogItemResponse:
+        return "sticker_catalog_item_response";
+    case MessageType::kStickerLibraryUpdateRequest:
+        return "sticker_library_update_request";
+    case MessageType::kStickerLibraryUpdateResponse:
+        return "sticker_library_update_response";
+    case MessageType::kStickerLibraryChanged:
+        return "sticker_library_changed";
+    case MessageType::kStickerCatalogChanged:
+        return "sticker_catalog_changed";
+    case MessageType::kStickerSetPublishRequest:
+        return "sticker_set_publish_request";
+    case MessageType::kStickerSetPublishResponse:
+        return "sticker_set_publish_response";
+    case MessageType::kStickerSetWithdrawRequest:
+        return "sticker_set_withdraw_request";
+    case MessageType::kStickerSetWithdrawResponse:
+        return "sticker_set_withdraw_response";
     case MessageType::kServiceCommand:
         return "service_command";
     }

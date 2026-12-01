@@ -152,6 +152,9 @@ from .protocol import (
     ProfilePhotosRequestPayload,
     PersonalChannelRequestPayload,
     GifCatalogRequestPayload,
+    StickerCatalogRequestPayload,
+    StickerLibraryRequestPayload,
+    StickerSetRequestPayload,
     GifCatalogItemRequestPayload,
     ProfilePhotosResponsePayload,
     ProfileAvatarUpdateResponsePayload,
@@ -184,6 +187,7 @@ from .connection_registry import ConnectionRegistry, Writer
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.gif_library import GifLibraryService
+from .services.sticker_library import StickerLibraryService
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusService
 from .services.voice_privacy import VoicePrivacyService
@@ -276,6 +280,7 @@ class ServerApplication:
             on_history_reopened=self._push_reopened_history,
         )
         self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
+        self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
@@ -2026,10 +2031,67 @@ class ServerApplication:
                     actor_user_id=session.user_id, message=error,
                 )
 
+        if message_type in (MessageType.STICKER_CATALOG_REQUEST, MessageType.STICKER_CATALOG_ITEM_REQUEST,
+                            MessageType.STICKER_LIBRARY_UPDATE_REQUEST, MessageType.STICKER_SET_PUBLISH_REQUEST,
+                            MessageType.STICKER_SET_WITHDRAW_REQUEST):
+            try:
+                assert isinstance(payload, (StickerCatalogRequestPayload, StickerLibraryRequestPayload,
+                                            StickerSetRequestPayload))
+                if payload.actor != session.user_id:
+                    raise ServiceError(ErrorCode.SESSION_ACTOR_MISMATCH)
+                if message_type == MessageType.STICKER_CATALOG_REQUEST:
+                    result = self.sticker_library.query(session.user_id, payload.query, payload.set_id, payload.offset)
+                    response_type = MessageType.STICKER_CATALOG_RESPONSE
+                elif message_type == MessageType.STICKER_CATALOG_ITEM_REQUEST:
+                    item = self.sticker_library.item(session.user_id, payload.scope, payload.revision, payload.id)
+                    result = {"user_id": session.user_id, "scope": payload.scope,
+                              "revision": payload.revision, "item": item}
+                    response_type = MessageType.STICKER_CATALOG_ITEM_RESPONSE
+                elif message_type == MessageType.STICKER_LIBRARY_UPDATE_REQUEST:
+                    result = self.sticker_library.update(
+                        session.user_id, payload.scope, payload.revision, payload.id, payload.operation, payload.enabled,
+                    )
+                    result.update({"id": payload.id, "operation": payload.operation, "enabled": payload.enabled})
+                    response_type = MessageType.STICKER_LIBRARY_UPDATE_RESPONSE
+                    if result["changed"]:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                            message_type=MessageType.STICKER_LIBRARY_CHANGED,
+                            payload={"user_id": session.user_id, "revision": result["revision"]},
+                            correlation_id=f"push_sticker_library_{correlation_id}",
+                        )
+                else:
+                    if message_type == MessageType.STICKER_SET_PUBLISH_REQUEST:
+                        result = self.sticker_library.publish_set(
+                            session.user_id, payload.title, payload.short_name, payload.attachment_ids,
+                        )
+                        response_type = MessageType.STICKER_SET_PUBLISH_RESPONSE
+                    else:
+                        result = self.sticker_library.withdraw_set(session.user_id, payload.set_id, payload.revision)
+                        response_type = MessageType.STICKER_SET_WITHDRAW_RESPONSE
+                    result["user_id"] = session.user_id
+                    self._fanout_to_users(
+                        user_ids=list(self.state.users), origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.STICKER_CATALOG_CHANGED,
+                        payload={"revision": self.state.sticker_catalog.revision},
+                        correlation_id=f"push_sticker_catalog_{correlation_id}",
+                    )
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as error:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=error,
+                )
+
         if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:
             try:
                 assert isinstance(payload, AttachmentFetchRequestPayload)
                 fetched = self.gif_library.fetch(session.user_id, payload.attachment_id)
+                if fetched is None:
+                    fetched = self.sticker_library.fetch(session.user_id, payload.attachment_id)
                 if fetched is None:
                     fetched = self.chat_service.fetch_attachment(
                         attachment_id=payload.attachment_id,

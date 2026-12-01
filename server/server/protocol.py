@@ -98,6 +98,8 @@ class ErrorCode(StrEnum):
     INVALID_PERSONAL_CHANNEL = "invalid_personal_channel"
     GIF_LIBRARY_CONFLICT = "gif_library_conflict"
     GIF_LIBRARY_LIMIT = "gif_library_limit"
+    STICKER_LIBRARY_CONFLICT = "sticker_library_conflict"
+    STICKER_LIBRARY_LIMIT = "sticker_library_limit"
     PERSONAL_CHANNEL_CONFLICT = "personal_channel_conflict"
     PROFILE_BIO_PRIVACY_CONFLICT = "profile_bio_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
@@ -244,6 +246,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_PERSONAL_CHANNEL: "Select a public broadcast channel you manage.",
     ErrorCode.GIF_LIBRARY_CONFLICT: "Your GIF library changed. Reload and try again.",
     ErrorCode.GIF_LIBRARY_LIMIT: "Remove a saved GIF before adding another one.",
+    ErrorCode.STICKER_LIBRARY_CONFLICT: "Your sticker catalogue changed. Reload and try again.",
+    ErrorCode.STICKER_LIBRARY_LIMIT: "The sticker library limit has been reached.",
     ErrorCode.PERSONAL_CHANNEL_CONFLICT: "Your personal channel changed on another device. Reload and try again.",
     ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT: "Your bio privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_PRIVACY_CONFLICT: "Your voice message privacy settings changed on another device. Reload and try again.",
@@ -635,6 +639,18 @@ class MessageType(StrEnum):
     GIF_LIBRARY_UPDATE_REQUEST = "gif_library_update_request"
     GIF_LIBRARY_UPDATE_RESPONSE = "gif_library_update_response"
     GIF_LIBRARY_CHANGED = "gif_library_changed"
+    STICKER_CATALOG_REQUEST = "sticker_catalog_request"
+    STICKER_CATALOG_RESPONSE = "sticker_catalog_response"
+    STICKER_CATALOG_ITEM_REQUEST = "sticker_catalog_item_request"
+    STICKER_CATALOG_ITEM_RESPONSE = "sticker_catalog_item_response"
+    STICKER_LIBRARY_UPDATE_REQUEST = "sticker_library_update_request"
+    STICKER_LIBRARY_UPDATE_RESPONSE = "sticker_library_update_response"
+    STICKER_LIBRARY_CHANGED = "sticker_library_changed"
+    STICKER_CATALOG_CHANGED = "sticker_catalog_changed"
+    STICKER_SET_PUBLISH_REQUEST = "sticker_set_publish_request"
+    STICKER_SET_PUBLISH_RESPONSE = "sticker_set_publish_response"
+    STICKER_SET_WITHDRAW_REQUEST = "sticker_set_withdraw_request"
+    STICKER_SET_WITHDRAW_RESPONSE = "sticker_set_withdraw_response"
     PERSONAL_CHANNEL_UPDATE_REQUEST = "personal_channel_update_request"
     PERSONAL_CHANNEL_RESPONSE = "personal_channel_response"
     PERSONAL_CHANNEL_CHANGED = "personal_channel_changed"
@@ -2360,6 +2376,34 @@ class GifLibraryUpdateResponsePayload:
 
 
 @dataclass(slots=True)
+class StickerCatalogRequestPayload:
+    actor: str = ""
+    query: str = ""
+    set_id: str = ""
+    offset: str = ""
+
+
+@dataclass(slots=True)
+class StickerLibraryRequestPayload:
+    actor: str = ""
+    scope: str = ""
+    revision: int | None = None
+    id: str = ""
+    operation: str = ""
+    enabled: bool | None = None
+
+
+@dataclass(slots=True)
+class StickerSetRequestPayload:
+    actor: str = ""
+    title: str = ""
+    short_name: str = ""
+    attachment_ids: list[str] = field(default_factory=list)
+    set_id: str = ""
+    revision: int | None = None
+
+
+@dataclass(slots=True)
 class PersonalChannelDescriptor:
     conversation_id: str
     title: str
@@ -3146,6 +3190,22 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.GIF_CATALOG_REQUEST:
         return GifCatalogRequestPayload(
             actor=payload.get("actor", ""), query=payload.get("query", ""), offset=payload.get("offset", ""),
+        )
+    if message_type == MessageType.STICKER_CATALOG_REQUEST:
+        return StickerCatalogRequestPayload(
+            actor=payload.get("actor", ""), query=payload.get("query", ""),
+            set_id=payload.get("set_id", ""), offset=payload.get("offset", ""),
+        )
+    if message_type in (MessageType.STICKER_CATALOG_ITEM_REQUEST, MessageType.STICKER_LIBRARY_UPDATE_REQUEST):
+        return StickerLibraryRequestPayload(
+            actor=payload.get("actor", ""), scope=payload.get("scope", ""), revision=payload.get("revision"),
+            id=payload.get("id", ""), operation=payload.get("operation", ""), enabled=payload.get("enabled"),
+        )
+    if message_type in (MessageType.STICKER_SET_PUBLISH_REQUEST, MessageType.STICKER_SET_WITHDRAW_REQUEST):
+        return StickerSetRequestPayload(
+            actor=payload.get("actor", ""), title=payload.get("title", ""),
+            short_name=payload.get("short_name", ""), attachment_ids=payload.get("attachment_ids", []),
+            set_id=payload.get("set_id", ""), revision=payload.get("revision"),
         )
     if message_type in (MessageType.GIF_CATALOG_ITEM_REQUEST, MessageType.GIF_LIBRARY_UPDATE_REQUEST):
         return GifCatalogItemRequestPayload(

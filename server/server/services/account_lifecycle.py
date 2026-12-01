@@ -26,6 +26,7 @@ from typing import Callable, Optional
 from ..crypto import verify_password
 from ..protocol import AccountInactivityResponsePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
+from ..sticker_library import prune_sticker_assets
 from .attachment_store import message_attachment_ids
 from .two_fa import TwoFAService, verify_totp
 
@@ -42,6 +43,7 @@ _DELETION_FIELDS = (
     "pinned_conversations", "archived_conversations", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
+    "sticker_catalog", "sticker_libraries",
 )
 
 
@@ -269,7 +271,8 @@ class AccountLifecycleService:
         return self._commit_account_removal(user_id)
 
     def _commit_account_removal(self, user_id: str) -> dict:
-        with self._state.stories_lock, self._state.calls_lock, self._state.gif_libraries_lock:
+        with (self._state.stories_lock, self._state.calls_lock, self._state.gif_libraries_lock,
+              self._state.sticker_libraries_lock):
             staged = copy(self._state)
             vars(staged).update(deepcopy({name: getattr(self._state, name) for name in _DELETION_FIELDS}))
             summary, orphaned_media = self._remove_account(staged, user_id)
@@ -373,6 +376,11 @@ class AccountLifecycleService:
         library = state.gif_libraries.pop(user_id, None)
         if library:
             orphaned_media.extend(item.storage_key for item in library.items if item.storage_key)
+        state.sticker_libraries.pop(user_id, None)
+        for pack in state.sticker_catalog.sets.values():
+            if pack.owner_user_id == user_id:
+                pack.owner_user_id = TOMBSTONE_USER_ID
+        orphaned_media.extend(prune_sticker_assets(state.sticker_catalog, state.sticker_libraries))
         visible_attachments = {
             key for conversation in state.conversations.values() for row in conversation.messages
             if not row.get("deleted") for key in message_attachment_ids(row)

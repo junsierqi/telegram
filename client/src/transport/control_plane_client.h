@@ -42,6 +42,13 @@ public:
 
     ControlPlaneClient();
     ~ControlPlaneClient() override;
+    media::StickerPage sticker_catalog_query(const media::StickerRequest& request) override;
+    std::optional<media::StickerItem> sticker_catalog_item(const std::string& actor, const std::string& scope,
+        std::uint64_t revision, const std::string& id) override;
+    media::StickerActionResult sticker_catalog_action(const media::StickerAction& action) override;
+    [[nodiscard]] std::uint64_t sticker_catalog_change_sequence() const noexcept override {
+        return sticker_catalog_change_sequence_.load();
+    }
     media::GifPage gif_catalog_query(const media::GifRequest& request) override;
     std::optional<media::GifItem> gif_catalog_item(const std::string& actor, const std::string& scope,
         std::uint64_t revision, const std::string& id) override;
@@ -466,6 +473,7 @@ private:
     std::atomic<int> correlation_counter_ {0};
     std::atomic<int> sequence_counter_ {0};
     std::atomic<std::uint64_t> gif_catalog_change_sequence_ {0};
+    std::atomic<std::uint64_t> sticker_catalog_change_sequence_ {0};
 
     unsigned rpc_timeout_ms_ {3000};
 
