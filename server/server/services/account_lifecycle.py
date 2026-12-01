@@ -221,17 +221,26 @@ class AccountLifecycleService:
                 conv.group_policy = {**conv.group_policy, "tag_revision": conv.group_policy["tag_revision"] + 1,
                     "member_tags": {peer: tag for peer, tag in tags.items() if peer != user_id}}
                 changed = True
+            retained_messages = []
             for msg in conv.messages:
-                if msg.get("sender_user_id") == user_id:
-                    msg["sender_user_id"] = TOMBSTONE_USER_ID
-                    msg["text"] = ""
-                    msg["deleted"] = True
-                    msg.pop("attachment_id", None)
-                    messages_tombstoned += 1
-                    changed = True
+                if msg.get("sender_user_id") != user_id:
+                    retained_messages.append(msg)
+                    continue
+                changed = True
+                if msg.get("scheduled"):
+                    continue
+                retained_messages.append({
+                    "message_id": msg["message_id"],
+                    "sender_user_id": TOMBSTONE_USER_ID,
+                    "created_at_ms": int(msg.get("created_at_ms", 0)),
+                    "text": "",
+                    "deleted": True,
+                })
+                messages_tombstoned += 1
             if changed:
                 # Membership and message tombstones commit together. Older
                 # viewers need a fresh authoritative snapshot of this chat.
+                conv.messages = retained_messages
                 conv.change_seq += 1
                 conv.changes.clear()
 

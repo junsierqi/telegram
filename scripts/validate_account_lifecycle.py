@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
@@ -348,6 +349,22 @@ def check_deleted_account_media(**storage):
         })
         assert forwarded_message["type"] == "message_deliver"
         assert forwarded_message["payload"]["attachment_id"] == forwarded["attachment_id"]
+        forwarded_back = alice.request(MessageType.MESSAGE_FORWARD, {
+            "source_conversation_id": peer, "source_message_id": forwarded_message["payload"]["message_id"],
+            "target_conversation_id": peer,
+        })
+        assert forwarded_back["type"] == "message_deliver"
+        poll = alice.request(MessageType.POLL_CREATE_REQUEST, {
+            "conversation_id": peer, "question": "Private lunch poll", "options": ["Soup", "Salad"],
+        })
+        assert poll["type"] == "poll_updated"
+        due = int(time.time() * 1000) + 60_000
+        scheduled = alice.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": peer, "text": "Private scheduled draft", "scheduled_at_ms": due,
+        })
+        assert scheduled["type"] == "message_deliver" and scheduled["payload"]["scheduled"]
+        draft_id = scheduled["payload"]["message_id"]
+        tombstone_ids = {forwarded_back["payload"]["message_id"], poll["payload"]["message_id"]}
         remote = alice.request(MessageType.REMOTE_INVITE, {
             "requester_device_id": "connection-fixture-alice", "target_device_id": "connection-fixture-bob",
         })
@@ -371,9 +388,15 @@ def check_deleted_account_media(**storage):
         denied = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": orphaned["attachment_id"]})
         assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_attachment"
         assert not any(event["type"] == "session_ended" for event in bob.pending)
+        assert not app.chat_service.release_due_scheduled(now_ms=due + 1)
 
     restored = ServerApplication(**storage)
     assert remote_id not in restored.state.remote_sessions and "u_alice" not in restored.state.users
+    messages = {item["message_id"]: item for item in restored.state.conversations[peer].messages}
+    assert draft_id not in messages, "The deleted account's unpublished draft remained stored"
+    for message_id in tombstone_ids:
+        expected = {"message_id", "sender_user_id", "created_at_ms", "text", "deleted"}
+        assert messages[message_id].keys() == expected, messages[message_id]
     with local_server(restored) as endpoint, Peer(endpoint) as bob:
         bob.login("bob")
         kept = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": forwarded["attachment_id"]})
