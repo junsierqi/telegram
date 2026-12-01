@@ -17,6 +17,11 @@ struct DownloadDeletePlan {
     QString error;
     bool ok() const {return error.isEmpty();}
 };
+// Capture the copies covered by a confirmation before presenting it.
+QVector<LocalDownload> snapshot_history_delete(const LocalDownloadIndex&, const QString& account,
+                                              const QStringList& row_ids);
+DownloadDeletePlan commit_history_delete(LocalDownloadIndex&, const QString& account,
+                                         const QVector<LocalDownload>& confirmed);
 // First commit the exact metadata removal. On failure no file operation is
 // authorized. The UI schedules small file batches from this immutable plan.
 DownloadDeletePlan prepare_history_delete(LocalDownloadIndex&,const QString& account,const QStringList& row_ids);

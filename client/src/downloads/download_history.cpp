@@ -2,6 +2,7 @@
 #include "text/search_words.h"
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMap>
@@ -39,13 +40,49 @@ QVector<DownloadHistoryRow> history_rows(const LocalDownloadIndex& index,const Q
     std::stable_sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.latest.details.started_ms>b.latest.details.started_ms;});
     return result;
 }
-DownloadDeletePlan prepare_history_delete(LocalDownloadIndex& index,const QString& account,const QStringList& ids) {
+QVector<LocalDownload> snapshot_history_delete(const LocalDownloadIndex& index, const QString& account,
+                                              const QStringList& row_ids) {
+    QVector<LocalDownload> files;
+    if (account.isEmpty() || row_ids.isEmpty()) {
+        return files;
+    }
+    const QSet<QString> selected(row_ids.begin(), row_ids.end());
+    for (const auto& file : index.records()) {
+        if (file.key.account == account && selected.contains(history_row_id(file))) {
+            files.push_back(file);
+        }
+    }
+    return files;
+}
+
+DownloadDeletePlan commit_history_delete(LocalDownloadIndex& index, const QString& account,
+                                         const QVector<LocalDownload>& confirmed) {
     DownloadDeletePlan plan;
-    if(account.isEmpty()||ids.isEmpty())return plan;
-    const QSet<QString> chosen(ids.begin(),ids.end());
-    for(const auto& value:index.records())if(value.key.account==account&&chosen.contains(history_row_id(value)))plan.files.push_back(value);
-    if(!index.forget_entries(plan.files)){plan.files.clear();plan.error="Download history could not be updated. No files were deleted.";}
+    if (account.isEmpty() || confirmed.isEmpty()) {
+        return plan;
+    }
+    QHash<QString, const LocalDownload*> snapshots;
+    for (const auto& file : confirmed) {
+        if (file.key.account == account) {
+            snapshots.insert(file.path, &file);
+        }
+    }
+    for (const auto& file : index.records()) {
+        const auto* expected = snapshots.value(file.path, nullptr);
+        if (expected && *expected == file) {
+            plan.files.push_back(file);
+        }
+    }
+    if (!index.forget_entries(plan.files)) {
+        plan.files.clear();
+        plan.error = "Download history could not be updated. No files were deleted.";
+    }
     return plan;
+}
+
+DownloadDeletePlan prepare_history_delete(LocalDownloadIndex& index, const QString& account,
+                                         const QStringList& row_ids) {
+    return commit_history_delete(index, account, snapshot_history_delete(index, account, row_ids));
 }
 DownloadFileRemoval remove_recorded_file(const LocalDownload& value,const LocalDownloadIndex* index) {
     if(index&&index->contains_location(value.path))return DownloadFileRemoval::Changed;

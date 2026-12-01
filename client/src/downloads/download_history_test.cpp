@@ -40,6 +40,24 @@ int main(int argc,char** argv){
     for(const auto& value:plan.files)check(remove_recorded_file(value)==DownloadFileRemoval::Removed);
     check(!QFileInfo::exists(first.path)&&!QFileInfo::exists(second.path)&&QFileInfo::exists(external.path)&&QFileInfo::exists(foreign.path));
     check(index.restore_entries(plan.files)&&!index.find(key));
+    const auto before_prompt = write_download(dir.path(), "before-prompt.txt", "original");
+    const auto replaced = write_download(dir.path(), "replaced-after-prompt.txt", "first version");
+    check(before_prompt.ok() && replaced.ok());
+    check(index.record(key, before_prompt.path, {"message-a", "before-prompt.txt", "text/plain", 3000}));
+    check(index.record(key, replaced.path, {"message-a", "replaced-after-prompt.txt", "text/plain", 3100}));
+    const auto confirmed = snapshot_history_delete(index, key.account, {messageRow});
+    check(confirmed.size() == 2);
+    const auto after_prompt = write_download(dir.path(), "after-prompt.txt", "late copy");
+    check(after_prompt.ok()
+          && index.record(key, after_prompt.path, {"message-a", "after-prompt.txt", "text/plain", 3200}));
+    check(write_selected(replaced.path, "second version written while the confirmation was open").ok()
+          && index.record(key, replaced.path, {"message-a", "replaced-after-prompt.txt", "text/plain", 3300}));
+    const auto confirmed_plan = commit_history_delete(index, key.account, confirmed);
+    check(confirmed_plan.ok() && confirmed_plan.files.size() == 1
+          && confirmed_plan.files.front().path == before_prompt.path);
+    check(remove_recorded_file(confirmed_plan.files.front(), &index) == DownloadFileRemoval::Removed);
+    check(QFileInfo::exists(replaced.path) && QFileInfo::exists(after_prompt.path));
+    check(index.forget_entries(snapshot_history_delete(index, key.account, {messageRow})));
     const auto changed=write_download(dir.path(),"changed.txt","old");check(changed.ok()&&index.record(key,changed.path,{"message-a","changed.txt","text/plain",5000}));
     const auto changePlan=prepare_history_delete(index,key.account,{messageRow});check(changePlan.ok()&&changePlan.files.size()==1&&write_selected(changed.path,"new user bytes").ok());
     check(remove_recorded_file(changePlan.files[0])==DownloadFileRemoval::Changed&&index.restore_entries(changePlan.files)&&!index.find(key)&&QFileInfo::exists(changed.path));
