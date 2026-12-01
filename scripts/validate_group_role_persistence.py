@@ -141,11 +141,13 @@ def test_postgres_adapter_only():
 
         def fetchall(self):
             if 'FROM users' in self.query:
-                return [(user, user, 'owned-fixture-hash', user, '', '', '') for user in ('u_alice', 'u_bob', 'u_carol')]
+                return [(user, user, 'owned-fixture-hash', user, '', '', '', '', '')
+                        for user in ('u_alice', 'u_bob', 'u_carol')]
             if self.query.startswith('SELECT conversation_id, title, participant_user_ids'):
                 assert 'change_seq, roles' in self.query, 'PG role select missing'
                 return [('fixture-group', 'Fixture', ['u_alice', 'u_bob', 'u_carol'], {}, 2,
-                         json.dumps(expected) if self.encoded else expected, "fixture-group-avatar", "", "", {}, {}, "")]
+                         json.dumps(expected) if self.encoded else expected,
+                         'fixture-group-avatar', 'group', '', {}, {}, '', 0, {})]
             return []
     for encoded in (False, True):
         cursor = Cursor(encoded)

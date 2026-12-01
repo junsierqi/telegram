@@ -152,10 +152,13 @@ class RecordingCursor:
     def fetchall(self):
         if 'FROM users' in self.query:
             assert 'two_fa_secret' in self.query, 'PG adapter did not select enrollment field'
-            return [('u_fixture', 'fixture', 'fixture-hash', 'Fixture', self.fixture_secret, "fixture-avatar", "fixture@example.test")]
+            return [('u_fixture', 'fixture', 'fixture-hash', 'Fixture', self.fixture_secret,
+                     'fixture-avatar', 'fixture@example.test', '', '')]
         return []
 
     def fetchone(self):
+        if self.query == "SELECT COALESCE(MAX(version), 0) FROM schema_migrations":
+            return (POSTGRES_SCHEMA_VERSION - 1,)
         return None
 
 
