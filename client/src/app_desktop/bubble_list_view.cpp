@@ -720,7 +720,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case AvatarNameRole: { const auto id=QString::fromStdString(m.sender_user_id); return sender_names_.value(id,id); }
         case ColorSeedRole: return QString::fromStdString(conv && conv->peer_kind=="channel" ? conv->conversation_id : m.sender_user_id);
         case TailRole: return !m.message_id.empty() && (!sample_metadata_enabled_ || (m.text.rfind("[system]",0)!=0 && m.text.rfind("[date]",0)!=0)) && !adjacent(row+1)
-            && !(!m.deleted && (m.mime_type.rfind("image/",0)==0 || m.mime_type.rfind("video/",0)==0) && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
+            && !(!m.deleted && (m.inline_mime().rfind("image/",0)==0 || m.inline_mime().rfind("video/",0)==0) && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
         case MessageIdRole:    return QString::fromStdString(m.message_id);
         case OutgoingRole:     return m.sender_user_id==current_user_id_ && (!conv || conv->peer_kind!="channel");
         case SenderRole: {
@@ -815,7 +815,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const auto& other=messages_[target];
             if(other.deleted) return QStringLiteral("Deleted message");
             if(other.formatting.has_spoilers()) return QStringLiteral("Spoiler");
-            if(other.text.empty() && !other.attachment_id.empty()) return other.mime_type.rfind("audio/",0)==0 ? QStringLiteral("Voice message") : other.mime_type.rfind("image/",0)==0 ? QStringLiteral("Photo") : QString::fromStdString(other.filename);
+            if(other.text.empty() && !other.attachment_id.empty()) return other.inline_mime().rfind("audio/",0)==0 ? QStringLiteral("Voice message") : other.inline_mime().rfind("image/",0)==0 ? QStringLiteral("Photo") : QString::fromStdString(other.filename);
             return QString::fromStdString(other.text);
         }
         case ForwardedFromRole: {
@@ -842,7 +842,8 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(m.text).contains(search_query_, Qt::CaseInsensitive);
         }
         case AttachmentIdRole: return m.deleted ? QString() : QString::fromStdString(m.attachment_id);
-        case AttachmentMimeRole: return m.deleted ? QString() : QString::fromStdString(m.mime_type);
+        case AttachmentMimeRole: return m.deleted || media::is_sent_as_file(m.document_media)
+                ? QString() : QString::fromStdString(m.mime_type);
         case FilenameRole: return m.deleted ? QString() : QString::fromStdString(m.filename);
         case SizeBytesRole: return QVariant::fromValue<qlonglong>(m.deleted ? 0 : m.size_bytes);
         case BottomViewsRole: return sample_metadata_enabled_ ? parsed_meta_count(QString::fromStdString(m.text), QStringLiteral("views")) : 0;
@@ -863,6 +864,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case MediaDimensionsRole: {if(m.deleted)return QSize();const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));return info.dimensions.isEmpty()?thumbnails_.value(QString::fromStdString(m.attachment_id)).size():info.dimensions;}
         case VideoDurationRole: return m.deleted ? qint64(-1) : video_durations_.value(QString::fromStdString(m.attachment_id),-1);
         case ThumbnailRole: {
+            if (media::is_sent_as_file(m.document_media)) return QVariant::fromValue(QPixmap());
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
             const QString key = QString::fromStdString(m.attachment_id);

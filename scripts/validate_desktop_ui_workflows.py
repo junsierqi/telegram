@@ -284,6 +284,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop displayed a peer's live emoji status and dropped it when it expired" in result.stdout
             assert "desktop scheduled and delivered a silent attachment with its formatted caption" in result.stdout
             assert "desktop scheduled and delivered a silent animation with typed metadata" in result.stdout
+            assert "desktop scheduled and delivered an original video as a downloadable file" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
@@ -446,6 +447,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert animation["formatting"]["spans"] == [{"offset": 0, "length": 6, "tags": "**"}]
         assert animation["document_media"] == {"kind": "animation", "width": 64, "height": 32, "duration_ms": 1000}
         assert restored.attachments[animation["attachment_id"]].filename == "workflow-animation.mp4"
+        video_file, = [message for message in restored.conversations["conv_alice_bob"].messages
+                       if message["text"] == "Review this video file"]
+        assert video_file["document_media"]["kind"] == "file"
+        file_attachment = restored.attachments[video_file["attachment_id"]]
+        assert file_attachment.filename == "workflow-video-file.mp4" and file_attachment.mime_type == "video/mp4"
         cleared, = [record for record in restored.conversations.values()
                     if set(record.participant_user_ids) == {"u_alice", history_peer["user_id"]}]
         assert cleared.messages == []
