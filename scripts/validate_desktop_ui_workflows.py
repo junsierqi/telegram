@@ -27,6 +27,7 @@ from server.server.control_plane import ThreadedControlPlaneServer
 from server.main import _build_call_media_grant
 from server.server.media_plane import ThreadedUdpMediaServer
 from server.server.state import ConversationRecord, InMemoryState
+from server.server.protocol import ErrorCode, ServiceError
 from server.server.services.two_fa import generate_totp_code, verify_totp
 
 
@@ -110,6 +111,31 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return message
 
     app.polls_service.create = provision_checklist_fixture
+    list_stories = app.stories_service.list
+    story_photo = app.stories_service.photo
+    story_grid_failures = {"list": 0, "photo": 0}
+
+    def fail_profile_list_once(viewer, owner, section, before):
+        result = list_stories(viewer, owner, section, before)
+        if (viewer == owner == "u_alice" and section == "profile"
+                and any(item["caption"] == "Story posted from desktop" for item in result["stories"])
+                and not story_grid_failures["list"]):
+            story_grid_failures["list"] += 1
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Fixture list interruption.")
+        return result
+
+    def fail_profile_photo_once(viewer, story_id, mark_viewed):
+        result = story_photo(viewer, story_id, mark_viewed)
+        story = app.state.stories.get(story_id)
+        if (viewer == "u_alice" and not mark_viewed and story
+                and story.caption == "Story posted from desktop"
+                and not story_grid_failures["photo"]):
+            story_grid_failures["photo"] += 1
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Fixture thumbnail interruption.")
+        return result
+
+    app.stories_service.list = fail_profile_list_once
+    app.stories_service.photo = fail_profile_photo_once
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
     friend = app.auth_service.register(username="contacts_ui_friend", password="fixture-contact-password",
                                        display_name="Contact Service Fixture", device_id="contacts-ui-fixture")
@@ -195,7 +221,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -215,8 +241,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "My Profile browsed, restored and deleted real photo history with cancellation" in result.stdout
             assert "desktop selected, published, opened and removed the real personal channel with account guards" in result.stdout
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
+            assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
+            assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name
@@ -632,7 +660,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 95 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 96 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

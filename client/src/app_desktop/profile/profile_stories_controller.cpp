@@ -1,0 +1,229 @@
+#include "app_desktop/profile/profile_stories_controller.h"
+
+#include "app_desktop/desktop_assets.h"
+#include "app_desktop/desktop_profile_header.h"
+#include "app_desktop/desktop_widgets.h"
+
+#include <QApplication>
+#include <QBuffer>
+#include <QDialog>
+#include <QEvent>
+#include <QImageReader>
+#include <QLabel>
+#include <QPainter>
+#include <QPushButton>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <set>
+#include <thread>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+
+QImage story_placeholder(bool video) {
+    QImage image(120, 175, QImage::Format_RGB32);
+    image.fill(native_theme_color("windowBgOver", QColor("#eeeeee")));
+    if (video) {
+        QPainter painter(&image);
+        const auto icon = desktop_assets::native_mask_image("story_grid_video_play", 1,
+            native_theme_color("windowSubTextFg", Qt::gray));
+        painter.drawImage((image.width() - icon.width()) / 2, (image.height() - icon.height()) / 2, icon);
+    }
+    return image;
+}
+
+QImage decode_thumbnail(const std::string& contents) {
+    if (contents.empty() || contents.size() > 8 * 1024 * 1024) {
+        return {};
+    }
+    auto bytes = QByteArray::fromStdString(contents);
+    QBuffer buffer(&bytes);
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "PNG");
+    const auto size = reader.size();
+    if (!size.isValid() || size.width() > 8192 || size.height() > 8192) {
+        return {};
+    }
+    reader.setScaledSize(size.scaled(240, 350, Qt::KeepAspectRatio));
+    return reader.read();
+}
+
+} // namespace
+
+ProfileStoriesController::ProfileStoriesController(QDialog* page,
+    std::shared_ptr<backend::ChatBackend> provider, std::string actor,
+    std::function<bool()> context_valid)
+    : QObject(page), page_(page), provider_(std::move(provider)), actor_(std::move(actor)),
+      context_valid_(std::move(context_valid)) {
+    setObjectName("projectProfileStoriesController");
+    section_ = page->findChild<QWidget*>("profileModalStories");
+    grid_ = dynamic_cast<NativeStoriesPhotoGrid*>(page->findChild<QWidget*>("profileModalStoriesGrid"));
+    status_ = page->findChild<QLabel*>("profileModalStoriesEmpty");
+    if (!section_ || !grid_ || !status_) {
+        return;
+    }
+    section_->setMinimumHeight(77);
+    section_->setMaximumHeight(QWIDGETSIZE_MAX);
+    section_->installEventFilter(this);
+    more_ = new QPushButton("Show more", section_);
+    more_->setObjectName("profileStoriesMore");
+    more_->setAutoDefault(false);
+    more_->hide();
+    auto* layout = qobject_cast<QVBoxLayout*>(section_->layout());
+    layout->insertWidget(layout->count() - 1, more_, 0, Qt::AlignHCenter);
+    connect(more_, &QPushButton::clicked, this, [this] { load(retry_append_); });
+    grid_->photoActivated = [this](int index) {
+        if (context_valid_() && page_->isVisible() && index >= 0
+            && index < static_cast<int>(stories_.size()) && open_story) {
+            open_story(stories_[index]);
+        }
+    };
+    auto* timer = new QTimer(this);
+    timer->setInterval(15000);
+    connect(timer, &QTimer::timeout, this, [this] {
+        if (!context_valid_()) {
+            grid_->setPhotos({});
+            grid_->hide();
+            status_->clear();
+            more_->hide();
+            return;
+        }
+        if (page_->isVisible()) {
+            refresh();
+        }
+    });
+    timer->start();
+    QTimer::singleShot(0, this, [this] { refresh(); });
+}
+
+void ProfileStoriesController::refresh() {
+    load(false);
+}
+
+bool ProfileStoriesController::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == section_ && event->type() == QEvent::Resize) {
+        update_geometry();
+    }
+    return QObject::eventFilter(watched, event);
+}
+
+void ProfileStoriesController::update_geometry() {
+    const int grid_height = photos_.empty() ? 0 : grid_->heightForWidth(section_->width() - 24);
+    section_->setMinimumHeight((std::max)(77, grid_height + 24
+        + (status_->isHidden() ? 0 : status_->height())
+        + (more_->isHidden() ? 0 : more_->sizeHint().height())));
+    section_->updateGeometry();
+}
+
+void ProfileStoriesController::load(bool append) {
+    if (!grid_ || pending_ || !context_valid_() || (append && next_before_.empty())) {
+        return;
+    }
+    pending_ = true;
+    retry_append_ = append;
+    more_->setEnabled(false);
+    if (stories_.empty()) {
+        status_->setText("Loading...");
+        status_->show();
+    }
+    const auto cursor = append ? next_before_ : std::string();
+    const auto loaded_count = stories_.size();
+    // Placeholders are painted on the GUI thread; media decoding stays off it.
+    const auto photo_fallback = story_placeholder(false);
+    const auto video_fallback = story_placeholder(true);
+    const auto owner = QPointer<ProfileStoriesController>(this);
+    std::thread([owner, provider = provider_, actor = actor_, cursor, append,
+                 photo_fallback, video_fallback, loaded_count] {
+        auto result = provider->list_stories(actor, "profile", cursor);
+        std::set<std::string> cursors;
+        while (!append && result.ok && result.stories.size() < loaded_count
+            && !result.next_before.empty()) {
+            if (!cursors.insert(result.next_before).second) {
+                result.ok = false;
+                break;
+            }
+            auto next = provider->list_stories(actor, "profile", result.next_before);
+            if (!next.ok) {
+                result.ok = false;
+                break;
+            }
+            result.stories.insert(result.stories.end(), next.stories.begin(), next.stories.end());
+            result.next_before = std::move(next.next_before);
+        }
+        std::vector<QImage> photos;
+        bool failed_media = false;
+        if (result.ok) {
+            for (const auto& item : result.stories) {
+                if (item.mime_type == "video/mp4") {
+                    photos.push_back(video_fallback);
+                    continue;
+                }
+                const auto media = provider->story_photo(item.id, false);
+                auto image = media.ok ? decode_thumbnail(media.contents) : QImage();
+                if (image.isNull()) {
+                    failed_media = true;
+                    image = photo_fallback;
+                }
+                photos.push_back(std::move(image));
+            }
+        }
+        QMetaObject::invokeMethod(qApp, [owner, append, cursor, result = std::move(result),
+                                       photos = std::move(photos), failed_media]() mutable {
+            if (!owner) {
+                return;
+            }
+            owner->pending_ = false;
+            if (!owner->context_valid_()) {
+                return;
+            }
+            std::set<std::string> ids;
+            bool valid = result.ok && (result.next_before.empty() || result.next_before != cursor);
+            for (const auto& story : result.stories) {
+                valid = valid && !story.id.empty() && story.owner_user_id == owner->actor_
+                    && story.on_profile && ids.insert(story.id).second;
+            }
+            if (!valid) {
+                owner->status_->setText("Stories could not be loaded.");
+                owner->status_->show();
+                owner->more_->setText("Retry");
+                owner->more_->setEnabled(true);
+                owner->more_->show();
+                owner->update_geometry();
+                return;
+            }
+            if (!append) {
+                owner->stories_.clear();
+                owner->photos_.clear();
+            }
+            for (size_t index = 0; index < result.stories.size(); ++index) {
+                const auto& story = result.stories[index];
+                const auto existing = std::find_if(owner->stories_.begin(), owner->stories_.end(),
+                    [&](const auto& item) { return item.id == story.id; });
+                if (existing == owner->stories_.end()) {
+                    owner->stories_.push_back(story);
+                    owner->photos_.push_back(std::move(photos[index]));
+                } else {
+                    const auto position = static_cast<size_t>(existing - owner->stories_.begin());
+                    *existing = story;
+                    owner->photos_[position] = std::move(photos[index]);
+                }
+            }
+            // Retry the failed page before advancing its pagination cursor.
+            owner->next_before_ = failed_media && append ? cursor : result.next_before;
+            owner->grid_->setPhotos(owner->photos_, std::vector<bool>(owner->photos_.size(), true));
+            owner->grid_->setVisible(!owner->photos_.empty());
+            owner->section_->setProperty("nativeStoriesCountKnown", true);
+            owner->status_->setText(owner->stories_.empty() ? "Your stories will be here."
+                : failed_media ? "Some previews could not be loaded." : QString());
+            owner->status_->setVisible(owner->stories_.empty() || failed_media);
+            owner->retry_append_ = failed_media ? append : true;
+            owner->more_->setText(failed_media ? "Retry" : "Show more");
+            owner->more_->setEnabled(true);
+            owner->more_->setVisible(failed_media || !owner->next_before_.empty());
+            owner->update_geometry();
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+} // namespace telegram_like::client::app_desktop

@@ -20,6 +20,7 @@
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
 #include "app_desktop/profile/personal_channel_card.h"
+#include "app_desktop/profile/profile_stories_controller.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -16408,6 +16409,22 @@ protected:
     }
 
     void setup_own_profile_stories(QDialog* page){
+        if (uses_project_backend()) {
+            auto* controller = new desktop_ui::ProfileStoriesController(
+                page, client_, store_.current_user_id(), own_photo_context(page));
+            const auto guarded = QPointer<desktop_ui::ProfileStoriesController>(controller);
+            controller->open_story = [this, guarded](const backend::StoryItem& item) {
+                show_project_story_photo(item, [guarded] {
+                    if (guarded) {
+                        guarded->refresh();
+                    }
+                });
+            };
+            if (auto* more = page->findChild<QPushButton*>("profileStoriesMore")) {
+                style_native_box_button(more);
+            }
+            return;
+        }
         const auto provider=client_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto valid=own_photo_context(page);const auto guarded=QPointer<QDialog>(page);
         setup_own_story_grid_actions(page);
         const auto schedule=[this,guarded,valid,provider,actor,scope](desktop_ui::PreviewOwnStoriesEmptyMetadata metadata){
@@ -38222,6 +38239,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "story photo fixture could not be prepared");
                 show_profile_reference_dialog();
                 auto* story_profile = first_top_level("profileModal");
+                require(story_profile, "My Profile did not open before the real Stories checks");
+                auto* profile_story_grid = dynamic_cast<desktop_ui::NativeStoriesPhotoGrid*>(
+                    story_profile->findChild<QWidget*>("profileModalStoriesGrid"));
+                auto* profile_story_controller = dynamic_cast<desktop_ui::ProfileStoriesController*>(
+                    story_profile->findChild<QObject*>("projectProfileStoriesController"));
+                require(profile_story_grid && profile_story_controller && wait_for([&] {
+                    return story_profile->findChild<QLabel*>("profileModalStoriesEmpty")->text()
+                        == "Your stories will be here.";
+                }), "My Profile did not resolve its real empty Stories state");
                 auto* story_entry = story_profile ? story_profile->findChild<QPushButton*>("projectProfileStories") : nullptr;
                 require(story_entry, "My Profile omitted its real Stories entry");
                 story_entry->click();
@@ -38249,6 +38275,46 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "story publication widened the selected audience or failed to keep it on the profile");
                 const auto row_id = "storyEntry_" + qstr(story.id);
                 require(wait_for([&] { return stories->findChild<QPushButton*>(row_id); }), "published story did not refresh its collection");
+                qobject_cast<QDialog*>(stories)->reject();
+                profile_story_controller->refresh();
+                auto* profile_story_status = story_profile->findChild<QLabel*>("profileModalStoriesEmpty");
+                auto* profile_story_retry = story_profile->findChild<QPushButton*>("profileStoriesMore");
+                require(wait_for([&] { return profile_story_status->text() == "Stories could not be loaded."; })
+                        && profile_story_retry->isEnabled() && profile_story_retry->text() == "Retry",
+                    "the interrupted profile list did not offer a retry");
+                profile_story_retry->click();
+                require(wait_for([&] { return profile_story_status->text() == "Some previews could not be loaded."; })
+                        && profile_story_retry->isEnabled() && profile_story_retry->text() == "Retry",
+                    "the interrupted thumbnail download did not offer a retry");
+                profile_story_retry->click();
+                require(wait_for([&] {
+                    return story_profile->isVisible() && profile_story_grid->photoCount() == 1
+                        && profile_story_status->isHidden();
+                }), "the real profile Stories grid did not load the published photo");
+                const auto grid_center = profile_story_grid->photoRect(0).center();
+                require(profile_story_grid->grab().toImage().pixelColor(grid_center) == QColor("#4477bb"),
+                    "the profile grid did not render the actual service image");
+                auto* profile_story_scroll = story_profile->findChild<QScrollArea*>("profileModalScroll");
+                require(profile_story_scroll, "My Profile omitted its native scroll area");
+                profile_story_scroll->ensureWidgetVisible(profile_story_grid, 0, 0);
+                qApp->processEvents();
+                require(story_profile->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-stories.png")),
+                    "the real profile Stories grid capture failed");
+                QMouseEvent grid_press(QEvent::MouseButtonPress, grid_center, grid_center,
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QMouseEvent grid_release(QEvent::MouseButtonRelease, grid_center, grid_center,
+                    Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(profile_story_grid, &grid_press);
+                QApplication::sendEvent(profile_story_grid, &grid_release);
+                auto* grid_story = qobject_cast<QDialog*>(first_top_level("projectStoryPhoto"));
+                require(grid_story && wait_for([&] {
+                    return grid_story->findChild<QWidget*>("projectStoryViewer");
+                }), "clicking a real profile thumbnail did not open the story");
+                grid_story->reject();
+                story_entry->click();
+                stories = first_top_level("projectStoryCollection");
+                require(stories && wait_for([&] { return stories->findChild<QPushButton*>(row_id); }),
+                    "the Stories collection could not be reopened after grid navigation");
                 stories->findChild<QPushButton*>(row_id)->click();
                 auto* story_photo = first_top_level("projectStoryPhoto");
                 require(story_photo && wait_for([&] { return story_photo->findChild<QWidget*>("projectStoryViewer"); }),
@@ -38265,6 +38331,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([] { return !first_top_level("projectStoryPhoto"); })
                         && client_->list_stories("u_alice", "profile").stories.empty(),
                         "removing a story from the profile did not update the service");
+                profile_story_controller->refresh();
+                require(wait_for([&] { return profile_story_grid->photoCount() == 0; }),
+                    "removing the story from the profile left its thumbnail in the grid");
+                std::cout << "[ok ] My Profile rendered real Stories thumbnails, opened them and refreshed profile removal\n";
                 telegram_like::client::exports::ExportOptions story_export_options;
                 story_export_options.types = telegram_like::client::exports::data::stories;
                 story_export_options.format = telegram_like::client::exports::Format::Both;

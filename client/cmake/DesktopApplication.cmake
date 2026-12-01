@@ -26,6 +26,8 @@ endif()
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.h"
 )
 if(WIN32)
     add_executable(app_desktop_preview WIN32 "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/preview_launcher.cpp")
