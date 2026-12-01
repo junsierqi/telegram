@@ -7,6 +7,9 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/settings/account_inactivity_pane.h"
+#include "downloads/download_preferences.h"
+#include "downloads/download_storage.h"
+#include "app_desktop/settings/native_download_path_pane.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
@@ -260,6 +263,7 @@ using telegram_like::client::app_desktop::DesktopCaption;
 
 namespace desktop_ui = telegram_like::client::app_desktop;
 namespace client_files = telegram_like::client::files;
+namespace client_downloads = telegram_like::client::downloads;
 namespace privacy = telegram_like::client::privacy;
 namespace client_media = telegram_like::client::media;
 
@@ -8612,7 +8616,7 @@ public:
                 }
             }
             if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0)) { open_photo_viewer(id); return; }
-            const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()) { attachment_id_->setText(aid); save_attachment(); }
+            const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()) { attachment_id_->setText(aid); save_attachment(aid, {}, {}, client_downloads::SaveIntent::Download); }
         });
         QObject::connect(qApp,&QCoreApplication::aboutToQuit,voice_playback_,&VoicePlayback::stop);
         voice_recording_bar_=new QWidget(); voice_recording_bar_->setObjectName("voiceRecordingBar"); voice_recording_bar_->setFixedHeight(46);
@@ -19948,6 +19952,140 @@ protected:
         panel->move(mapToGlobal(rect().center())-panel->rect().center());panel->show();panel->raise();panel->activateWindow();
     }
 
+    std::function<void(QString, desktop_ui::NativeDownloadPathPane::FolderResult)> download_path_picker_;
+    client_downloads::TemporaryDownloads temporary_downloads_;
+
+    QString temporary_download_owner() const {
+        const auto scope = qstr(store_.account_scope());
+        const auto user = qstr(store_.current_user_id());
+        return scope.isEmpty() || user.isEmpty() ? QString() : scope + '/' + user;
+    }
+
+    static QString temporary_download_parent() {
+        const auto root = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+        return root.isEmpty() ? QString() : QDir(root).filePath("telegram-like-downloads");
+    }
+
+    QString download_directory(const client_downloads::DownloadPreferences& preferences) {
+        const auto system = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (preferences.directory == client_downloads::DirectoryMode::Custom) {
+            return client_downloads::resolve_directory(preferences, {});
+        }
+        const bool temporary = preferences.directory == client_downloads::DirectoryMode::Temporary || system.isEmpty();
+        const auto base = temporary
+            ? temporary_downloads_.directory(temporary_download_owner(), temporary_download_parent())
+            : QDir(system).filePath("Telegram-like Desktop");
+        return client_downloads::resolve_directory(preferences, {temporary ? QString() : base, temporary ? base : QString()});
+    }
+
+    QDialog* show_native_download_path_dialog() {
+        auto sheet = native_settings_sheet("Choose download path", "downloadPathModal", 420);
+        const QPointer<QDialog> page(sheet.dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto valid = [this, page, provider, generation, actor, scope] {
+            return page && !page->property("downloadPathClosed").toBool() && !shutting_down_
+                && client_ == provider && session_generation_ == generation && store_.current_user_id() == actor
+                && store_.account_scope() == scope;
+        };
+        connect(page, &QDialog::finished, page, [page] {
+            if (page) {
+                page->setProperty("downloadPathClosed", true);
+            }
+        });
+
+        QSettings settings;
+        const bool system_available = !QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty();
+        auto* pane = new desktop_ui::NativeDownloadPathPane(
+            client_downloads::read_preferences(settings), system_available, page);
+        pane->setObjectName("downloadPathPane");
+        pane->valid = valid;
+        pane->chooseDirectory = [this, page, valid](QString initial, desktop_ui::NativeDownloadPathPane::FolderResult done) {
+            if (!valid()) {
+                return;
+            }
+            if (download_path_picker_) {
+                download_path_picker_(std::move(initial), std::move(done));
+                return;
+            }
+            const auto folder = QFileDialog::getExistingDirectory(page, "Choose download path", initial);
+            if (valid()) {
+                done(folder);
+            }
+        };
+        sheet.body->addWidget(pane);
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(16, 8, 16, 12);
+        footer->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        auto* save = new NativeBoxButton("Save");
+        cancel->setObjectName("downloadPathCancel");
+        save->setObjectName("downloadPathSave");
+        for (auto* button : {cancel, save}) {
+            button->setAutoDefault(false);
+            button->setFixedHeight(34);
+            button->setProperty("nativeCallFooter", true);
+            style_native_box_button(button);
+            footer->addWidget(button);
+        }
+        sheet.body->addLayout(footer);
+        pane->changed = [pane, save] { save->setEnabled(!pane->pending()); };
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+        connect(save, &QPushButton::clicked, page, [page, pane, valid] {
+            if (!valid()) {
+                page->reject();
+                return;
+            }
+            if (pane->pending()) {
+                return;
+            }
+            QSettings current;
+            const auto draft = pane->preferences();
+            if (!client_downloads::set_directory(current, draft.directory, draft.custom_directory)) {
+                pane->setError("The download path could not be saved.");
+                return;
+            }
+            page->accept();
+        });
+        present_dialog(page);
+        return page;
+    }
+
+    void add_download_path_settings(QVBoxLayout* body, QDialog* page) {
+        QSettings settings;
+        const auto preferences = client_downloads::read_preferences(settings);
+        const bool system_available = !QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty();
+        auto* path = native_settings_row(body, "Download path",
+            client_downloads::directory_label(preferences, system_available), "folder");
+        path->setObjectName("advancedDownloadPath");
+        path->setVisible(!preferences.ask_path);
+        connect(path, &QPushButton::clicked, page, [this, path, page, system_available] {
+            auto* chooser = show_native_download_path_dialog();
+            connect(chooser, &QDialog::finished, page, [path, system_available] {
+                QSettings current;
+                path->setValue(client_downloads::directory_label(client_downloads::read_preferences(current),
+                                                                 system_available));
+            });
+        });
+        auto* ask = new NativeSettingsToggleRow("Ask download path for each file");
+        ask->setObjectName("advancedAskDownloadPath");
+        ask->toggleButton()->setChecked(preferences.ask_path);
+        body->addWidget(ask);
+        connect(ask->toggleButton(), &QPushButton::toggled, page, [this, path, ask](bool enabled) {
+            QSettings current;
+            if (!client_downloads::set_ask_path(current, enabled)) {
+                const QSignalBlocker block(ask->toggleButton());
+                ask->toggleButton()->setChecked(!enabled);
+                show_native_toast("The download preference could not be saved.");
+                return;
+            }
+            path->setVisible(!enabled);
+        });
+    }
+
+
     void show_native_advanced_page() {
         auto sheet=native_settings_sheet("Advanced","nativeAdvancedModal"); native_settings_section(sheet.body,"Settings");
         auto* storage=native_settings_row(sheet.body,"Manage Local Storage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
@@ -19955,6 +20093,7 @@ protected:
         auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download");
         connect(export_data,&QPushButton::clicked,sheet.dialog,[this] { show_native_export_panel();
         });
+        add_download_path_settings(sheet.body, sheet.dialog);
         add_auto_download_settings_rows(sheet.body,sheet.dialog);
         native_settings_section(sheet.body,"Version and updates"); native_settings_row(sheet.body,"Version",QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion())->setEnabled(false); auto* updates=native_settings_row(sheet.body,"Check for Updates"); QObject::connect(updates,&QPushButton::clicked,sheet.dialog,[this] { statusBar()->showMessage("Updates are unavailable from this account service",3500); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
@@ -20858,6 +20997,7 @@ protected:
     }
 
     void finish_local_sign_out(bool account_deleted = false) {
+        (void)temporary_downloads_.retire(temporary_download_owner(), temporary_download_parent());
         if (account_deleted) {
             const auto cache = qstr(std::exchange(active_cache_file_, {}));
             if (!cache.isEmpty() && QFileInfo::exists(cache) && !QFile::remove(cache))
@@ -34984,6 +35124,45 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         return !rows.isEmpty() && rows.front().data(Model::AttachmentMimeRole).toString().isEmpty()
                             && rows.front().data(Model::FilenameRole).toString() == "workflow-video-file.mp4";
                     }), "the video file was not presented as a downloadable document");
+                    const auto destination = QDir(qstr(args_.smoke_save_dir)).filePath("configured-downloads");
+                    require(QDir().mkpath(destination), "could not create the isolated download destination");
+                    const auto original = QDir(destination).filePath("workflow-video-file.mp4");
+                    QFile previous(original);
+                    require(previous.open(QIODevice::WriteOnly) && previous.write("existing") == 8,
+                            "could not seed the existing file used for collision testing");
+                    previous.close();
+                    const auto old_picker = download_path_picker_;
+                    const auto restore_picker = qScopeGuard([&] { download_path_picker_ = old_picker; });
+                    download_path_picker_ = [destination](QString, desktop_ui::NativeDownloadPathPane::FolderResult done) {
+                        done(destination);
+                    };
+                    show_native_advanced_page();
+                    auto* advanced = first_top_level("nativeAdvancedModal");
+                    auto* path_row = advanced ? advanced->findChild<NativeSettingsRow*>("advancedDownloadPath") : nullptr;
+                    require(path_row && path_row->isVisible(), "Advanced did not expose the download destination");
+                    path_row->click();
+                    auto* path_page = first_top_level("downloadPathModal");
+                    auto* custom = path_page ? path_page->findChild<QRadioButton*>("downloadDirectory_2") : nullptr;
+                    require(custom, "download path did not expose the Custom folder choice");
+                    custom->click();
+                    auto* save_path = path_page->findChild<QPushButton*>("downloadPathSave");
+                    require(save_path && save_path->isEnabled(), "the selected download destination could not be saved");
+                    save_path->click();
+                    require(wait_for([&] {
+                        return !first_top_level("downloadPathModal") && QDir::cleanPath(QDir::fromNativeSeparators(path_row->value()))
+                            == QDir::cleanPath(destination);
+                    }), "Advanced did not read back the configured download path");
+                    modal_host_->dismissAll();
+                    QMetaObject::invokeMethod(messages_, "attachmentDownloadRequested", Qt::DirectConnection,
+                                              Q_ARG(QString, qstr(queued.message_id)));
+                    QFile downloaded(QDir(destination).filePath("workflow-video-file (2).mp4"));
+                    require(wait_for([&] { return QFileInfo(downloaded).size() == contents.size(); })
+                                && downloaded.open(QIODevice::ReadOnly) && downloaded.readAll() == contents,
+                            "chat download did not use the configured directory and collision-safe filename");
+                    require(previous.open(QIODevice::ReadOnly) && previous.readAll() == "existing",
+                            "automatic download overwrote an existing file");
+                    std::cout << "[ok ] desktop downloaded into the configured folder without overwriting an existing file\n";
+
                 }
                 std::cout << (as_file
                     ? "[ok ] desktop scheduled and delivered an original video as a downloadable file\n"
@@ -45250,55 +45429,82 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void save_attachment(const QString& explicitId={},const QString& forcedPath={},const std::string& sourcePeer={}) {
-        const auto conversation_id=sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
-        if (!client_ || preview_content_sharing_disabled(conversation_id)) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
-        const auto attachment_id = str(explicitId.isEmpty() ? attachment_id_->text().trimmed() : explicitId);
-        if (attachment_id.empty()) return;
-        const auto known_filename = store_.attachment_filename(conversation_id, attachment_id);
-        const QString path = forcedPath.isEmpty() ? QFileDialog::getSaveFileName(
-            this,
-            "Save attachment",
-            qstr(known_filename.empty() ? attachment_id + ".bin" : known_filename)
-        ) : forcedPath;
-        if(path.isEmpty() || preview_content_sharing_disabled(conversation_id) || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
-        save_attachment_->setEnabled(false);
-        set_transfer_progress("Downloading " + attachment_id, 35);
+    void save_attachment(const QString& explicit_id = {}, const QString& forced_path = {},
+                         const std::string& source_peer = {},
+                         client_downloads::SaveIntent intent = client_downloads::SaveIntent::SaveAs) {
+        const auto conversation_id = source_peer.empty() ? store_.selected_conversation_id() : source_peer;
+        if (!client_ || preview_content_sharing_disabled(conversation_id)) {
+            return;
+        }
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto attachment_id = explicit_id.isEmpty() ? attachment_id_->text().trimmed() : explicit_id;
+        if (attachment_id.isEmpty()) {
+            return;
+        }
+        auto filename = qstr(store_.attachment_filename(conversation_id, str(attachment_id)));
+        if (filename.isEmpty()) {
+            filename = attachment_id + ".bin";
+        }
+        filename = client_downloads::safe_filename(filename);
 
-        auto client = owner;
-        const auto save_path = str(path);
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user,conversation_id,scope] {
-            const auto fetched = client->fetch_attachment(attachment_id);
-            QMetaObject::invokeMethod(qApp, [this, fetched, save_path, window_guard, client,generation,user,conversation_id,scope] {
-                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
-                if (shutting_down_) return;
+        QSettings settings;
+        const auto preferences = client_downloads::read_preferences(settings);
+        const bool automatic = forced_path.isEmpty() && intent == client_downloads::SaveIntent::Download
+            && !preferences.ask_path;
+        const auto folder = forced_path.isEmpty() ? download_directory(preferences) : QString();
+        if (automatic && folder.isEmpty()) {
+            set_transfer_progress("Download location unavailable", 0);
+            return;
+        }
+        auto selected = forced_path;
+        if (selected.isEmpty() && !automatic) {
+            const auto initial = folder.isEmpty() ? filename : QDir(folder).filePath(filename);
+            selected = QFileDialog::getSaveFileName(this, "Save attachment", initial);
+        }
+        if ((!automatic && selected.isEmpty()) || preview_content_sharing_disabled(conversation_id)
+            || client_ != owner || session_generation_ != generation || store_.current_user_id() != user
+            || store_.account_scope() != scope) {
+            return;
+        }
+        save_attachment_->setEnabled(false);
+        set_transfer_progress("Downloading " + str(attachment_id), 35);
+
+        std::thread([this, guard = QPointer<DesktopWindow>(this), owner, attachment_id, folder,
+                     selected, automatic, generation, user, conversation_id, scope] {
+            const auto fetched = owner->fetch_attachment(str(attachment_id));
+            QMetaObject::invokeMethod(qApp, [this, guard, owner, fetched, attachment_id, folder,
+                                       selected, automatic, generation, user, conversation_id, scope] {
+                if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
+                    || store_.current_user_id() != user || store_.account_scope() != scope) {
+                    return;
+                }
                 save_attachment_->setEnabled(true);
-                if(preview_content_sharing_disabled(conversation_id)) { set_transfer_progress("Saving is disabled in this chat",0); return; }
-                if (!fetched.ok) {
+                if (preview_content_sharing_disabled(conversation_id)) {
+                    set_transfer_progress("Saving is disabled in this chat", 0);
+                    return;
+                }
+                if (!client_downloads::valid_attachment_payload(attachment_id, fetched)) {
                     set_transfer_progress("Download failed", 0);
-                    append_line("[error] attachment fetch failed: " + qstr(fetched.error_code + " " + fetched.error_message));
                     return;
                 }
                 set_transfer_progress("Saving " + fetched.filename, 75);
-                QSaveFile file(qstr(save_path));
-                if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                const QByteArrayView bytes(fetched.content.data(), static_cast<qsizetype>(fetched.content.size()));
+                const auto result = automatic ? client_downloads::write_download(folder, qstr(fetched.filename), bytes)
+                                              : client_downloads::write_selected(selected, bytes);
+                if (!result.ok()) {
                     set_transfer_progress("Save failed", 0);
-                    append_line("[error] attachment save failed");
+                    append_line("[error] " + result.error);
                     return;
                 }
-                const QByteArray bytes(fetched.content.data(), static_cast<int>(fetched.content.size()));
-                if (file.write(bytes) != bytes.size()) {
-                    set_transfer_progress("Save incomplete", 0);
-                    append_line("[error] attachment write incomplete");
-                    return;
-                }
-                if(!file.commit()) { set_transfer_progress("Save failed",0); append_line("[error] attachment commit failed"); return; }
-                set_transfer_progress("Saved " + fetched.filename, 100);
+                set_transfer_progress("Saved " + str(QFileInfo(result.path).fileName()), 100);
                 statusBar()->showMessage("Attachment saved");
             }, Qt::QueuedConnection);
         }).detach();
     }
+
 
     void refresh_profile() {
         if (!client_) return;

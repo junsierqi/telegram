@@ -46,7 +46,7 @@ qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
 find_package(Qt6 REQUIRED COMPONENTS Svg)
 target_link_libraries(app_desktop PRIVATE chat_client_exports)
 
-target_link_libraries(app_desktop PRIVATE chat_client_files)
+target_link_libraries(app_desktop PRIVATE chat_client_files chat_client_downloads)
 
 target_sources(app_desktop PRIVATE
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
@@ -76,6 +76,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
     app_desktop/settings/account_inactivity_pane.cpp
     app_desktop/settings/account_inactivity_pane.h
+    app_desktop/settings/native_download_path_pane.cpp
+    app_desktop/settings/native_download_path_pane.h
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h
