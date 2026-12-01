@@ -1,0 +1,43 @@
+cmake_minimum_required(VERSION 3.24)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    project(telegram_chat_core LANGUAGES CXX)
+endif()
+
+set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+add_library(chat_client_core STATIC
+    "${core_sources}/app/application.cpp"
+    "${core_sources}/app/app_shell.cpp"
+    "${core_sources}/chat/chat_store.cpp"
+    "${core_sources}/chat/chat_store.h"
+    "${core_sources}/remote_control/remote_session_controller.cpp"
+    "${core_sources}/net/socket_error.cpp"
+    "${core_sources}/net/socket_subsystem.cpp"
+    "${core_sources}/net/tcp_line_client.cpp"
+    "${core_sources}/transport/control_plane_client.cpp"
+    "${core_sources}/transport/json_value.cpp"
+    "${core_sources}/transport/request_messages.cpp"
+    "${core_sources}/transport/response_messages.cpp"
+    "${core_sources}/transport/session_gateway_client.cpp"
+    "${core_sources}/transport/udp_media_probe.cpp"
+    "${core_sources}/transport/udp_frame_stream.cpp"
+)
+
+target_include_directories(chat_client_core PUBLIC
+    "${core_sources}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include"
+)
+target_compile_features(chat_client_core PUBLIC cxx_std_20)
+set_target_properties(chat_client_core PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
+find_package(Threads REQUIRED)
+target_link_libraries(chat_client_core PUBLIC Threads::Threads)
+if(WIN32)
+    target_link_libraries(chat_client_core PUBLIC ws2_32 secur32)
+endif()
+
+if(MSVC)
+    target_compile_options(chat_client_core PRIVATE /W4 /permissive-)
+else()
+    target_compile_options(chat_client_core PRIVATE -Wall -Wextra -Wpedantic)
+endif()

@@ -1,34 +1,4 @@
-add_library(chat_client_core STATIC
-    app/application.cpp
-    app/app_shell.cpp
-    chat/chat_store.cpp
-    chat/chat_store.h
-    remote_control/remote_session_controller.cpp
-    net/socket_error.cpp
-    net/socket_subsystem.cpp
-    net/tcp_line_client.cpp
-    transport/control_plane_client.cpp
-    transport/json_value.cpp
-    transport/request_messages.cpp
-    transport/response_messages.cpp
-    transport/session_gateway_client.cpp
-    transport/udp_media_probe.cpp
-    transport/udp_frame_stream.cpp
-)
-
-target_include_directories(chat_client_core
-    PUBLIC
-        ${PROJECT_SOURCE_DIR}/client/src
-        ${PROJECT_SOURCE_DIR}/shared/include
-)
-
-target_compile_features(chat_client_core PUBLIC cxx_std_20)
-
-if(MSVC)
-    target_compile_options(chat_client_core PRIVATE /W4 /permissive-)
-else()
-    target_compile_options(chat_client_core PRIVATE -Wall -Wextra -Wpedantic)
-endif()
+add_subdirectory("../core" "${CMAKE_CURRENT_BINARY_DIR}/core")
 
 add_executable(telegram_like_client
     main.cpp
@@ -517,10 +487,3 @@ target_link_libraries(remote_session_smoke
     PRIVATE
         chat_client_core
 )
-
-find_package(Threads REQUIRED)
-target_link_libraries(chat_client_core PUBLIC Threads::Threads)
-
-if(WIN32)
-    target_link_libraries(chat_client_core PUBLIC ws2_32 secur32)
-endif()
