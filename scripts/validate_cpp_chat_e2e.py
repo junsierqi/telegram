@@ -7,10 +7,11 @@ asserts that:
   - when alice sends a message, bob's push handler prints it
   - /presence and /read commands don't return errors
 
-Requires the app_chat binary to be built at build/client/src/Debug/app_chat.exe.
+Pass --binary to select a specific app_chat build.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import subprocess
@@ -26,8 +27,7 @@ sys.path.insert(0, str(REPO))
 def _binary_candidates(stem: str) -> list[Path]:
     """All build paths the sweep harness searches, expanded for both
     Windows (Debug/Release subdirs + .exe) and POSIX (no subdir, no .exe).
-    Mirrors scripts/_sweep_validators.py:_has_built_binary so a binary the
-    harness already detected isn't then declared missing here."""
+    The sweep passes its resolved binary explicitly."""
     candidates: list[Path] = []
     for build in ("build-verify", "build-codex", "build", "build-macos",
                   "build-linux", "build-wsl", "build-android"):
@@ -78,7 +78,13 @@ def _start_chat(app_chat: Path, user: str, password: str, device: str, port: int
 
 
 def main() -> int:
-    app_chat = next((p for p in APP_CHAT_CANDIDATES if p.exists()), None)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, help="Built app_chat executable")
+    args = parser.parse_args()
+    if args.binary is not None and not args.binary.is_file():
+        parser.error(f"Executable not found: {args.binary}")
+    app_chat = (args.binary.resolve() if args.binary is not None
+                else next((path for path in APP_CHAT_CANDIDATES if path.is_file()), None))
     if app_chat is None:
         searched = ", ".join(str(p) for p in APP_CHAT_CANDIDATES)
         print(f"[FAIL] app_chat.exe not built; searched: {searched}")

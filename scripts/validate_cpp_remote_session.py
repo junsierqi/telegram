@@ -6,6 +6,7 @@ to verify error responses round-trip cleanly through the C++ parsers.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import subprocess
@@ -16,9 +17,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 def _binary_candidates(stem: str) -> list[Path]:
-    """Mirror scripts/_sweep_validators.py:_has_built_binary so the
-    binary the harness already detected isn't declared missing here.
-    Covers Windows (Debug/Release + .exe) AND POSIX (no subdir, no .exe)."""
+    """Find common local build layouts for direct invocation."""
     candidates: list[Path] = []
     for build in ("build-ui-verify", "build-verify", "build-codex", "build", "build-macos",
                   "build-linux", "build-wsl", "build-android"):
@@ -49,7 +48,13 @@ def _wait_for_port(port: int, timeout: float = 5.0) -> bool:
 
 
 def main() -> int:
-    smoke = next((p for p in SMOKE_CANDIDATES if p.exists()), None)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, help="Built remote_session_smoke executable")
+    args = parser.parse_args()
+    if args.binary is not None and not args.binary.is_file():
+        parser.error(f"Executable not found: {args.binary}")
+    smoke = (args.binary.resolve() if args.binary is not None
+             else next((path for path in SMOKE_CANDIDATES if path.is_file()), None))
     if smoke is None:
         print("[FAIL] remote_session_smoke.exe not built; searched:",
               ", ".join(str(p) for p in SMOKE_CANDIDATES))

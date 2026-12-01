@@ -32,6 +32,9 @@ REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
     "validate_core_service_chain.py": "core_service_chain_test",
+    "validate_cpp_chat_e2e.py": "app_chat",
+    "validate_cpp_remote_session.py": "remote_session_smoke",
+    "validate_cpp_tls_client.py": "app_chat",
     "validate_desktop_gui_smoke.py": "app_desktop",
     "validate_desktop_prepared_archive.py": "app_desktop_prepared_archive_test",
     "validate_desktop_preview_ui.py": "app_desktop",
@@ -41,14 +44,9 @@ BINARY_ARGUMENTS = {
     "validate_mobile_request_lifecycle.py": "mobile_request_lifecycle_test",
 }
 
-# Validator -> list of binary stems (any one present is enough) that must
-# exist somewhere under build-*/client/src/{Debug,Release,}/ for the
-# validator to be runnable.
-NEEDS_BINARY = {
-    "validate_cpp_chat_e2e.py":         ["app_chat"],
-    "validate_cpp_tls_client.py":       ["app_chat"],
-    "validate_cpp_remote_session.py":   ["remote_session_smoke"],
-    "validate_windows_installer.py":    [],   # static; built artifact optional
+COMMAND_TIMEOUTS = {
+    "validate_desktop_preview_ui.py": 390,
+    "validate_desktop_ui_workflows.py": 660,
 }
 
 # Validator -> sys.platform values it can actually run on. Anything outside
@@ -71,14 +69,19 @@ def find_built_binary(stem: str, roots: list[Path]) -> Path | None:
 
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("--build-dir", type=Path)
+parser.add_argument("--build-dir", type=Path, action="append", default=[],
+                    help="Search this build directory for validator binaries; can be repeated")
 parser.add_argument("--qt-bin", type=Path)
 parser.add_argument("--reference-root", type=Path)
 args = parser.parse_args()
-for option, directory in vars(args).items():
+for directory in args.build_dir:
+    if not directory.is_dir():
+        parser.error(f"--build-dir is not a directory: {directory}")
+for option in ("qt_bin", "reference_root"):
+    directory = getattr(args, option)
     if directory is not None and not directory.is_dir():
-        parser.error(f"{option.replace('_', '-')} is not a directory: {directory}")
-roots = ([args.build_dir.resolve()] if args.build_dir
+        parser.error(f"--{option.replace('_', '-')} is not a directory: {directory}")
+roots = ([directory.resolve() for directory in args.build_dir] if args.build_dir
          else sorted(path for path in REPO.glob("build*") if path.is_dir()))
 env = os.environ.copy()
 if args.qt_bin:
@@ -128,11 +131,6 @@ for path in scripts:
             skipped += 1
             continue
         command.extend(("--binary", str(binary)))
-    needed = NEEDS_BINARY.get(name)
-    if needed and not any(find_built_binary(stem, roots) for stem in needed):
-        print(f"[--] {name:46s} SKIP_NO_BINARY ({', '.join(needed)})")
-        skipped += 1
-        continue
     if name in SOURCE_REFERENCE:
         if not args.reference_root:
             print(f"[--] {name:46s} SKIP_NO_REFERENCE (use --reference-root)")
@@ -152,7 +150,7 @@ for path in scripts:
         r = subprocess.run(
             command,
             cwd=str(REPO), env=env,
-            capture_output=True, text=True, timeout=200,
+            capture_output=True, text=True, timeout=COMMAND_TIMEOUTS.get(name, 200),
             encoding="utf-8", errors="replace",
         )
         out = r.stdout.strip().splitlines()

@@ -1,6 +1,7 @@
 """Runtime validator for C++ direct TLS control-plane client support."""
 from __future__ import annotations
 
+import argparse
 import socket
 import subprocess
 import sys
@@ -15,9 +16,7 @@ sys.path.insert(0, str(REPO))
 from scripts.generate_tls_dev_cert import generate_self_signed_cert  # noqa: E402
 
 def _binary_candidates(stem: str) -> list[Path]:
-    """Mirror scripts/_sweep_validators.py:_has_built_binary so the
-    binary the harness already detected isn't declared missing here.
-    Covers Windows (Debug/Release + .exe) AND POSIX (no subdir, no .exe)."""
+    """Find common local build layouts for direct invocation."""
     candidates: list[Path] = []
     for build in ("build-ui-verify", "build-verify", "build-codex", "build", "build-macos",
                   "build-linux", "build-wsl", "build-android"):
@@ -48,6 +47,11 @@ def _wait_for_port(port: int, timeout: float = 5.0) -> bool:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, help="Built app_chat executable")
+    args = parser.parse_args()
+    if args.binary is not None and not args.binary.is_file():
+        parser.error(f"Executable not found: {args.binary}")
     # C++ TLS is Schannel-only — gated on _WIN32 in tcp_line_client.cpp.
     # On non-Windows hosts the connect_tls call returns false immediately,
     # so the test would always fail. Skip cleanly with rc=0 so CI doesn't
@@ -56,7 +60,8 @@ def main() -> int:
     if sys.platform != "win32":
         print(f"SKIP_PLATFORM ({sys.platform}) — C++ TLS is Schannel-only (Windows-only)")
         return 0
-    app_chat = next((p for p in APP_CHAT_CANDIDATES if p.exists()), None)
+    app_chat = (args.binary.resolve() if args.binary is not None
+                else next((path for path in APP_CHAT_CANDIDATES if path.is_file()), None))
     if app_chat is None:
         searched = ", ".join(str(p) for p in APP_CHAT_CANDIDATES)
         print(f"[FAIL] app_chat.exe not built; searched: {searched}")

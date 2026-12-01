@@ -91,7 +91,7 @@ def _t6():
 @scenario("sweep_skips_cpp_validators_when_no_binary")
 def _t7():
     sweep = (REPO / "scripts" / "_sweep_validators.py").read_text(encoding="utf-8")
-    assert "NEEDS_BINARY" in sweep, "sweep should know which validators need C++ binaries"
+    assert "BINARY_ARGUMENTS" in sweep, "sweep should pass resolved binaries to C++ validators"
     assert "SKIP_NO_BINARY" in sweep, "sweep should report SKIP_NO_BINARY when binaries absent"
 
 
