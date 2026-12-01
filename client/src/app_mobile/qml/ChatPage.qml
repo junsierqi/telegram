@@ -142,6 +142,8 @@ Page {
                 }
                 Rectangle {
                     id: bubble
+                    readonly property bool outgoingMessage: modelData.outgoing
+                    readonly property bool failedMessage: !!modelData.failed
                     radius: 14
                     gradient: modelData.outgoing && !modelData.failed ? ownGradient : null
                     color: modelData.failed
@@ -237,7 +239,7 @@ Page {
                             visible: (modelData.forwardedFrom || "") !== ""
                             text: qsTr("Forwarded from %1").arg(modelData.forwardedFrom || "")
                             color: modelData.outgoing && !modelData.failed
-                                ? "#e6f1ff"
+                                ? page.palette.ownBubbleMetaText
                                 : page.palette.textMuted
                             font.italic: true
                             font.pointSize: 9
@@ -251,7 +253,7 @@ Page {
                             spacing: 6
                             Rectangle {
                                 color: modelData.outgoing && !modelData.failed
-                                    ? "#cee9ff"
+                                    ? page.palette.ownBubbleAccentText
                                     : page.palette.primary
                                 Layout.preferredWidth: 3
                                 Layout.preferredHeight: 26
@@ -262,7 +264,7 @@ Page {
                                 Label {
                                     text: qsTr("Reply: %1").arg(modelData.replyTo || "")
                                     color: modelData.outgoing && !modelData.failed
-                                        ? "#cee9ff"
+                                        ? page.palette.ownBubbleAccentText
                                         : page.palette.primary
                                     font.bold: true
                                     font.pointSize: 9
@@ -270,7 +272,7 @@ Page {
                                 Label {
                                     text: (modelData.replyToText || "").substring(0, 80)
                                     color: modelData.outgoing && !modelData.failed
-                                        ? "#e6f1ff"
+                                        ? page.palette.ownBubbleMetaText
                                         : page.palette.textMuted
                                     font.pointSize: 9
                                     elide: Text.ElideRight
@@ -283,7 +285,7 @@ Page {
                             visible: !!modelData.pinned
                             text: "\uD83D\uDCCC " + qsTr("pinned")  // 📌
                             color: modelData.outgoing && !modelData.failed
-                                ? "#e6f1ff"
+                                ? page.palette.ownBubbleMetaText
                                 : page.palette.textMuted
                             font.pointSize: 8
                         }
@@ -308,7 +310,7 @@ Page {
                                 model: (modelData.reactions || "").split(",").filter(function(s) { return s.length > 0 })
                                 delegate: Rectangle {
                                     radius: 9
-                                    color: modelData.outgoing && !modelData.failed
+                                    color: bubble.outgoingMessage && !bubble.failedMessage
                                         ? Qt.rgba(1, 1, 1, 0.22)
                                         : Qt.lighter(page.palette.textMuted, 1.8)
                                     implicitWidth: chipText.implicitWidth + 14
@@ -322,8 +324,8 @@ Page {
                                                 ? modelData.substring(0, colon) + " " + modelData.substring(colon + 1)
                                                 : modelData
                                         }
-                                        color: modelData.outgoing && !modelData.failed
-                                            ? "#ffffff"
+                                        color: bubble.outgoingMessage && !bubble.failedMessage
+                                            ? page.palette.ownBubbleText
                                             : page.palette.peerBubbleText
                                         font.pointSize: 9
                                     }
@@ -344,7 +346,7 @@ Page {
                                 }
                                 color: modelData.failed
                                     ? "#9b3412"
-                                    : (modelData.deliveryTick === "read" ? "#ffffff" : "#cee9ff")
+                                    : (modelData.deliveryTick === "read" ? page.palette.tickRead : page.palette.tickUnread)
                                 font.pointSize: 10
                                 font.letterSpacing: -1
                             }

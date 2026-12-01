@@ -20,48 +20,48 @@ QtObject {
     property bool darkMode: false
 
     // ---- light palette (Telegram-like baseline; matches desktop kLightTheme) ----
-    readonly property color lightAppBackground:      "#f2f3f5"
+    readonly property color lightAppBackground:      "#ffffff"
     readonly property color lightSurface:            "#ffffff"
-    readonly property color lightSurfaceMuted:       "#fafbfc"
-    readonly property color lightChatArea:           "#d9e7bd"
-    readonly property color lightBorder:             "#e6e8eb"
-    readonly property color lightBorderSubtle:       "#eef0f2"
-    readonly property color lightSelectionTint:      "#e7f0fb"
-    readonly property color lightHover:              "#f0f3f6"
-    readonly property color lightTextPrimary:        "#0f1419"
-    readonly property color lightTextSecondary:      "#3a4853"
-    readonly property color lightTextMuted:          "#7c8a96"
-    readonly property color lightOwnBubbleTop:       "#5eb5f7"
-    readonly property color lightOwnBubbleBottom:    "#3390ec"
-    readonly property color lightOwnBubbleText:      "#ffffff"
+    readonly property color lightSurfaceMuted:       "#f1f1f1"
+    readonly property color lightChatArea:           "#dbddbb"
+    readonly property color lightBorder:             "#e7e7e7"
+    readonly property color lightBorderSubtle:       "#f1f1f1"
+    readonly property color lightSelectionTint:      "#419fd9"
+    readonly property color lightHover:              "#f1f1f1"
+    readonly property color lightTextPrimary:        "#000000"
+    readonly property color lightTextSecondary:      "#999999"
+    readonly property color lightTextMuted:          "#999999"
+    readonly property color lightOwnBubbleTop:       "#effdde"
+    readonly property color lightOwnBubbleBottom:    "#effdde"
+    readonly property color lightOwnBubbleText:      "#000000"
     readonly property color lightPeerBubble:         "#ffffff"
-    readonly property color lightPeerBubbleText:     "#0f1419"
-    readonly property color lightTickUnread:         "#a8c8ec"
-    readonly property color lightTickRead:           "#3390ec"
+    readonly property color lightPeerBubbleText:     "#000000"
+    readonly property color lightTickUnread:         "#6db566"
+    readonly property color lightTickRead:           "#6db566"
 
     // ---- dark palette (matches desktop kDarkTheme) ----
-    readonly property color darkAppBackground:       "#0e1621"
+    readonly property color darkAppBackground:       "#17212b"
     readonly property color darkSurface:             "#17212b"
-    readonly property color darkSurfaceMuted:        "#1c2734"
+    readonly property color darkSurfaceMuted:        "#232e3c"
     readonly property color darkChatArea:            "#0e1621"
-    readonly property color darkBorder:              "#243240"
-    readonly property color darkBorderSubtle:        "#1f2c39"
+    readonly property color darkBorder:              "#111921"
+    readonly property color darkBorderSubtle:        "#232e3c"
     readonly property color darkSelectionTint:       "#2b5278"
-    readonly property color darkHover:               "#202b38"
-    readonly property color darkTextPrimary:         "#e9edef"
-    readonly property color darkTextSecondary:       "#aebac1"
-    readonly property color darkTextMuted:           "#7c8a96"
-    readonly property color darkOwnBubbleTop:        "#5eb5f7"
-    readonly property color darkOwnBubbleBottom:     "#3390ec"
-    readonly property color darkOwnBubbleText:       "#ffffff"
+    readonly property color darkHover:               "#232e3c"
+    readonly property color darkTextPrimary:         "#f5f5f5"
+    readonly property color darkTextSecondary:       "#708499"
+    readonly property color darkTextMuted:           "#708499"
+    readonly property color darkOwnBubbleTop:        "#2b5278"
+    readonly property color darkOwnBubbleBottom:     "#2b5278"
+    readonly property color darkOwnBubbleText:       "#e4ecf2"
     readonly property color darkPeerBubble:          "#182533"
-    readonly property color darkPeerBubbleText:      "#e9edef"
-    readonly property color darkTickUnread:          "#7c8a96"
-    readonly property color darkTickRead:            "#5eb5f7"
+    readonly property color darkPeerBubbleText:      "#f5f5f5"
+    readonly property color darkTickUnread:          "#7da8d3"
+    readonly property color darkTickRead:            "#7da8d3"
 
-    // ---- brand (stable across themes — Telegram keeps the accent constant) ----
-    readonly property color primary:                 "#3390ec"
-    readonly property color primaryHover:            "#2079d2"
+    // ---- accent colors for each palette ----
+    readonly property color primary:                 darkMode ? "#2f6ea5" : "#40a7e3"
+    readonly property color primaryHover:            darkMode ? "#3476ab" : "#39a5db"
 
     // ---- active palette (resolved from darkMode so consumers stay simple) ----
     readonly property color appBackground:    darkMode ? darkAppBackground   : lightAppBackground
@@ -77,6 +77,8 @@ QtObject {
     readonly property color textMuted:        darkMode ? darkTextMuted       : lightTextMuted
     readonly property color ownBubbleTop:     darkMode ? darkOwnBubbleTop    : lightOwnBubbleTop
     readonly property color ownBubbleBottom:  darkMode ? darkOwnBubbleBottom : lightOwnBubbleBottom
+    readonly property color ownBubbleMetaText: darkMode ? "#e6f1ff" : "#64a85a"
+    readonly property color ownBubbleAccentText: darkMode ? "#cee9ff" : "#4f9f4e"
     readonly property color ownBubbleText:    darkMode ? darkOwnBubbleText   : lightOwnBubbleText
     readonly property color peerBubble:       darkMode ? darkPeerBubble      : lightPeerBubble
     readonly property color peerBubbleText:   darkMode ? darkPeerBubbleText  : lightPeerBubbleText
