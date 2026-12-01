@@ -123,7 +123,7 @@ PreparedArchiveResult prepare_archive_content(const std::vector<PreparedArchiveE
     if(!writer.append(end)) return fail(writer.error);
     if(!temporary.flush()) return fail(PreparedArchiveError::Write);
     if(!proceed()) return fail(PreparedArchiveError::Cancelled);
-    auto cached=prepare_file_content(temporary.fileName(),limit); if(!cached.content) return fail(cached.error==PreparedFileError::TooLarge?PreparedArchiveError::TooLarge:PreparedArchiveError::Write);
+    auto cached=::telegram_like::client::files::prepare_file_content(temporary.fileName(),limit); if(!cached.content) return fail(cached.error==::telegram_like::client::files::PreparedFileError::TooLarge?PreparedArchiveError::TooLarge:PreparedArchiveError::Write);
     if(!proceed()) return fail(PreparedArchiveError::Cancelled);
     return {std::move(cached.content),PreparedArchiveError::None};
 }
@@ -154,14 +154,14 @@ PreparedFolderResult prepare_folder_archive(const QString& path,qint64 limit,con
         const auto relative=QDir(folder).relativeFilePath(info.absoluteFilePath());
         if(!safe_folder_name(relative,false)) return fail(PreparedArchiveError::InvalidEntry);
         const auto name=root+'/'+relative;
-        if(info.isDir()) entries.push_back({name+'/',PreparedFileContent::fromBytes({}),info.lastModified().toMSecsSinceEpoch(),true});
+        if(info.isDir()) entries.push_back({name+'/',::telegram_like::client::files::PreparedFileContent::fromBytes({}),info.lastModified().toMSecsSinceEpoch(),true});
         else if(info.isFile()) {
             if(!info.isReadable()) return fail(PreparedArchiveError::Read);
-            PreparedFileContent content;
-            if(info.size()==0) content=PreparedFileContent::fromBytes({});
+            ::telegram_like::client::files::PreparedFileContent content;
+            if(info.size()==0) content=::telegram_like::client::files::PreparedFileContent::fromBytes({});
             else {
-                auto cached=prepare_file_content(info.absoluteFilePath(),limit);
-                if(!cached.content) return fail(cached.error==PreparedFileError::TooLarge?PreparedArchiveError::TooLarge:PreparedArchiveError::Read);
+                auto cached=::telegram_like::client::files::prepare_file_content(info.absoluteFilePath(),limit);
+                if(!cached.content) return fail(cached.error==::telegram_like::client::files::PreparedFileError::TooLarge?PreparedArchiveError::TooLarge:PreparedArchiveError::Read);
                 content=std::move(*cached.content);
             }
             const auto modified=info.lastModified().toMSecsSinceEpoch();

@@ -3,7 +3,7 @@
 #include "app_desktop/native_panel_animation.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_assets.h"
-#include "app_desktop/prepared_files.h"
+#include "files/prepared_file_content.h"
 
 #include <QAbstractTextDocumentLayout>
 #include <QApplication>
@@ -4779,7 +4779,7 @@ QImage native_video_frame_image(const QVideoFrame& frame) {
 constexpr auto kNativeLocalVideoWatchdogMs=10000;
 
 struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
-    PreparedFileContent content;
+    files::PreparedFileContent content;
     QString filename;
     QPointer<QObject> context;
     Callbacks callbacks;
@@ -4921,7 +4921,7 @@ struct NativeCachedVideoRegistry {
     }
 };
 
-NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate,bool enable_audio,qreal volume)
+NativeCachedVideoPlayer::NativeCachedVideoPlayer(files::PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate,bool enable_audio,qreal volume)
     :state_(std::make_shared<State>()) {
     state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused; state_->previewStartGate=std::move(preview_start_gate);
     state_->audioEnabled=enable_audio;state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);
@@ -5145,7 +5145,7 @@ protected:
 
 struct NativeVideoEditor::Impl {
     NativeVideoEditor* q=nullptr;
-    PreparedFileContent content;
+    files::PreparedFileContent content;
     QString filename;
     QSize dimensions;
     qint64 duration=1;
@@ -5337,7 +5337,7 @@ struct NativeVideoEditor::Impl {
     }
 };
 
-NativeVideoEditor::NativeVideoEditor(PreparedFileContent content,QString filename,QSize dimensions,qint64 duration,bool hasAudio,QImage poster,QImage background,NativeVideoModifications initial,QWidget* parent)
+NativeVideoEditor::NativeVideoEditor(files::PreparedFileContent content,QString filename,QSize dimensions,qint64 duration,bool hasAudio,QImage poster,QImage background,NativeVideoModifications initial,QWidget* parent)
     :QWidget(parent),impl_(std::make_unique<Impl>()) {
     auto& s=*impl_; s.q=this; s.content=std::move(content); s.filename=std::move(filename); s.dimensions=dimensions; s.duration=std::max<qint64>(1,duration); s.hasAudio=hasAudio; s.gif=initial.gif;
     setObjectName("nativeVideoEditor"); setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;");

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "prepared_files.h"
+#include "files/prepared_file_content.h"
 #include <QMap>
 #include <QStringList>
 #include <functional>
@@ -10,21 +10,21 @@ namespace telegram_like::client::app_desktop {
 
 struct PreparedArchiveEntry {
     QString name;
-    PreparedFileContent content;
+    ::telegram_like::client::files::PreparedFileContent content;
     qint64 modified_ms=0;
     bool directory=false;
 };
 
 enum class PreparedArchiveError { None, InvalidEntry, Read, Write, TooLarge, Cancelled, Compression };
 struct PreparedArchiveResult {
-    std::optional<PreparedFileContent> content;
+    std::optional<::telegram_like::client::files::PreparedFileContent> content;
     PreparedArchiveError error=PreparedArchiveError::None;
 };
 
 enum class PreparedArchiveMode { FlatFiles, Folder };
 struct PreparedFolderFile {
     QString path,name;
-    PreparedFileContent content;
+    ::telegram_like::client::files::PreparedFileContent content;
     qint64 modified_ms=0;
     bool unpackable=false;
 };

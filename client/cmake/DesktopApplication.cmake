@@ -46,9 +46,10 @@ qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
 find_package(Qt6 REQUIRED COMPONENTS Svg)
 target_link_libraries(app_desktop PRIVATE chat_client_exports)
 
+target_link_libraries(app_desktop PRIVATE chat_client_files)
+
 target_sources(app_desktop PRIVATE
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
-    app_desktop/prepared_files.cpp app_desktop/prepared_files.h
     app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
     app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h
     app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
@@ -106,14 +107,10 @@ target_include_directories(app_desktop_rich_text_test PRIVATE "${PROJECT_SOURCE_
 target_link_libraries(app_desktop_rich_text_test PRIVATE Qt6::Core Qt6::Gui)
 target_compile_features(app_desktop_rich_text_test PRIVATE cxx_std_20)
 add_executable(app_desktop_prepared_archive_test
-    app_desktop/prepared_archive.cpp app_desktop/prepared_files.cpp
+    app_desktop/prepared_archive.cpp
     app_desktop/prepared_archive_test.cpp)
-target_link_libraries(app_desktop_prepared_archive_test PRIVATE Qt6::Core Qt6::ZlibPrivate)
+target_link_libraries(app_desktop_prepared_archive_test PRIVATE chat_client_files Qt6::Core Qt6::ZlibPrivate)
 target_compile_features(app_desktop_prepared_archive_test PRIVATE cxx_std_20)
-add_executable(app_desktop_prepared_files_test
-    app_desktop/prepared_files.cpp app_desktop/prepared_files_test.cpp)
-target_link_libraries(app_desktop_prepared_files_test PRIVATE Qt6::Core)
-target_compile_features(app_desktop_prepared_files_test PRIVATE cxx_std_20)
 add_executable(app_desktop_native_media_layout_test
     app_desktop/native_media_layout.cpp app_desktop/native_media_layout_test.cpp)
 target_link_libraries(app_desktop_native_media_layout_test PRIVATE Qt6::Core)

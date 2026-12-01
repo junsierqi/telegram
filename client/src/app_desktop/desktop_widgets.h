@@ -51,6 +51,10 @@ class QLabel;
 class QMenu;
 class QVideoFrame;
 
+namespace telegram_like::client::files {
+class PreparedFileContent;
+}
+
 namespace telegram_like::client::app_desktop {
 
 [[nodiscard]] QImage native_media_spoiler_blur(QImage image);
@@ -854,8 +858,6 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-class PreparedFileContent;
-
 // Cached QImage playback. Decoder creation and teardown stay off the UI thread.
 class NativeCachedVideoPlayer final {
 public:
@@ -870,7 +872,7 @@ public:
         std::function<void(qreal)> playbackRate;
         std::function<void(qreal)> frameRate;
     };
-    NativeCachedVideoPlayer(PreparedFileContent content,QString filename,
+    NativeCachedVideoPlayer(files::PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
         std::shared_ptr<std::atomic_bool> preview_start_gate={},
         bool enable_audio=false,qreal volume=1.);
@@ -903,7 +905,7 @@ struct NativeVideoModifications {
 class NativeVideoEditor final : public QWidget {
     Q_OBJECT
 public:
-    NativeVideoEditor(PreparedFileContent content,QString filename,QSize dimensions,
+    NativeVideoEditor(files::PreparedFileContent content,QString filename,QSize dimensions,
         qint64 duration,bool hasAudio,QImage poster,QImage background,
         NativeVideoModifications initial,QWidget* parent=nullptr);
     ~NativeVideoEditor() override;

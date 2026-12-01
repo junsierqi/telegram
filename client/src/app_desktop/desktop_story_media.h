@@ -1,6 +1,6 @@
 #pragma once
 
-#include "app_desktop/prepared_files.h"
+#include "files/prepared_file_content.h"
 #include <memory>
 #include <utility>
 
@@ -9,7 +9,7 @@ namespace telegram_like::client::app_desktop {
 // Metadata copies share an immutable cache entry. Replacing this entry is an
 // explicit media change; view counts and captions do not restart its decoder.
 struct NativeStoryVideoAsset final {
-    using Content = PreparedFileContent;
+    using Content = ::telegram_like::client::files::PreparedFileContent;
 
     NativeStoryVideoAsset(Content bytes,QString name)
         :content(std::move(bytes)),filename(std::move(name)){}
