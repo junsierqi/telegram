@@ -407,6 +407,7 @@ class MessageType(StrEnum):
     DEVICE_LIST_REQUEST = "device_list_request"
     DEVICE_LIST_RESPONSE = "device_list_response"
     DEVICE_REVOKE_REQUEST = "device_revoke_request"
+    SESSION_ENDED = "session_ended"
     DEVICE_TRUST_UPDATE_REQUEST = "device_trust_update_request"
     CONTACT_ADD = "contact_add"
     CONTACT_REMOVE = "contact_remove"
@@ -953,6 +954,11 @@ class DeviceListResponsePayload:
 @dataclass(slots=True)
 class DeviceRevokeRequestPayload:
     device_id: str
+
+
+@dataclass(slots=True)
+class SessionEndedPayload:
+    reason: str
 
 
 @dataclass(slots=True)

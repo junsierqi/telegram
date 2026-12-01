@@ -67,7 +67,11 @@ def check_reset(**storage):
         assert not cache.get_session(session.credential)
         assert session.credential not in app.connection_registry.active_sessions()
         assert session.request(MessageType.CONVERSATION_SYNC, {})["payload"]["code"] == "invalid_session"
+        ended, = [event for event in session.pending if event["type"] == "session_ended"]
+        assert ended["session_id"] == session.credential and ended["actor_user_id"] == session.actor
+        assert ended["payload"] == {"reason": "password_reset"}
         assert bob.request(MessageType.CONVERSATION_SYNC, {})["type"] == "conversation_sync"
+        assert not any(event["type"] == "session_ended" for event in bob.pending)
         assert recovery.request(reset, request)["payload"]["code"] == "invalid_email_code"
 
     restored = ServerApplication(clock=clock, **storage)

@@ -2158,6 +2158,23 @@ std::optional<backend::PresenceUser> parse_presence_event(const std::string& env
     return status;
 }
 
+std::optional<SessionEndReason> parse_session_end_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    JsonValue value;
+    if (session_id.empty() || user_id.empty() || !JsonParser(envelope).parse(value) || !value.is_object())
+        return std::nullopt;
+    const auto& event = *value.as_object();
+    if (extract_string(event, "type") != "session_ended" || extract_string(event, "session_id") != session_id
+        || extract_string(event, "actor_user_id") != user_id) return std::nullopt;
+    const auto* payload = find_member(event, "payload");
+    if (!payload || !payload->is_object()) return std::nullopt;
+    const auto reason = extract_string(*payload->as_object(), "reason");
+    if (reason == "device_revoked") return SessionEndReason::DeviceRevoked;
+    if (reason == "password_reset") return SessionEndReason::PasswordReset;
+    if (reason == "account_deleted") return SessionEndReason::AccountDeleted;
+    return std::nullopt;
+}
+
 AckResult ControlPlaneClient::heartbeat_ping() {
     AckResult result;
     auto response = send_and_wait("heartbeat_ping", "{\"client_timestamp_ms\":0}");

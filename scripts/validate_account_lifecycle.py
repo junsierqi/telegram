@@ -309,9 +309,14 @@ def check_deleted_account_media(**storage):
     app = ServerApplication(**storage)
     peer = "conv_alice_bob"
     content = base64.b64encode(b"account media fixture").decode("ascii")
-    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob, Peer(endpoint) as observer:
         alice.login("alice")
         bob.login("bob")
+        secondary = observer.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "observed-deletion",
+        })
+        assert secondary["type"] == "login_response"
+        observer.credential, observer.actor = secondary["payload"]["session_id"], "u_alice"
 
         attachments = []
         for filename in ("forwarded.bin", "orphaned.bin"):
@@ -345,10 +350,15 @@ def check_deleted_account_media(**storage):
         assert (blobs / kept_key).is_file() and (blobs / orphaned_key).is_file()
         accepted = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, {"password": "alice_pw"})
         assert accepted["type"] == "account_delete_response", accepted["type"]
+        assert observer.request(MessageType.CONVERSATION_SYNC, {})["payload"]["code"] == "invalid_session"
+        ended, = [event for event in observer.pending if event["type"] == "session_ended"]
+        assert ended["session_id"] == observer.credential and ended["actor_user_id"] == "u_alice"
+        assert ended["payload"] == {"reason": "account_deleted"}
         assert remote_id not in app.state.remote_sessions
         assert (blobs / kept_key).is_file() and not (blobs / orphaned_key).exists()
         denied = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": orphaned["attachment_id"]})
         assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_attachment"
+        assert not any(event["type"] == "session_ended" for event in bob.pending)
 
     restored = ServerApplication(**storage)
     assert remote_id not in restored.state.remote_sessions and "u_alice" not in restored.state.users

@@ -28,6 +28,9 @@ namespace telegram_like::client::transport {
 
 [[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
 [[nodiscard]] std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope);
+enum class SessionEndReason { DeviceRevoked, PasswordReset, AccountDeleted };
+[[nodiscard]] std::optional<SessionEndReason> parse_session_end_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] backend::ChatFoldersResult parse_chat_folders_event(const std::string& envelope);
 [[nodiscard]] backend::ArchiveSettingsResult parse_archive_settings_event(const std::string& envelope);
 [[nodiscard]] backend::ScheduledMessagesResult parse_scheduled_messages_event(const std::string& envelope);

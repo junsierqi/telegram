@@ -59,18 +59,19 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                     and isinstance(actor_user_id, str) and actor_user_id
                     and session_id != registered_session_id
                 ):
-                    try:
-                        session = app.auth_service.resolve_session(session_id)
-                    except ServiceError:
-                        # For example, successful account deletion has already
-                        # invalidated the credential by the time it returns.
-                        pass
-                    else:
-                        if session.user_id == actor_user_id:
-                            if registered_session_id is not None:
-                                app.connection_registry.unregister(registered_session_id, writer)
-                            app.connection_registry.register(session_id, writer)
-                            registered_session_id = session_id
+                    with app._access_state():
+                        try:
+                            session = app.auth_service.resolve_session(session_id)
+                        except ServiceError:
+                            # Successful deletion may already have invalidated
+                            # this credential by the time the request returns.
+                            pass
+                        else:
+                            if session.user_id == actor_user_id:
+                                if registered_session_id is not None:
+                                    app.connection_registry.unregister(registered_session_id, writer)
+                                app.connection_registry.register(session_id, writer)
+                                registered_session_id = session_id
 
                 try:
                     writer(response)

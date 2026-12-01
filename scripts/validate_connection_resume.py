@@ -279,6 +279,10 @@ def test_revoke_device_removes_session_and_push_route():
             assert owner.credential in app.connection_registry.active_sessions()
             rejected = other.request(MessageType.CONVERSATION_SYNC, {})
             assert rejected["type"] == "error" and rejected["payload"]["code"] == "invalid_session"
+            ended, = [event for event in other.pending if event["type"] == "session_ended"]
+            assert ended["session_id"] == other.credential and ended["actor_user_id"] == "u_alice"
+            assert ended["payload"] == {"reason": "device_revoked"}
+            assert not any(event["type"] == "session_ended" for event in owner.pending)
 
         restored = ServerApplication(**options, redis_cache=cache)
         assert other.credential not in restored.state.sessions

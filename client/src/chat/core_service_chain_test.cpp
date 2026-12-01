@@ -1,5 +1,6 @@
 #include "backend/chat_backend.h"
 #include "chat/chat_store.h"
+#include "transport/control_plane_client.h"
 
 #include <algorithm>
 #include <chrono>
@@ -194,6 +195,29 @@ int main(int argc, char** argv) {
         restored_a.apply_sent_message(peer, fresh);
         bob.await_message(restored_b, fresh.message_id);
         require(message(restored_b, fresh.message_id).text == "after actual restart", "Post-restart push missing");
+        Client other_device;
+        require(other_device.api->connect("127.0.0.1", port_number(new_port))
+                && other_device.api->login("bob", "bob_pw", "core-chain-revoked-device").ok,
+                "The second device could not sign in");
+        require(bob.api->revoke_device("core-chain-revoked-device").ok, "The owner could not revoke the second device");
+        std::string ended;
+        {
+            std::unique_lock lock(other_device.mutex);
+            const auto event = [&] {
+                return std::find_if(other_device.events.begin(), other_device.events.end(),
+                    [](const auto& entry) { return entry.first == "session_ended"; });
+            };
+            require(other_device.ready.wait_for(lock, std::chrono::seconds(5), [&] { return event() != other_device.events.end(); }),
+                    "The revoked device did not receive its session end event");
+            ended = event()->second;
+        }
+        namespace wire = telegram_like::client::transport;
+        require(wire::parse_session_end_event(ended, other_device.api->session_id(), "u_bob") == wire::SessionEndReason::DeviceRevoked,
+                "The shared parser did not recognize a real same-account revocation");
+        require(!wire::parse_session_end_event(ended, bob.api->session_id(), "u_bob")
+                && !wire::parse_session_end_event(ended, other_device.api->session_id(), "u_alice"),
+                "The shared parser accepted a session end event for another session or user");
+        require(other_device.api->conversation_sync().error_code == "invalid_session", "The revoked backend could still sync");
         std::cout << "complete" << std::endl;
         return 0;
     } catch (const std::exception& error) {

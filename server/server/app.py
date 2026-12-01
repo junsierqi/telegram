@@ -63,6 +63,7 @@ from .protocol import (
     ConversationSyncResponsePayload,
     DeviceListResponsePayload,
     DeviceRevokeRequestPayload,
+    SessionEndedPayload,
     DeviceTrustUpdateRequestPayload,
     ErrorCode,
     ErrorResponsePayload,
@@ -172,7 +173,7 @@ from .protocol import (
     make_response,
     parse_request,
 )
-from .connection_registry import ConnectionRegistry
+from .connection_registry import ConnectionRegistry, Writer
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
 from .services.stories import StoriesService
@@ -319,17 +320,20 @@ class ServerApplication:
         self.push_dispatch_worker = PushDispatchWorker(self.push_token_service)
         self.connection_registry = connection_registry or ConnectionRegistry()
         self._business_replies: ContextVar[list[MessageDeliverPayload] | None] = ContextVar("business_replies", default=None)
+        self._session_endings: ContextVar[list[tuple[Writer, dict[str, Any]]] | None] = ContextVar(
+            "session_endings", default=None,
+        )
         self._state_access = Condition()
         self._active_state_users = 0
         self._waiting_account_removals = 0
         self._removing_account = False
 
     @contextmanager
-    def _access_state(self, *, remove_account: bool = False):
-        # Account deletion commits a cross-domain snapshot. Ordinary requests
-        # and scheduled work can run concurrently between deletions.
+    def _access_state(self, *, exclusive: bool = False):
+        # Competing requests and route registration wait for session revocation.
+        # Ordinary requests and scheduled work can run concurrently.
         with self._state_access:
-            if remove_account:
+            if exclusive:
                 self._waiting_account_removals += 1
                 try:
                     self._state_access.wait_for(lambda: not self._active_state_users and not self._removing_account)
@@ -343,7 +347,7 @@ class ServerApplication:
             yield
         finally:
             with self._state_access:
-                if remove_account:
+                if exclusive:
                     self._removing_account = False
                 else:
                     self._active_state_users -= 1
@@ -366,8 +370,13 @@ class ServerApplication:
         start = time.time()
         message_type = message.get("type") or "unknown"
         pending = self._business_replies.set(business_replies)
+        session_endings = []
+        ending_token = self._session_endings.set(session_endings)
         try:
-            with self._access_state(remove_account=message_type == MessageType.ACCOUNT_DELETE_REQUEST.value):
+            with self._access_state(exclusive=message_type in (
+                MessageType.ACCOUNT_DELETE_REQUEST.value, MessageType.DEVICE_REVOKE_REQUEST.value,
+                MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
+            )):
                 response = self._dispatch_inner(message)
         except Exception:
             self.observability.metrics.inc(
@@ -377,6 +386,12 @@ class ServerApplication:
             raise
         finally:
             self._business_replies.reset(pending)
+            self._session_endings.reset(ending_token)
+        for writer, event in session_endings:
+            try:
+                writer(event)
+            except Exception:
+                pass  # The route and credential have already been removed.
         if response.get("type") == MessageType.CONVERSATION_UPDATED.value:
             descriptor = response.get("payload", {})
             user = response.get("actor_user_id", "")
@@ -498,7 +513,7 @@ class ServerApplication:
                     revoked = self.auth_service.reset_verified_email_password(
                         account_scope, address, payload.new_password, payload.two_fa_code,
                     )
-                self._forget_revoked_sessions(revoked)
+                self._forget_revoked_sessions(revoked, account_scope, "password_reset")
                 return make_response(
                     MessageType.EMAIL_PASSWORD_RESET_RESPONSE, correlation_id=correlation_id,
                     session_id="", actor_user_id="",
@@ -1588,7 +1603,7 @@ class ServerApplication:
                 devices = self.presence_service.revoke_device(
                     session.user_id, session.session_id, payload.device_id
                 )
-                self._forget_revoked_sessions(revoked)
+                self._forget_revoked_sessions(revoked, session.user_id, "device_revoked")
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
@@ -3262,7 +3277,7 @@ class ServerApplication:
                     password=payload.password,
                     two_fa_code=payload.two_fa_code,
                 )
-                self._forget_revoked_sessions(revoked)
+                self._forget_revoked_sessions(revoked, target_user_id, "account_deleted", origin=session_id)
                 return make_response(
                     MessageType.ACCOUNT_DELETE_RESPONSE,
                     correlation_id=correlation_id,
@@ -3609,10 +3624,15 @@ class ServerApplication:
             code=ErrorCode.UNSUPPORTED_MESSAGE_TYPE,
         )
 
-    def _forget_revoked_sessions(self, session_ids: list[str]) -> None:
+    def _forget_revoked_sessions(self, session_ids: list[str], user_id: str, reason: str, *, origin: str = "") -> None:
+        notifications = self._session_endings.get()
         for session_id in session_ids:
-            self.connection_registry.unregister(session_id)
+            writer = self.connection_registry.detach(session_id)
             self.auth_service.invalidate_session_cache(session_id)
+            if writer is not None and notifications is not None and session_id != origin:
+                event = make_response(MessageType.SESSION_ENDED, correlation_id="push_session_ended",
+                                      session_id=session_id, actor_user_id=user_id, payload=SessionEndedPayload(reason))
+                notifications.append((writer, event.to_dict()))
 
     def _email_account_id(self, address: str) -> str:
         return next((user.user_id for user in self.state.users.values() if user.email == address), "")

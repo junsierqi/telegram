@@ -53,3 +53,7 @@ class ConnectionRegistry:
     def active_sessions(self) -> list[str]:
         with self._lock:
             return list(self._writers.keys())
+
+    def detach(self, session_id: str) -> Writer | None:
+        with self._lock:
+            return self._writers.pop(session_id, None)
