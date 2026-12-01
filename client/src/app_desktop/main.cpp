@@ -25783,7 +25783,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             menu=openViews();rows=viewRows(menu);const auto rowEvent=[](QWidget* target,QEvent::Type type,QPoint global,Qt::MouseButton button,Qt::MouseButtons held){QMouseEvent event(type,QPointF(target->mapFromGlobal(global)),QPointF(global),button,held,Qt::NoModifier);QApplication::sendEvent(target,&event);};const auto from=rows[0]->mapToGlobal(QPoint(5,20)),to=rows[1]->mapToGlobal(QPoint(5,20));for(int i=0;i<7;++i)rowEvent(rows[0],QEvent::MouseMove,from,Qt::NoButton,Qt::NoButton);rowEvent(rows[0],QEvent::MouseButtonPress,from,Qt::LeftButton,Qt::LeftButton);rowEvent(rows[0],QEvent::MouseMove,to,Qt::NoButton,Qt::LeftButton);rowEvent(rows[0],QEvent::MouseButtonRelease,to,Qt::LeftButton,Qt::NoButton);require(wait([&]{if(!viewHost->activeDialog())return false;viewHost->activeDialog()->grab();auto* text=dynamic_cast<NativeProfileInfoText*>(viewHost->activeDialog()->findChild<QWidget*>("storyShortInfoNameRenderer"));return text&&text->toPlainText()=="Viewer 1";}),"cross-row drag opened original viewer profile");viewHost->activeDialog()->findChild<QPushButton*>("storyShortInfoClose")->click();require(wait([&]{return !viewHost->activeDialog();}),"cross-row profile close failed");
             menu=openViews();rows=viewRows(menu);rows.back()->click();require(!menu->isVisible()&&!viewHost->activeDialog()&&viewsViewer->paused(),"loading placeholder invented a viewer or did not close menu independently");
             menu=openViews();for(int i=4;i<60;++i){auto row=views.entries.front();row.id="seen-"+std::to_string(i);row.peer.name="Viewer "+std::to_string(i);views.entries.push_back(row);}views.total=70;views.reactions=3;before=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(desktop_ui::preview_update_own_story_views(*provider,actor,scope,"z",before.revision,before.views_revision,70,views).ok,"fresh viewer-list update rejected");const auto after=*desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);require(after.revision==before.revision&&after.media_revision==before.media_revision&&after.views_revision==before.views_revision+1,"viewer list changed action/download revision");const QPointer<desktop_ui::NativeStoryViewsMenu> refreshMenu(menu);const bool refreshed=wait([&]{return refreshMenu&&refreshMenu->isVisible()&&refreshMenu->rowCount()==50&&bar->counterText()==QString::fromUtf8("70 views  ❤3");});if(!refreshed)std::cout<<"[views-refresh-observation] alive="<<bool(refreshMenu)<<" visible="<<(refreshMenu?refreshMenu->isVisible():false)<<" rows="<<(refreshMenu?refreshMenu->rowCount():-1)<<" limit="<<(refreshMenu?refreshMenu->pageLimit():-1)<<" height="<<(refreshMenu?refreshMenu->height():-1)<<" counter="<<bar->counterText().toStdString()<<" playerClosed="<<viewsViewer->closed()<<" id="<<viewsViewer->currentPhoto().id.toStdString()<<" scroll="<<(refreshMenu?refreshMenu->findChild<QScrollArea*>("storyViewsMenuScroll")->verticalScrollBar()->value():-1)<<std::endl;require(refreshed,"live popup did not refresh source50-row page");auto* viewScroll=menu->findChild<QScrollArea*>("storyViewsMenuScroll");viewScroll->verticalScrollBar()->setValue(viewScroll->verticalScrollBar()->maximum());require(menu->rowCount()==70&&menu->pageLimit()==100&&menu->height()==320,"source viewer menu did not append loaded tail and placeholders");capture(menu,"own-story-views-page-runtime");
-            QPointer<desktop_ui::NativeStoryViewsMenu> staleMenu(menu);++session_generation_;require(wait([&]{return !viewsViewer->isVisible()&&(!staleMenu||!staleMenu->isVisible());}),"stale account left Story views popup open");session_generation_=generation;closeAll();data.photos.front()=originalPhoto;
+            const QPointer<desktop_ui::NativeStoriesPhotoViewer> staleViewer(viewsViewer);
+            const QPointer<desktop_ui::NativeStoryViewsMenu> staleMenu(menu);
+            ++session_generation_;
+            require(wait([&] {
+                return (!staleViewer || !staleViewer->isVisible()) && (!staleMenu || !staleMenu->isVisible());
+            }), "stale account left Story views popup open");
+            session_generation_=generation;closeAll();data.photos.front()=originalPhoto;
         }
         // Fixture-only: pause may poll an expired photo and select a new Story.
         // The caption operation must recheck the identity after taking its pause.
@@ -41133,6 +41139,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 for (const auto& [type, envelope] : *pending_updates) {
                     apply_frontend_push(type,envelope,false);
+                    if (client_ != client || session_generation_ != auth_generation) {
+                        pending_updates->clear();
+                        return;
+                    }
                 }
                 pending_updates->clear();
                 load_project_chat_folders();
