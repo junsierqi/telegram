@@ -302,6 +302,7 @@ class ServerApplication:
             self.state, clock=self.clock, two_fa_service=self.two_fa_service,
             discard_media=attachments.discard,
         )
+        self._next_account_inactivity_scan = 0.0
         self.block_mute_service = BlockMuteService(self.state, clock=self.clock)
         self.drafts_service = DraftsService(self.state, clock=self.clock)
         self.conversation_flags_service = ConversationFlagsService(self.state)
@@ -356,11 +357,22 @@ class ServerApplication:
                     self._state_access.notify_all()
 
     def maintain(self) -> None:
+        now = self.clock()
+        check_accounts = now >= self._next_account_inactivity_scan
         with self._access_state():
             self.expire_ringing_calls()
             self.expire_polls()
             self.chat_service.release_due_scheduled()
             self.chat_service.expire_messages()
+            if check_accounts:
+                self._next_account_inactivity_scan = now + 60
+                check_accounts = bool(self.account_lifecycle_service.inactive_accounts())
+        if check_accounts:
+            with self._access_state(exclusive=True):
+                expired = self.account_lifecycle_service.expire_inactive_accounts()
+            for sessions, summary in expired:
+                self._forget_revoked_sessions(sessions, summary["user_id"], "account_expired")
+                self._notify_account_history_changes(summary["affected_conversations"])
 
     def dispatch(self, message: dict[str, Any], *,
                  business_replies: list[MessageDeliverPayload] | None = None) -> dict[str, Any]:
@@ -660,6 +672,16 @@ class ServerApplication:
                 actor_user_id=actor_user_id,
                 message=error_message(ErrorCode.SESSION_ACTOR_MISMATCH),
                 code=ErrorCode.SESSION_ACTOR_MISMATCH,
+            )
+
+        try:
+            self.account_lifecycle_service.record_activity(session.user_id)
+        except ServiceError as exc:
+            return self._error_response(
+                correlation_id=correlation_id,
+                session_id=session_id,
+                actor_user_id=session.user_id,
+                message=exc,
             )
 
         if message_type in (MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST, MessageType.EMAIL_ADDRESS_UPDATE_REQUEST):

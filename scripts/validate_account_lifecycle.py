@@ -435,7 +435,8 @@ def check_inactivity_preference(**storage):
                           {"days": 90, "revision": 0}, {"days": 90, "revision": 1, "user_id": bob.actor}):
             assert alice.request(request, malformed)["payload"]["code"] == "invalid_input_payload"
         updated = alice.request(request, {"days": 90, "revision": 1})["payload"]
-        assert updated == {**default, "user_id": alice.actor, "days": 90, "revision": 2, "configured": True}
+        assert updated == {**default, "user_id": alice.actor, "days": 90, "revision": 2,
+                           "configured": True, "expiration_enforced": True}
         assert alice.request(request, {"days": 90, "revision": 2})["payload"] == updated
         assert alice.request(request, {"days": 180, "revision": 1})["payload"]["code"] == "account_inactivity_conflict"
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
@@ -460,6 +461,62 @@ def scenario_inactivity_preference():
     print("[ok ] account inactivity preferences validate actor, scope and revision and survive JSON/SQLite reload")
 
 
+def check_inactivity_expiry(**storage):
+    now = 1_800_000_000
+
+    def clock():
+        return now
+
+    day_seconds = 86_400
+    app = ServerApplication(clock=clock, **storage)
+    policy = MessageType.ACCOUNT_INACTIVITY_REQUEST
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(policy, {"days": 30, "revision": 1})["payload"]["expiration_enforced"]
+        assert bob.request(policy, {"days": 30, "revision": 1})["payload"]["expiration_enforced"]
+        authored = alice.request(MessageType.MESSAGE_SEND, {
+            "conversation_id": "conv_alice_bob", "text": "Message before account expiry",
+        })["payload"]["message_id"]
+        now += 29 * day_seconds
+        assert bob.request(policy, {})["payload"]["revision"] == 2
+
+    restored = ServerApplication(clock=clock, **storage)
+    alice_expiry = restored.state.account_settings["u_alice"]["account_inactivity"]["active_through_ms"]
+    bob_activity = restored.state.account_settings["u_bob"]["account_inactivity"]["active_through_ms"]
+    assert bob_activity > alice_expiry
+    now = alice_expiry // 1000 + 30 * day_seconds
+    with patch.object(restored.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+        restored.maintain()
+    assert {"u_alice", "u_bob"} <= restored.state.users.keys()
+
+    now += 60
+    restored.maintain()
+    assert "u_alice" not in restored.state.users and "u_bob" in restored.state.users
+    assert not restored.state.sessions_for_user("u_alice")
+    assert "u_alice" not in restored.state.account_settings
+    message, = [item for item in restored.state.conversations["conv_alice_bob"].messages
+                if item["message_id"] == authored]
+    assert message["sender_user_id"] == "u_deleted" and message["deleted"]
+
+    reloaded = ServerApplication(clock=clock, **storage)
+    with local_server(reloaded) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        rejected = alice.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "retired-account-test",
+        })
+        assert rejected["type"] == "error"
+        bob.login("bob")
+        assert bob.request(policy, {})["payload"]["days"] == 30
+
+
+def scenario_inactivity_expiry():
+    with TemporaryDirectory(prefix="account-inactivity-expiry-") as directory:
+        root = Path(directory)
+        check_inactivity_expiry(db_file=str(root / "accounts.sqlite"))
+        check_inactivity_expiry(state_file=str(root / "accounts.json"))
+    print("[ok ] account expiry rolls back failed writes, protects recent activity and survives JSON/SQLite reload")
+
+
 def main() -> int:
     scenarios = [
         scenario_export_returns_full_snapshot,
@@ -471,6 +528,7 @@ def main() -> int:
         scenario_delete_failure_then_retry,
         scenario_delete_media_and_remote_sessions,
         scenario_inactivity_preference,
+        scenario_inactivity_expiry,
     ]
     for s in scenarios:
         s()

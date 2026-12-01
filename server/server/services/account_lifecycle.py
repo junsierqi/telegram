@@ -34,6 +34,8 @@ TOMBSTONE_DISPLAY = "Deleted Account"
 ACCOUNT_INACTIVITY_DAYS = (30, 90, 180, 365, 548, 720)
 DEFAULT_ACCOUNT_INACTIVITY_DAYS = 365
 _MAX_WIRE_REVISION = (1 << 53) - 1
+_HOUR_MS = 3_600_000
+_DAY_MS = 24 * _HOUR_MS
 _DELETION_FIELDS = (
     "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
     "blocked_users", "conversation_mutes", "drafts", "history_views",
@@ -69,7 +71,9 @@ class AccountLifecycleService:
                 or type(policy.get("days")) is not int or not 0 < policy["days"] <= 2_147_483_647
                 or type(policy.get("revision")) is not int or not 0 < policy["revision"] <= _MAX_WIRE_REVISION):
             raise ServiceError(ErrorCode.UNKNOWN, "Could not read your account inactivity settings.")
-        return AccountInactivityResponsePayload(user_id, policy["days"], policy["revision"], True, False)
+        active_through = policy.get("active_through_ms")
+        enforced = type(active_through) is int and active_through > 0 and policy["days"] in ACCOUNT_INACTIVITY_DAYS
+        return AccountInactivityResponsePayload(user_id, policy["days"], policy["revision"], True, enforced)
 
     def get_inactivity(self, user_id: str) -> AccountInactivityResponsePayload:
         with self._state.account_settings_lock:
@@ -88,20 +92,80 @@ class AccountLifecycleService:
             current = self._inactivity_view(user_id, current_settings or {})
             if current.revision != revision:
                 raise ServiceError(ErrorCode.ACCOUNT_INACTIVITY_CONFLICT)
-            if current.configured and current.days == days:
+            if current.expiration_enforced and current.days == days:
                 return current
 
-            updated = {**(current_settings or {}), "account_inactivity": {"days": days, "revision": revision + 1}}
-            self._state.account_settings[user_id] = updated
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                if current_settings is None:
-                    self._state.account_settings.pop(user_id, None)
-                else:
-                    self._state.account_settings[user_id] = current_settings
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your account inactivity settings.") from None
+            policy = {"days": days, "revision": revision + 1, "active_through_ms": self._activity_hour_end()}
+            updated = self._save_inactivity(user_id, current_settings, policy)
             return self._inactivity_view(user_id, updated)
+
+    def _activity_hour_end(self) -> int:
+        # Round up to bound writes while keeping a restart from shortening the period.
+        return (int(self._clock() * 1000) // _HOUR_MS + 1) * _HOUR_MS
+
+    def _save_inactivity(self, user_id: str, current_settings: dict | None, policy: dict) -> dict:
+        updated = {**(current_settings or {}), "account_inactivity": policy}
+        self._state.account_settings[user_id] = updated
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            if current_settings is None:
+                self._state.account_settings.pop(user_id, None)
+            else:
+                self._state.account_settings[user_id] = current_settings
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save your account inactivity settings.") from None
+        return updated
+
+    def record_activity(self, user_id: str) -> None:
+        with self._state.account_settings_lock:
+            settings = self._state.account_settings.get(user_id)
+            policy = settings.get("account_inactivity") if settings is not None else None
+            if not isinstance(policy, dict):
+                return
+            activity = policy.get("active_through_ms")
+            if type(activity) is not int or activity <= 0:
+                return
+            next_activity = self._activity_hour_end()
+            if next_activity > activity:
+                self._save_inactivity(user_id, settings, {**policy, "active_through_ms": next_activity})
+
+    def inactive_accounts(self) -> tuple[str, ...]:
+        now_ms = int(self._clock() * 1000)
+        with self._state.account_settings_lock:
+            due_periods = {}
+            for user_id, settings in self._state.account_settings.items():
+                policy = settings.get("account_inactivity")
+                if not isinstance(policy, dict) or user_id == TOMBSTONE_USER_ID:
+                    continue
+                days = policy.get("days")
+                activity = policy.get("active_through_ms")
+                if type(days) is int and days in ACCOUNT_INACTIVITY_DAYS and type(activity) is int and activity > 0:
+                    deadline = activity + days * _DAY_MS
+                    if deadline <= now_ms and user_id in self._state.users:
+                        due_periods[user_id] = days
+            if not due_periods:
+                return ()
+
+            # Login persists its session before returning. This also covers a
+            # successful login that has not yet issued an authenticated request.
+            active_users = set()
+            for session in self._state.sessions.copy().values():
+                days = due_periods.get(session.user_id)
+                if days is not None and int(session.last_seen_at * 1000) + days * _DAY_MS > now_ms:
+                    active_users.add(session.user_id)
+            return tuple(user_id for user_id in due_periods if user_id not in active_users)
+
+    def expire_inactive_accounts(self) -> list[tuple[list[str], dict]]:
+        expired = []
+        for user_id in self.inactive_accounts():
+            sessions = [session.session_id for session in self._state.sessions_for_user(user_id)]
+            try:
+                summary = self._commit_account_removal(user_id)
+            except ServiceError:
+                logging.getLogger(__name__).warning("Could not persist an expired account removal.")
+                continue
+            expired.append((sessions, summary))
+        return expired
 
     # ---- export ----
 
@@ -193,6 +257,9 @@ class AccountLifecycleService:
                                                   at=self._clock()):
                 raise ServiceError(ErrorCode.ACCOUNT_DELETE_AUTH_FAILED)
 
+        return self._commit_account_removal(user_id)
+
+    def _commit_account_removal(self, user_id: str) -> dict:
         with self._state.stories_lock, self._state.calls_lock:
             staged = copy(self._state)
             vars(staged).update(deepcopy({name: getattr(self._state, name) for name in _DELETION_FIELDS}))
