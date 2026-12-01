@@ -11,13 +11,20 @@ __pycache__/
 .vs/
 out/
 deploy/tls/certs/
-server/data/*.json
+# Service runtime state, databases and attachment blobs are not source files.
+/server/data/*
+!/server/data/README.md
 build-codex/
 build-verify/
 build-android/
 build-*/
 artifacts/
 .tmp_*.json
+# Root-local SQLite examples and their transaction sidecars.
+/.tmp_*.sqlite
+/.tmp_*.sqlite-wal
+/.tmp_*.sqlite-shm
+/.tmp_*.sqlite-journal
 
 # Local skill execution ledgers
 /.idea-to-code/
