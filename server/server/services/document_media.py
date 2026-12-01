@@ -22,7 +22,7 @@ def validate_document_media(value: Any, mime_type: str) -> dict:
     width = value.get("width", 0)
     height = value.get("height", 0)
     duration = value.get("duration_ms", 0)
-    if (kind not in ("regular", "animation", "sticker")
+    if (kind not in ("regular", "animation", "sticker", "file")
             or any(type(number) is not int or number < 0 for number in (width, height, duration))
             or bool(width) != bool(height)
             or width * height > 64 * 1024 * 1024

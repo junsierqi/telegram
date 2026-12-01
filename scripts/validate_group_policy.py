@@ -131,16 +131,27 @@ def check_group_video_notes(**storage):
                                        "slowmode_seconds": 0, "revision": previous["revision"]})["payload"]
         error(bob, send_attachment, note, "group_send_forbidden")
         assert bob.request(send_attachment, ordinary)["type"] == "message_deliver"
-        upload = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
-            **target, "filename": "clip.mp4", "mime_type": "video/mp4", "total_size_bytes": 1,
-            "options": {"document_media": {"kind": "animation"}},
-        })["payload"]["upload_id"]
-        assert bob.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, {
-            "upload_id": upload, "sequence": 0, "content_b64": "YQ==",
-        })["type"] == "attachment_upload_chunk_ack"
-        error(bob, MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {
-            "upload_id": upload, "caption": "",
-        }, "group_send_forbidden")
+        complete = MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST
+
+        def prepare_typed_clip(conversation, kind):
+            upload = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
+                **conversation, "filename": "clip.mp4", "mime_type": "video/mp4", "total_size_bytes": 1,
+                "options": {"document_media": {"kind": kind}},
+            })["payload"]["upload_id"]
+            assert bob.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, {
+                "upload_id": upload, "sequence": 0, "content_b64": "YQ==",
+            })["type"] == "attachment_upload_chunk_ack"
+            return {"upload_id": upload, "caption": ""}
+
+        error(bob, complete, prepare_typed_clip(target, "animation"), "group_send_forbidden")
+        error(bob, complete, prepare_typed_clip(target, "file"), "group_send_forbidden")
+        error(bob, complete, prepare_typed_clip(denied, "file"), "group_send_forbidden")
+        updated = alice.request(policy, {**target, "allowed": int(GroupPermission.VIDEO | GroupPermission.FILE),
+                                         "slowmode_seconds": 0, "revision": saved["revision"]})["payload"]
+        as_file = bob.request(complete, prepare_typed_clip(target, "file"))
+        assert as_file["type"] == "message_deliver" and as_file["payload"]["document_media"]["kind"] == "file"
+        saved = alice.request(policy, {**target, "allowed": int(GroupPermission.VIDEO),
+                                       "slowmode_seconds": 0, "revision": updated["revision"]})["payload"]
     if storage:
         app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:

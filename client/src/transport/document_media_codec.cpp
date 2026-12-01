@@ -106,6 +106,8 @@ std::optional<media::DocumentMedia> read_document_media(const JsonObject& payloa
         result.kind = media::DocumentMediaKind::Animation;
     } else if (kind == "sticker") {
         result.kind = media::DocumentMediaKind::Sticker;
+    } else if (kind == "file") {
+        result.kind = media::DocumentMediaKind::File;
     } else if (kind != "regular") {
         return std::nullopt;
     }

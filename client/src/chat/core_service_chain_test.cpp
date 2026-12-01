@@ -169,6 +169,18 @@ int main(int argc, char** argv) {
                     && message(b, typed_attachment.message_id).silent
                     && message(b, typed_attachment.message_id).reply_to_message_id == sent.message_id,
                 "Typed upload push lost attributes");
+        auto file_media = animation;
+        file_media.kind = telegram_like::client::media::DocumentMediaKind::File;
+        const auto file_attachment = alice.api->send_attachment_with_options(
+            peer, "Video as file", "original.mp4", "video/mp4", animation_bytes,
+            attachment_options, file_media);
+        require(file_attachment.ok && file_attachment.document_media == file_media &&
+                    file_attachment.mime_type == "video/mp4", "File upload lost its presentation or MIME type");
+        bob.await_message(b, file_attachment.message_id);
+        const auto& pushed_file = message(b, file_attachment.message_id);
+        require(pushed_file.document_media == file_media && pushed_file.mime_type == "video/mp4" &&
+                    telegram_like::client::media::inline_media_mime(pushed_file.document_media, pushed_file.mime_type).empty(),
+                "Receiving the file push changed its presentation or MIME type");
         backend::PollSettings settings;
         settings.photo_b64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVVgLAAEwAOPvCBQSAAAAAElFTkSuQmCC";
@@ -217,6 +229,11 @@ int main(int argc, char** argv) {
         fresh_upload_sync.apply_sync(bob.api->conversation_sync());
         require(message(fresh_upload_sync, typed_attachment.message_id).document_media == animation,
                 "Service restart lost the uploaded media attributes");
+        const auto& restored_file = message(fresh_upload_sync, file_attachment.message_id);
+        const auto downloaded_file = bob.api->fetch_attachment(restored_file.attachment_id);
+        require(restored_file.document_media == file_media && downloaded_file.ok &&
+                    downloaded_file.mime_type == "video/mp4" && downloaded_file.content == animation_bytes,
+                "Service restart lost the file presentation, MIME type or bytes");
         const auto downloaded_animation = bob.api->fetch_attachment(typed_attachment.attachment_id);
         require(downloaded_animation.ok && downloaded_animation.content == animation_bytes,
                 "Service restart lost the typed upload bytes");

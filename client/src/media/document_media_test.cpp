@@ -51,6 +51,12 @@ int main(int argc, char** argv) {
         const auto encoded = transport::document_media_json(animation);
         require(decode("{\"document_media\":" + encoded + "}") == animation,
                 "Canonical metadata JSON roundtrip failed");
+        const media::DocumentMedia file_media{media::DocumentMediaKind::File, 64, 48, 1000, std::nullopt};
+        require(decode("{\"document_media\":" + transport::document_media_json(file_media) + "}") == file_media &&
+                    media::is_sent_as_file(file_media) && media::inline_media_mime(file_media, "image/gif").empty() &&
+                    !media::is_animation(file_media, "image/gif") && !media::is_gifv(file_media, "video/mp4") &&
+                    media::inline_media_mime(regular, "video/mp4") == "video/mp4",
+                "File presentation lost its type or fell back to inline playback");
         require(!decode("{}") && !decode("{\"document_media\":null}") &&
                     !decode("{\"document_media\":\"animation\"}") &&
                     !decode("{\"document_media\":{\"kind\":\"future-kind\"}}"),

@@ -115,3 +115,7 @@ if __name__ == "__main__":
         }
         verify(root / "sqlite-sticker-blobs", document_media=sticker, db_file=str(root / "sticker.sqlite"))
         print("[ok ] SQLite sticker metadata, MIME matching and UTF-8 validation")
+        file = {**animation, "kind": "file"}
+        verify(root / "sqlite-file-blobs", document_media=file, db_file=str(root / "file.sqlite"))
+        verify(root / "json-file-blobs", document_media=file, state_file=str(root / "file.json"))
+        print("[ok ] SQLite and JSON retain file presentation, original MIME type and bytes on scheduled delivery")

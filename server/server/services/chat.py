@@ -282,8 +282,11 @@ class ChatService:
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
             required |= attachment_permission(filename, mime)
-            if (message.get("document_media") or {}).get("kind") in ("animation", "sticker"):
+            media_kind = (message.get("document_media") or {}).get("kind")
+            if media_kind in ("animation", "sticker"):
                 required |= GroupPermission.GIF
+            elif media_kind == "file":
+                required |= GroupPermission.FILE
         if not required:
             required = GroupPermission.TEXT
         policy = self._group_policy(conversation)
