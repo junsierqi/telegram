@@ -3,6 +3,7 @@
 #include "transport/checklist_codec.h"
 #include "transport/contact_card_codec.h"
 #include "transport/text_formatting_codec.h"
+#include "transport/document_media_codec.h"
 
 #include "transport/json_value.h"
 
@@ -188,6 +189,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.attachment_id = extract_string(payload, "attachment_id");
     result.filename = extract_string(payload, "filename");
     result.mime_type = extract_string(payload, "mime_type");
+    result.document_media = read_document_media(payload);
     result.size_bytes = extract_number(payload, "size_bytes");
     result.reply_to_message_id = extract_string(payload, "reply_to_message_id");
     result.story_reply_to_id = extract_string(payload, "story_reply_to_id");
@@ -298,6 +300,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.attachment_id = extract_string(*m_obj, "attachment_id");
             m.filename = extract_string(*m_obj, "filename");
             m.mime_type = extract_string(*m_obj, "mime_type");
+            m.document_media = read_document_media(*m_obj);
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
             m.story_reply_to_id = extract_string(*m_obj, "story_reply_to_id");
@@ -940,6 +943,10 @@ MessageResult ControlPlaneClient::send_configured_attachment(
     ChunkedUploadProgressCallback progress,
     std::size_t chunk_size) {
     MessageResult result;
+    if (!backend::valid_message_send_options(options)) {
+        result.error_code = "invalid_attachment_payload";
+        return result;
+    }
 
     // ---- 1. init ----
     std::string init_payload =

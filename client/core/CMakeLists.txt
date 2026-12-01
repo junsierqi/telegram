@@ -19,6 +19,8 @@ add_library(client_core STATIC
     "${core_sources}/net/socket_subsystem.cpp"
     "${core_sources}/net/tcp_line_client.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
+    "${core_sources}/transport/document_media_codec.cpp"
+    "${core_sources}/transport/document_media_codec.h"
     "${core_sources}/transport/json_value.cpp"
     "${core_sources}/transport/request_messages.cpp"
     "${core_sources}/transport/response_messages.cpp"

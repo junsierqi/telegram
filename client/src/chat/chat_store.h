@@ -1,6 +1,8 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "backend/message_send_options.h"
+#include "media/document_media.h"
 
 #include <cstddef>
 #include <iosfwd>
@@ -39,6 +41,7 @@ struct Message {
     backend::TextFormatting formatting;
     std::optional<backend::PollSnapshot> poll;
     std::optional<backend::ChecklistSnapshot> checklist;
+    std::optional<media::DocumentMedia> document_media;
     std::string story_reply_to_id;
     std::string forwarded_from_name;
 };
@@ -117,7 +120,9 @@ public:
                                                              const std::string& filename,
                                                              const std::string& mime_type,
                                                              long long size_bytes,
-                                                             long long created_at_ms = 0);
+                                                             long long created_at_ms = 0,
+                                                             std::optional<media::DocumentMedia> document_media = std::nullopt,
+                                                             const backend::MessageSendOptions& options = {});
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
                                  const backend::MessageResult& message);

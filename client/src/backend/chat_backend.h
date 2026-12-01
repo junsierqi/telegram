@@ -15,6 +15,7 @@ struct BackendCapabilities {
     bool qr_login {false};
     bool broadcast_channels {false};
     bool remote_control {false};
+    bool document_media_upload {false};
 };
 
 class ChatBackend {
@@ -111,6 +112,19 @@ public:
         MessageResult result;
         result.error_code = "unsupported_message_type";
         return result;
+    }
+    // Optional capability. Existing providers keep their ordinary upload API;
+    // an advertising provider must preserve attributes in ACK/sync/persistence.
+    virtual MessageResult send_attachment_with_document_media(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        const std::string&, const media::DocumentMedia& attributes) {
+        return document_media_error(attributes);
+    }
+    virtual MessageResult send_attachment_chunked_with_document_media(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        const std::string&, const media::DocumentMedia& attributes,
+        ChunkedUploadProgressCallback = {}, std::size_t = 256 * 1024) {
+        return document_media_error(attributes);
     }
     virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
@@ -423,6 +437,15 @@ public:
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;
+private:
+    static MessageResult document_media_error(const media::DocumentMedia& attributes) {
+        MessageResult result;
+        const bool valid = media::valid_document_media(attributes);
+        result.error_code = valid ? "document_media_upload_unavailable" : "invalid_document_media";
+        result.error_message = valid ? "Document media attributes are unavailable for this provider."
+                                     : "Invalid document media attributes.";
+        return result;
+    }
 };
 
 [[nodiscard]] std::shared_ptr<ChatBackend> make_backend(std::string_view provider = "project");

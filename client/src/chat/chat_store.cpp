@@ -6,6 +6,7 @@
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
 #include "transport/json_value.h"
+#include "transport/document_media_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -212,6 +213,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.attachment_id = source.attachment_id;
     message.filename = source.filename;
     message.mime_type = source.mime_type;
+    message.document_media = media::normalized_document_media(source.document_media);
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
     message.story_reply_to_id = source.story_reply_to_id;
@@ -243,6 +245,7 @@ Message message_from_result(const std::string& conversation_id,
     message.attachment_id = source.attachment_id;
     message.filename = source.filename;
     message.mime_type = source.mime_type;
+    message.document_media = media::normalized_document_media(source.document_media);
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
     message.reply_to_message_id = source.reply_to_message_id;
@@ -523,7 +526,12 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
                                                              const std::string& filename,
                                                              const std::string& mime_type,
                                                              long long size_bytes,
-                                                             long long created_at_ms) {
+                                                             long long created_at_ms,
+                                                             std::optional<media::DocumentMedia> document_media,
+                                                             const backend::MessageSendOptions& options) {
+    if (!backend::valid_message_send_options(options)) {
+        return {};
+    }
     Message message;
     message.conversation_id = conversation_id;
     message.message_id = "local_" + std::to_string(++local_message_counter_);
@@ -534,7 +542,12 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     message.attachment_id = "pending";
     message.filename = filename;
     message.mime_type = mime_type;
+    message.document_media = media::normalized_document_media(std::move(document_media));
     message.size_bytes = size_bytes;
+    message.reply_to_message_id = options.reply_to_message_id;
+    message.silent = options.silent;
+    message.scheduled_at_ms = options.scheduled_at_ms;
+    message.scheduled = options.scheduled_at_ms > 0;
     upsert_message(message, false);
     return message.message_id;
 }
@@ -643,6 +656,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.attachment_id = extract_payload_string(envelope_json, "attachment_id");
         message.filename = extract_payload_string(envelope_json, "filename");
         message.mime_type = extract_payload_string(envelope_json, "mime_type");
+        message.document_media = transport::read_envelope_document_media(envelope_json);
         message.size_bytes = static_cast<long long>(extract_payload_size(envelope_json, "size_bytes"));
         message.reply_to_message_id = extract_payload_string(envelope_json, "reply_to_message_id");
         message.story_reply_to_id = extract_payload_string(envelope_json, "story_reply_to_id");
@@ -1014,6 +1028,12 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.filename);
             out << ",\"mime_type\":";
             write_string(out, message.mime_type);
+            if (message.document_media) {
+                const auto encoded = transport::document_media_json(*message.document_media);
+                if (!encoded.empty()) {
+                    out << ",\"document_media\":" << encoded;
+                }
+            }
             out << ",\"size_bytes\":" << message.size_bytes;
             out << ",\"preview_text\":";
             write_string(out, message.preview_text);
@@ -1171,6 +1191,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.attachment_id = string_or_empty(msg_object, "attachment_id");
                     message.filename = string_or_empty(msg_object, "filename");
                     message.mime_type = string_or_empty(msg_object, "mime_type");
+                    message.document_media = transport::read_document_media(msg_object);
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
                     message.preview_text = string_or_empty(msg_object, "preview_text");
                     message.reply_to_message_id = string_or_empty(msg_object, "reply_to_message_id");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "media/document_media.h"
+
 #include <map>
 #include <optional>
 #include <string>
@@ -211,6 +213,7 @@ struct MessageResult {
     std::optional<ContactCard> contact_card;
     TextFormatting formatting;
     std::optional<ChecklistSnapshot> checklist;
+    std::optional<media::DocumentMedia> document_media;
     std::string story_reply_to_id;
     std::string conversation_id;
     std::string forwarded_from_name;
@@ -289,6 +292,7 @@ struct SyncedMessage {
     TextFormatting formatting;
     std::optional<PollSnapshot> poll;
     std::optional<ChecklistSnapshot> checklist;
+    std::optional<media::DocumentMedia> document_media;
     std::string story_reply_to_id;
     std::string forwarded_from_name;
 };

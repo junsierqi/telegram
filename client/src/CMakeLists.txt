@@ -495,3 +495,8 @@ target_link_libraries(gif_catalog_test PRIVATE client_core)
 
 add_executable(sticker_catalog_test media/sticker_catalog_test.cpp)
 target_link_libraries(sticker_catalog_test PRIVATE client_core)
+
+add_executable(document_media_test media/document_media_test.cpp)
+target_link_libraries(document_media_test PRIVATE client_core)
+add_executable(sticker_document_test media/sticker_document_test.cpp)
+target_link_libraries(sticker_document_test PRIVATE client_core)
