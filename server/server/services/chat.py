@@ -1405,7 +1405,13 @@ class ChatService:
             photo = self._state.avatar_blobs.get(attachment_id)
             if photo is not None:
                 if photo.conversation_id:
-                    self._require_participant(photo.conversation_id, requester_user_id)
+                    channel = self._state.conversations.get(photo.conversation_id)
+                    public_avatar = bool(
+                        channel and channel.effective_peer_kind == "channel" and channel.channel_username
+                        and channel.avatar_attachment_id == attachment_id
+                    )
+                    if not public_avatar:
+                        self._require_participant(photo.conversation_id, requester_user_id)
                 elif self.profile_photo_for(photo.user_id or "", requester_user_id) != attachment_id:
                     own = photo.user_id == requester_user_id
                     history = self._state.users[requester_user_id].profile_photos if own else []
@@ -1551,6 +1557,7 @@ class ChatService:
             latest_message_id=latest.get("message_id", ""),
             latest_message_text=latest.get("text", ""),
             latest_message_at_ms=latest.get("created_at_ms", 0),
+            avatar_attachment_id=channel.avatar_attachment_id,
         )
 
     def _personal_channel_snapshot(self, actor: str) -> PersonalChannelResponsePayload:

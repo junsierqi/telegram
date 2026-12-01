@@ -19,6 +19,7 @@
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
+#include "app_desktop/profile/personal_channel_card.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -8888,6 +8889,23 @@ public:
         });
         detail_business_location_section_->hide();
         info_layout->addWidget(detail_business_location_section_);
+        detail_project_personal_channel_ = new desktop_ui::PersonalChannelCard();
+        detail_project_personal_channel_->setObjectName("detailProjectPersonalChannel");
+        detail_project_personal_channel_->hide();
+        info_layout->addWidget(detail_project_personal_channel_);
+        connect(detail_project_personal_channel_, &QAbstractButton::clicked, this, [this] {
+            const auto* peer = right_info_peer();
+            if (!info_context_valid() || !detail_project_personal_channel_->isVisible() || !peer
+                || peer->conversation_id != peer_business_hours_conversation_) {
+                return;
+            }
+            const auto channel = detail_project_personal_channel_->channel();
+            if (loaded_info_conversation(channel.conversation_id)) {
+                open_info_loaded_peer(channel.conversation_id);
+            } else if (!channel.username.empty()) {
+                show_project_channel_form(ProjectChannelForm::Lookup, qstr(channel.username));
+            }
+        });
         detail_project_birthday_ = new QLabel();
         detail_project_birthday_->setObjectName("detailProjectBirthday");
         detail_project_birthday_->setTextFormat(Qt::PlainText);
@@ -12926,6 +12944,8 @@ private:
         if (type == "peer_personal_channel_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             if (const auto* peer = right_info_peer(); peer && payload.value("user_id").toString() == peer_user_id_for(*peer)) {
+                peer_business_hours_checked_ = 0;
+                detail_project_personal_channel_->clear_channel();
                 refresh_project_peer_profile_sections();
             }
             return;
@@ -15936,7 +15956,59 @@ protected:
             if(auto* info=dynamic_cast<NativeProfileInfoText*>(result)){info->menuParent=this;info->contextValid=valid;info->configureMenu=[this](QMenu* menu){configure_telegram_menu(menu);};info->linkAllowed=[this](desktop_ui::NativeTextLinkKind kind,const QString& token){return self_profile_bio_link_allowed(kind,token);};info->activateLink=[this,valid,owner=QPointer<QDialog>(page)](desktop_ui::NativeTextLinkKind kind,const QString& token){if(valid())activate_self_profile_link(kind,token,owner);};info->refreshLinks();}
             qobject_cast<QVBoxLayout*>(parent->layout())->addWidget(result);return result;
         };
-        if(!channel.isEmpty()&&!channel.value("id").toString().isEmpty()){
+        const auto project_channel = page->property("projectPersonalChannelData").value<backend::PersonalChannel>();
+        if (uses_project_backend() && !project_channel.conversation_id.empty()) {
+            auto* card = new desktop_ui::PersonalChannelCard(fields);
+            card->setObjectName("profilePersonalChannel");
+            const auto fallback = project_channel.latest_message_id.empty()
+                ? line_icon("channel", 40, native_settings_muted_ink()).pixmap(40, 40)
+                : avatar_pixmap_for(project_channel.conversation_id, qstr(project_channel.title), 42);
+            card->set_channel(project_channel, fallback);
+            body->addWidget(card);
+            total += card->height();
+            const auto guarded = QPointer<desktop_ui::PersonalChannelCard>(card);
+            connect(card, &QAbstractButton::clicked, page, [this, valid, guarded] {
+                if (!valid() || !guarded) {
+                    return;
+                }
+                const auto target = guarded->channel();
+                modal_host_->dismissAll();
+                if (loaded_info_conversation(target.conversation_id)) {
+                    open_info_loaded_peer(target.conversation_id);
+                } else {
+                    show_project_channel_form(ProjectChannelForm::Lookup, qstr(target.username));
+                }
+            });
+            card->setContextMenuPolicy(Qt::CustomContextMenu);
+            connect(card, &QWidget::customContextMenuRequested, page, [this, valid, guarded, owner=QPointer<QDialog>(page)](QPoint point) {
+                if (!valid() || !guarded) {
+                    return;
+                }
+                QMenu menu(this);
+                menu.setObjectName("profilePersonalChannelContextMenu");
+                configure_telegram_menu(&menu);
+                connect(guarded.data(), &QObject::destroyed, &menu, &QMenu::close);
+                menu.addAction(line_icon("delete", 24, native_settings_muted_ink()), "Remove", &menu, [this, valid, owner, guarded] {
+                    if (valid() && owner && guarded) {
+                        remove_project_personal_channel(owner);
+                    }
+                });
+                menu.exec(guarded->mapToGlobal(point));
+            });
+            if (!project_channel.latest_message_id.empty() && !project_channel.avatar_attachment_id.empty()) {
+                run_project_invite_task(page, [id=project_channel.avatar_attachment_id](auto& api) { return api.fetch_attachment(id); },
+                    [this, owner=QPointer<QDialog>(page), guarded](const auto& result) {
+                        if (!guarded || !self_profile_owner_current(owner)
+                            || owner->property("projectPersonalChannelClosed").toBool()) {
+                            return;
+                        }
+                        const auto image = decode_project_avatar(result);
+                        if (!image.isNull()) {
+                            guarded->set_avatar_photo(project_avatar_pixmap(image, 42));
+                        }
+                    }, false);
+            }
+        } else if(!channel.isEmpty()&&!channel.value("id").toString().isEmpty()){
             auto* item=row("personalChannel",79);item->setObjectName("profilePersonalChannel");item->setFixedHeight(56);total+=56;
             auto* label=new QLabel(item);label->setObjectName("profilePersonalChannelLink");label->setProperty("nativeProfileLinkTarget","channel");label->setProperty("nativeProfileLinkText",channel.value("title").toString());label->setTextFormat(Qt::RichText);label->setText(QString("<a href=\"channel\" style=\"text-decoration:none;color:%1;\">%2</a>").arg(QString::fromLatin1(desktop_ui::design::native_settings_colors().active_text),channel.value("title").toString().toHtmlEscaped()));label->setFocusPolicy(Qt::StrongFocus);label->setOpenExternalLinks(false);label->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard|Qt::TextSelectableByMouse);label->setFixedHeight(19);qobject_cast<QVBoxLayout*>(item->layout())->addWidget(label);subtext(item,"Personal channel");
             auto* icon=new QLabel(item);icon->setGeometry(25,12,40,40);icon->setPixmap(line_icon("channel",40,native_settings_muted_ink()).pixmap(40,40));
@@ -18136,6 +18208,10 @@ protected:
         auto* sizing=new QTimer(dialog); sizing->setSingleShot(true); QObject::connect(sizing,&QTimer::timeout,dialog,[dialog,body] { dialog->resize(320,48+body->sizeHint().height()+54); }); about->setHeightChangedCallback([sizing] { sizing->start(0); }); present_dialog(dialog); root->setGeometry(dialog->rect()); body->setGeometry(content->rect()); field->setFocus();
     }
 
+    // Provider metadata must not overlap the shared peer delegate's status and selection roles.
+    static constexpr int personal_channel_photo_role = Qt::UserRole + 100;
+    static constexpr int personal_channel_photo_loaded_role = Qt::UserRole + 101;
+
     static QJsonObject personal_channel_value(const backend::PersonalChannelResult& result) {
         if (!result.channel) {
             return {};
@@ -18162,6 +18238,7 @@ protected:
                 continue;
             }
             page->setProperty("projectPersonalChannel", QVariant::fromValue(value));
+            page->setProperty("projectPersonalChannelData", result.channel ? QVariant::fromValue(*result.channel) : QVariant());
             page->setProperty("projectPersonalChannelRevision", QVariant::fromValue<qlonglong>(result.revision));
             if (page->objectName() == "profileModal" && self_profile_owner_current(page)) {
                 refresh_self_profile_details(page);
@@ -18278,10 +18355,12 @@ protected:
         empty_layout->addWidget(status);
         auto* start = new NativeBoxButton("Start a Channel");
         start->setObjectName("personalChannelStart");
+        style_native_box_button(start);
         start->hide();
         empty_layout->addWidget(start);
         auto* retry = new NativeBoxButton("Retry");
         retry->setObjectName("personalChannelRetry");
+        style_native_box_button(retry);
         retry->hide();
         empty_layout->addStretch();
         root->addWidget(empty, 1);
@@ -18297,11 +18376,15 @@ protected:
         actions->setContentsMargins(6, 10, 10, 10);
         auto* remove = new NativeBoxButton("Remove");
         remove->setObjectName("personalChannelRemove");
+        style_native_box_button(remove);
+        remove->setAutoDefault(false);
         remove->setFixedHeight(34);
         remove->hide();
         actions->addWidget(remove);
         actions->addStretch();
         auto* done = new NativeBoxButton("Done");
+        style_native_box_button(done);
+        done->setAutoDefault(false);
         done->setFixedHeight(34);
         actions->addWidget(done);
         root->addLayout(actions);
@@ -18334,7 +18417,26 @@ protected:
                             qstr(channel.title) + "\n" + count, list);
                         item->setData(Qt::UserRole, qstr(channel.conversation_id));
                         item->setData(Qt::UserRole + 1, qstr(channel.username));
+                        item->setData(personal_channel_photo_role, qstr(channel.avatar_attachment_id));
                         item->setSizeHint(QSize(0, 56));
+                        if (!channel.avatar_attachment_id.empty()) {
+                            run_project_invite_task(page, [id=channel.avatar_attachment_id](auto& api) {
+                                return api.fetch_attachment(id);
+                            }, [list, id=qstr(channel.conversation_id), photo=qstr(channel.avatar_attachment_id)](const auto& result) {
+                                const auto image = decode_project_avatar(result);
+                                if (image.isNull()) {
+                                    return;
+                                }
+                                for (int index = 0; index < list->count(); ++index) {
+                                    auto* entry = list->item(index);
+                                    if (entry->data(Qt::UserRole).toString() == id
+                                        && entry->data(personal_channel_photo_role).toString() == photo) {
+                                        entry->setIcon(QIcon(project_avatar_pixmap(image, 42)));
+                                        entry->setData(personal_channel_photo_loaded_role, true);
+                                    }
+                                }
+                            });
+                        }
                     }
                     list->setEnabled(true);
                     list->setVisible(!result.choices.empty());
@@ -23263,8 +23365,8 @@ protected:
         std::thread([this, owner = QPointer<DesktopWindow>(this), state, request = std::move(request)] {
             const auto result = state->provider->business_hours(request);
             QMetaObject::invokeMethod(qApp, [this, owner, state, result] {
-                if (!owner || !business_hours_context_valid(state)) return;
                 state->saving = false;
+                if (!owner || !business_hours_context_valid(state)) return;
                 state->saveUnavailable = !result.ok;
                 if (!result.ok) {
                     show_native_toast(qstr(result.error_code == "business_hours_conflict"
@@ -35962,6 +36064,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     auto* list = page ? dynamic_cast<NativeConversationList*>(page->findChild<QListWidget*>("personalChannelList")) : nullptr;
                     require(page && list && wait_for([&] { return list->isEnabled() && list->count() > 0; }),
                             "personal channel picker did not load real managed public channels");
+                    require(wait_for([&] {
+                        for (int index = 0; index < list->count(); ++index) {
+                            const auto* item = list->item(index);
+                            if (item->data(Qt::UserRole).toString() == qstr(ownedId)) {
+                                return item->data(personal_channel_photo_role).toString() == qstr(photoId)
+                                    && item->data(personal_channel_photo_loaded_role).toBool();
+                            }
+                        }
+                        return false;
+                    }), "personal channel picker did not load the stored channel portrait");
+                    const auto image = decode_project_avatar(client_->fetch_attachment(photoId));
+                    require(!image.isNull(), "stored channel portrait became unavailable");
+                    for (int index = 0; index < list->count(); ++index) {
+                        const auto* item = list->item(index);
+                        if (item->data(Qt::UserRole).toString() == qstr(ownedId)) {
+                            const auto icon = item->icon().pixmap(QSize(42, 42)).toImage();
+                            require(!icon.isNull() && icon.pixelColor(icon.width() / 2, icon.height() / 2)
+                                        == image.pixelColor(image.width() / 2, image.height() / 2),
+                                    "personal channel picker rendered a different channel portrait");
+                        }
+                    }
                     return std::pair{page, list};
                 };
                 const auto click_personal = [&](NativeConversationList* list) {
@@ -35985,10 +36108,39 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 {
                     const auto [page, list] = open_personal();
                     const auto saved_store = store_;
+                    const auto saved_hours_state = business_hours_state_;
+                    auto restore_context = qScopeGuard([&] {
+                        store_ = saved_store;
+                        business_hours_state_ = saved_hours_state;
+                    });
+                    const auto hours_before = client_->business_hours();
+                    require(hours_before.ok, "business hours snapshot was unavailable for context cancellation");
+                    auto interrupted_hours = std::make_shared<BusinessHoursState>();
+                    interrupted_hours->provider = client_;
+                    interrupted_hours->generation = session_generation_;
+                    interrupted_hours->actor = store_.current_user_id();
+                    interrupted_hours->scope = store_.account_scope();
+                    interrupted_hours->draft = project_business_hours_draft(hours_before.schedule);
+                    interrupted_hours->persisted = interrupted_hours->draft;
+                    interrupted_hours->draft.timezone = interrupted_hours->draft.timezone == "UTC"
+                        ? QStringLiteral("Europe/London") : QStringLiteral("UTC");
+                    interrupted_hours->revision = -1;
+                    business_hours_state_ = interrupted_hours;
+                    save_project_business_hours(interrupted_hours);
+                    require(interrupted_hours->saving, "business hours cancellation fixture did not start a real request");
                     store_.set_account_scope(saved_store.account_scope() + "/stale-personal-channel");
                     click_personal(list);
+                    require(wait_for([&] { return !interrupted_hours->saving; }),
+                            "a stale business hours response left its request permanently busy");
                     require(!client_->personal_channel().channel, "an old-account personal channel picker changed server state");
                     store_ = saved_store;
+                    business_hours_state_ = saved_hours_state;
+                    restore_context.dismiss();
+                    const auto hours_after = client_->business_hours();
+                    require(hours_after.ok && hours_after.schedule.revision == hours_before.schedule.revision
+                                && hours_after.schedule.timezone == hours_before.schedule.timezone
+                                && hours_after.schedule.enabled == hours_before.schedule.enabled,
+                            "cancelled-context business hours request changed the saved schedule");
                     QPushButton* done = nullptr;
                     for (auto* button : page->findChildren<QPushButton*>()) {
                         if (button->text() == "Done") {
@@ -36017,14 +36169,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             && published_personal.personal_channel->conversation_id == ownedId,
                         "another account did not receive the selected personal channel");
                 modal_host_->dismissTop();
-                require(wait_for([&] { return personal_profile->isVisible()
-                    && personal_profile->findChild<QLabel*>("profilePersonalChannelLink") != nullptr; }),
+                require(wait_for([&] {
+                    const auto* card = dynamic_cast<desktop_ui::PersonalChannelCard*>(
+                        personal_profile->findChild<QAbstractButton*>("profilePersonalChannel"));
+                    return personal_profile->isVisible() && card && card->channel().conversation_id == ownedId
+                        && card->channel().latest_message_text == "Broadcast published from desktop" && card->has_avatar_photo();
+                }),
                     "My Profile did not render the selected real personal channel");
                 if (!args_.smoke_save_dir.empty()) {
                     require(personal_profile->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-personal-channel.png")),
                             "real personal channel profile render was not saved");
                 }
-                auto* personal_link = personal_profile->findChild<QLabel*>("profilePersonalChannelLink");
+                auto* personal_link = personal_profile->findChild<QAbstractButton*>("profilePersonalChannel");
                 const auto selected_before_link = store_.selected_conversation_id();
                 const QPointF link_point(10, personal_link->height() / 2.0);
                 QMouseEvent link_down(QEvent::MouseButtonPress, link_point,
@@ -36055,6 +36211,37 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "removed personal channel remained published to another account");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop selected, published, opened and removed the real personal channel with account guards\n";
+                const auto bob_personal = other->personal_channel();
+                require(bob_personal.ok && !bob_personal.channel, "peer personal channel fixture was already configured");
+                const auto bob_selected = other->update_personal_channel(ownedId, bob_personal.revision);
+                require(bob_selected.ok && bob_selected.channel, "peer personal channel could not be assigned");
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                show_chat_info_dialog();
+                require(wait_for([&] {
+                    return detail_project_personal_channel_->isVisible()
+                        && detail_project_personal_channel_->channel().conversation_id == ownedId
+                        && detail_project_personal_channel_->has_avatar_photo();
+                }), "peer profile did not render its actual personal channel and portrait");
+                if (!args_.smoke_save_dir.empty()) {
+                    require(details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("peer-personal-channel.png")),
+                            "peer personal channel profile render was not saved");
+                }
+                detail_project_personal_channel_->click();
+                require(wait_for([&] { return right_info_peer_id() == ownedId; })
+                            && store_.selected_conversation_id() == "conv_alice_bob",
+                        "peer personal channel card did not open its profile without changing the chat");
+                set_details_panel_visible(false);
+                show_chat_info_dialog();
+                require(wait_for([&] { return detail_project_personal_channel_->isVisible(); }),
+                        "peer personal channel card did not reload after navigation");
+                const auto bob_cleared = other->update_personal_channel({}, bob_selected.revision);
+                require(bob_cleared.ok && !bob_cleared.channel && wait_for([&] {
+                    return !detail_project_personal_channel_->isVisible();
+                }), "peer personal channel removal did not invalidate the opened profile");
+                set_details_panel_visible(false);
+                std::cout << "[ok ] desktop refreshed a peer's personal channel card and revoked its association\n";
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();
@@ -39349,10 +39536,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(business && entry && wait_for([&] { return business->property("premiumSubscribed").toBool(); }),
                         "the Business Hours entry did not load the real Premium entitlement");
                 const auto open_hours = [&] {
+                    require(wait_for([&] { return !business_hours_state_ || !business_hours_state_->saving; }),
+                            "Business Hours remained busy after its previous save completed");
                     entry->click();
                     auto* page = first_top_level("businessHoursModal");
-                    require(page && !page->property("businessHoursLocalOnly").toBool(),
-                            "Business Hours failed to load its live schedule and time zones");
+                    require(page, "Business Hours did not open after its pending save completed");
+                    require(!page->property("businessHoursLocalOnly").toBool(),
+                            "Business Hours opened without its live schedule or time zones");
                     return page;
                 };
                 auto* page = open_hours();
@@ -41533,6 +41723,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         detail_project_birthday_->hide();
         detail_project_bio_->clear();
         detail_project_bio_->hide();
+        detail_project_personal_channel_->clear_channel();
         detail_project_stories_->hide();
         detail_title_label_->setStatusEmoji({});
     }
@@ -41561,6 +41752,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto details = provider->peer_profile_details(conversation);
             const auto photo = details.ok && can_have_peer_stories && !details.avatar_attachment_id.empty()
                 ? decode_project_avatar(provider->fetch_attachment(details.avatar_attachment_id)) : QImage();
+            const auto channel_photo = details.personal_channel && !details.personal_channel->latest_message_id.empty()
+                && !details.personal_channel->avatar_attachment_id.empty()
+                ? decode_project_avatar(provider->fetch_attachment(details.personal_channel->avatar_attachment_id)) : QImage();
             const auto result = details.ok ? details.business_hours : provider->peer_business_hours(conversation);
             bool has_visible_stories = false;
             bool profile_stories_only = false;
@@ -41578,6 +41772,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                           status = qstr(details.emoji_status), expiry = details.emoji_expires_at_ms,
                                           address = qstr(details.business_location.address), birthday = details.birthday,
                                           bio = qstr(details.bio),
+                                          personal_channel = details.personal_channel, channel_photo,
                                           photo, story_owner] {
                 if (!owner || shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.account_scope() != scope || request != peer_business_hours_request_
@@ -41601,6 +41796,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 detail_project_birthday_->setVisible(!birthday_text.isEmpty());
                 detail_project_bio_->setText(bio.isEmpty() ? QString() : QStringLiteral("Bio\n%1").arg(bio));
                 detail_project_bio_->setVisible(!bio.isEmpty());
+                if (personal_channel) {
+                    const auto& channel = *personal_channel;
+                    const auto fallback = channel.latest_message_id.empty()
+                        ? line_icon("channel", 40, native_settings_muted_ink()).pixmap(40, 40)
+                        : avatar_pixmap_for(channel.conversation_id, qstr(channel.title), 42);
+                    detail_project_personal_channel_->set_channel(channel, fallback);
+                    if (!channel_photo.isNull()) {
+                        detail_project_personal_channel_->set_avatar_photo(project_avatar_pixmap(channel_photo, 42));
+                    }
+                    detail_project_personal_channel_->show();
+                } else {
+                    detail_project_personal_channel_->clear_channel();
+                }
                 const bool visible = result.ok && result.available;
                 detail_business_hours_section_->setVisible(visible);
                 if (visible) {
@@ -49066,6 +49274,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QLabel* detail_business_location_address_ = nullptr;
     QLabel* detail_project_birthday_ = nullptr;
     QLabel* detail_project_bio_ = nullptr;
+    desktop_ui::PersonalChannelCard* detail_project_personal_channel_ = nullptr;
     QImage peer_project_avatar_;
     std::string peer_project_avatar_owner_;
     quint64 peer_project_avatar_generation_ = 0;

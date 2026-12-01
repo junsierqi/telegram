@@ -195,7 +195,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -214,8 +214,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop cropped, saved and rendered real channel and account avatars" in result.stdout
             assert "My Profile browsed, restored and deleted real photo history with cancellation" in result.stdout
             assert "desktop selected, published, opened and removed the real personal channel with account guards" in result.stdout
+            assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name
@@ -631,7 +632,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 94 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 95 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

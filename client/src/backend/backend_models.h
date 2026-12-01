@@ -626,6 +626,7 @@ struct PersonalChannel {
     std::string latest_message_id;
     std::string latest_message_text;
     long long latest_message_at_ms = 0;
+    std::string avatar_attachment_id;
 };
 
 struct PersonalChannelResult : AckResult {

@@ -23,6 +23,10 @@ else()
         app_desktop/typing_indicator.h
     )
 endif()
+target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.h"
+)
 if(WIN32)
     add_executable(app_desktop_preview WIN32 "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/preview_launcher.cpp")
 endif()

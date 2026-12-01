@@ -2312,6 +2312,7 @@ class PersonalChannelDescriptor:
     latest_message_id: str = ""
     latest_message_text: str = ""
     latest_message_at_ms: int = 0
+    avatar_attachment_id: str = ""
 
 
 @dataclass(slots=True)

@@ -3448,6 +3448,7 @@ static std::optional<backend::PersonalChannel> read_personal_channel(const JsonO
     channel.username = extract_string(body, "username");
     channel.latest_message_id = extract_string(body, "latest_message_id");
     channel.latest_message_text = extract_string(body, "latest_message_text");
+    channel.avatar_attachment_id = extract_string(body, "avatar_attachment_id");
     long long subscribers = 0;
     if (channel.conversation_id.empty() || channel.title.empty() || channel.username.empty()
         || !personal_channel_integer(body, "subscriber_count", subscribers) || subscribers > 2147483647

@@ -94,7 +94,7 @@ void catch_up(Client& client, chat::ChatStore& store) {
     store.apply_incremental_sync(delta);
 }
 
-void verify_profile_photos(Client& alice, Client& bob) {
+std::string avatar_fixture_image() {
     constexpr unsigned char pixels[] = {
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
         0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
@@ -103,7 +103,11 @@ void verify_profile_photos(Client& alice, Client& bob) {
         0x00, 0x01, 0x30, 0x00, 0xe3, 0xef, 0x08, 0x14, 0x12, 0x00, 0x00, 0x00,
         0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
-    const std::string image(reinterpret_cast<const char*>(pixels), sizeof(pixels));
+    return {reinterpret_cast<const char*>(pixels), sizeof(pixels)};
+}
+
+void verify_profile_photos(Client& alice, Client& bob) {
+    const auto image = avatar_fixture_image();
     const auto first = alice.api->upload_avatar({}, image);
     const auto second = alice.api->upload_avatar({}, image);
     require(first.ok && second.ok && first.attachment_id != second.attachment_id, "Avatar upload failed");
@@ -132,9 +136,14 @@ std::string verify_personal_channel(Client& alice, Client& bob) {
     const auto created = alice.api->create_channel("Core personal channel", "Profile fixture", "core_personal");
     require(created.ok, "Personal channel fixture could not be created");
     const auto id = created.conversation.conversation_id;
+    const auto avatar = alice.api->upload_avatar(id, avatar_fixture_image());
+    require(avatar.ok, "Personal channel avatar could not be uploaded");
     const auto available = alice.api->personal_channel();
     require(available.ok && available.choices.size() == 1 && available.choices.front().conversation_id == id,
             "C++ provider did not receive the eligible personal channel");
+    require(available.choices.front().avatar_attachment_id == avatar.attachment_id
+                && bob.api->fetch_attachment(avatar.attachment_id).content == avatar_fixture_image(),
+            "C++ personal channel avatar was missing or inaccessible to a public viewer");
     require(bob.api->update_personal_channel(id, 0).error_code == "invalid_personal_channel",
             "Another account could assign a channel without management permission");
     const auto selected = alice.api->update_personal_channel(id, available.revision);
@@ -304,6 +313,8 @@ int main(int argc, char** argv) {
         require(restored_channel.ok && restored_channel.channel
                     && restored_channel.channel->conversation_id == personal_channel_id,
                 "Service process restart lost the selected personal channel");
+        require(alice.api->fetch_attachment(restored_channel.channel->avatar_attachment_id).content == avatar_fixture_image(),
+                "Service process restart lost the personal channel avatar bytes");
         const auto cleared_channel = alice.api->update_personal_channel({}, restored_channel.revision);
         require(cleared_channel.ok && !cleared_channel.channel, "C++ personal channel could not be removed");
         const auto restored_policy = alice.api->account_inactivity_get();

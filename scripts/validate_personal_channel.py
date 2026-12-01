@@ -35,9 +35,29 @@ def verify(**storage: str) -> None:
         private = create(alice, "Private channel", peer_kind="channel")
         group = create(alice, "Ordinary group", peer_kind="group", participant_user_ids=[bob.actor])
         foreign = create(bob, "Foreign public", peer_kind="channel", channel_username="foreign_public")
+        avatar = alice.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+            "conversation_id": public, "content_b64": AVATAR_FIXTURE,
+        })["payload"]["avatar_attachment_id"]
+        private_avatar = alice.request(MessageType.AVATAR_UPLOAD_REQUEST, {
+            "conversation_id": private, "content_b64": AVATAR_FIXTURE,
+        })["payload"]["avatar_attachment_id"]
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": avatar,
+        })["payload"]["content_b64"] == AVATAR_FIXTURE
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": private_avatar,
+        }, "conversation_access_denied")
+        alice.request(MessageType.CHANNEL_USERNAME_UPDATE_REQUEST, {"conversation_id": public, "username": ""})
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": avatar,
+        }, "conversation_access_denied")
+        alice.request(MessageType.CHANNEL_USERNAME_UPDATE_REQUEST, {
+            "conversation_id": public, "username": "personal_public",
+        })
         choices = alice.request(get, {})["payload"]["choices"]
         assert [channel["conversation_id"] for channel in choices] == [public]
         assert choices[0]["username"] == "personal_public"
+        assert choices[0]["avatar_attachment_id"] == avatar
         for rejected in (private, group, foreign, "missing", 42):
             error(alice, update, {"conversation_id": rejected, "revision": 0}, "invalid_personal_channel")
         error(alice, update, {"conversation_id": public, "revision": True}, "invalid_personal_channel")
@@ -65,6 +85,7 @@ def verify(**storage: str) -> None:
             "conversation_id": "conv_alice_bob",
         })["payload"]["personal_channel"]
         assert published["conversation_id"] == public
+        assert published["avatar_attachment_id"] == avatar
         assert published["latest_message_text"] == "Personal channel post" and "choices" not in published
 
     restarted = ServerApplication(**storage)
@@ -72,6 +93,9 @@ def verify(**storage: str) -> None:
         alice.login("alice")
         bob.login("bob")
         assert alice.request(get, {})["payload"] == expected
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {
+            "attachment_id": avatar,
+        })["payload"]["content_b64"] == AVATAR_FIXTURE
         with patch.object(restarted.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
             error(alice, update, {"conversation_id": "", "revision": 1}, "unknown")
         assert alice.request(get, {})["payload"] == expected
