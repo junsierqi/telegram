@@ -131,6 +131,16 @@ def check_group_video_notes(**storage):
                                        "slowmode_seconds": 0, "revision": previous["revision"]})["payload"]
         error(bob, send_attachment, note, "group_send_forbidden")
         assert bob.request(send_attachment, ordinary)["type"] == "message_deliver"
+        upload = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
+            **target, "filename": "clip.mp4", "mime_type": "video/mp4", "total_size_bytes": 1,
+            "options": {"document_media": {"kind": "animation"}},
+        })["payload"]["upload_id"]
+        assert bob.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, {
+            "upload_id": upload, "sequence": 0, "content_b64": "YQ==",
+        })["type"] == "attachment_upload_chunk_ack"
+        error(bob, MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {
+            "upload_id": upload, "caption": "",
+        }, "group_send_forbidden")
     if storage:
         app = ServerApplication(**storage)
     with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:

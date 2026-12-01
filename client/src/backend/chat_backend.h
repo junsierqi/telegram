@@ -106,9 +106,15 @@ public:
     virtual MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
         const std::string& filename, const std::string& mime_type, const std::string& content,
         const MessageSendOptions& options, const TextFormatting& formatting,
-        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) {
-        if (options.is_default() && formatting.empty())
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024,
+        const media::DocumentMedia* attributes = nullptr) {
+        if (options.is_default() && formatting.empty()) {
+            if (attributes) {
+                return send_attachment_chunked_with_document_media(
+                    conversation_id, caption, filename, mime_type, content, *attributes, progress, chunk_size);
+            }
             return send_attachment_chunked(conversation_id, caption, filename, mime_type, content, progress, chunk_size);
+        }
         MessageResult result;
         result.error_code = "unsupported_message_type";
         return result;

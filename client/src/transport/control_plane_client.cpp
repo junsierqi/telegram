@@ -941,8 +941,38 @@ MessageResult ControlPlaneClient::send_configured_attachment(
     const backend::MessageSendOptions& options,
     const backend::TextFormatting& formatting,
     ChunkedUploadProgressCallback progress,
-    std::size_t chunk_size) {
+    std::size_t chunk_size,
+    const media::DocumentMedia* attributes) {
+    return upload_attachment(conversation_id, caption, filename, mime_type, content, options, formatting,
+                             attributes, std::move(progress), chunk_size);
+}
+
+MessageResult ControlPlaneClient::send_attachment_with_document_media(
+    const std::string& conversation_id, const std::string& caption, const std::string& filename,
+    const std::string& mime_type, const std::string& content, const media::DocumentMedia& attributes) {
+    return send_attachment_chunked_with_document_media(
+        conversation_id, caption, filename, mime_type, content, attributes, {}, 256 * 1024);
+}
+
+MessageResult ControlPlaneClient::send_attachment_chunked_with_document_media(
+    const std::string& conversation_id, const std::string& caption, const std::string& filename,
+    const std::string& mime_type, const std::string& content, const media::DocumentMedia& attributes,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    return upload_attachment(conversation_id, caption, filename, mime_type, content, {}, {},
+                             &attributes, std::move(progress), chunk_size);
+}
+
+MessageResult ControlPlaneClient::upload_attachment(
+    const std::string& conversation_id, const std::string& caption, const std::string& filename,
+    const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,
+    const backend::TextFormatting& formatting, const media::DocumentMedia* attributes,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
     MessageResult result;
+    if (attributes && !media::valid_document_media_for_mime(*attributes, mime_type)) {
+        result.error_code = "invalid_document_media";
+        result.error_message = "Invalid document media attributes.";
+        return result;
+    }
     if (!backend::valid_message_send_options(options)) {
         result.error_code = "invalid_attachment_payload";
         return result;
@@ -954,7 +984,7 @@ MessageResult ControlPlaneClient::send_configured_attachment(
       + ",\"filename\":" + quote(filename)
       + ",\"mime_type\":" + quote(mime_type.empty() ? "application/octet-stream" : mime_type)
       + ",\"total_size_bytes\":" + std::to_string(content.size());
-    const bool configured = !options.is_default() || !formatting.empty();
+    const bool configured = attributes || !options.is_default() || !formatting.empty();
     if (configured) {
         init_payload += ",\"options\":{\"silent\":" + std::string(options.silent ? "true" : "false")
             + ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms)
@@ -963,6 +993,9 @@ MessageResult ControlPlaneClient::send_configured_attachment(
             std::ostringstream encoded;
             write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
             init_payload += ",\"formatting\":" + encoded.str();
+        }
+        if (attributes) {
+            init_payload += ",\"document_media\":" + document_media_json(*attributes);
         }
         init_payload += '}';
     }

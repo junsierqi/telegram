@@ -154,6 +154,16 @@ int main(int argc, char** argv) {
         bob.await_message(b, sent.message_id);
         require(message(b, sent.message_id).text == original_text(), "Actual push changed text");
         require(message(b, sent.message_id).formatting.spans.size() == 1, "Actual push lost message formatting");
+        const telegram_like::client::media::DocumentMedia animation{
+            telegram_like::client::media::DocumentMediaKind::Animation, 64, 48, 1000, std::nullopt};
+        const std::string animation_bytes = "opaque upload fixture for document attributes";
+        const auto typed_attachment = alice.api->send_attachment_with_document_media(
+            peer, "Animation caption", "animation.mp4", "video/mp4", animation_bytes, animation);
+        require(typed_attachment.ok && typed_attachment.document_media == animation,
+                "Typed upload did not return canonical attributes");
+        bob.await_message(b, typed_attachment.message_id);
+        require(message(b, typed_attachment.message_id).document_media == animation,
+                "Typed upload push lost attributes");
         backend::PollSettings settings;
         settings.photo_b64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVVgLAAEwAOPvCBQSAAAAAElFTkSuQmCC";
@@ -197,6 +207,14 @@ int main(int argc, char** argv) {
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
         require(restored_a.current_user_id() == "u_alice" && restored_a.account_scope() == "core-chain/alice", "Cache account identity lost");
         require(restored_b.current_user_id() == "u_bob" && restored_b.account_scope() == "core-chain/bob", "Bob cache identity lost");
+        chat::ChatStore fresh_upload_sync;
+        fresh_upload_sync.set_current_user("u_bob");
+        fresh_upload_sync.apply_sync(bob.api->conversation_sync());
+        require(message(fresh_upload_sync, typed_attachment.message_id).document_media == animation,
+                "Service restart lost the uploaded media attributes");
+        const auto downloaded_animation = bob.api->fetch_attachment(typed_attachment.attachment_id);
+        require(downloaded_animation.ok && downloaded_animation.content == animation_bytes,
+                "Service restart lost the typed upload bytes");
         const auto& saved_poll = message(restored_b, poll.message_id);
         require(saved_poll.attachment_id == poll.attachment_id && saved_poll.poll && saved_poll.size_bytes == poll.size_bytes,
                 "The restored poll lost its photo or voting controls");

@@ -50,6 +50,7 @@ from ..state import (
 )
 from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
 from .archive import ArchiveService
+from .document_media import validate_document_media
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
@@ -281,6 +282,8 @@ class ChatService:
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
             required |= attachment_permission(filename, mime)
+            if (message.get("document_media") or {}).get("kind") in ("animation", "sticker"):
+                required |= GroupPermission.GIF
         if not required:
             required = GroupPermission.TEXT
         policy = self._group_policy(conversation)
@@ -1046,6 +1049,7 @@ class ChatService:
                 silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
                 formatting=message.get("formatting"),
                 checklist=self._checklist_descriptor(message),
+                document_media=message.get("document_media"),
                 attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
             )
 
@@ -1122,6 +1126,7 @@ class ChatService:
             sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
             reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
             formatting=message.get("formatting"),
+            document_media=message.get("document_media"),
             checklist=self._checklist_descriptor(message),
             attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
         ), changes, reopened, replies
@@ -1145,7 +1150,7 @@ class ChatService:
             if not isinstance(filename, str) or not filename.strip():
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if options is not None:
-                keys = {"silent", "scheduled_at_ms", "reply_to_message_id", "formatting"}
+                keys = {"silent", "scheduled_at_ms", "reply_to_message_id", "formatting", "document_media"}
                 if not isinstance(options, dict) or any(key not in keys for key in options):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
                 scheduled = options.get("scheduled_at_ms", 0)
@@ -1156,6 +1161,8 @@ class ChatService:
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
                 if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
                     raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                if "document_media" in options:
+                    options = {**options, "document_media": validate_document_media(options["document_media"], mime_type)}
             if type(total_size_bytes) is not int or total_size_bytes <= 0:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
@@ -1286,6 +1293,9 @@ class ChatService:
             "reply_to_message_id": reply,
             "formatting": formatting,
         }
+        document_media = session.options.get("document_media")
+        if document_media is not None:
+            message["document_media"] = document_media
         self._commit_attachment_message(conversation, message, attachment)
         # Session served its purpose; release memory.
         self._uploads.pop(upload_id, None)
@@ -1304,6 +1314,7 @@ class ChatService:
             silent=message["silent"],
             reply_to_message_id=reply,
             formatting=formatting,
+            document_media=document_media,
         )
 
     def send_attachment_message(
@@ -2488,6 +2499,8 @@ class ChatService:
         }
         if source.get("attachment_id"):
             message["attachment_id"] = str(source.get("attachment_id", ""))
+            if source.get("document_media"):
+                message["document_media"] = source["document_media"]
         if source.get("contact_card"):
             message["contact_card"] = dict(source["contact_card"])
         if source.get("formatting"):
@@ -2507,6 +2520,7 @@ class ChatService:
             size_bytes=size_bytes,
             contact_card=self._contact_card(message),
             formatting=message.get("formatting"),
+            document_media=message.get("document_media"),
             **attribution,
         )
 
@@ -2901,6 +2915,7 @@ class ChatService:
                     checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
+                    document_media=message.get("document_media") if not message.get("deleted") else None,
                     story_reply_to_id=str(message.get("story_reply_to_id", "")) if not message.get("deleted") else "",
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),

@@ -79,12 +79,12 @@ int main(int argc, char** argv) {
                     !media::is_animation(invalid, "video/mp4"),
                 "Invalid typed enum became animation");
         auto project = backend::make_backend();
-        require(project && !project->capabilities().document_media_upload,
-                "Existing production provider advertised unimplemented upload metadata");
+        require(project && project->capabilities().document_media_upload,
+                "Project provider omitted its document media upload capability");
         const auto unavailable = project->send_attachment_with_document_media(
             "room", "", "clip.mp4", "video/mp4", "fixture", animation);
-        require(!unavailable.ok && unavailable.error_code == "document_media_upload_unavailable",
-                "Default typed upload did not fail without network/writes");
+        require(!unavailable.ok && unavailable.error_code == "transport_error",
+                "Disconnected typed upload did not report transport failure");
         require(project->send_attachment_chunked_with_document_media(
                            "room", "", "clip.mp4", "video/mp4", "fixture", invalid)
                         .error_code == "invalid_document_media",

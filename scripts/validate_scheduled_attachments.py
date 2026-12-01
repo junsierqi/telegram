@@ -15,7 +15,7 @@ from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 
 
-def verify(attachment_dir, **storage):
+def verify(attachment_dir, *, document_media=None, **storage):
     app = ServerApplication(attachment_dir=attachment_dir, **storage)
     chat = "conv_alice_bob"
     body = base64.b64encode(b"configured attachment bytes\x00\x01").decode("ascii")
@@ -35,6 +35,14 @@ def verify(attachment_dir, **storage):
                 "total_size_bytes": len(base64.b64decode(body)),
                 "options": {"silent": True, "scheduled_at_ms": due, "reply_to_message_id": anchor, "formatting": formatting}}
         assert alice.request(init, {**form, "options": {"silent": 1}})["payload"]["code"] == "invalid_attachment_payload"
+        if document_media:
+            form.update(filename="release.mp4", mime_type="video/mp4")
+            form["options"]["document_media"] = document_media
+            for invalid in (None, {**document_media, "width": True}, {**document_media, "height": 0},
+                            {**document_media, "kind": "sticker",
+                             "sticker": {"format": "webp", "set_kind": "regular"}}):
+                rejected = {**form, "options": {**form["options"], "document_media": invalid}}
+                assert alice.request(init, rejected)["payload"]["code"] == "invalid_attachment_payload"
 
         def upload():
             reply = alice.request(init, form)
@@ -53,6 +61,7 @@ def verify(attachment_dir, **storage):
         attachment = {"attachment_id": delivery["attachment_id"]}
         assert delivery["scheduled"] and delivery["silent"] and delivery["scheduled_at_ms"] == due
         assert delivery["formatting"] == formatting and delivery["reply_to_message_id"] == anchor
+        assert delivery.get("document_media") == document_media
         assert alice.request(fetch, attachment)["payload"]["content_b64"] == body
         assert bob.request(fetch, attachment)["payload"]["code"] == "attachment_access_denied"
         assert not bob.request(scheduled, {"conversation_id": chat})["payload"]["messages"]
@@ -65,13 +74,16 @@ def verify(attachment_dir, **storage):
         bob.login("bob")
         queue, = alice.request(scheduled, {"conversation_id": chat})["payload"]["messages"]
         assert queue["attachment_id"] == attachment["attachment_id"] and queue["formatting"] == formatting
+        assert queue.get("document_media") == document_media
         moved = alice.request(MessageType.SCHEDULED_MESSAGE_RESCHEDULE_REQUEST, {**address, "scheduled_at_ms": due + 60_000})["payload"]
         assert moved["attachment_id"] == attachment["attachment_id"] and moved["filename"] == form["filename"]
+        assert moved.get("document_media") == document_media
         sent = alice.request(MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST, address)["payload"]
         assert not sent["scheduled"] and sent["silent"] and sent["attachment_id"] == attachment["attachment_id"]
         pushed = bob.expect_delivery(address["message_id"])
         assert pushed["formatting"] == formatting and pushed["reply_to_message_id"] == anchor
-        assert pushed["attachment_id"] == attachment["attachment_id"] and pushed["mime_type"] == "text/plain"
+        assert pushed["attachment_id"] == attachment["attachment_id"] and pushed["mime_type"] == form["mime_type"]
+        assert pushed.get("document_media") == document_media
         assert bob.request(fetch, attachment)["payload"]["content_b64"] == body
         assert not alice.request(scheduled, {"conversation_id": chat})["payload"]["messages"]
 
@@ -83,3 +95,7 @@ if __name__ == "__main__":
         print("[ok ] SQLite scheduled attachment visibility, caption, reschedule, rollback and delivery")
         verify(root / "json-blobs", state_file=str(root / "attachments.json"))
         print("[ok ] JSON scheduled attachment visibility, caption, reschedule, rollback and delivery")
+        animation = {"kind": "animation", "width": 64, "height": 48, "duration_ms": 1000}
+        verify(root / "sqlite-media-blobs", document_media=animation, db_file=str(root / "media.sqlite"))
+        verify(root / "json-media-blobs", document_media=animation, state_file=str(root / "media.json"))
+        print("[ok ] SQLite and JSON document media validation, rollback, reload and push")

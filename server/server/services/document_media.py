@@ -1,0 +1,61 @@
+"""Validation for the optional document attributes carried by media messages."""
+
+from typing import Any
+
+from ..protocol import ErrorCode, ServiceError
+
+
+_STICKER_MIME = {
+    "webp": "image/webp",
+    "tgs": "application/x-tgsticker",
+    "webm": "video/webm",
+}
+
+
+def validate_document_media(value: Any, mime_type: str) -> dict:
+    if not isinstance(value, dict) or value.keys() - {
+        "kind", "width", "height", "duration_ms", "sticker"
+    }:
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+
+    kind = value.get("kind")
+    width = value.get("width", 0)
+    height = value.get("height", 0)
+    duration = value.get("duration_ms", 0)
+    if (kind not in ("regular", "animation", "sticker")
+            or any(type(number) is not int or number < 0 for number in (width, height, duration))
+            or bool(width) != bool(height)
+            or width * height > 64 * 1024 * 1024
+            or duration > 9_007_199_254_740_991):
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+
+    result = {"kind": kind, "width": width, "height": height, "duration_ms": duration}
+    if kind == "sticker":
+        if not width or width * height > 2560 * 2560:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        result["sticker"] = _validate_sticker(value.get("sticker"), mime_type)
+    elif "sticker" in value or (kind == "animation" and mime_type not in ("image/gif", "video/mp4")):
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+    return result
+
+
+def _validate_sticker(value: Any, mime_type: str) -> dict:
+    if not isinstance(value, dict) or value.keys() - {
+        "format", "set_kind", "alt", "set_id", "premium", "text_color"
+    }:
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+    sticker_format = value.get("format")
+    set_kind = value.get("set_kind")
+    alt = value.get("alt", "")
+    set_id = value.get("set_id", "")
+    premium = value.get("premium", False)
+    text_color = value.get("text_color", False)
+    if (not isinstance(sticker_format, str) or _STICKER_MIME.get(sticker_format) != mime_type
+            or set_kind not in ("regular", "masks", "custom_emoji")
+            or not isinstance(alt, str) or len(alt.encode("utf-8", "surrogatepass")) > 4096
+            or not isinstance(set_id, str) or len(set_id.encode("utf-8", "surrogatepass")) > 512
+            or type(premium) is not bool or type(text_color) is not bool
+            or (text_color and set_kind != "custom_emoji")):
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+    return {"format": sticker_format, "set_kind": set_kind, "alt": alt, "set_id": set_id,
+            "premium": premium, "text_color": text_color}

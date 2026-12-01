@@ -43,7 +43,12 @@ public:
     ControlPlaneClient();
     ~ControlPlaneClient() override;
     [[nodiscard]] backend::BackendCapabilities capabilities() const noexcept override {
-        return {true, false, false, true, true};
+        return {
+            .account_password = true,
+            .broadcast_channels = true,
+            .remote_control = true,
+            .document_media_upload = true,
+        };
     }
 
     ControlPlaneClient(const ControlPlaneClient&) = delete;
@@ -148,7 +153,16 @@ public:
     [[nodiscard]] MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
         const std::string& filename, const std::string& mime_type, const std::string& content,
         const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
-        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) override;
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024,
+        const media::DocumentMedia* attributes = nullptr) override;
+    MessageResult send_attachment_with_document_media(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, const std::string& content,
+        const media::DocumentMedia& attributes) override;
+    MessageResult send_attachment_chunked_with_document_media(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, const std::string& content, const media::DocumentMedia& attributes,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size) override;
     [[nodiscard]] AckResult mark_read(const std::string& conversation_id,
                                       const std::string& message_id);
     // M147: client-side typing pulse. Returns AckResult so callers can
@@ -402,6 +416,11 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    MessageResult upload_attachment(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,
+        const backend::TextFormatting& formatting, const media::DocumentMedia* attributes,
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size);
     [[nodiscard]] ConversationActionResult create_group_request(const std::vector<std::string>& participants,
         const std::string& title, std::optional<int> auto_delete_seconds, const std::string& photo_png);
     [[nodiscard]] ConversationActionResult create_channel_request(const std::string& title,

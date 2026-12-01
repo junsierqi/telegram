@@ -1352,6 +1352,7 @@ class MessageDescriptor:
     formatting: dict[str, Any] | None = None
     story_reply_to_id: str = ""
     forwarded_from_name: str = ""
+    document_media: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1799,6 +1800,7 @@ class MessageDeliverPayload:
     checklist: "ChecklistDescriptor | None" = None
     story_reply_to_id: str = ""
     forwarded_from_name: str = ""
+    document_media: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
