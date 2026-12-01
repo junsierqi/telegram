@@ -32737,6 +32737,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             capture_settings("storage-runtime"); modal_host_->dismissAll();
             show_native_advanced_page(); auto* advanced=first_top_level("nativeAdvancedModal"); require(advanced && !advanced->findChild<QTextEdit*>("advancedLog"),"native Advanced exposed raw RPC controls"); capture_settings("advanced-runtime"); modal_host_->dismissAll();
             std::cout << "[ok ] native Privacy/Devices/Storage/Advanced surfaces and settings-field preservation\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
+            client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");
+            ++session_generation_;
+            store_.clear();
+            store_.set_account_scope("full-preview-folders");
+            store_.set_current_user("alice");
+            store_.apply_sync(client_->conversation_sync());
+            set_sidebar_folder(SidebarFolder::All);
             show_native_folders_page(); auto* folders=first_top_level("nativeFoldersModal"); require(folders,"native folders missing"); auto* create_folder=settings_row(folders,"Create New Folder"); require(create_folder,"folder creation missing"); create_folder->click(); auto* editor=first_top_level("nativeFolderEditorModal"); require(editor,"folder editor missing"); editor->findChild<QLineEdit*>("folderNameInput")->setText("Friends"); button(editor,"Save")->click(); require(editor->isVisible(),"empty folder was accepted"); settings_row(editor,"Add Chats")->click(); auto* chat_picker=first_top_level("folderChatPickerModal"); require(chat_picker,"folder chat picker missing"); NativeCheckBox* selected_chat=nullptr; for(auto* check:chat_picker->findChildren<NativeCheckBox*>()) if(check->property("conversationId").toString()=="ref_user_hello_blake") selected_chat=check; require(selected_chat,"folder peer missing"); selected_chat->setChecked(true); button(chat_picker,"Save")->click(); button(editor,"Save")->click(); require(native_chat_folders().size()==1,"folder not persisted"); const auto folder_id=native_chat_folders().first().toMap().value("id").toString(); select_native_folder(folder_id); require(conversations_->count()==1 && conversations_->item(0)->data(Qt::UserRole).toString()=="ref_user_hello_blake","custom folder did not filter actual chats"); capture_settings("folders-runtime"); QSettings().remove(native_folder_settings_key()); selected_native_folder_.clear(); modal_host_->dismissAll(); set_sidebar_folder(SidebarFolder::All); require(native_chat_folders().empty(),"folder cleanup failed");
             store_.set_selected_conversation("ref_user_hello_blake"); render_store(); const auto* notice_conversation=store_.selected_conversation(); require(notice_conversation && !notice_conversation->messages.empty(),"notification fixture unavailable"); QSettings().setValue("notifications/Show sender names",false); QSettings().setValue("notifications/Show message previews",false); auto* notice=make_native_message_notification(*notice_conversation,notice_conversation->messages.front()); notice->show(); qApp->processEvents(); QEvent leave_notice(QEvent::Leave); QApplication::sendEvent(notice,&leave_notice); require(notice->findChild<QLabel*>("notificationBody")->isVisible(),"notification body remains hidden without hover"); require(notice->size()==QSize(320,80),"notification outer geometry is not 320x80"); require(notice->findChild<QLabel*>("notificationTitle")->text()=="Telegram Desktop" && notice->findChild<QLabel*>("notificationBody")->text()=="You have a new message","notification privacy labels leaked content"); if(!args_.smoke_save_dir.empty()) notice->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("notification-private-runtime.png")); notice->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); QSettings().setValue("notifications/Show sender names",true); QSettings().setValue("notifications/Show message previews",true);
             std::cout << "[ok ] account-scoped folder filtering and private320x80 notification UI\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
@@ -36827,8 +36834,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto history = account->open_direct_conversation("u_bob");
                 require(history.ok && !history.conversation.conversation_id.empty(),
                         "could not open the disposable account's chat");
-                require(account->send_message(history.conversation.conversation_id, "Content that must be withdrawn").ok,
-                        "could not create the disposable account's message");
+                const auto sent = account->send_message(history.conversation.conversation_id, "Content that must be withdrawn");
+                require(sent.ok, "could not create the disposable account's message");
+                const auto viewer = backend::make_backend();
+                require(viewer && viewer->connect(args_.host, args_.port)
+                        && viewer->login("bob", "bob_pw", "desktop-deleted-peer-viewer").ok,
+                        "could not sign in as the surviving participant");
+                const auto surviving = viewer->conversation_sync();
+                require(surviving.ok, "could not load the surviving participant's original history");
+                const auto history_push = std::make_shared<std::string>();
+                viewer->set_push_handler([history_push](const std::string& type, const std::string& envelope) {
+                    if (type == "conversation_history_updated") {
+                        QMetaObject::invokeMethod(qApp, [history_push, envelope] {
+                            *history_push = envelope;
+                        }, Qt::QueuedConnection);
+                    }
+                });
                 const auto open_delete = [&] {
                     advanced_delete_->click();
                     auto* page = dynamic_cast<NativeMessageDialog*>(first_top_level("accountDeleteConfirmation"));
@@ -36858,21 +36879,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(probe && probe->connect(args_.host, args_.port), "could not check the deleted account");
                 const auto denied = probe->login("desktop_delete_fixture", "desktop_delete_secret", "desktop-delete-probe");
                 require(!denied.ok && denied.error_code == "invalid_credentials", "the service still authenticated a deleted account");
-                require(probe->login("bob", "bob_pw", "desktop-deleted-peer-viewer").ok,
-                        "could not sign in as the surviving participant");
-                client_ = probe;
+                client_ = viewer;
                 ++session_generation_;
                 logged_in_ = true;
                 store_.set_account_scope("desktop-workflow/deleted-peer");
-                store_.set_current_user(probe->user_id());
-                const auto surviving = probe->conversation_sync();
-                require(surviving.ok, "could not reload the surviving participant's history");
+                store_.set_current_user(viewer->user_id());
                 store_.apply_sync(surviving);
                 store_.set_selected_conversation(history.conversation.conversation_id);
                 render_store();
+                require(!selected_peer_read_only() && chat_header_title_->text() != "Deleted Account",
+                        "the desktop did not begin with the cached pre-deletion conversation");
+                require(wait_for([&] { return !history_push->empty(); }), "the online viewer did not receive the history update");
+                apply_frontend_push("conversation_history_updated", *history_push);
                 require(selected_peer_read_only() && composer_wrap_->isHidden()
                         && chat_header_title_->text() == "Deleted Account",
                         "the surviving participant's desktop did not show the deleted account as read-only");
+                const auto* refreshed = store_.selected_conversation();
+                require(refreshed && std::any_of(refreshed->messages.begin(), refreshed->messages.end(), [&](const auto& row) {
+                    return row.message_id == sent.message_id && row.deleted && row.text.empty();
+                }), "the desktop retained the deleted account's original message");
                 std::cout << "[ok ] desktop account deletion confirmed, rejected invalid credentials, and signed out after service success\n";
             }
             std::cout << "desktop ui workflow smoke ok\n";
