@@ -35992,16 +35992,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 portrait_viewer->select(static_cast<int>(older_at - photo_history.photo_ids.begin()));
                 require(wait_for([&] { return !portrait_viewer->currentImage().isNull(); }), "previous gallery photo did not load");
                 {
+                    namespace download_policy = telegram_like::client::downloads;
                     QTemporaryDir downloads;
                     require(downloads.isValid(), "profile photo download directory is unavailable");
                     QSettings settings;
-                    const auto preferences = client_downloads::read_preferences(settings);
+                    const auto preferences = download_policy::read_preferences(settings);
                     const auto restore_preferences = qScopeGuard([&] {
-                        client_downloads::set_ask_path(settings, preferences.ask_path);
-                        client_downloads::set_directory(settings, preferences.directory, preferences.custom_directory);
+                        download_policy::set_ask_path(settings, preferences.ask_path);
+                        download_policy::set_directory(settings, preferences.directory, preferences.custom_directory);
                     });
-                    client_downloads::set_ask_path(settings, false);
-                    client_downloads::set_directory(settings, client_downloads::DirectoryMode::Custom, downloads.path());
+                    download_policy::set_ask_path(settings, false);
+                    download_policy::set_directory(settings, download_policy::DirectoryMode::Custom, downloads.path());
                     portrait_viewer->downloadRequested(portrait_viewer->currentIndex());
                     const auto path = downloads.filePath("photo.png");
                     require(QFileInfo::exists(path) && QImage(path) == portrait_viewer->currentImage(),
@@ -36010,7 +36011,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(std::any_of(records.begin(), records.end(), [&](const auto& record) {
                         return record.path == path && record.key.account == download_owner_key()
                             && record.key.peer == qstr(store_.current_user_id())
-                            && record.key.origin == client_downloads::LocalDownloadOrigin::GeneratedFile;
+                            && record.key.origin == download_policy::LocalDownloadOrigin::GeneratedFile;
                     }), "profile image download was not indexed under its account");
                 }
                 if (!args_.smoke_save_dir.empty()) {
