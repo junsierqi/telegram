@@ -6,6 +6,8 @@ endif()
 
 set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 add_library(client_core STATIC
+    "${core_sources}/media/sticker_catalog.cpp"
+    "${core_sources}/media/sticker_catalog.h"
     "${core_sources}/media/gif_catalog.cpp"
     "${core_sources}/media/gif_catalog.h"
     "${core_sources}/app/application.cpp"

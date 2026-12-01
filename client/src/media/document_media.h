@@ -11,42 +11,57 @@ namespace telegram_like::client::media {
 // adapters map their own document attributes into this value.
 enum class DocumentMediaKind { Regular, Animation, Sticker };
 struct DocumentMedia {
-    DocumentMediaKind kind=DocumentMediaKind::Regular;
-    int width=0,height=0;
-    long long duration_ms=0;
+    DocumentMediaKind kind = DocumentMediaKind::Regular;
+    int width = 0, height = 0;
+    long long duration_ms = 0;
     std::optional<StickerDocument> sticker;
-    bool operator==(const DocumentMedia&)const=default;
+    bool operator==(const DocumentMedia&) const = default;
 };
 
-inline constexpr long long maximum_document_duration_ms=9007199254740991LL;
-inline constexpr long long maximum_decoded_document_pixels=64LL*1024*1024;
+inline constexpr long long maximum_document_duration_ms = 9007199254740991LL;
+inline constexpr long long maximum_decoded_document_pixels = 64LL * 1024 * 1024;
 
-[[nodiscard]] constexpr bool valid_document_media(const DocumentMedia& value){
-    return (value.kind==DocumentMediaKind::Regular||value.kind==DocumentMediaKind::Animation||value.kind==DocumentMediaKind::Sticker)
-        &&value.width>=0&&value.height>=0&&((value.width==0)==(value.height==0))
-        &&static_cast<long long>(value.width)*value.height<=maximum_decoded_document_pixels
-        &&value.duration_ms>=0&&value.duration_ms<=maximum_document_duration_ms
-        &&(value.kind==DocumentMediaKind::Sticker
-            ?value.sticker&&valid_sticker_document(*value.sticker)&&valid_sticker_dimensions(value.width,value.height)
-            :!value.sticker);
+[[nodiscard]] constexpr bool valid_document_media(const DocumentMedia& value) {
+    return (value.kind == DocumentMediaKind::Regular ||
+            value.kind == DocumentMediaKind::Animation ||
+            value.kind == DocumentMediaKind::Sticker) &&
+           value.width >= 0 && value.height >= 0 && ((value.width == 0) == (value.height == 0)) &&
+           static_cast<long long>(value.width) * value.height <= maximum_decoded_document_pixels &&
+           value.duration_ms >= 0 && value.duration_ms <= maximum_document_duration_ms &&
+           (value.kind == DocumentMediaKind::Sticker
+                ? value.sticker && valid_sticker_document(*value.sticker) &&
+                      valid_sticker_dimensions(value.width, value.height)
+                : !value.sticker);
 }
-[[nodiscard]] constexpr std::optional<DocumentMedia> normalized_document_media(std::optional<DocumentMedia> value){
-    return !value||valid_document_media(*value)?value:std::nullopt;
+[[nodiscard]] constexpr std::optional<DocumentMedia>
+normalized_document_media(std::optional<DocumentMedia> value) {
+    return !value || valid_document_media(*value) ? value : std::nullopt;
 }
-[[nodiscard]] constexpr std::string_view document_media_kind_name(DocumentMediaKind kind){
-    return kind==DocumentMediaKind::Animation?"animation":kind==DocumentMediaKind::Regular?"regular":kind==DocumentMediaKind::Sticker?"sticker":"";
+[[nodiscard]] constexpr std::string_view document_media_kind_name(DocumentMediaKind kind) {
+    return kind == DocumentMediaKind::Animation ? "animation"
+           : kind == DocumentMediaKind::Regular ? "regular"
+           : kind == DocumentMediaKind::Sticker ? "sticker"
+                                                : "";
 }
-[[nodiscard]] inline bool valid_document_media_for_mime(const DocumentMedia& value,std::string_view mime){
-    return valid_document_media(value)&&(value.kind!=DocumentMediaKind::Sticker||sticker_mime(value.sticker->format)==mime);
+[[nodiscard]] inline bool valid_document_media_for_mime(const DocumentMedia& value,
+                                                        std::string_view mime) {
+    return valid_document_media(value) && (value.kind != DocumentMediaKind::Sticker ||
+                                           sticker_mime(value.sticker->format) == mime);
 }
-[[nodiscard]] inline bool is_sticker(const std::optional<DocumentMedia>& value,std::string_view mime){
-    return value&&value->kind==DocumentMediaKind::Sticker&&valid_document_media_for_mime(*value,mime);
+[[nodiscard]] inline bool is_sticker(const std::optional<DocumentMedia>& value,
+                                     std::string_view mime) {
+    return value && value->kind == DocumentMediaKind::Sticker &&
+           valid_document_media_for_mime(*value, mime);
 }
-[[nodiscard]] constexpr bool is_animation(const std::optional<DocumentMedia>& value,std::string_view mime){
-    return (value&&valid_document_media(*value)&&value->kind==DocumentMediaKind::Animation)||mime=="image/gif";
+[[nodiscard]] constexpr bool is_animation(const std::optional<DocumentMedia>& value,
+                                          std::string_view mime) {
+    return (value && valid_document_media(*value) && value->kind == DocumentMediaKind::Animation) ||
+           mime == "image/gif";
 }
-[[nodiscard]] constexpr bool is_gifv(const std::optional<DocumentMedia>& value,std::string_view mime){
-    return value&&valid_document_media(*value)&&value->kind==DocumentMediaKind::Animation&&mime=="video/mp4";
+[[nodiscard]] constexpr bool is_gifv(const std::optional<DocumentMedia>& value,
+                                     std::string_view mime) {
+    return value && valid_document_media(*value) && value->kind == DocumentMediaKind::Animation &&
+           mime == "video/mp4";
 }
 
 } // namespace telegram_like::client::media

@@ -40,7 +40,7 @@ struct GifPage {
 
 // Per-selector state; portable and independent of transport and UI lifetime.
 class GifCatalog {
-public:
+  public:
     explicit GifCatalog(std::string actor) : actor_(std::move(actor)) {}
     GifRequest begin(std::string query);
     std::optional<GifRequest> more();
@@ -48,7 +48,8 @@ public:
     void invalidate();
     [[nodiscard]] const GifPage& page() const { return page_; }
     [[nodiscard]] const GifItem* find(const std::string& id) const;
-private:
+
+  private:
     std::string actor_;
     GifRequest pending_;
     GifPage page_;

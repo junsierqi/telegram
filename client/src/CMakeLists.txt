@@ -492,3 +492,6 @@ target_link_libraries(remote_session_smoke
 
 add_executable(gif_catalog_test media/gif_catalog_test.cpp)
 target_link_libraries(gif_catalog_test PRIVATE client_core)
+
+add_executable(sticker_catalog_test media/sticker_catalog_test.cpp)
+target_link_libraries(sticker_catalog_test PRIVATE client_core)

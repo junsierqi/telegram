@@ -76,11 +76,15 @@ jobs:
             core_service_chain_test \
             chat_store_core_test \
             app_desktop_store_test \
+            gif_catalog_test \
+            sticker_catalog_test \
             json_parser_test \
             remote_session_smoke
 
       - name: Run C++ test binaries
         run: |
+          ./build-linux/client/src/gif_catalog_test
+          ./build-linux/client/src/sticker_catalog_test
           ./build-linux/client/src/json_parser_test
           ./build-linux/client/src/app_desktop_store_test
           ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
