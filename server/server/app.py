@@ -375,7 +375,7 @@ class ServerApplication:
         try:
             with self._access_state(exclusive=message_type in (
                 MessageType.ACCOUNT_DELETE_REQUEST.value, MessageType.DEVICE_REVOKE_REQUEST.value,
-                MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
+                MessageType.DEVICE_TRUST_UPDATE_REQUEST.value, MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
             )):
                 response = self._dispatch_inner(message)
         except Exception:

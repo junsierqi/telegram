@@ -14,6 +14,7 @@ import socket
 import sys
 import tempfile
 import threading
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.server.app import ServerApplication
@@ -256,11 +257,11 @@ def test_process_restart_and_incremental_push():
                 assert bob.expect_delivery(fresh['message_id'])['text'] == fresh['text'], 'Restarted resumed socket missed new push'
 
 
-def test_revoke_device_removes_session_and_push_route():
+def test_revoke_device_removes_session_and_push_route(*, pg_dsn=None):
     from server.server.redis_cache import FakeRedisTransport, RedisCacheBridge
 
     with tempfile.TemporaryDirectory(prefix="revoked-device-") as directory:
-        options = {"db_file": str(Path(directory) / "state.sqlite")}
+        options = {"pg_dsn": pg_dsn} if pg_dsn else {"db_file": str(Path(directory) / "state.sqlite")}
         cache = RedisCacheBridge(FakeRedisTransport())
         app = ServerApplication(**options, redis_cache=cache)
         with local_server(app) as address, Peer(address) as owner, Peer(address) as other:
@@ -271,6 +272,19 @@ def test_revoke_device_removes_session_and_push_route():
             other.credential, other.actor = login["payload"]["session_id"], "u_alice"
             assert cache.get_session(other.credential) is not None
             assert other.credential in app.connection_registry.active_sessions()
+
+            device_id = "fixture-revoked-device"
+            with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+                denied = owner.request(MessageType.DEVICE_TRUST_UPDATE_REQUEST, {"device_id": device_id, "trusted": False})
+                assert denied["type"] == "error" and denied["payload"]["code"] == "unknown"
+                denied = owner.request(MessageType.DEVICE_REVOKE_REQUEST, {"device_id": device_id})
+                assert denied["type"] == "error" and denied["payload"]["code"] == "unknown"
+            assert app.state.devices[device_id].trusted and app.state.devices[device_id].active
+            assert other.request(MessageType.CONVERSATION_SYNC, {})["type"] == "conversation_sync"
+            assert not any(event["type"] == "session_ended" for event in other.pending)
+            assert cache.get_session(other.credential) is not None
+            assert other.credential in app.connection_registry.active_sessions()
+            assert ServerApplication(**options).state.devices[device_id].active
 
             revoked = owner.request(MessageType.DEVICE_REVOKE_REQUEST, {"device_id": "fixture-revoked-device"})
             assert revoked["type"] == "device_list_response"
