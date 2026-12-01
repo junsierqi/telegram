@@ -121,6 +121,7 @@ int settings_preview_padding(const QStyleOptionViewItem& option) {
 bool native_video(const QModelIndex& index) {
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
+        && index.data(BubbleMessageModel::GifKindRole).toInt() == 0
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("video/");
 }
 
@@ -131,7 +132,6 @@ bool native_video_note(const QModelIndex& index) {
 
 bool native_gif(const QModelIndex& index) {
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
-        && index.data(BubbleMessageModel::AttachmentMimeRole).toString()=="image/gif"
         && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
         && index.data(BubbleMessageModel::GifKindRole).toInt()!=0;
 }
@@ -637,7 +637,7 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     for(int row=0;row<static_cast<int>(messages_.size());++row) if(!messages_[row].message_id.empty()) message_rows_.insert(QString::fromStdString(messages_[row].message_id),row);
     for(auto it=gif_frames_.begin();it!=gif_frames_.end();){
         const int row=message_rows_.value(it.key(),-1);
-        if(row<0||messages_[row].deleted||messages_[row].mime_type!="image/gif"||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
+        if(row<0||messages_[row].deleted||!media::is_animation(messages_[row].document_media, messages_[row].mime_type)||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
     }
     endResetModel();
 }
@@ -661,7 +661,7 @@ void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbn
 
 QModelIndex BubbleMessageModel::setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error) {
     const int row=message_rows_.value(message,-1);
-    if(row<0||messages_[row].deleted||QString::fromStdString(messages_[row].attachment_id)!=attachment||messages_[row].mime_type!="image/gif")return {};
+    if(row<0||messages_[row].deleted||QString::fromStdString(messages_[row].attachment_id)!=attachment||!media::is_animation(messages_[row].document_media, messages_[row].mime_type))return {};
     auto& value=gif_frames_[message];
     if(value.attachment!=attachment)value={attachment};
     value.active=active;value.error=std::move(error);
@@ -857,7 +857,11 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case VoicePlayingRole: return active_voice_id_==QString::fromStdString(m.message_id) && voice_playing_;
         case VoicePositionRole: return active_voice_id_==QString::fromStdString(m.message_id) ? voice_position_ : qint64(0);
         case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
-        case GifKindRole: return m.deleted?0:gif_infos_.value(QString::fromStdString(m.attachment_id)).kind;
+        case GifKindRole: {
+            if (m.deleted || media::is_sent_as_file(m.document_media)) return 0;
+            const auto info = gif_infos_.value(QString::fromStdString(m.attachment_id));
+            return info.kind ? info.kind : (media::is_gifv(m.document_media, m.mime_type) ? 1 : 0);
+        }
         case GifLoadedRole: return !m.deleted&&gif_infos_.value(QString::fromStdString(m.attachment_id)).loaded;
         case GifActiveRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)&&state.active;}
         case GifErrorRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)?state.error:QString();}

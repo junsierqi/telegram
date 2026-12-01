@@ -8599,7 +8599,15 @@ public:
         connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this, &DesktopWindow::show_checklist_tasks);
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
-            if(peer)for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&client_media::is_animation(message.document_media,message.mime_type)&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0){toggle_inline_gif(id);return;}
+            if (peer) for (const auto& message : peer->messages) {
+                if (qstr(message.message_id) != id || message.deleted) continue;
+                if (client_media::is_animation(message.document_media, message.mime_type)
+                        && (client_media::is_gifv(message.document_media, message.mime_type)
+                            || gif_preview_infos_.value(qstr(message.attachment_id)).kind != 0)) {
+                    toggle_inline_gif(id);
+                    return;
+                }
+            }
             if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0)) { open_photo_viewer(id); return; }
             const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()) { attachment_id_->setText(aid); save_attachment(); }
         });
@@ -12617,7 +12625,9 @@ private:
         const auto* peer=store_.selected_conversation();if(!peer)return;
         for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&!message.deleted){
             const auto aid=qstr(message.attachment_id);const auto info=gif_preview_infos_.value(aid);
-            if(info.kind==0||gif_autoplay_allowed(*peer,message)||qint64(info.dimensions.width())*info.dimensions.height()>1920*1920){
+            const bool typed_mp4 = client_media::is_gifv(message.document_media, message.mime_type);
+            if ((info.kind == 0 && !typed_mp4) || gif_autoplay_allowed(*peer,message)
+                    || qint64(info.dimensions.width()) * info.dimensions.height() > 1920 * 1920) {
                 open_photo_viewer(id);return;
             }
             const auto found=inline_gifs_.find(id);
@@ -12639,7 +12649,7 @@ private:
             const auto index=messages_->model()->index(row,0);const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
             if(id.isEmpty()||!messages_->visualRect(index).intersects(messages_->viewport()->rect()))continue;
             const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m){return qstr(m.message_id)==id;});
-            if(message==peer->messages.end()||message->deleted||message->mime_type!="image/gif")continue;
+            if(message==peer->messages.end()||message->deleted||!client_media::is_animation(message->document_media,message->mime_type))continue;
             const auto aid=qstr(message->attachment_id);const auto info=gif_preview_infos_.value(aid);
             if(info.kind!=1||qint64(info.dimensions.width())*info.dimensions.height()>1920*1920||!gif_assets_.contains(aid))continue;
             auto entry=inline_gifs_.value(id);
@@ -12676,7 +12686,9 @@ private:
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
             if(aid.empty()||thumbnail_inflight_.size()>=8)return;
-            const auto key=qstr(aid);const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
+            const auto key=qstr(aid);
+            const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
+            const bool typed_mp4=!option_photo&&client_media::is_gifv(m.document_media,m.mime_type);
             const auto type=gif?desktop_ui::NativeAutoDownloadType::Gif:desktop_ui::NativeAutoDownloadType::Photo;
             const bool manual=!option_photo&&manual_gif_pending_.contains(qstr(m.message_id));
             if(!manual&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,
@@ -12685,7 +12697,7 @@ private:
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
             const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,option_photo]{
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typed_mp4,option_photo]{
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
@@ -12698,6 +12710,23 @@ private:
                         if(!image.isNull()&&(image.width()>480||image.height()>480))image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
                         if(gif&&info.kind==1&&!image.isNull())asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(desktop_ui::PreparedFileContent::fromBytes(std::move(data)),qstr(filename));
                     }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+                    if (typed_mp4 && image.isNull() && fetched.mime_type == "video/mp4") {
+                        PreparedDesktopFile video;
+                        video.path = video.name = qstr(filename);
+                        video.mime = QStringLiteral("video/mp4");
+                        video.content = desktop_ui::PreparedFileContent::fromBytes(std::move(data));
+                        prepare_desktop_video_details(video);
+                        if (video.video && !video.thumbnail.isNull() &&
+                                qint64(video.dimensions.width()) * video.dimensions.height() <= client_media::maximum_decoded_document_pixels) {
+                            image = video.thumbnail.size().boundedTo(QSize(480, 480)) == video.thumbnail.size()
+                                ? video.thumbnail : video.thumbnail.scaled(480, 480, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                            info.kind = 1;
+                            info.dimensions = video.dimensions;
+                            asset = std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(video.content), video.name);
+                        }
+                    }
+#endif
                 }
                 QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
@@ -12731,7 +12760,7 @@ private:
         for(auto it=conv->messages.rbegin();it!=conv->messages.rend()&&thumbnail_inflight_.size()<8;++it){
             const auto& m=*it;
             if(m.deleted)continue;
-            if(m.inline_mime().rfind("image/",0)==0)
+            if (m.inline_mime().rfind("image/",0)==0 || client_media::is_gifv(m.document_media,m.mime_type))
                 request(m,m.attachment_id,false);
             if(m.poll)for(const auto& option:m.poll->options)
                 request(m,option.photo_attachment_id,true);
@@ -34776,6 +34805,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(fetched.ok && QByteArray::fromStdString(fetched.content) == contents,
                         "the recipient could not read the original bytes after desktop delivery");
                 narrow_back_->click();
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+                if (animation) {
+                    using Model = desktop_ui::BubbleMessageModel;
+                    require(wait_for([&] {
+                        const auto* model = messages_->model();
+                        const auto rows = model->match(model->index(0, 0), Model::MessageIdRole,
+                                                       qstr(queued.message_id), 1, Qt::MatchExactly);
+                        return !rows.isEmpty() && rows.front().data(Model::GifKindRole).toInt() != 0
+                            && rows.front().data(Model::GifLoadedRole).toBool()
+                            && !rows.front().data(Model::ThumbnailRole).value<QPixmap>().isNull();
+                    }), "the delivered MP4 animation did not decode to an inline GIF preview");
+                }
+#endif
                 if (as_file) {
                     using Model = desktop_ui::BubbleMessageModel;
                     require(wait_for([&] {
@@ -44859,7 +44901,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto date=message.created_at_ms>0 ? native_photo_date(QDateTime::fromMSecsSinceEpoch(message.created_at_ms)) : QString();
             const bool own=message.sender_user_id==store_.current_user_id();
             const bool restrictedDelete=peer->peer_kind=="channel" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
-            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,message.inline_mime().rfind("video/",0)==0,client_media::is_animation(message.document_media,message.mime_type)&&gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0});
+            const bool gif = client_media::is_gifv(message.document_media, message.mime_type)
+                || (client_media::is_animation(message.document_media, message.mime_type)
+                    && gif_preview_infos_.value(qstr(message.attachment_id)).kind != 0);
+            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,!gif&&message.inline_mime().rfind("video/",0)==0,gif});
         }
         if(selected<0) return false;
         if(photo_viewer_) photo_viewer_->close();
