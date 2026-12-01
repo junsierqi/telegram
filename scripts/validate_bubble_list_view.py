@@ -25,6 +25,7 @@ Pure static — runs without Qt. The actual Qt build is verified by the
 Windows CI job and the local build-local/.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import re
 import sys
@@ -48,7 +49,7 @@ def main() -> int:
     h = HEADER.read_text(encoding="utf-8")
     cpp = SRC.read_text(encoding="utf-8")
     main_cpp = MAIN.read_text(encoding="utf-8")
-    cmake = CMAKE.read_text(encoding="utf-8")
+    cmake = client_cmake_text(CMAKE)
     store_h = STORE_H.read_text(encoding="utf-8")
 
     print("[scenario] bubble_list_view.h declares 3 Q_OBJECT classes + signals")

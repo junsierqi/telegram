@@ -4,8 +4,8 @@ Verifies the QML / C++ bridge surface without launching the binary.
 
   1. mobile_chat_bridge.h declares the QML facade Q_OBJECT class with
      QML_ELEMENT and the expected Q_INVOKABLE methods.
-  2. mobile_chat_bridge.cpp uses the same threading shape (detach + invoke)
-     as the desktop client.
+  2. mobile_chat_bridge.cpp posts through a receiver lifetime/account epoch
+     context and keeps RPC work away from the UI thread.
   3. Main.qml / LoginPage.qml / ChatListPage.qml / ChatPage.qml exist and
      reference ChatBridge.* by the documented surface.
   4. CMakeLists.txt wires app_mobile via qt_add_executable + qt_add_qml_module
@@ -16,6 +16,7 @@ Verifies the QML / C++ bridge surface without launching the binary.
      size and is >= the chat-only desktop APK.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
@@ -68,10 +69,14 @@ def _t1():
 @scenario("bridge_cpp_uses_marshalled_invoke")
 def _t2():
     text = BRIDGE_CPP.read_text(encoding="utf-8")
-    assert "QMetaObject::invokeMethod" in text, "bridge must marshal back to UI"
-    assert "std::thread" in text and ".detach()" in text, \
-        "bridge should run RPCs off the UI thread"
-    assert "shutting_down_" in text, "bridge must guard against teardown races"
+    assert "QtRequestContext::post(token," in text, "bridge must use receiver/epoch gated UI delivery"
+    assert "requests_.run(" in text and "token = requests_.capture()" in text, \
+        "bridge RPCs must run off the UI thread with their account generation"
+    assert "requests_.next_generation()" in text and "requests_.invalidate()" in text, \
+        "new login and teardown must invalidate old completions"
+    assert "QMetaObject::invokeMethod(this" not in text and "std::thread(" not in text, \
+        "bridge must not bypass the lifetime context with raw receiver threads"
+    assert "shutting_down_" in text, "bridge must retain teardown guards"
 
 
 @scenario("qml_pages_present_and_use_chatbridge")
@@ -94,7 +99,7 @@ def _t3():
 
 @scenario("cmake_wires_app_mobile_qml_module")
 def _t4():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     assert "qt_add_executable(app_mobile" in text
     assert "qt_add_qml_module(app_mobile" in text
     assert 'URI TelegramLikeMobile' in text
@@ -181,7 +186,7 @@ def _t8():
 
 @scenario("m120_m122_cmake_registers_new_qml_files")
 def _t9():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     for f in ("SettingsPage.qml", "ProfilePage.qml", "ContactsPage.qml",
               "DevicesPage.qml", "RemoteControlPage.qml", "SearchPage.qml",
               "AttachmentsPage.qml", "CallPage.qml"):

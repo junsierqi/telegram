@@ -13,6 +13,7 @@ No macOS host on this CI; verifies the scaffolding picked up by
 - No regression on Windows windeployqt POST_BUILD — both blocks coexist.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import sys
 import xml.etree.ElementTree as ET
@@ -60,7 +61,7 @@ def run_macos_info_plist_present_and_valid() -> None:
 
 def run_cmake_macos_bundle_block() -> None:
     scenario("client/src/CMakeLists.txt sets MACOSX_BUNDLE_* on both targets")
-    cml = (REPO / "client" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+    cml = client_cmake_text(REPO / "client" / "src" / "CMakeLists.txt")
     desktop_idx = cml.find("MACOSX_BUNDLE_GUI_IDENTIFIER \"com.example.telegramlike.desktop\"")
     mobile_idx = cml.find("MACOSX_BUNDLE_GUI_IDENTIFIER \"com.example.telegramlike.mobile\"")
     assert desktop_idx != -1, "app_desktop macOS bundle identifier missing"
@@ -70,7 +71,7 @@ def run_cmake_macos_bundle_block() -> None:
 
 def run_macdeployqt_post_build_present() -> None:
     scenario("M113 macdeployqt POST_BUILD step present and opt-out gated")
-    cml = (REPO / "client" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+    cml = client_cmake_text(REPO / "client" / "src" / "CMakeLists.txt")
     assert "TELEGRAM_LIKE_SKIP_MACDEPLOYQT" in cml, "skip flag missing"
     assert "find_program(TELEGRAM_LIKE_MACDEPLOYQT macdeployqt" in cml, "find_program missing"
     # POST_BUILD runs on both targets.
@@ -81,7 +82,7 @@ def run_macdeployqt_post_build_present() -> None:
 
 def run_no_windows_post_build_regression() -> None:
     scenario("Windows windeployqt POST_BUILD still present (no regression)")
-    cml = (REPO / "client" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+    cml = client_cmake_text(REPO / "client" / "src" / "CMakeLists.txt")
     assert "TELEGRAM_LIKE_WINDEPLOYQT" in cml
     assert cml.count("${TELEGRAM_LIKE_WINDEPLOYQT}") >= 2, (
         "expected windeployqt POST_BUILD on both app_desktop and app_mobile"

@@ -21,6 +21,7 @@ Scenarios:
      (anything Cocoa/Foundation/UIKit must stay out of cross-platform code).
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import re
 import sys
@@ -84,7 +85,7 @@ def _t3():
 
 @scenario("cmake_has_local_ios_boolean")
 def _t4_pre():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     assert "TELEGRAM_LIKE_TARGET_IS_IOS" in text, \
         "CMake should define a local boolean (handles both Qt's IOS var + bare CMAKE_SYSTEM_NAME=iOS)"
     assert 'CMAKE_SYSTEM_NAME STREQUAL "iOS"' in text, \
@@ -126,7 +127,7 @@ def _find_blocks(text: str, openers: list[str]) -> list[str]:
 
 @scenario("cmake_has_apple_blocks_for_both_targets")
 def _t4():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     apple_blocks = _find_blocks(text, APPLE_NOT_IOS_PATTERNS)
     assert apple_blocks, "CMake should have an APPLE/non-iOS guarded block"
     has_desktop = any("app_desktop PROPERTIES" in b for b in apple_blocks)
@@ -137,7 +138,7 @@ def _t4():
 
 @scenario("cmake_has_ios_block_pointing_at_ios_plist")
 def _t5():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     ios_blocks = _find_blocks(text, IOS_PATTERNS)
     assert ios_blocks, "CMake should have an iOS guard block"
     assert any("deploy/ios/Info.plist.in" in b for b in ios_blocks), \
@@ -161,7 +162,7 @@ def _t6():
 
 @scenario("apple_properties_only_inside_apple_guards")
 def _t7():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     # MACOSX_BUNDLE_INFO_PLIST and every XCODE_ATTRIBUTE_* property are
     # Apple-only and must never appear at top level — only inside an
     # if(APPLE...) / if(...IS_IOS) / if(IOS) block.

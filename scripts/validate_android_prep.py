@@ -16,6 +16,7 @@ What this validates:
      libraries (ws2_32 / secur32) for non-Windows builds.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
@@ -100,7 +101,7 @@ def _t5():
 
 @scenario("cmake_only_links_win32_libs_when_windows")
 def _t6():
-    text = CLIENT_CMAKE.read_text(encoding="utf-8")
+    text = (CLIENT_CMAKE.parents[1] / "core" / "CMakeLists.txt").read_text(encoding="utf-8")
     # ws2_32 / secur32 must only appear under an if(WIN32) guard.
     assert "if(WIN32)" in text and "ws2_32" in text and "secur32" in text, \
         "expected if(WIN32) ... ws2_32 secur32 ... endif() pattern"
@@ -113,9 +114,9 @@ def _t6():
 
 @scenario("cmake_uses_qt_add_executable_for_android_packaging")
 def _t7():
-    text = CLIENT_CMAKE.read_text(encoding="utf-8")
-    assert "qt_add_executable" in text, \
-        "app_desktop should use qt_add_executable so APK packaging is wired"
+    text = client_cmake_text(CLIENT_CMAKE)
+    assert "qt_add_executable(app_mobile" in text, \
+        "app_mobile should use qt_add_executable so APK packaging is wired"
     assert "QT_ANDROID_PACKAGE_SOURCE_DIR" in text, \
         "must point at deploy/android via QT_ANDROID_PACKAGE_SOURCE_DIR"
     assert "QT_ANDROID_MIN_SDK_VERSION" in text, \

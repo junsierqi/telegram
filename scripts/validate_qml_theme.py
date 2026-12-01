@@ -15,6 +15,7 @@ spec. Also verifies:
 Pure static analysis. Runs in CI without Qt installed.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import re
 import sys
@@ -68,7 +69,7 @@ def main() -> int:
     main_text = MAIN_QML.read_text(encoding="utf-8")
     cpp_text = MOBILE_MAIN_CPP.read_text(encoding="utf-8")
     desktop_text = DESKTOP_TOKENS.read_text(encoding="utf-8")
-    cmake_text = CMAKE.read_text(encoding="utf-8")
+    cmake_text = client_cmake_text(CMAKE)
 
     print("[scenario] Theme.qml exists with light + dark color sets")
     light_qml = parse_qml_colors(theme_text, "light")

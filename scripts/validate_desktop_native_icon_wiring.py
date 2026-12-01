@@ -1,5 +1,6 @@
 """Check direct literal native-icon bindings; dynamic keys need runtime checks."""
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import argparse
 import base64
@@ -47,7 +48,7 @@ def inspect(root: Path) -> dict:
     help_catalog = json.loads(help_catalog_path.read_text(encoding='utf-8'))
     help_overrides = re.findall(
         r'if\(key_=="([^"]+)"\)\s*\{\s*desktop_ui::nativeSettingsHelpIcon\("([^"]+)"', main)
-    cmake = (root / 'client/src/CMakeLists.txt').read_text(encoding='utf-8')
+    cmake = client_cmake_text(root / 'client/src/CMakeLists.txt')
     help_renderer = (root / 'client/src/app_desktop/desktop_keys_legend.cpp').read_text(encoding='utf-8')
     for key, slot in help_overrides:
         assert 'desktop_keys_legend_assets PREFIX "/keys_legend"' in cmake

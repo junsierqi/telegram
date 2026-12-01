@@ -10,6 +10,7 @@ attempt the actual Qt build — that's the linux-desktop CI job's job.
   5. ci.yml has a linux-desktop job that installs qt6-base-dev/declarative.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
@@ -49,7 +50,7 @@ def _t2():
 
 @scenario("cmake_qt_policy_is_conditional")
 def _t3():
-    text = CMAKE.read_text(encoding="utf-8")
+    text = client_cmake_text(CMAKE)
     assert "if(COMMAND qt_policy)" in text, \
         "qt_policy must be guarded for Qt 6.4 compatibility"
 

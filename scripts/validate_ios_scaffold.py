@@ -13,6 +13,7 @@ Qt for iOS on a real macOS host is structurally complete:
   guards still appear in CMakeLists.txt.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import sys
 import xml.etree.ElementTree as ET
@@ -66,7 +67,7 @@ def run_info_plist_present_and_valid() -> None:
 
 def run_cmake_ios_guards() -> None:
     scenario("client/src/CMakeLists.txt has the iOS guard block")
-    cml = (REPO / "client" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+    cml = client_cmake_text(REPO / "client" / "src" / "CMakeLists.txt")
     assert "TELEGRAM_LIKE_TARGET_IS_IOS" in cml
     assert 'if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR IOS)' in cml
     assert "deploy/ios/Info.plist.in" in cml
@@ -75,7 +76,7 @@ def run_cmake_ios_guards() -> None:
 
 def run_other_platform_guards_intact() -> None:
     scenario("Windows / Apple-non-iOS / Android guards still present (no regression)")
-    cml = (REPO / "client" / "src" / "CMakeLists.txt").read_text(encoding="utf-8")
+    cml = client_cmake_text(REPO / "client" / "src" / "CMakeLists.txt")
     # The Apple guard for macOS-only setup must still gate on NOT IOS so
     # macOS builds keep working.
     assert "if(APPLE AND NOT TELEGRAM_LIKE_TARGET_IS_IOS)" in cml

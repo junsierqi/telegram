@@ -1,21 +1,13 @@
-"""Validator for M140 — desktop typing indicator (3-dot pulse animation).
+"""Source-only checks for desktop typing widget integration.
 
-Static analysis on:
-  - typing_indicator.{h,cpp}: Q_OBJECT widget with QTimer-driven phase
-    animation, public setActive(peer, on), setDotColor / setLabelColor,
-    custom paintEvent painting 3 dots with alpha fall-off + optional
-    "X is typing" label.
-  - main.cpp: instantiates TypingIndicator in the chat header subtitle
-    row, themes it via render_store(), and exposes a TELEGRAM_LIKE_DEMO_TYPING
-    env-var hook so the animation is visible even before the
-    backend protocol pulse exists.
-  - CMakeLists.txt: registers the new sources on app_desktop.
-
-The actual TYPING_START / TYPING_STOP fanout is intentionally a separate
-milestone — this primitive just ships the UI half so the future hook is
-a one-line change.
+Check the public widget API, native painter delegation, controller/theme
+bindings and actual included build modules. Geometry and animation behavior
+are accepted through app_desktop_native_typing_test and its independent
+original-source raster fixtures, not assumptions about inline painting code.
+Service fanout and physical platform acceptance are separate checks.
 """
 from __future__ import annotations
+from client_build_sources import client_cmake_text
 
 import re
 import sys
@@ -37,7 +29,7 @@ def main() -> int:
     h = HEADER.read_text(encoding="utf-8")
     cpp = SRC.read_text(encoding="utf-8")
     m = MAIN.read_text(encoding="utf-8")
-    cmake = CMAKE.read_text(encoding="utf-8")
+    cmake = client_cmake_text(CMAKE)
 
     print("[scenario] TypingIndicator class declared with Q_OBJECT + public API")
     assert "class TypingIndicator" in h, "TypingIndicator class missing"
@@ -48,16 +40,17 @@ def main() -> int:
             f"TypingIndicator missing {member}"
     print("[ok ] header declares 5+ public methods")
 
-    print("[scenario] paintEvent draws 3 dots driven by a QTimer")
+    print("[scenario] widget delegates native painting with a QTimer and visibility gate")
     assert "QTimer" in cpp, "TypingIndicator implementation must use QTimer"
-    assert "drawEllipse" in cpp, "paint must call drawEllipse for the dots"
     assert "QPainter" in cpp, "paintEvent must use QPainter"
-    # Three-phase animation — at least one place computes the alpha per dot.
-    assert re.search(r"setAlpha\s*\(", cpp), "dot alpha must be modulated for the pulse"
+    assert '#include "app_desktop/native_typing.h"' in cpp, "widget must use the native painter API"
+    assert re.search(r"\bpaint_native_typing_dots\s*\(", cpp), "widget must delegate to the native typing painter"
+    assert "app_desktop_native_typing_test" in cmake and "app_desktop/native_typing_test.cpp" in cmake, \
+        "authoritative native raster/widget test target must remain registered"
     # Show/hide gating.
     assert "setVisible(active_)" in cpp or "setVisible(false)" in cpp, \
         "indicator must auto-hide when inactive"
-    print("[ok ] QTimer animation + per-dot alpha + visibility gate present")
+    print("[ok ] native painter delegation, QTimer, visibility and authoritative test target present")
 
     print("[scenario] main.cpp wires TypingIndicator into the chat header")
     assert '#include "app_desktop/typing_indicator.h"' in m, \
@@ -82,7 +75,7 @@ def main() -> int:
         "qt_add_executable must list typing_indicator.h (AUTOMOC scan)"
     print("[ok ] CMake target updated")
 
-    print("\nAll 4/4 scenarios passed.")
+    print("\nAll 4/4 source-integration scenarios passed; run the native raster/widget target for rendering acceptance.")
     return 0
 
 
