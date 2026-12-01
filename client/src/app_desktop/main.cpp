@@ -31427,6 +31427,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             [](const auto& conversation) { return conversation.conversation_id == "ref_service_telegram"; });
         require(room != store_.conversation_view().end(), "archive placement fixture is missing");
         const auto fixture = *room;
+        const auto original_store = store_;
         const auto original_folder = sidebar_folder_;
         QSettings settings;
         const auto key = archive_preference_prefix() + "in_main_menu";
@@ -31437,8 +31438,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             } else {
                 settings.remove(key);
             }
-            store_.apply_conversation_flags(fixture.conversation_id, fixture.pinned, fixture.archived,
-                                            fixture.muted_until_ms);
+            store_ = original_store;
             set_sidebar_folder(original_folder);
         });
         settings.setValue(key, false);
@@ -31469,7 +31469,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             });
             QMetaObject::invokeMethod(entry, "customContextMenuRequested", Qt::DirectConnection,
                                       Q_ARG(QPoint, entry->rect().center()));
-            require(*invoked, "the archive move command was missing from the context menu");
+            if (!*invoked) {
+                throw std::runtime_error("archive context command missing: " + str(label));
+            }
         };
         move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Move to main menu");
         require(archive_in_main_menu() && !sidebar_archive_entry_->isVisible(),
@@ -31480,7 +31482,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         move_archive(drawer_entry, "drawerArchiveContextMenu", "Move to chat list");
         require(!archive_in_main_menu() && sidebar_archive_entry_->isVisible(),
                 "returning the archive did not restore its chat list entry");
+        auto unread_snapshot = client_->conversation_sync();
+        const auto unread_room = std::find_if(unread_snapshot.conversations.begin(), unread_snapshot.conversations.end(),
+            [&](const auto& item) { return item.conversation_id == fixture.conversation_id; });
+        require(unread_snapshot.ok && unread_room != unread_snapshot.conversations.end() && !unread_room->messages.empty(),
+                "the mark-read fixture could not load the existing archive conversation");
+        unread_room->archived = true;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto incoming = unread_room->messages.back();
+        unread_room->messages.pop_back();
+        store_.clear();
+        store_.set_account_scope(scope);
+        store_.set_current_user(actor);
+        store_.apply_sync(unread_snapshot);
+        store_.set_selected_conversation("ref_group_three");
+        store_.set_selected_read_active(false);
+        const QJsonObject delivered{
+            {"conversation_id", qstr(fixture.conversation_id)},
+            {"message_id", qstr(incoming.message_id)},
+            {"sender_user_id", qstr(incoming.sender_user_id)},
+            {"text", qstr(incoming.text)},
+            {"created_at_ms", incoming.created_at_ms},
+        };
+        store_.apply_push("message_deliver",
+            QJsonDocument(QJsonObject{{"payload", delivered}}).toJson(QJsonDocument::Compact).toStdString());
+        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Mark as read");
+        const auto marked_read = [&] {
+            const auto& chats = store_.conversation_view();
+            const auto chat = std::find_if(chats.begin(), chats.end(), [&](const auto& item) {
+                return item.conversation_id == fixture.conversation_id;
+            });
+            return chat != chats.end() && chat->archived && chat->unread_count == 0;
+        };
+        QElapsedTimer timer;
+        timer.start();
+        while (!marked_read() && timer.elapsed() < 5000) {
+            QEventLoop loop;
+            QTimer::singleShot(20, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        require(marked_read(), "the archive read action did not wait for the provider acknowledgement");
         std::cout << "[ok ] archive opened from the chat list and moved between both account-scoped locations\n";
+        std::cout << "[ok ] archive mark-read applied after the existing provider acknowledged it\n";
     }
 
     void run_preview_focused_frontend_smoke() {
@@ -43059,6 +43103,90 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return QSettings().value(archive_preference_prefix() + "in_main_menu", false).toBool();
     }
 
+    void mark_archived_chats_read() {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto account = download_owner_key();
+        if (!provider || account.isEmpty()) {
+            return;
+        }
+        const auto current = [this, provider, generation, account] {
+            return !shutting_down_ && client_ == provider && session_generation_ == generation
+                && download_owner_key() == account;
+        };
+        std::vector<std::pair<std::string, std::string>> targets;
+        constexpr std::size_t confirm_reads = 1000;
+        std::size_t unread_count = 0;
+        std::size_t unavailable = 0;
+        for (const auto& chat : store_.conversation_view()) {
+            if (!chat.archived || chat.unread_count == 0) {
+                continue;
+            }
+            unread_count = std::min(confirm_reads + 1,
+                                    unread_count + std::min<std::size_t>(confirm_reads + 1, chat.unread_count));
+            const auto message = store_.last_history_message_id(chat.conversation_id);
+            if (message.empty()) {
+                ++unavailable;
+            } else {
+                targets.emplace_back(chat.conversation_id, message);
+            }
+        }
+        if (targets.empty()) {
+            if (unavailable != 0) {
+                show_native_toast("Unread archived chats are not available yet.");
+            }
+            return;
+        }
+        if (unread_count > confirm_reads
+            && ask_confirmation(this, {}, "Are you sure you want to mark all archived chats as read?", "Mark as read")
+                != QMessageBox::Yes) {
+            return;
+        }
+        if (!current()) {
+            return;
+        }
+        std::thread([this, window = QPointer<DesktopWindow>(this), provider, current, targets = std::move(targets),
+                     unavailable] {
+            std::vector<backend::AckResult> results;
+            results.reserve(targets.size());
+            for (const auto& [peer, message] : targets) {
+                results.push_back(provider->mark_read(peer, message));
+            }
+            QMetaObject::invokeMethod(qApp, [this, window, current, targets = std::move(targets),
+                                       results = std::move(results), unavailable] {
+                if (!window || !current()) {
+                    return;
+                }
+                auto failures = unavailable;
+                bool chats_changed = false;
+                for (std::size_t i = 0; i < targets.size(); ++i) {
+                    if (!results[i].ok) {
+                        ++failures;
+                        continue;
+                    }
+                    const auto& [peer, message] = targets[i];
+                    const auto& chats = store_.conversation_view();
+                    const auto chat = std::find_if(chats.begin(), chats.end(), [&peer](const auto& candidate) {
+                        return candidate.conversation_id == peer;
+                    });
+                    if (chat != chats.end() && chat->archived && store_.last_history_message_id(peer) == message) {
+                        store_.mark_conversation_read(peer, message);
+                    } else {
+                        chats_changed = true;
+                    }
+                }
+                save_cache();
+                render_store();
+                if (failures != 0) {
+                    show_native_toast("Some archived chats could not be marked as read.");
+                } else {
+                    statusBar()->showMessage(chats_changed ? "New or updated archived chats were kept unread."
+                                                          : "Archived chats marked as read.", 3200);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void show_archive_entry_menu(QWidget* anchor, const QPoint& position, bool from_drawer,
                                  std::function<void()> close_origin = {}) {
         const auto provider = client_;
@@ -43098,6 +43226,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             refresh_sidebar_folder_tabs();
         });
+        const auto& chats = store_.conversation_view();
+        if (std::any_of(chats.begin(), chats.end(), [](const auto& chat) {
+                return chat.archived && chat.unread_count > 0;
+            })) {
+            menu.addAction("Mark as read", [this, current, close_origin] {
+                if (!current()) {
+                    return;
+                }
+                if (close_origin) {
+                    close_origin();
+                }
+                mark_archived_chats_read();
+            });
+        }
+        menu.addSeparator();
         menu.addAction("Archive Settings", [this, current, close_origin] {
             if (!current()) {
                 return;
