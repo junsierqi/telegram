@@ -44755,6 +44755,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
                     attachment_uploads_=std::max(0,attachment_uploads_-1);
                     if (result.ok && result.scheduled) {
+                        if (!id.empty()) {
+                            store_.resolve_pending_message(conversation, id, result);
+                        }
                         request_project_scheduled_messages(conversation, true);
                         if (!scheduled_history_active() && store_.selected_conversation_id() == conversation)
                             show_native_toast("Attachment scheduled", this);

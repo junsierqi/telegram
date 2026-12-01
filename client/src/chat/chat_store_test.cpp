@@ -32,6 +32,21 @@ int main(int argc,char** argv){
         store.fail_pending_message("room",pending,"fixture rejected");require(store.delivery_state("room",pending).state==chat::DeliveryState::Failed&&store.delivery_tick("room",pending)=="failed","Failed state not common");
         backend::MessageResult accepted;accepted.ok=true;accepted.message_id="ack_opaque";accepted.text="accepted needle";accepted.sender_user_id="alice";accepted.created_at_ms=1700000005000;store.resolve_pending_message("room",pending,accepted);require(store.delivery_state("room",pending).state==chat::DeliveryState::Unknown&&store.delivery_state("room","ack_opaque").state==chat::DeliveryState::Sent,"ACK did not replace pending identity");
         const auto read=[](const char* user){return std::string("{\"type\":\"message_read_update\",\"payload\":{\"conversation_id\":\"room\",\"reader_user_id\":\"")+user+"\",\"last_read_message_id\":\"ack_opaque\"}}";};
+        {
+            auto scheduled_store = store;
+            const auto scheduled_pending = scheduled_store.add_pending_attachment_message(
+                "room", "Future attachment", "future.bin", "application/octet-stream", 7,
+                1700000006000, std::nullopt, {"opaque_a", true, 1700000010000});
+            auto queued = accepted;
+            queued.message_id = "scheduled_attachment";
+            queued.scheduled = true;
+            queued.scheduled_at_ms = 1700000010000;
+            scheduled_store.resolve_pending_message("room", scheduled_pending, queued);
+            require(scheduled_store.delivery_state("room", scheduled_pending).state == chat::DeliveryState::Unknown,
+                    "Scheduled ACK left a pending attachment");
+            require(scheduled_store.selected_conversation()->last_message_id == "ack_opaque",
+                    "Scheduled ACK changed the last delivered message");
+        }
         store.apply_push("message_read_update",read("charlie"));store.apply_push("message_read_update",read("blake"));require(store.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Canonical read recipients changed ordering or actor isolation");
         // Replay stale content without replacing independent authoritative read
         // markers. Deleted metadata remains internal, excluded from searches.

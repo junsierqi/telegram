@@ -565,7 +565,9 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
         if (resolved.created_at_ms <= 0) resolved.created_at_ms = it->created_at_ms;
         const auto resolved_id = resolved.message_id;
         *it = std::move(resolved);
-        conversation.last_message_id = resolved_id;
+        if (!it->scheduled) {
+            conversation.last_message_id = resolved_id;
+        }
         return;
     }
     upsert_message(std::move(resolved), false);
