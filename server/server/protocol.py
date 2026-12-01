@@ -2117,6 +2117,7 @@ class AccountDeleteResponsePayload:
 class AccountInactivityRequestPayload:
     days: int | None = None
     revision: int | None = None
+    scope: str | None = None
 
 
 @dataclass(slots=True)
@@ -2126,6 +2127,7 @@ class AccountInactivityResponsePayload:
     revision: int
     configured: bool
     expiration_enforced: bool
+    account_scope: str = ""
 
 
 # ---- M98 block + mute ----
@@ -2987,9 +2989,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.ACCOUNT_INACTIVITY_REQUEST:
         if not payload:
             return AccountInactivityRequestPayload()
-        if payload.keys() != {"days", "revision"} or any(type(value) is not int for value in payload.values()):
+        if (payload.keys() - {"days", "revision", "scope"}
+                or type(payload.get("days")) is not int or type(payload.get("revision")) is not int):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        return AccountInactivityRequestPayload(days=payload["days"], revision=payload["revision"])
+        scope = payload.get("scope")
+        if "scope" in payload and (not isinstance(scope, str) or len(scope) != 64):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return AccountInactivityRequestPayload(days=payload["days"], revision=payload["revision"], scope=scope)
     if message_type in (MessageType.BLOCK_USER_REQUEST, MessageType.UNBLOCK_USER_REQUEST):
         return BlockUserRequestPayload(target_user_id=payload.get("target_user_id", ""))
     if message_type == MessageType.BLOCKED_USERS_LIST_REQUEST:

@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <sstream>
 
 namespace telegram_like::client::transport {
@@ -3226,6 +3228,59 @@ backend::MessagePrivacy ControlPlaneClient::message_privacy(const std::optional<
     result.premium = extract_bool(*body, "premium");
     result.ok = true;
     return result;
+}
+
+privacy::AccountInactivityResult ControlPlaneClient::request_account_inactivity(const std::string& payload) {
+    const auto actor = user_id_;
+    if (actor.empty() || !is_connected()) {
+        return privacy::account_inactivity_unavailable();
+    }
+    AckResult status;
+    const auto body = parse_domain_response(
+        send_and_wait("account_inactivity_request", payload), "account_inactivity_response", status);
+    if (!body) {
+        const auto error_code = status.error_code.empty() ? "bad_response" : std::move(status.error_code);
+        return {false, {}, error_code, std::move(status.error_message)};
+    }
+    const auto positive_integer = [&](std::string_view key, std::uint64_t maximum) -> std::uint64_t {
+        const auto* field = find_member(*body, key);
+        const auto* value = field ? std::get_if<double>(&field->storage) : nullptr;
+        if (!value || !std::isfinite(*value) || *value < 1 || *value > double(maximum)
+            || std::floor(*value) != *value) {
+            return 0;
+        }
+        return static_cast<std::uint64_t>(*value);
+    };
+    privacy::AccountInactivitySnapshot snapshot{
+        extract_string(*body, "user_id"),
+        extract_string(*body, "account_scope"),
+        positive_integer("revision", privacy::maximum_account_inactivity_revision),
+        static_cast<int>(positive_integer("days", (std::numeric_limits<int>::max)())),
+        extract_bool(*body, "configured"),
+        extract_bool(*body, "expiration_enforced"),
+    };
+    if (snapshot.actor != actor || user_id_ != actor || snapshot.account_scope.size() != 64
+        || !privacy::valid_account_inactivity_snapshot(snapshot)
+        || (snapshot.expiration_enforced && !snapshot.configured)) {
+        return {false, {}, "bad_response", "Invalid account inactivity settings returned by the service."};
+    }
+    return {true, std::move(snapshot), {}, {}};
+}
+
+privacy::AccountInactivityResult ControlPlaneClient::account_inactivity_get() {
+    return request_account_inactivity("{}");
+}
+
+privacy::AccountInactivityResult ControlPlaneClient::account_inactivity_update(
+    const privacy::AccountInactivitySnapshot& expected, int days) {
+    if (!privacy::valid_account_inactivity_snapshot(expected) || expected.actor != user_id_
+        || expected.account_scope.size() != 64 || expected.revision >= privacy::maximum_account_inactivity_revision
+        || !privacy::valid_account_inactivity_days(days)) {
+        return {false, {}, "invalid_input_payload", "Reload your account inactivity settings before saving."};
+    }
+    const auto payload = "{\"days\":" + std::to_string(days)
+        + ",\"revision\":" + std::to_string(expected.revision) + ",\"scope\":" + quote(expected.account_scope) + "}";
+    return request_account_inactivity(payload);
 }
 
 AckResult ControlPlaneClient::account_delete(const std::string& password,

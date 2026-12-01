@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Iterable
@@ -3298,8 +3299,16 @@ class ServerApplication:
         if message_type == MessageType.ACCOUNT_INACTIVITY_REQUEST:
             assert isinstance(payload, AccountInactivityRequestPayload)
             try:
-                policy = (self.account_lifecycle_service.get_inactivity(session.user_id) if payload.days is None
-                          else self.account_lifecycle_service.set_inactivity(session.user_id, payload.days, payload.revision))
+                scope = hashlib.sha256(f"account-inactivity:{session_id}".encode("utf-8")).hexdigest()
+                if payload.scope is not None and payload.scope != scope:
+                    raise ServiceError(ErrorCode.ACCOUNT_INACTIVITY_CONFLICT)
+                if payload.days is None:
+                    policy = self.account_lifecycle_service.get_inactivity(session.user_id)
+                else:
+                    policy = self.account_lifecycle_service.set_inactivity(
+                        session.user_id, payload.days, payload.revision,
+                    )
+                policy.account_scope = scope
                 return make_response(
                     MessageType.ACCOUNT_INACTIVITY_RESPONSE,
                     correlation_id=correlation_id,

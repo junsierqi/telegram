@@ -49,6 +49,7 @@ public:
             .remote_control = true,
             .document_media_upload = true,
             .attachment_send_options = true,
+            .account_inactivity = true,
         };
     }
 
@@ -279,6 +280,9 @@ public:
     [[nodiscard]] AckResult two_fa_confirm_enable(const std::string& code);
     [[nodiscard]] AckResult two_fa_disable(const std::string& code);
     [[nodiscard]] AccountExportResult account_export();
+    [[nodiscard]] privacy::AccountInactivityResult account_inactivity_get() override;
+    [[nodiscard]] privacy::AccountInactivityResult account_inactivity_update(
+        const privacy::AccountInactivitySnapshot& expected, int days) override;
     [[nodiscard]] backend::AccountArchiveIndex account_archive_index(const std::string& after_chat_id,
         bool include_chats, const std::vector<std::string>& sections) override;
     [[nodiscard]] backend::StoryResult publish_story(const backend::StoryOptions& options, const std::string& png) override;
@@ -417,6 +421,7 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] privacy::AccountInactivityResult request_account_inactivity(const std::string& payload);
     MessageResult upload_attachment(
         const std::string& conversation_id, const std::string& caption, const std::string& filename,
         const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,

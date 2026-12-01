@@ -8,6 +8,7 @@
 namespace telegram_like::client::privacy {
 
 inline constexpr std::array account_inactivity_days{30, 90, 180, 365, 548, 720};
+inline constexpr std::uint64_t maximum_account_inactivity_revision = 9'007'199'254'740'991;
 
 constexpr bool valid_account_inactivity_days(int days) noexcept {
     for (const auto value : account_inactivity_days) {
@@ -37,6 +38,8 @@ struct AccountInactivitySnapshot {
     std::string account_scope;
     std::uint64_t revision = 0;
     int days = 0;
+    bool configured = false;
+    bool expiration_enforced = false;
     bool operator==(const AccountInactivitySnapshot&) const = default;
 };
 

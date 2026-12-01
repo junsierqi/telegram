@@ -428,29 +428,39 @@ def check_inactivity_preference(**storage):
         assert alice.request(request, {})["type"] == "error"
         alice.login("alice")
         bob.login("bob")
-        assert alice.request(request, {})["payload"] == {**default, "user_id": alice.actor}
+        initial = alice.request(request, {})["payload"]
+        scope = initial["account_scope"]
+        assert len(scope) == 64 and scope != alice.credential
+        assert initial == {**default, "user_id": alice.actor, "account_scope": scope}
         assert "account_inactivity" not in app.state.account_settings["u_alice"]
         assert alice.request(request, {}, actor=bob.actor)["payload"]["code"] == "session_actor_mismatch"
         for malformed in ({"days": 90}, {"days": True, "revision": 1}, {"days": 86400, "revision": 1},
                           {"days": 90, "revision": 0}, {"days": 90, "revision": 1, "user_id": bob.actor}):
             assert alice.request(request, malformed)["payload"]["code"] == "invalid_input_payload"
-        updated = alice.request(request, {"days": 90, "revision": 1})["payload"]
-        assert updated == {**default, "user_id": alice.actor, "days": 90, "revision": 2,
+        bob_policy = bob.request(request, {})["payload"]
+        assert bob_policy == {**default, "user_id": bob.actor, "account_scope": bob_policy["account_scope"]}
+        assert bob_policy["account_scope"] != scope
+        assert alice.request(request, {"days": 90, "revision": 1,
+                                       "scope": bob_policy["account_scope"]})["payload"]["code"] == "account_inactivity_conflict"
+        updated = alice.request(request, {"days": 90, "revision": 1, "scope": scope})["payload"]
+        assert updated == {**initial, "days": 90, "revision": 2,
                            "configured": True, "expiration_enforced": True}
         assert alice.request(request, {"days": 90, "revision": 2})["payload"] == updated
         assert alice.request(request, {"days": 180, "revision": 1})["payload"]["code"] == "account_inactivity_conflict"
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
             assert alice.request(request, {"days": 180, "revision": 2})["type"] == "error"
         assert alice.request(request, {})["payload"] == updated
-        assert bob.request(request, {})["payload"] == {**default, "user_id": bob.actor}
+        assert bob.request(request, {})["payload"] == bob_policy
         assert app.state.account_settings["u_alice"]["message_preview_enabled"] is False
 
     restored = ServerApplication(**storage)
     with local_server(restored) as endpoint, Peer(endpoint) as alice:
         alice.login("alice")
-        assert alice.request(request, {})["payload"] == updated
+        restored_policy = alice.request(request, {})["payload"]
+        assert restored_policy["account_scope"] != scope
+        assert restored_policy == {**updated, "account_scope": restored_policy["account_scope"]}
         retried = alice.request(request, {"days": 180, "revision": 2})["payload"]
-        assert retried == {**updated, "days": 180, "revision": 3}
+        assert retried == {**restored_policy, "days": 180, "revision": 3}
 
 
 def scenario_inactivity_preference():

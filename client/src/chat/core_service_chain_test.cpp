@@ -143,6 +143,19 @@ int main(int argc, char** argv) {
         chat::ChatStore a, b;
         initialize(alice, a, port_number(argv[1]), "alice");
         initialize(bob, b, port_number(argv[1]), "bob");
+        const auto alice_policy = alice.api->account_inactivity_get();
+        const auto bob_policy = bob.api->account_inactivity_get();
+        require(alice_policy.ok && alice_policy.snapshot && !alice_policy.snapshot->configured
+                    && bob_policy.ok && bob_policy.snapshot && !bob_policy.snapshot->configured,
+                "Existing accounts must start with a proposed period and no enforced expiry");
+        auto other_scope = *alice_policy.snapshot;
+        other_scope.account_scope = bob_policy.snapshot->account_scope;
+        require(alice.api->account_inactivity_update(other_scope, 90).error_code == "account_inactivity_conflict",
+                "The service accepted an inactivity update from a different session scope");
+        const auto saved_policy = alice.api->account_inactivity_update(*alice_policy.snapshot, 90);
+        require(saved_policy.ok && saved_policy.snapshot && saved_policy.snapshot->days == 90
+                    && saved_policy.snapshot->configured && saved_policy.snapshot->expiration_enforced,
+                "The real provider did not save the active inactivity policy");
         backend::TextFormatting format;
         format.spans.push_back({0, 1, "**"});
         const auto pending = a.add_pending_message(peer, original_text(), 1234, {}, format);
@@ -222,6 +235,12 @@ int main(int argc, char** argv) {
         chat::ChatStore restored_a, restored_b;
         recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
+        const auto restored_policy = alice.api->account_inactivity_get();
+        require(restored_policy.ok && restored_policy.snapshot &&
+                    restored_policy.snapshot->days == saved_policy.snapshot->days &&
+                    restored_policy.snapshot->revision == saved_policy.snapshot->revision &&
+                    restored_policy.snapshot->expiration_enforced,
+                "Service restart lost the account inactivity policy");
         require(restored_a.current_user_id() == "u_alice" && restored_a.account_scope() == "core-chain/alice", "Cache account identity lost");
         require(restored_b.current_user_id() == "u_bob" && restored_b.account_scope() == "core-chain/bob", "Bob cache identity lost");
         chat::ChatStore fresh_upload_sync;

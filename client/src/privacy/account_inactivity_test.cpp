@@ -44,14 +44,14 @@ int main() {
                 "An incomplete snapshot became a current policy");
 
         auto provider = telegram_like::client::backend::make_backend();
-        require(provider && !provider->capabilities().account_inactivity,
-                "Backend advertised a policy without implementing it");
+        require(provider && provider->capabilities().account_inactivity,
+                "Project backend is missing its account inactivity contract");
         const auto get = provider->account_inactivity_get();
         const auto set = provider->account_inactivity_update({"actor", "scope", 1, 365}, 30);
         require(!get.ok && !get.snapshot && get.error_code == "account_inactivity_unavailable" &&
-                    !set.ok && !set.snapshot && set.error_code == "account_inactivity_unavailable",
-                "The unsupported backend accepted an inactivity policy operation");
-        std::cout << "Account inactivity periods, legacy reads, identity and unsupported provider passed\n";
+                    !set.ok && !set.snapshot && set.error_code == "invalid_input_payload",
+                "An unauthenticated backend accepted an inactivity policy operation");
+        std::cout << "Account inactivity periods, legacy reads, identity and offline guards passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
