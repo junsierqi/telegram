@@ -1422,7 +1422,7 @@ class ConversationDescriptor:
     participant_user_ids: list[str]
     messages: list[MessageDescriptor]
     title: str = ""
-    unread_count: int = 0
+    unread_count: int | None = None
     read_markers: dict[str, str] = field(default_factory=dict)
     version: int = 0
     changes: list[ConversationChangeDescriptor] = field(default_factory=list)

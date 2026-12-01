@@ -169,6 +169,8 @@ def test_read_markers_in_conversation_sync() -> None:
     unread = next(row for row in before_read["payload"]["conversations"]
                   if row["conversation_id"] == "conv_alice_bob")
     assert unread["unread_count"] >= 1
+    shared = app.chat_service._descriptor(app.state.conversations["conv_alice_bob"])
+    assert shared.unread_count is None, "A shared descriptor must not invent a viewer's unread total"
     _mark_read(app, bob, "conv_alice_bob", m1["payload"]["message_id"], seq=4)
     after_read = _sync(app, bob, seq=31)
     read = next(row for row in after_read["payload"]["conversations"]

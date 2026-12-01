@@ -2937,7 +2937,7 @@ class ChatService:
                 for message in visible_messages
             ],
             title=title,
-            unread_count=unread_count,
+            unread_count=unread_count if viewer_user_id else None,
             read_markers={user: mid for user, mid in conversation.read_markers.items() if mid not in hidden},
             version=conversation.change_seq,
             changes=[
