@@ -130,6 +130,55 @@ void verify_profile_photos(Client& alice, Client& bob) {
             "Clearing the profile left stale history");
 }
 
+std::string verify_gif_library(Client& alice, Client& bob, unsigned short port) {
+    namespace media = telegram_like::client::media;
+    Client observer;
+    require(observer.api->connect("127.0.0.1", port)
+                && observer.api->login("alice", "alice_pw", "core-gif-observer").ok,
+            "The second GIF device could not authenticate");
+    const auto observed_sequence = observer.api->gif_catalog_change_sequence();
+    static constexpr unsigned char bytes[] = {0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0x21, 0xf9, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x01, 0x44, 0x00, 0x3b};
+    const std::string contents(reinterpret_cast<const char*>(bytes), sizeof(bytes));
+    const auto sent = bob.api->send_attachment(peer, "Core GIF library fixture", "core-gif.gif", "image/gif", contents);
+    require(sent.ok, "The GIF library source upload failed");
+    const media::GifRequest search{"u_alice", "core-gif", {}, 1};
+    const auto page = alice.api->gif_catalog_query(search);
+    require(page.state == media::GifState::Ready && page.request == search && page.items.size() == 1
+                && !page.items.front().saved && page.items.front().attachment_id == sent.attachment_id,
+            "The pure C++ provider did not query a real accessible GIF");
+    require(alice.api->gif_catalog_query({"u_bob", {}, {}, 1}).state == media::GifState::Unavailable,
+            "The GIF catalogue accepted a different actor");
+    require(!alice.api->gif_catalog_set_saved("u_alice", "wrong-scope", page.revision, page.items.front(), true),
+            "The GIF catalogue accepted a different scope");
+    const auto current = alice.api->gif_catalog_item("u_alice", page.scope, page.revision, page.items.front().id);
+    require(current && *current == page.items.front(), "The GIF item lookup changed its canonical metadata");
+    require(alice.api->gif_catalog_set_saved("u_alice", page.scope, page.revision, *current, true),
+            "The pure C++ provider could not save a real GIF");
+    {
+        std::unique_lock lock(observer.mutex);
+        require(observer.ready.wait_for(lock, std::chrono::seconds(5), [&] {
+            return observer.api->gif_catalog_change_sequence() > observed_sequence;
+        }), "The second device did not observe a real GIF library change");
+    }
+    const auto observed = observer.api->gif_catalog_query({"u_alice", {}, {}, 1});
+    require(observed.state == media::GifState::Ready && observed.items.size() == 1,
+            "The second device could not read the changed GIF library");
+    const auto saved = alice.api->gif_catalog_query({"u_alice", {}, {}, 2});
+    require(saved.state == media::GifState::Ready && saved.items.size() == 1 && saved.items.front().saved
+                && saved.items.front().attachment_id != sent.attachment_id,
+            "The saved GIF did not become an account-owned copy");
+    const auto copy = alice.api->fetch_attachment(saved.items.front().attachment_id);
+    require(copy.ok && copy.content == contents && !bob.api->fetch_attachment(copy.attachment_id).ok,
+            "The saved GIF bytes or account authorization were incorrect");
+    require(bob.api->delete_message(peer, sent.message_id).ok,
+            "The source author could not remove the GIF message");
+    require(alice.api->fetch_attachment(copy.attachment_id).ok,
+            "Deleting a source message removed the account's saved GIF copy");
+    require(!alice.api->gif_catalog_set_saved("u_alice", page.scope, page.revision, *current, false),
+            "The saved GIF accepted a stale catalogue revision");
+    return copy.attachment_id;
+}
+
 std::string verify_personal_channel(Client& alice, Client& bob) {
     const auto initial = alice.api->personal_channel();
     require(initial.ok && !initial.channel && initial.choices.empty(), "Initial personal channel is not empty");
@@ -217,6 +266,7 @@ int main(int argc, char** argv) {
         initialize(bob, b, port_number(argv[1]), "bob");
         verify_profile_photos(alice, bob);
         const auto personal_channel_id = verify_personal_channel(alice, bob);
+        const auto saved_gif_id = verify_gif_library(alice, bob, port_number(argv[1]));
         const auto alice_policy = alice.api->account_inactivity_get();
         const auto bob_policy = bob.api->account_inactivity_get();
         require(alice_policy.ok && alice_policy.snapshot && !alice_policy.snapshot->configured
@@ -358,6 +408,11 @@ int main(int argc, char** argv) {
         require(restored_a.delivery_state(peer, original).state == chat::DeliveryState::Read, "Shared core delivery state missed read marker");
         require(message(restored_a, original).formatting.spans.size() == 1
             && message(restored_b, original).formatting.spans.size() == 1, "Cache or restart lost message formatting");
+        const auto restored_gifs = alice.api->gif_catalog_query({"u_alice", {}, {}, 3});
+        require(restored_gifs.state == telegram_like::client::media::GifState::Ready
+                    && restored_gifs.items.size() == 1 && restored_gifs.items.front().attachment_id == saved_gif_id
+                    && alice.api->fetch_attachment(saved_gif_id).ok,
+                "The saved GIF library or bytes did not survive the actual service restart");
         const auto fresh = alice.api->send_message(peer, "after actual restart");
         require(fresh.ok, "Send after recovery failed");
         restored_a.apply_sent_message(peer, fresh);

@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
+#include "media/gif_catalog.h"
 #include "privacy/account_inactivity.h"
 #include <cstddef>
 #include <functional>
@@ -26,6 +27,21 @@ public:
     using PushHandler = std::function<void(const std::string&, const std::string&)>;
     using ChunkedUploadProgressCallback = std::function<void(std::size_t, std::size_t)>;
     virtual ~ChatBackend() = default;
+    virtual media::GifPage gif_catalog_query(const media::GifRequest& request) {
+        media::GifPage result;
+        result.request = request;
+        return result;
+    }
+    virtual std::optional<media::GifItem> gif_catalog_item(
+        const std::string&, const std::string&, std::uint64_t, const std::string&) {
+        return {};
+    }
+    virtual bool gif_catalog_set_saved(const std::string&, const std::string&,
+        std::uint64_t, const media::GifItem&, bool) {
+        return false;
+    }
+    // Local invalidation sequence; the server's catalogue revision stays in GifPage.
+    [[nodiscard]] virtual std::uint64_t gif_catalog_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;
     virtual bool connect(const std::string& host, unsigned short port) = 0;
     virtual bool connect_tls(const std::string& host, unsigned short port, bool insecure_skip_verify = false, const std::string& server_name = {}) = 0;

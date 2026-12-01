@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <sstream>
 
 namespace telegram_like::client::transport {
@@ -3428,7 +3429,7 @@ AckResult ControlPlaneClient::update_profile_avatar(const std::string& attachmen
         "profile_avatar_update_response");
 }
 
-static bool personal_channel_integer(const JsonObject& body, std::string_view key, long long& result) {
+static bool domain_nonnegative_integer(const JsonObject& body, std::string_view key, long long& result) {
     const auto* raw = find_member(body, key);
     if (!raw || !std::holds_alternative<double>(raw->storage)) {
         return false;
@@ -3451,8 +3452,8 @@ static std::optional<backend::PersonalChannel> read_personal_channel(const JsonO
     channel.avatar_attachment_id = extract_string(body, "avatar_attachment_id");
     long long subscribers = 0;
     if (channel.conversation_id.empty() || channel.title.empty() || channel.username.empty()
-        || !personal_channel_integer(body, "subscriber_count", subscribers) || subscribers > 2147483647
-        || !personal_channel_integer(body, "latest_message_at_ms", channel.latest_message_at_ms)) {
+        || !domain_nonnegative_integer(body, "subscriber_count", subscribers) || subscribers > 2147483647
+        || !domain_nonnegative_integer(body, "latest_message_at_ms", channel.latest_message_at_ms)) {
         return {};
     }
     channel.subscriber_count = static_cast<int>(subscribers);
@@ -3468,7 +3469,7 @@ static backend::PersonalChannelResult parse_personal_channel(const std::optional
     result.user_id = extract_string(*body, "user_id");
     const auto* choices = find_member(*body, "choices");
     const auto* channel = find_member(*body, "channel");
-    if (result.user_id.empty() || !personal_channel_integer(*body, "revision", result.revision)
+    if (result.user_id.empty() || !domain_nonnegative_integer(*body, "revision", result.revision)
         || !choices || !choices->is_array() || !channel) {
         result.error_code = "bad_response";
         return result;
@@ -3738,13 +3739,16 @@ void ControlPlaneClient::dispatcher_loop() {
     while (running_.load()) {
         auto frame = tcp_.wait_for(push_predicate, 500);
         if (!frame) continue;
+        const std::string type = extract_type(*frame);
+        if (type == "gif_library_changed") {
+            ++gif_catalog_change_sequence_;
+        }
         PushHandler handler_copy;
         {
             std::lock_guard lock(handler_mutex_);
             handler_copy = push_handler_;
         }
         if (!handler_copy) continue;
-        const std::string type = extract_type(*frame);
         handler_copy(type, *frame);
     }
 }
@@ -4258,6 +4262,131 @@ RemoteInputAckResult ControlPlaneClient::remote_input_event(
     result.sequence = static_cast<int>(extract_number(*payload_obj, "sequence"));
     result.kind = extract_string(*payload_obj, "kind");
     return result;
+}
+
+static std::optional<media::GifItem> read_gif_item(const JsonObject& body) {
+    const auto* saved = find_member(body, "saved");
+    const auto document = read_document_media(body);
+    if (!saved || !std::holds_alternative<bool>(saved->storage) || !document) {
+        return {};
+    }
+    media::GifItem item;
+    item.id = extract_string(body, "id");
+    item.attachment_id = extract_string(body, "attachment_id");
+    item.filename = extract_string(body, "filename");
+    item.mime_type = extract_string(body, "mime_type");
+    item.document = *document;
+    item.saved = extract_bool(body, "saved");
+    return media::valid_gif_item(item) ? std::optional(item) : std::nullopt;
+}
+
+static media::GifPage read_gif_page(const std::optional<std::string>& response,
+    const media::GifRequest& request, std::string_view response_type) {
+    media::GifPage result;
+    result.request = request;
+    AckResult status;
+    const auto body = parse_domain_response(response, response_type, status);
+    result.error = status.error_message.empty() ? "The GIF catalogue could not be loaded." : status.error_message;
+    if (!body || extract_string(*body, "user_id") != request.actor) {
+        return result;
+    }
+    long long revision = 0;
+    const auto scope = extract_string(*body, "scope");
+    const auto* rows = find_member(*body, "items");
+    const auto* offset = find_member(*body, "next_offset");
+    if (scope.empty() || scope.size() > 512 || !domain_nonnegative_integer(*body, "revision", revision)
+        || revision == 0 || !rows || !rows->is_array() || rows->as_array()->size() > 4096
+        || !offset || !std::holds_alternative<std::string>(offset->storage)) {
+        return result;
+    }
+    const auto next = extract_string(*body, "next_offset");
+    if (next.size() > 4096 || (response_type == "gif_catalog_response" && request.query.empty() && !next.empty())) {
+        return result;
+    }
+    std::vector<media::GifItem> items;
+    std::set<std::string> ids;
+    for (const auto& value : *rows->as_array()) {
+        const auto* row = value.as_object();
+        const auto item = row ? read_gif_item(*row) : std::nullopt;
+        if (!item || !ids.insert(item->id).second
+            || (response_type == "gif_catalog_response" && request.query.empty() && !item->saved)) {
+            return result;
+        }
+        items.push_back(*item);
+    }
+    result.scope = scope;
+    result.revision = static_cast<std::uint64_t>(revision);
+    result.items = std::move(items);
+    result.next_offset = next;
+    result.error.clear();
+    result.state = media::GifState::Ready;
+    return result;
+}
+
+media::GifPage ControlPlaneClient::gif_catalog_query(const media::GifRequest& request) {
+    if (request.actor.empty() || request.actor.size() > 512 || request.query.size() > 4096
+        || request.offset.size() > 4096) {
+        media::GifPage result;
+        result.request = request;
+        result.error = "Invalid GIF catalogue request.";
+        return result;
+    }
+    const auto payload = "{\"actor\":" + quote(request.actor) + ",\"query\":" + quote(request.query)
+        + ",\"offset\":" + quote(request.offset) + '}';
+    return read_gif_page(send_and_wait("gif_catalog_request", payload), request, "gif_catalog_response");
+}
+
+std::optional<media::GifItem> ControlPlaneClient::gif_catalog_item(const std::string& actor,
+    const std::string& scope, std::uint64_t revision, const std::string& id) {
+    if (actor.empty() || actor.size() > 512 || scope.empty() || scope.size() > 512
+        || !revision || revision > 9007199254740991ULL || id.empty() || id.size() > 512) {
+        return {};
+    }
+    const auto payload = "{\"actor\":" + quote(actor) + ",\"scope\":" + quote(scope)
+        + ",\"revision\":" + std::to_string(revision) + ",\"id\":" + quote(id) + '}';
+    const auto page = read_gif_page(send_and_wait("gif_catalog_item_request", payload),
+        media::GifRequest{actor, {}, {}, 1}, "gif_catalog_item_response");
+    if (page.state != media::GifState::Ready || page.scope != scope || page.revision != revision
+        || page.items.size() != 1 || page.items.front().id != id || !page.next_offset.empty()) {
+        return {};
+    }
+    return page.items.front();
+}
+
+bool ControlPlaneClient::gif_catalog_set_saved(const std::string& actor, const std::string& scope,
+    std::uint64_t revision, const media::GifItem& item, bool saved) {
+    if (!media::valid_gif_item(item)) {
+        return false;
+    }
+    const auto current = gif_catalog_item(actor, scope, revision, item.id);
+    if (!current || *current != item) {
+        return false;
+    }
+    const auto payload = "{\"actor\":" + quote(actor) + ",\"scope\":" + quote(scope)
+        + ",\"revision\":" + std::to_string(revision) + ",\"id\":" + quote(item.id)
+        + ",\"saved\":" + (saved ? "true" : "false") + '}';
+    AckResult status;
+    const auto body = parse_domain_response(send_and_wait("gif_library_update_request", payload),
+        "gif_library_update_response", status);
+    if (!body || extract_string(*body, "user_id") != actor || extract_string(*body, "scope") != scope) {
+        return false;
+    }
+    const auto* saved_value = find_member(*body, "saved");
+    const auto* changed = find_member(*body, "changed");
+    long long updated = 0;
+    if (!saved_value || !std::holds_alternative<bool>(saved_value->storage)
+        || extract_bool(*body, "saved") != saved || !changed || !std::holds_alternative<bool>(changed->storage)
+        || !domain_nonnegative_integer(*body, "revision", updated)) {
+        return false;
+    }
+    const auto expected = revision + (extract_bool(*body, "changed") ? 1 : 0);
+    if (static_cast<std::uint64_t>(updated) != expected) {
+        return false;
+    }
+    if (extract_bool(*body, "changed")) {
+        ++gif_catalog_change_sequence_;
+    }
+    return true;
 }
 
 }  // namespace telegram_like::client::transport

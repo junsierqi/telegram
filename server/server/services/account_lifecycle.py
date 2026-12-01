@@ -41,7 +41,7 @@ _DELETION_FIELDS = (
     "blocked_users", "conversation_mutes", "drafts", "history_views",
     "pinned_conversations", "archived_conversations", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
-    "calls", "call_history", "stories", "attachments", "remote_sessions",
+    "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
 )
 
 
@@ -232,6 +232,14 @@ class AccountLifecycleService:
                 for call in self._state.call_history.values()
                 if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
             ]
+        with self._state.gif_libraries_lock:
+            library = self._state.gif_libraries.get(user_id)
+            saved_gifs = [
+                {"id": item.gif_id, "filename": item.filename, "mime_type": item.mime_type,
+                 "size_bytes": item.size_bytes, "document_media": dict(item.document_media),
+                 "caption": item.caption, "saved_at_ms": item.saved_at_ms, "sha256": item.sha256}
+                for item in library.items
+            ] if library else []
         return {
             "exported_at_ms": int(self._clock() * 1000),
             "user_id": user_id,
@@ -241,6 +249,7 @@ class AccountLifecycleService:
             "contacts": contacts,
             "push_tokens": push_tokens,
             "call_history": call_history,
+            "saved_gifs": saved_gifs,
         }
 
     # ---- delete ----
@@ -260,7 +269,7 @@ class AccountLifecycleService:
         return self._commit_account_removal(user_id)
 
     def _commit_account_removal(self, user_id: str) -> dict:
-        with self._state.stories_lock, self._state.calls_lock:
+        with self._state.stories_lock, self._state.calls_lock, self._state.gif_libraries_lock:
             staged = copy(self._state)
             vars(staged).update(deepcopy({name: getattr(self._state, name) for name in _DELETION_FIELDS}))
             summary, orphaned_media = self._remove_account(staged, user_id)
@@ -361,6 +370,9 @@ class AccountLifecycleService:
                 affected_conversations.append(conv.conversation_id)
 
         orphaned_media = []
+        library = state.gif_libraries.pop(user_id, None)
+        if library:
+            orphaned_media.extend(item.storage_key for item in library.items if item.storage_key)
         visible_attachments = {
             key for conversation in state.conversations.values() for row in conversation.messages
             if not row.get("deleted") for key in message_attachment_ids(row)

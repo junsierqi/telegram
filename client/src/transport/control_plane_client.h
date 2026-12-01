@@ -42,6 +42,14 @@ public:
 
     ControlPlaneClient();
     ~ControlPlaneClient() override;
+    media::GifPage gif_catalog_query(const media::GifRequest& request) override;
+    std::optional<media::GifItem> gif_catalog_item(const std::string& actor, const std::string& scope,
+        std::uint64_t revision, const std::string& id) override;
+    bool gif_catalog_set_saved(const std::string& actor, const std::string& scope,
+        std::uint64_t revision, const media::GifItem& item, bool saved) override;
+    [[nodiscard]] std::uint64_t gif_catalog_change_sequence() const noexcept override {
+        return gif_catalog_change_sequence_.load();
+    }
     [[nodiscard]] backend::BackendCapabilities capabilities() const noexcept override {
         return {
             .account_password = true,
@@ -457,6 +465,7 @@ private:
     std::string user_id_;
     std::atomic<int> correlation_counter_ {0};
     std::atomic<int> sequence_counter_ {0};
+    std::atomic<std::uint64_t> gif_catalog_change_sequence_ {0};
 
     unsigned rpc_timeout_ms_ {3000};
 

@@ -40,7 +40,14 @@ enum class MessageType : std::uint16_t {
     kMessagePinUpdated = 32,
     kMessageSearchRequest = 33,
     kMessageSearchResponse = 34,
-    kServiceCommand = 35
+    kServiceCommand = 35,
+    kGifCatalogRequest = 36,
+    kGifCatalogResponse = 37,
+    kGifCatalogItemRequest = 38,
+    kGifCatalogItemResponse = 39,
+    kGifLibraryUpdateRequest = 40,
+    kGifLibraryUpdateResponse = 41,
+    kGifLibraryChanged = 42
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
@@ -113,6 +120,20 @@ enum class MessageType : std::uint16_t {
         return "message_search_request";
     case MessageType::kMessageSearchResponse:
         return "message_search_response";
+    case MessageType::kGifCatalogRequest:
+        return "gif_catalog_request";
+    case MessageType::kGifCatalogResponse:
+        return "gif_catalog_response";
+    case MessageType::kGifCatalogItemRequest:
+        return "gif_catalog_item_request";
+    case MessageType::kGifCatalogItemResponse:
+        return "gif_catalog_item_response";
+    case MessageType::kGifLibraryUpdateRequest:
+        return "gif_library_update_request";
+    case MessageType::kGifLibraryUpdateResponse:
+        return "gif_library_update_response";
+    case MessageType::kGifLibraryChanged:
+        return "gif_library_changed";
     case MessageType::kServiceCommand:
         return "service_command";
     }

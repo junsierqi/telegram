@@ -96,6 +96,8 @@ class ErrorCode(StrEnum):
     PROFILE_PHOTO_PRIVACY_CONFLICT = "profile_photo_privacy_conflict"
     PROFILE_PHOTOS_CONFLICT = "profile_photos_conflict"
     INVALID_PERSONAL_CHANNEL = "invalid_personal_channel"
+    GIF_LIBRARY_CONFLICT = "gif_library_conflict"
+    GIF_LIBRARY_LIMIT = "gif_library_limit"
     PERSONAL_CHANNEL_CONFLICT = "personal_channel_conflict"
     PROFILE_BIO_PRIVACY_CONFLICT = "profile_bio_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
@@ -240,6 +242,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT: "Your profile photo privacy settings changed on another device. Reload and try again.",
     ErrorCode.PROFILE_PHOTOS_CONFLICT: "Your profile photos changed on another device. Reload and try again.",
     ErrorCode.INVALID_PERSONAL_CHANNEL: "Select a public broadcast channel you manage.",
+    ErrorCode.GIF_LIBRARY_CONFLICT: "Your GIF library changed. Reload and try again.",
+    ErrorCode.GIF_LIBRARY_LIMIT: "Remove a saved GIF before adding another one.",
     ErrorCode.PERSONAL_CHANNEL_CONFLICT: "Your personal channel changed on another device. Reload and try again.",
     ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT: "Your bio privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_PRIVACY_CONFLICT: "Your voice message privacy settings changed on another device. Reload and try again.",
@@ -624,6 +628,13 @@ class MessageType(StrEnum):
     PROFILE_PHOTO_DELETE_REQUEST = "profile_photo_delete_request"
     PROFILE_PHOTOS_RESPONSE = "profile_photos_response"
     PERSONAL_CHANNEL_GET_REQUEST = "personal_channel_get_request"
+    GIF_CATALOG_REQUEST = "gif_catalog_request"
+    GIF_CATALOG_RESPONSE = "gif_catalog_response"
+    GIF_CATALOG_ITEM_REQUEST = "gif_catalog_item_request"
+    GIF_CATALOG_ITEM_RESPONSE = "gif_catalog_item_response"
+    GIF_LIBRARY_UPDATE_REQUEST = "gif_library_update_request"
+    GIF_LIBRARY_UPDATE_RESPONSE = "gif_library_update_response"
+    GIF_LIBRARY_CHANGED = "gif_library_changed"
     PERSONAL_CHANNEL_UPDATE_REQUEST = "personal_channel_update_request"
     PERSONAL_CHANNEL_RESPONSE = "personal_channel_response"
     PERSONAL_CHANNEL_CHANGED = "personal_channel_changed"
@@ -2093,6 +2104,7 @@ class AccountExportResponsePayload:
     push_tokens: list[dict[str, Any]]
     authored_messages: list[dict[str, Any]]
     call_history: list[dict[str, Any]] = field(default_factory=list)
+    saved_gifs: list[dict[str, Any]] = field(default_factory=list)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:
@@ -2301,6 +2313,50 @@ class ProfilePhotosResponsePayload:
 class PersonalChannelRequestPayload:
     conversation_id: str = ""
     revision: int | None = None
+
+
+@dataclass(slots=True)
+class GifCatalogRequestPayload:
+    actor: str = ""
+    query: str = ""
+    offset: str = ""
+
+
+@dataclass(slots=True)
+class GifCatalogItemRequestPayload:
+    actor: str = ""
+    scope: str = ""
+    revision: int | None = None
+    id: str = ""
+    saved: bool | None = None
+
+
+@dataclass(slots=True)
+class GifItemPayload:
+    id: str
+    attachment_id: str
+    filename: str
+    mime_type: str
+    document_media: dict[str, object]
+    saved: bool
+
+
+@dataclass(slots=True)
+class GifCatalogResponsePayload:
+    user_id: str
+    scope: str
+    revision: int
+    items: list[GifItemPayload]
+    next_offset: str = ""
+
+
+@dataclass(slots=True)
+class GifLibraryUpdateResponsePayload:
+    user_id: str
+    scope: str
+    revision: int
+    saved: bool
+    changed: bool
 
 
 @dataclass(slots=True)
@@ -3087,6 +3143,15 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type in (MessageType.PROFILE_PHOTOS_GET_REQUEST, MessageType.PROFILE_PHOTO_DELETE_REQUEST):
         return ProfilePhotosRequestPayload(photo_id=payload.get("photo_id", ""), revision=payload.get("revision"))
+    if message_type == MessageType.GIF_CATALOG_REQUEST:
+        return GifCatalogRequestPayload(
+            actor=payload.get("actor", ""), query=payload.get("query", ""), offset=payload.get("offset", ""),
+        )
+    if message_type in (MessageType.GIF_CATALOG_ITEM_REQUEST, MessageType.GIF_LIBRARY_UPDATE_REQUEST):
+        return GifCatalogItemRequestPayload(
+            actor=payload.get("actor", ""), scope=payload.get("scope", ""),
+            revision=payload.get("revision"), id=payload.get("id", ""), saved=payload.get("saved"),
+        )
     if message_type in (MessageType.PERSONAL_CHANNEL_GET_REQUEST, MessageType.PERSONAL_CHANNEL_UPDATE_REQUEST):
         return PersonalChannelRequestPayload(
             conversation_id=payload.get("conversation_id", ""), revision=payload.get("revision"),

@@ -151,6 +151,8 @@ from .protocol import (
     ProfileAvatarUpdateRequestPayload,
     ProfilePhotosRequestPayload,
     PersonalChannelRequestPayload,
+    GifCatalogRequestPayload,
+    GifCatalogItemRequestPayload,
     ProfilePhotosResponsePayload,
     ProfileAvatarUpdateResponsePayload,
     ConversationAvatarUpdateRequestPayload,
@@ -181,6 +183,7 @@ from .protocol import (
 from .connection_registry import ConnectionRegistry, Writer
 from .services.auth import AuthService
 from .services.attachment_store import AttachmentBlobStore
+from .services.gif_library import GifLibraryService
 from .services.stories import StoriesService
 from .services.emoji_status import EmojiStatusService
 from .services.voice_privacy import VoicePrivacyService
@@ -272,6 +275,7 @@ class ServerApplication:
             on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
         )
+        self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
         # M116: optional Redis hot-state cache. Default None preserves the
         # pre-M116 direct-state read path; callers (server/main.py) bind a
         # bridge when --redis-url / --redis-fake is passed.
@@ -1988,13 +1992,49 @@ class ServerApplication:
                     message=exc,
                 )
 
+        if message_type in (MessageType.GIF_CATALOG_REQUEST, MessageType.GIF_CATALOG_ITEM_REQUEST,
+                            MessageType.GIF_LIBRARY_UPDATE_REQUEST):
+            try:
+                assert isinstance(payload, (GifCatalogRequestPayload, GifCatalogItemRequestPayload))
+                if payload.actor != session.user_id:
+                    raise ServiceError(ErrorCode.SESSION_ACTOR_MISMATCH)
+                if message_type == MessageType.GIF_CATALOG_REQUEST:
+                    result = self.gif_library.query(session.user_id, payload.query, payload.offset)
+                    response_type = MessageType.GIF_CATALOG_RESPONSE
+                elif message_type == MessageType.GIF_CATALOG_ITEM_REQUEST:
+                    result = self.gif_library.item(session.user_id, payload.scope, payload.revision, payload.id)
+                    response_type = MessageType.GIF_CATALOG_ITEM_RESPONSE
+                else:
+                    result = self.gif_library.set_saved(
+                        session.user_id, payload.scope, payload.revision, payload.id, payload.saved,
+                    )
+                    response_type = MessageType.GIF_LIBRARY_UPDATE_RESPONSE
+                    if result.changed:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                            message_type=MessageType.GIF_LIBRARY_CHANGED,
+                            payload={"user_id": session.user_id, "revision": result.revision},
+                            correlation_id=f"push_gif_library_{correlation_id}",
+                        )
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as error:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=error,
+                )
+
         if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:
             try:
                 assert isinstance(payload, AttachmentFetchRequestPayload)
-                fetched = self.chat_service.fetch_attachment(
-                    attachment_id=payload.attachment_id,
-                    requester_user_id=session.user_id,
-                )
+                fetched = self.gif_library.fetch(session.user_id, payload.attachment_id)
+                if fetched is None:
+                    fetched = self.chat_service.fetch_attachment(
+                        attachment_id=payload.attachment_id,
+                        requester_user_id=session.user_id,
+                    )
                 return make_response(
                     MessageType.ATTACHMENT_FETCH_RESPONSE,
                     correlation_id=correlation_id,
@@ -3311,6 +3351,7 @@ class ServerApplication:
                     push_tokens=export["push_tokens"],
                     authored_messages=export["authored_messages"],
                     call_history=export["call_history"],
+                    saved_gifs=export["saved_gifs"],
                 ),
             ).to_dict()
 

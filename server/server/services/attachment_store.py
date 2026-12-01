@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -42,7 +44,19 @@ class AttachmentBlobStore:
         key = f"{attachment_id}.bin"
         self._validate_key(key)
         self._root_dir.mkdir(parents=True, exist_ok=True)
-        (self._root_dir / key).write_bytes(content)
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=self._root_dir, prefix=f".{attachment_id}.", suffix=".tmp", delete=False
+            ) as stream:
+                temporary_path = Path(stream.name)
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, self._root_dir / key)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
         return key
 
     def get(self, key: str) -> bytes:

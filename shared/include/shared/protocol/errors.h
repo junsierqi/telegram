@@ -32,11 +32,15 @@ enum class ErrorCode : std::uint16_t {
     kRemoteRendezvousDenied,
     kRemoteSessionAlreadyTerminal,
     kRemoteSessionNotActive,
-    kRemoteSessionNotReadyForRendezvous
+    kRemoteSessionNotReadyForRendezvous,
+    kGifLibraryConflict,
+    kGifLibraryLimit
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
     switch (code) {
+    case ErrorCode::kGifLibraryConflict: return "gif_library_conflict";
+    case ErrorCode::kGifLibraryLimit: return "gif_library_limit";
     case ErrorCode::kUnknown:                           return "unknown";
     case ErrorCode::kInvalidCredentials:                return "invalid_credentials";
     case ErrorCode::kInvalidSession:                    return "invalid_session";
@@ -89,6 +93,8 @@ enum class ErrorCode : std::uint16_t {
     if (wire == "remote_session_already_terminal")    return ErrorCode::kRemoteSessionAlreadyTerminal;
     if (wire == "remote_session_not_active")          return ErrorCode::kRemoteSessionNotActive;
     if (wire == "remote_session_not_ready_for_rendezvous") return ErrorCode::kRemoteSessionNotReadyForRendezvous;
+    if (wire == "gif_library_conflict") return ErrorCode::kGifLibraryConflict;
+    if (wire == "gif_library_limit") return ErrorCode::kGifLibraryLimit;
     return ErrorCode::kUnknown;
 }
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 29
+POSTGRES_SCHEMA_VERSION = 30
 
 
 class PostgresStateRepository:
@@ -206,6 +206,9 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS account_features (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)
                     """
                 )
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS gif_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)"
+                )
                 cur.execute("CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
@@ -290,7 +293,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "allow anonymized uploaders on surviving forwarded attachments",
+                        "persist account-owned GIF libraries and revisions",
                     ),
                 )
 
@@ -414,6 +417,11 @@ class PostgresStateRepository:
                 cur.executemany(
                     "INSERT INTO account_features (user_id, payload) VALUES (%s, %s)",
                     [(uid, json.dumps(value)) for uid, value in payload.get("account_features", {}).items()],
+                )
+                cur.execute("DELETE FROM gif_libraries")
+                cur.executemany(
+                    "INSERT INTO gif_libraries (user_id, payload) VALUES (%s, %s)",
+                    [(uid, json.dumps(value)) for uid, value in payload.get("gif_libraries", {}).items()],
                 )
                 cur.execute("DELETE FROM call_history")
                 cur.execute("DELETE FROM stories")
@@ -875,6 +883,8 @@ class PostgresStateRepository:
                 account_settings = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT user_id, payload FROM account_features")
                 account_features = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT user_id, payload FROM gif_libraries")
+                gif_libraries = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT payload FROM stories")
                 stories = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM call_history")
@@ -895,6 +905,7 @@ class PostgresStateRepository:
                     "conversation_reports": conversation_reports,
                     "account_settings": account_settings,
                     "account_features": account_features,
+                    "gif_libraries": gif_libraries,
                     "stories": stories,
                     "call_history": call_history,
                     "history_views": history_views,
