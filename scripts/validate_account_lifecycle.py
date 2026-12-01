@@ -501,7 +501,10 @@ def check_inactivity_expiry(**storage):
     assert {"u_alice", "u_bob"} <= restored.state.users.keys()
 
     now += 60
-    restored.maintain()
+    with local_server(restored):
+        deadline = time.monotonic() + 5
+        while "u_alice" in restored.state.users and time.monotonic() < deadline:
+            time.sleep(0.025)
     assert "u_alice" not in restored.state.users and "u_bob" in restored.state.users
     assert not restored.state.sessions_for_user("u_alice")
     assert "u_alice" not in restored.state.account_settings
