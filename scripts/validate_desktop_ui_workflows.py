@@ -257,6 +257,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop selected, published, opened and removed the real personal channel with account guards" in result.stdout
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
+            assert "My Profile paged real Stories and automatically refreshed without losing loaded pages" in result.stdout
             assert "Contacts rejected a delayed account response and stale add action" in result.stdout
             assert "Calls rejected stale-account dialing and history deletion" in result.stdout
             assert len(call_history_deletes) == 2, call_history_deletes
@@ -682,7 +683,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 98 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 99 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

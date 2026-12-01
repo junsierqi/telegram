@@ -38456,6 +38456,55 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return profile_story_grid->photoCount() == 0; }),
                     "removing the story from the profile left its thumbnail in the grid");
                 std::cout << "[ok ] My Profile rendered real Stories thumbnails, opened them and refreshed profile removal\n";
+
+                {
+                    qobject_cast<QDialog*>(stories)->reject();
+                    const auto original = client_->story_photo(story.id, false);
+                    require(original.ok && !original.contents.empty(), "the pagination fixture lost its source photo");
+                    backend::StoryOptions pagination_options;
+                    pagination_options.audience = "only_me";
+                    pagination_options.on_profile = true;
+                    pagination_options.caption = "Profile pagination fixture";
+                    std::vector<std::string> pagination_ids;
+                    for (int position = 0; position < 51; ++position) {
+                        const auto created = client_->publish_story(pagination_options, original.contents);
+                        require(created.ok, "the service rejected a profile pagination fixture");
+                        pagination_ids.push_back(created.story.id);
+                    }
+                    profile_story_controller->refresh();
+                    auto* more = story_profile->findChild<QPushButton*>("profileStoriesMore");
+                    require(more && wait_for([&] {
+                        return profile_story_grid->photoCount() == 50 && more->isVisible() && more->isEnabled();
+                    }), "the profile grid did not expose the real second page");
+                    more->click();
+                    require(wait_for([&] {
+                        return profile_story_grid->photoCount() == 51 && more->isHidden();
+                    }), "the profile grid did not append its last real page");
+                    QImage newer_photo(8, 6, QImage::Format_RGB32);
+                    newer_photo.fill(QColor("#cc5500"));
+                    QByteArray newer_bytes;
+                    QBuffer newer_buffer(&newer_bytes);
+                    newer_buffer.open(QIODevice::WriteOnly);
+                    require(newer_photo.save(&newer_buffer, "PNG"), "the refreshed profile photo fixture could not be encoded");
+                    const auto newer = client_->publish_story(pagination_options, newer_bytes.toStdString());
+                    require(newer.ok, "the service rejected a newly published profile photo");
+                    pagination_ids.push_back(newer.story.id);
+                    require(wait_for([&] {
+                        return profile_story_grid->photoCount() == 52
+                            && profile_story_grid->grab().toImage().pixelColor(
+                                profile_story_grid->photoRect(0).center()) == QColor("#cc5500");
+                    }, 30000), "automatic profile refresh lost loaded pages or the newest real thumbnail");
+                    for (const auto& id : pagination_ids) {
+                        require(client_->manage_story(id, "delete").ok, "the pagination fixture could not be deleted");
+                    }
+                    profile_story_controller->refresh();
+                    require(wait_for([&] { return profile_story_grid->photoCount() == 0; }),
+                        "the profile grid retained deleted pagination fixtures");
+                    story_entry->click();
+                    stories = first_top_level("projectStoryCollection");
+                    require(stories, "the Stories collection did not reopen after profile pagination");
+                }
+                std::cout << "[ok ] My Profile paged real Stories and automatically refreshed without losing loaded pages\n";
                 telegram_like::client::exports::ExportOptions story_export_options;
                 story_export_options.types = telegram_like::client::exports::data::stories;
                 story_export_options.format = telegram_like::client::exports::Format::Both;
