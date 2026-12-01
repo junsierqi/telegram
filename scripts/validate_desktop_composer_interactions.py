@@ -82,7 +82,7 @@ def main() -> int:
         "send_message(silent,time)",
         "show_schedule_message_dialog()",
         "page->contextValid",
-        "client->send_message(conversation, text, silent, scheduled_at_ms)",
+        "client->send_message(conversation,text,silent,scheduled_at_ms)",
     ):
         require(token in main_cpp, f"missing send option token: {token}")
     print("[ok ] silent/scheduled sends still route through backend RPC")

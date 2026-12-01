@@ -7,6 +7,7 @@ display server or manual UI interaction.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import subprocess
@@ -17,9 +18,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 def _binary_candidates(stem: str) -> list[Path]:
-    """Mirror scripts/_sweep_validators.py:_has_built_binary so the
-    binary the harness already detected isn't declared missing here.
-    Covers Windows (Debug/Release + .exe) AND POSIX (no subdir, no .exe)."""
+    """Search the default Windows and POSIX build locations."""
     candidates: list[Path] = []
     for build in ("build-ui-verify", "build-verify", "build-codex", "build", "build-macos",
                   "build-linux", "build-wsl", "build-android"):
@@ -50,7 +49,12 @@ def _wait_for_port(port: int, timeout: float = 5.0) -> bool:
 
 
 def main() -> int:
-    app_desktop = next((p for p in APP_DESKTOP_CANDIDATES if p.exists()), None)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path)
+    args = parser.parse_args()
+    if args.binary and not args.binary.is_file():
+        parser.error(f"desktop binary does not exist: {args.binary}")
+    app_desktop = args.binary.resolve() if args.binary else next((p for p in APP_DESKTOP_CANDIDATES if p.is_file()), None)
     if app_desktop is None:
         searched = ", ".join(str(p) for p in APP_DESKTOP_CANDIDATES)
         print(f"[FAIL] app_desktop.exe not built; searched: {searched}")

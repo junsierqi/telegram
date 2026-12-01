@@ -35,6 +35,8 @@ BINARY_ARGUMENTS = {
     "validate_desktop_gui_smoke.py": "app_desktop",
     "validate_desktop_prepared_archive.py": "app_desktop_prepared_archive_test",
     "validate_desktop_preview_ui.py": "app_desktop",
+    "validate_desktop_smoke.py": "app_desktop",
+    "validate_desktop_two_client_flow.py": "app_desktop",
     "validate_desktop_ui_workflows.py": "app_desktop",
     "validate_mobile_request_lifecycle.py": "mobile_request_lifecycle_test",
 }
@@ -46,8 +48,6 @@ NEEDS_BINARY = {
     "validate_cpp_chat_e2e.py":         ["app_chat"],
     "validate_cpp_tls_client.py":       ["app_chat"],
     "validate_cpp_remote_session.py":   ["remote_session_smoke"],
-    "validate_desktop_smoke.py":        ["app_desktop"],
-    "validate_desktop_two_client_flow.py": ["app_desktop"],
     "validate_windows_installer.py":    [],   # static; built artifact optional
 }
 

@@ -70,7 +70,7 @@ def main() -> int:
         "composer_reply_mode_",
         'composer_reply_mode_ == QLatin1String("Edit")',
         "edit_message_action(composer_->text())",
-        "message_full_text_for(message_id)",
+        "load_message_into_composer(messageId)",
     ):
         require(token in main_cpp, f"inline edit mode missing {token}")
     edit_body = re.search(r"void edit_message_action\(.*?\n    \}", main_cpp, re.DOTALL)

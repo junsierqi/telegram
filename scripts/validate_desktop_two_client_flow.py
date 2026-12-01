@@ -11,6 +11,7 @@ This validator deliberately avoids mock transport/state:
 """
 from __future__ import annotations
 
+import argparse
 import os
 import socket
 import subprocess
@@ -59,7 +60,13 @@ def _wait_for_port(port: int, timeout: float = 5.0) -> bool:
 
 
 def main() -> int:
-    app_desktop = next((p for p in _binary_candidates("app_desktop") if p.exists()), None)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path)
+    args = parser.parse_args()
+    if args.binary and not args.binary.is_file():
+        parser.error(f"desktop binary does not exist: {args.binary}")
+    app_desktop = args.binary.resolve() if args.binary else next(
+        (p for p in _binary_candidates("app_desktop") if p.is_file()), None)
     if app_desktop is None:
         print("[FAIL] app_desktop not built")
         return 1
