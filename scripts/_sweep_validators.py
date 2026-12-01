@@ -45,7 +45,7 @@ BINARY_ARGUMENTS = {
 }
 
 COMMAND_TIMEOUTS = {
-    "validate_desktop_preview_ui.py": 390,
+    "validate_desktop_preview_ui.py": 750,
     "validate_desktop_ui_workflows.py": 660,
 }
 

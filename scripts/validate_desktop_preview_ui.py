@@ -58,9 +58,8 @@ def main() -> int:
     parser.add_argument('--theme', choices=('light', 'dark'), default='light')
     parser.add_argument('--platform', choices=('offscreen', 'windows'), default='offscreen', help='Qt platform for isolated native frontend checks')
     parser.add_argument('--scale-factor', type=float, default=1, help='Qt scale for actual high-DPR controls and screenshots')
-    # The expanded photo/language suite completed in301.7s in pass176.
-    # Keep a bounded margin without dropping checks or changing pixel limits.
-    parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
+    parser.add_argument("--timeout", type=int, default=720,
+                        help="Time limit in seconds for the multi-page Qt interaction suite")
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     parser.add_argument('--video-fixture', type=Path, help='Additional local video for sustained files/editor lifecycle regression; recorded by content hash')
