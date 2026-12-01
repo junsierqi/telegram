@@ -2987,6 +2987,8 @@ backend::PeerBusinessHours ControlPlaneClient::peer_business_hours(const std::st
     return result;
 }
 
+static std::optional<backend::PersonalChannel> read_personal_channel(const JsonObject& body);
+
 backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::string& conversation_id) {
     backend::PeerProfileDetails result;
     const auto body = parse_domain_response(
@@ -3006,6 +3008,18 @@ backend::PeerProfileDetails ControlPlaneClient::peer_profile_details(const std::
     result.birthday = read_birthday(*body, "birthday");
     result.avatar_attachment_id = extract_string(*body, "avatar_attachment_id");
     result.bio = extract_string(*body, "bio");
+    if (const auto* entry = find_member(*body, "personal_channel")) {
+        if (const auto* channel = entry->as_object()) {
+            result.personal_channel = read_personal_channel(*channel);
+            if (!result.personal_channel) {
+                result.error_code = "bad_response";
+                return result;
+            }
+        } else if (!std::holds_alternative<std::nullptr_t>(entry->storage)) {
+            result.error_code = "bad_response";
+            return result;
+        }
+    }
     result.ok = result.business_hours.ok;
     return result;
 }
@@ -3412,6 +3426,88 @@ AckResult ControlPlaneClient::update_profile_avatar(const std::string& attachmen
         send_and_wait("profile_avatar_update_request",
                       "{\"avatar_attachment_id\":" + quote(attachment_id) + "}"),
         "profile_avatar_update_response");
+}
+
+static bool personal_channel_integer(const JsonObject& body, std::string_view key, long long& result) {
+    const auto* raw = find_member(body, key);
+    if (!raw || !std::holds_alternative<double>(raw->storage)) {
+        return false;
+    }
+    const auto value = std::get<double>(raw->storage);
+    if (!(value >= 0 && value <= 9007199254740991.0) || value != std::floor(value)) {
+        return false;
+    }
+    result = static_cast<long long>(value);
+    return true;
+}
+
+static std::optional<backend::PersonalChannel> read_personal_channel(const JsonObject& body) {
+    backend::PersonalChannel channel;
+    channel.conversation_id = extract_string(body, "conversation_id");
+    channel.title = extract_string(body, "title");
+    channel.username = extract_string(body, "username");
+    channel.latest_message_id = extract_string(body, "latest_message_id");
+    channel.latest_message_text = extract_string(body, "latest_message_text");
+    long long subscribers = 0;
+    if (channel.conversation_id.empty() || channel.title.empty() || channel.username.empty()
+        || !personal_channel_integer(body, "subscriber_count", subscribers) || subscribers > 2147483647
+        || !personal_channel_integer(body, "latest_message_at_ms", channel.latest_message_at_ms)) {
+        return {};
+    }
+    channel.subscriber_count = static_cast<int>(subscribers);
+    return channel;
+}
+
+static backend::PersonalChannelResult parse_personal_channel(const std::optional<std::string>& response) {
+    backend::PersonalChannelResult result;
+    const auto body = parse_domain_response(response, "personal_channel_response", result);
+    if (!body) {
+        return result;
+    }
+    result.user_id = extract_string(*body, "user_id");
+    const auto* choices = find_member(*body, "choices");
+    const auto* channel = find_member(*body, "channel");
+    if (result.user_id.empty() || !personal_channel_integer(*body, "revision", result.revision)
+        || !choices || !choices->is_array() || !channel) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    for (const auto& choice : *choices->as_array()) {
+        const auto* row = choice.as_object();
+        const auto parsed = row ? read_personal_channel(*row) : std::nullopt;
+        if (!parsed || std::any_of(result.choices.begin(), result.choices.end(), [&](const auto& other) {
+                return other.conversation_id == parsed->conversation_id;
+            })) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.choices.push_back(*parsed);
+    }
+    if (const auto* row = channel->as_object()) {
+        result.channel = read_personal_channel(*row);
+        if (!result.channel || !std::any_of(result.choices.begin(), result.choices.end(), [&](const auto& choice) {
+                return choice.conversation_id == result.channel->conversation_id;
+            })) {
+            result.error_code = "bad_response";
+            return result;
+        }
+    } else if (!std::holds_alternative<std::nullptr_t>(channel->storage)) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.ok = true;
+    return result;
+}
+
+backend::PersonalChannelResult ControlPlaneClient::personal_channel() {
+    return parse_personal_channel(send_and_wait("personal_channel_get_request", "{}"));
+}
+
+backend::PersonalChannelResult ControlPlaneClient::update_personal_channel(const std::string& conversation_id,
+    long long revision) {
+    const auto payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"revision\":" + std::to_string(revision) + "}";
+    return parse_personal_channel(send_and_wait("personal_channel_update_request", payload));
 }
 
 static backend::ProfilePhotosResult parse_profile_photos(const std::optional<std::string>& response) {

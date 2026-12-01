@@ -41,6 +41,8 @@ from ..protocol import (
     SavedMessagesHistoryUpdatedPayload,
     MessageReadUpdatePayload,
     MessageReactionUpdatedPayload,
+    PersonalChannelDescriptor,
+    PersonalChannelResponsePayload,
     ServiceError,
     SharedMediaEntryDescriptor,
 )
@@ -1520,6 +1522,77 @@ class ChatService:
         if photo is None or photo.user_id != user_id or photo.conversation_id != conversation_id:
             return None
         return self._state.avatar_blobs.pop(photo_id)
+
+    @staticmethod
+    def _can_use_personal_channel(channel: ConversationRecord | None, actor: str) -> bool:
+        return bool(channel and channel.effective_peer_kind == "channel" and channel.channel_username
+                    and actor in channel.participant_user_ids
+                    and channel.roles.get(actor) in ("owner", "admin"))
+
+    def _personal_channel_choices(self, actor: str) -> list[ConversationRecord]:
+        return sorted(
+            (channel for channel in self._state.conversations.values()
+             if self._can_use_personal_channel(channel, actor)),
+            key=lambda channel: (channel.title.casefold(), channel.conversation_id),
+        )
+
+    def _personal_channel_descriptor(self, channel: ConversationRecord, actor: str) -> PersonalChannelDescriptor:
+        hidden = self.hidden_message_ids(channel.conversation_id, actor)
+        latest = next((message for message in reversed(channel.messages)
+                       if not message.get("deleted") and not message.get("scheduled")
+                       and message.get("message_id") not in hidden), {})
+        return PersonalChannelDescriptor(
+            conversation_id=channel.conversation_id,
+            title=channel.title,
+            username=channel.channel_username,
+            subscriber_count=len(channel.participant_user_ids),
+            latest_message_id=latest.get("message_id", ""),
+            latest_message_text=latest.get("text", ""),
+            latest_message_at_ms=latest.get("created_at_ms", 0),
+        )
+
+    def _personal_channel_snapshot(self, actor: str) -> PersonalChannelResponsePayload:
+        user = self._state.users[actor]
+        choices = [self._personal_channel_descriptor(channel, actor)
+                   for channel in self._personal_channel_choices(actor)]
+        selected = next((channel for channel in choices
+                         if channel.conversation_id == user.personal_channel_id), None)
+        return PersonalChannelResponsePayload(actor, user.personal_channel_revision, selected, choices)
+
+    def personal_channel(self, actor: str) -> PersonalChannelResponsePayload:
+        with self._membership_lock:
+            return self._personal_channel_snapshot(actor)
+
+    def personal_channel_for(self, owner: str, viewer: str) -> PersonalChannelDescriptor | None:
+        with self._membership_lock:
+            user = self._state.users.get(owner)
+            channel = self._state.conversations.get(user.personal_channel_id) if user else None
+            if not self._can_use_personal_channel(channel, owner):
+                return None
+            return self._personal_channel_descriptor(channel, viewer)
+
+    def update_personal_channel(self, actor: str, conversation_id: str, revision: int) -> PersonalChannelResponsePayload:
+        with self._membership_lock:
+            user = self._state.users[actor]
+            if not isinstance(conversation_id, str) or type(revision) is not int or revision < 0:
+                raise ServiceError(ErrorCode.INVALID_PERSONAL_CHANNEL)
+            if revision != user.personal_channel_revision:
+                raise ServiceError(ErrorCode.PERSONAL_CHANNEL_CONFLICT)
+            if conversation_id and not any(channel.conversation_id == conversation_id
+                                           for channel in self._personal_channel_choices(actor)):
+                raise ServiceError(ErrorCode.INVALID_PERSONAL_CHANNEL)
+            previous = user.personal_channel_id
+            if previous == conversation_id:
+                return self._personal_channel_snapshot(actor)
+            user.personal_channel_id = conversation_id
+            user.personal_channel_revision += 1
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                user.personal_channel_id = previous
+                user.personal_channel_revision = revision
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your personal channel. Try again.") from None
+            return self._personal_channel_snapshot(actor)
 
     def profile_photos(self, actor: str) -> dict:
         with self._membership_lock:

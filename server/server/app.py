@@ -150,6 +150,7 @@ from .protocol import (
     ConversationArchiveToggleResponsePayload,
     ProfileAvatarUpdateRequestPayload,
     ProfilePhotosRequestPayload,
+    PersonalChannelRequestPayload,
     ProfilePhotosResponsePayload,
     ProfileAvatarUpdateResponsePayload,
     ConversationAvatarUpdateRequestPayload,
@@ -768,6 +769,34 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.PERSONAL_CHANNEL_GET_REQUEST, MessageType.PERSONAL_CHANNEL_UPDATE_REQUEST):
+            try:
+                assert isinstance(payload, PersonalChannelRequestPayload)
+                if message_type == MessageType.PERSONAL_CHANNEL_UPDATE_REQUEST:
+                    result = self.chat_service.update_personal_channel(
+                        session.user_id, payload.conversation_id, payload.revision,
+                    )
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.PERSONAL_CHANNEL_CHANGED,
+                        payload=result, correlation_id="push_personal_channel",
+                    )
+                    self._notify_peer_profile_change(
+                        session.user_id, self._account_peers(session.user_id),
+                        MessageType.PEER_PERSONAL_CHANNEL_CHANGED,
+                    )
+                else:
+                    result = self.chat_service.personal_channel(session.user_id)
+                return make_response(
+                    MessageType.PERSONAL_CHANNEL_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type in (MessageType.PROFILE_PHOTOS_GET_REQUEST, MessageType.PROFILE_PHOTO_DELETE_REQUEST):
@@ -1412,6 +1441,8 @@ class ServerApplication:
                               "birthday": self.birthday.published(target, session.user_id),
                               "avatar_attachment_id": self.chat_service.profile_photo_for(target, session.user_id),
                               "bio": self.chat_service.profile_bio_for(target, session.user_id)}
+                    channel = self.chat_service.personal_channel_for(target, session.user_id)
+                    result["personal_channel"] = asdict(channel) if channel else None
                     response_type = MessageType.PEER_PROFILE_DETAILS_RESPONSE
                 else:
                     result = hours

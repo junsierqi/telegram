@@ -618,6 +618,23 @@ struct ProfilePhotosResult : AckResult {
     std::vector<std::string> photo_ids;
 };
 
+struct PersonalChannel {
+    std::string conversation_id;
+    std::string title;
+    std::string username;
+    int subscriber_count = 0;
+    std::string latest_message_id;
+    std::string latest_message_text;
+    long long latest_message_at_ms = 0;
+};
+
+struct PersonalChannelResult : AckResult {
+    std::string user_id;
+    long long revision = 0;
+    std::optional<PersonalChannel> channel;
+    std::vector<PersonalChannel> choices;
+};
+
 struct ProfileUsernameCheckResult : AckResult {
     std::string username;
 };
@@ -950,6 +967,7 @@ struct PeerProfileDetails : AckResult {
     std::optional<BirthdayDate> birthday;
     std::string avatar_attachment_id;
     std::string bio;
+    std::optional<PersonalChannel> personal_channel;
 };
 
 struct BusinessTimezone {

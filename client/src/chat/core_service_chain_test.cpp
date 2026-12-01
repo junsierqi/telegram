@@ -126,6 +126,33 @@ void verify_profile_photos(Client& alice, Client& bob) {
             "Clearing the profile left stale history");
 }
 
+std::string verify_personal_channel(Client& alice, Client& bob) {
+    const auto initial = alice.api->personal_channel();
+    require(initial.ok && !initial.channel && initial.choices.empty(), "Initial personal channel is not empty");
+    const auto created = alice.api->create_channel("Core personal channel", "Profile fixture", "core_personal");
+    require(created.ok, "Personal channel fixture could not be created");
+    const auto id = created.conversation.conversation_id;
+    const auto available = alice.api->personal_channel();
+    require(available.ok && available.choices.size() == 1 && available.choices.front().conversation_id == id,
+            "C++ provider did not receive the eligible personal channel");
+    require(bob.api->update_personal_channel(id, 0).error_code == "invalid_personal_channel",
+            "Another account could assign a channel without management permission");
+    const auto selected = alice.api->update_personal_channel(id, available.revision);
+    require(selected.ok && selected.channel && selected.channel->conversation_id == id,
+            "C++ personal channel selection failed");
+    require(alice.api->update_personal_channel({}, available.revision).error_code == "personal_channel_conflict",
+            "C++ personal channel selection lost the revision conflict");
+    const auto post = alice.api->send_message(id, "Core profile channel post");
+    const auto updated = alice.api->personal_channel();
+    require(post.ok && updated.ok && updated.channel && updated.channel->latest_message_id == post.message_id
+                && updated.channel->latest_message_text == "Core profile channel post",
+            "C++ personal channel did not expose the latest published post");
+    const auto published = bob.api->peer_profile_details(peer);
+    require(published.ok && published.personal_channel && published.personal_channel->conversation_id == id,
+            "C++ peer profile omitted the associated public channel");
+    return id;
+}
+
 void recover(Client& client, chat::ChatStore& store, const std::filesystem::path& cache,
              unsigned short port, const std::string& original, const std::string& offline) {
     store.set_selected_read_active(false);
@@ -180,6 +207,7 @@ int main(int argc, char** argv) {
         initialize(alice, a, port_number(argv[1]), "alice");
         initialize(bob, b, port_number(argv[1]), "bob");
         verify_profile_photos(alice, bob);
+        const auto personal_channel_id = verify_personal_channel(alice, bob);
         const auto alice_policy = alice.api->account_inactivity_get();
         const auto bob_policy = bob.api->account_inactivity_get();
         require(alice_policy.ok && alice_policy.snapshot && !alice_policy.snapshot->configured
@@ -272,6 +300,12 @@ int main(int argc, char** argv) {
         chat::ChatStore restored_a, restored_b;
         recover(alice, restored_a, directory / "alice.json", port_number(new_port), original, offline);
         recover(bob, restored_b, directory / "bob.json", port_number(new_port), original, offline);
+        const auto restored_channel = alice.api->personal_channel();
+        require(restored_channel.ok && restored_channel.channel
+                    && restored_channel.channel->conversation_id == personal_channel_id,
+                "Service process restart lost the selected personal channel");
+        const auto cleared_channel = alice.api->update_personal_channel({}, restored_channel.revision);
+        require(cleared_channel.ok && !cleared_channel.channel, "C++ personal channel could not be removed");
         const auto restored_policy = alice.api->account_inactivity_get();
         require(restored_policy.ok && restored_policy.snapshot &&
                     restored_policy.snapshot->days == saved_policy.snapshot->days &&

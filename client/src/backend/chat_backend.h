@@ -378,6 +378,16 @@ public:
     virtual AckResult set_conversation_pinned(const std::string& conversation_id, bool pinned) = 0;
     virtual AckResult set_conversation_archived(const std::string& conversation_id, bool archived) = 0;
     virtual AckResult update_profile_avatar(const std::string& attachment_id) = 0;
+    virtual PersonalChannelResult personal_channel() {
+        PersonalChannelResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual PersonalChannelResult update_personal_channel(const std::string&, long long) {
+        PersonalChannelResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ProfilePhotosResult profile_photos() {
         ProfilePhotosResult result;
         result.error_code = "unsupported_provider";

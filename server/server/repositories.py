@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 28
+POSTGRES_SCHEMA_VERSION = 29
 
 
 class PostgresStateRepository:
@@ -65,6 +65,8 @@ class PostgresStateRepository:
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_username TEXT")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_photos TEXT NOT NULL DEFAULT '[]'")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_photo_revision BIGINT NOT NULL DEFAULT 0")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_channel_id TEXT NOT NULL DEFAULT ''")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS personal_channel_revision BIGINT NOT NULL DEFAULT 0")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
                 cur.execute(
                     """
@@ -466,12 +468,20 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM conversations")
                 cur.executemany(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret,
+                                       avatar_attachment_id, email, bio, profile_username, profile_photos,
+                                       profile_photo_revision, personal_channel_id, personal_channel_revision)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
-                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""), u.get("email", ""), u.get("bio", ""), u.get("profile_username"), json.dumps(u.get("profile_photos", [])), u.get("profile_photo_revision", 0))
-                        for u in payload.get("users", [])
+                        (
+                            user["user_id"], user["username"], user["password_hash"], user["display_name"],
+                            user.get("two_fa_secret", ""), user.get("avatar_attachment_id", ""),
+                            user.get("email", ""), user.get("bio", ""), user.get("profile_username"),
+                            json.dumps(user.get("profile_photos", [])), user.get("profile_photo_revision", 0),
+                            user.get("personal_channel_id", ""), user.get("personal_channel_revision", 0),
+                        )
+                        for user in payload.get("users", [])
                     ],
                 )
                 cur.executemany(
@@ -646,7 +656,11 @@ class PostgresStateRepository:
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision FROM users")
+                cur.execute(
+                    "SELECT user_id, username, password_hash, display_name, two_fa_secret, "
+                    "avatar_attachment_id, email, bio, profile_username, profile_photos, "
+                    "profile_photo_revision, personal_channel_id, personal_channel_revision FROM users"
+                )
                 users = [
                     {
                         "user_id": row[0],
@@ -660,6 +674,8 @@ class PostgresStateRepository:
                         "profile_username": row[8],
                         "profile_photos": json.loads(row[9]),
                         "profile_photo_revision": row[10],
+                        "personal_channel_id": row[11],
+                        "personal_channel_revision": row[12],
                     }
                     for row in cur.fetchall()
                 ]

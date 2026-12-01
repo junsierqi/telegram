@@ -44,6 +44,8 @@ class UserRecord:
     profile_username: str | None = None
     profile_photos: list[str] = field(default_factory=list)
     profile_photo_revision: int = 0
+    personal_channel_id: str = ""
+    personal_channel_revision: int = 0
 
     @property
     def public_username(self) -> str:
@@ -514,6 +516,8 @@ class InMemoryState:
                     profile_username=entry.get("profile_username"),
                     profile_photos=list(entry.get("profile_photos", [])),
                     profile_photo_revision=int(entry.get("profile_photo_revision", 0)),
+                    personal_channel_id=entry.get("personal_channel_id", ""),
+                    personal_channel_revision=int(entry.get("personal_channel_revision", 0)),
                 )
                 for entry in users
             }
@@ -833,6 +837,10 @@ class InMemoryState:
             conn.execute("ALTER TABLE users ADD COLUMN profile_photos TEXT NOT NULL DEFAULT '[]'")
         if "profile_photo_revision" not in user_columns:
             conn.execute("ALTER TABLE users ADD COLUMN profile_photo_revision INTEGER NOT NULL DEFAULT 0")
+        if "personal_channel_id" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN personal_channel_id TEXT NOT NULL DEFAULT ''")
+        if "personal_channel_revision" not in user_columns:
+            conn.execute("ALTER TABLE users ADD COLUMN personal_channel_revision INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
 
     def _save_sqlite_state(self) -> None:
@@ -907,8 +915,20 @@ class InMemoryState:
                  for entry in self.conversation_mutes.values()],
             )
             conn.executemany(
-                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                [(u.user_id, u.username, u.password_hash, u.display_name, u.two_fa_secret, u.avatar_attachment_id, u.email, u.bio, u.profile_username, json.dumps(u.profile_photos), u.profile_photo_revision) for u in self.users.values()],
+                "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, "
+                "avatar_attachment_id, email, bio, profile_username, profile_photos, "
+                "profile_photo_revision, personal_channel_id, personal_channel_revision) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        user.user_id, user.username, user.password_hash, user.display_name,
+                        user.two_fa_secret, user.avatar_attachment_id, user.email, user.bio,
+                        user.profile_username, json.dumps(user.profile_photos),
+                        user.profile_photo_revision, user.personal_channel_id,
+                        user.personal_channel_revision,
+                    )
+                    for user in self.users.values()
+                ],
             )
             conn.executemany(
                 """
@@ -1022,7 +1042,9 @@ class InMemoryState:
             self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN")
             user_rows = conn.execute(
-                "SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision FROM users"
+                "SELECT user_id, username, password_hash, display_name, two_fa_secret, "
+                "avatar_attachment_id, email, bio, profile_username, profile_photos, "
+                "profile_photo_revision, personal_channel_id, personal_channel_revision FROM users"
             ).fetchall()
             if not user_rows and conn.execute(
                 "SELECT 1 FROM runtime_snapshots WHERE snapshot_key = 'main'"
@@ -1043,6 +1065,8 @@ class InMemoryState:
                         "profile_username": row[8],
                         "profile_photos": json.loads(row[9]),
                         "profile_photo_revision": row[10],
+                        "personal_channel_id": row[11],
+                        "personal_channel_revision": row[12],
                     }
                     for row in user_rows
                 ],

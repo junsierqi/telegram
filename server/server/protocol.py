@@ -95,6 +95,8 @@ class ErrorCode(StrEnum):
     FORWARD_PRIVACY_CONFLICT = "forward_privacy_conflict"
     PROFILE_PHOTO_PRIVACY_CONFLICT = "profile_photo_privacy_conflict"
     PROFILE_PHOTOS_CONFLICT = "profile_photos_conflict"
+    INVALID_PERSONAL_CHANNEL = "invalid_personal_channel"
+    PERSONAL_CHANNEL_CONFLICT = "personal_channel_conflict"
     PROFILE_BIO_PRIVACY_CONFLICT = "profile_bio_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
@@ -237,6 +239,8 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.FORWARD_PRIVACY_CONFLICT: "Your forwarded message privacy settings changed on another device. Reload and try again.",
     ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT: "Your profile photo privacy settings changed on another device. Reload and try again.",
     ErrorCode.PROFILE_PHOTOS_CONFLICT: "Your profile photos changed on another device. Reload and try again.",
+    ErrorCode.INVALID_PERSONAL_CHANNEL: "Select a public broadcast channel you manage.",
+    ErrorCode.PERSONAL_CHANNEL_CONFLICT: "Your personal channel changed on another device. Reload and try again.",
     ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT: "Your bio privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_PRIVACY_CONFLICT: "Your voice message privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_MESSAGES_RESTRICTED: "This person limits who can send them voice and video messages.",
@@ -619,6 +623,11 @@ class MessageType(StrEnum):
     PROFILE_PHOTOS_GET_REQUEST = "profile_photos_get_request"
     PROFILE_PHOTO_DELETE_REQUEST = "profile_photo_delete_request"
     PROFILE_PHOTOS_RESPONSE = "profile_photos_response"
+    PERSONAL_CHANNEL_GET_REQUEST = "personal_channel_get_request"
+    PERSONAL_CHANNEL_UPDATE_REQUEST = "personal_channel_update_request"
+    PERSONAL_CHANNEL_RESPONSE = "personal_channel_response"
+    PERSONAL_CHANNEL_CHANGED = "personal_channel_changed"
+    PEER_PERSONAL_CHANNEL_CHANGED = "peer_personal_channel_changed"
     PROFILE_AVATAR_UPDATE_RESPONSE = "profile_avatar_update_response"
     CONVERSATION_AVATAR_UPDATE_REQUEST = "conversation_avatar_update_request"
     CONVERSATION_AVATAR_UPDATE_RESPONSE = "conversation_avatar_update_response"
@@ -2289,6 +2298,31 @@ class ProfilePhotosResponsePayload:
 
 
 @dataclass(slots=True)
+class PersonalChannelRequestPayload:
+    conversation_id: str = ""
+    revision: int | None = None
+
+
+@dataclass(slots=True)
+class PersonalChannelDescriptor:
+    conversation_id: str
+    title: str
+    username: str
+    subscriber_count: int
+    latest_message_id: str = ""
+    latest_message_text: str = ""
+    latest_message_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class PersonalChannelResponsePayload:
+    user_id: str
+    revision: int
+    channel: PersonalChannelDescriptor | None
+    choices: list[PersonalChannelDescriptor]
+
+
+@dataclass(slots=True)
 class ConversationAvatarUpdateRequestPayload:
     """Set or clear a group/conversation avatar. Only participants may
     update; UNKNOWN_CONVERSATION + CONVERSATION_ACCESS_DENIED enforced."""
@@ -3052,6 +3086,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type in (MessageType.PROFILE_PHOTOS_GET_REQUEST, MessageType.PROFILE_PHOTO_DELETE_REQUEST):
         return ProfilePhotosRequestPayload(photo_id=payload.get("photo_id", ""), revision=payload.get("revision"))
+    if message_type in (MessageType.PERSONAL_CHANNEL_GET_REQUEST, MessageType.PERSONAL_CHANNEL_UPDATE_REQUEST):
+        return PersonalChannelRequestPayload(
+            conversation_id=payload.get("conversation_id", ""), revision=payload.get("revision"),
+        )
     if message_type == MessageType.AVATAR_UPLOAD_REQUEST:
         return AvatarUploadRequestPayload(content_b64=payload["content_b64"], conversation_id=payload.get("conversation_id", ""))
     if message_type == MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST:
