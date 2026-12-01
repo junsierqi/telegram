@@ -126,6 +126,7 @@ jobs:
         run: |
           cmake --build build-linux --target \
             app_desktop app_mobile mobile_request_lifecycle_test \
+            local_download_index_test file_launch_policy_test \
             client_core json_parser_test app_desktop_store_test \
             app_chat telegram_like_client remote_session_smoke
 
@@ -133,6 +134,11 @@ jobs:
         run: |
           ./build-linux/client/src/json_parser_test
           ./build-linux/client/src/app_desktop_store_test
+
+      - name: Run download index and file opening policy tests
+        run: |
+          ./build-linux/client/src/local_download_index_test "$RUNNER_TEMP"
+          ./build-linux/client/src/file_launch_policy_test "$RUNNER_TEMP"
 
       - name: Verify mobile request lifetime with actual Qt bridge
         run: python scripts/validate_mobile_request_lifecycle.py --binary build-linux/client/src/mobile_request_lifecycle_test
@@ -209,13 +215,22 @@ jobs:
 
       - name: Build all targets
         shell: cmd
-        run: cmake --build build --config Release --target client_core json_parser_test app_desktop_store_test app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
+        run: >-
+          cmake --build build --config Release --target client_core json_parser_test app_desktop_store_test
+          app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
+          local_download_index_test file_launch_policy_test
 
       - name: Run portable C++ tests
         shell: cmd
         run: |
           build\client\src\Release\json_parser_test.exe
           build\client\src\Release\app_desktop_store_test.exe
+
+      - name: Run download index and file opening policy tests
+        shell: cmd
+        run: |
+          build\client\src\Release\local_download_index_test.exe "%RUNNER_TEMP%" || exit /b 1
+          build\client\src\Release\file_launch_policy_test.exe "%RUNNER_TEMP%" || exit /b 1
 
       - name: Validator sweep with built binaries
         shell: cmd
