@@ -12779,6 +12779,18 @@ private:
     }
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
+        if (type == "session_ended") {
+            if (!logged_in_ || !uses_project_backend()) return;
+            const auto reason = transport::parse_session_end_event(envelope, client_->session_id(), store_.current_user_id());
+            if (!reason) return;
+            using Reason = transport::SessionEndReason;
+            finish_local_sign_out(*reason == Reason::AccountDeleted);
+            const auto text = *reason == Reason::AccountDeleted ? "Your account was deleted."
+                : *reason == Reason::PasswordReset ? "Your password was reset. Sign in again."
+                : "This device was signed out from another session.";
+            statusBar()->showMessage(text, 8000);
+            return;
+        }
         if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
         if (type == "presence_update") {
             if (const auto status = transport::parse_presence_event(envelope);
@@ -26739,7 +26751,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
         const auto originalVariant=desktop_ui::design::active_theme_variant();
-        const auto restore=qScopeGuard([this,originalVariant] { modal_host_->dismissAll(); for(auto* notice:findChildren<QPushButton*>("desktopNotification")) notice->close(); schedule_theme_scheme(originalVariant); QElapsedTimer timer; timer.start(); while(stylesheet_variant_!=originalVariant && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } });
+        const auto originalStore = store_;
+        const auto restore=qScopeGuard([this,originalVariant,originalStore] { modal_host_->dismissAll(); for(auto* notice:findChildren<QPushButton*>("desktopNotification")) notice->close(); store_ = originalStore; render_store(); schedule_theme_scheme(originalVariant); QElapsedTimer timer; timer.start(); while(stylesheet_variant_!=originalVariant && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } });
+        store_.apply_sync(gui_smoke_reference_sync());
         desktop_ui::DesktopConversation peer; bool found=false; for(const auto& item:store_.conversations()) if(item.peer_kind=="group" && !item.messages.empty()) { peer=item; found=true; break; } require(found,"live notification group fixture missing"); auto message=peer.messages.front(); message.scheduled=true;
         QSettings prefs; prefs.setValue("notifications/Show sender names",false); prefs.setValue("notifications/Show message previews",false);
         auto* notice=make_native_message_notification(peer,message); notice->show(); qApp->processEvents(); const auto window=notice->winId(); QPointer<QPushButton> identity=notice;
@@ -36742,7 +36756,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             login_dialog_->reject();
             std::cout << "[ok ] Add Account preserves active account until another account is authenticated\n";
             {
-                const auto account = backend::make_backend();
+                auto account = backend::make_backend();
                 require(account && account->connect(args_.host, args_.port), "could not connect the account deletion fixture");
                 const auto registered = account->register_user(
                     "desktop_delete_fixture", "desktop_delete_secret", "Disposable desktop fixture", "desktop-delete-device");
@@ -36761,6 +36775,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 active_cache_file_ = str(cache_path);
                 advanced_code_->clear();
+                const auto controller = backend::make_backend();
+                require(controller && controller->connect(args_.host, args_.port)
+                        && controller->login("desktop_delete_fixture", "desktop_delete_secret", "desktop-lifecycle-controller").ok,
+                        "could not sign in on the controlling device");
+                const auto generation = session_generation_;
+                const auto watched = std::weak_ptr<backend::ChatBackend>(account);
+                account->set_push_handler([this, owner = QPointer<DesktopWindow>(this), generation, watched](
+                                              const std::string& type, const std::string& envelope) {
+                    QMetaObject::invokeMethod(qApp, [this, owner, generation, watched, type, envelope] {
+                        if (owner && generation == session_generation_ && client_ == watched.lock())
+                            apply_frontend_push(type, envelope);
+                    }, Qt::QueuedConnection);
+                });
+                require(controller->revoke_device("desktop-delete-device").ok
+                        && wait_for([&] { return !logged_in_ && !client_; })
+                        && QFileInfo::exists(cache_path) && controller->profile_get().ok,
+                        "device revocation did not sign out only the affected desktop");
+                std::cout << "[ok ] desktop signed out on live device revocation and kept the controlling device active\n";
+                if (login_dialog_) login_dialog_->reject();
+                account = controller;
+                client_ = account;
+                ++session_generation_;
+                store_.set_account_scope("desktop-workflow/deletion");
+                store_.set_current_user(account->user_id());
+                active_cache_file_ = str(cache_path);
+                logged_in_ = true;
                 const auto open_delete = [&] {
                     advanced_delete_->click();
                     auto* page = dynamic_cast<NativeMessageDialog*>(first_top_level("accountDeleteConfirmation"));
