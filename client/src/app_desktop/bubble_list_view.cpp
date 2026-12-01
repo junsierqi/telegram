@@ -642,6 +642,16 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     endResetModel();
 }
 
+void BubbleMessageModel::set_document_availability(QSet<QString> attachments) {
+    if (attachments == available_documents_) {
+        return;
+    }
+    available_documents_ = std::move(attachments);
+    if (rowCount() > 0) {
+        emit dataChanged(index(0), index(rowCount() - 1), {DocumentAvailableRole});
+    }
+}
+
 void BubbleMessageModel::setSenderNames(const QHash<QString,QString>& names) {
     if(names==sender_names_) return; sender_names_=names;
     if(rowCount()>0) emit dataChanged(index(0),index(rowCount()-1),{SenderRole,AvatarNameRole,ReplyToSenderRole});
@@ -842,6 +852,8 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(m.text).contains(search_query_, Qt::CaseInsensitive);
         }
         case AttachmentIdRole: return m.deleted ? QString() : QString::fromStdString(m.attachment_id);
+        case DocumentAvailableRole:
+            return !m.deleted && available_documents_.contains(QString::fromStdString(m.attachment_id));
         case AttachmentMimeRole: return m.deleted || media::is_sent_as_file(m.document_media)
                 ? QString() : QString::fromStdString(m.mime_type);
         case FilenameRole: return m.deleted ? QString() : QString::fromStdString(m.filename);
@@ -910,6 +922,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {MatchRole,         "match"},
         {AttachmentIdRole,  "attachmentId"},
         {AttachmentMimeRole,"attachmentMime"},
+        {DocumentAvailableRole, "documentAvailable"},
         {FilenameRole,      "filename"},
         {VideoDurationRole, "videoDuration"},
         {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},
@@ -1663,7 +1676,12 @@ void BubbleDelegate::paint(QPainter* painter,
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
-        else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
+        else if (native_document(index) && index.data(BubbleMessageModel::DocumentAvailableRole).toBool()) {
+            desktop_assets::application_grayscale_icon(":/application/documents/history_file_document", Qt::white)
+                .paint(painter, circle.adjusted(6, 6, -6, -6));
+        } else {
+            desktop_assets::native_icon("download", 32, Qt::white).paint(painter, circle.adjusted(6, 6, -6, -6));
+        }
         const bool document=native_document(index);const int left=circle.right()+(document?12:11); const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
         painter->setFont(base_font(13,true)); painter->setPen(primaryText);
         if(voice) { const int width=std::max(0,card.right()-left-2); const int bars=width/3; const qreal progress=duration>0 ? qreal(position)/duration : 0; for(int bar=0;bar<bars;++bar) { QColor color=accent; if(bar>=bars*progress) color.setAlpha(90); painter->setPen(Qt::NoPen); painter->setBrush(color); painter->drawRoundedRect(QRectF(left+bar*3,card.top()+12,2,3),1,1); } }
@@ -2136,6 +2154,10 @@ bool BubbleListView::focusMessage(const QString& id) {
         return true;
     }
     return false;
+}
+
+void BubbleListView::set_document_availability(QSet<QString> attachments) {
+    model_->set_document_availability(std::move(attachments));
 }
 
 void BubbleListView::setSenderNames(const QHash<QString,QString>& names) {

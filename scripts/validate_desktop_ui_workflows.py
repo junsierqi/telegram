@@ -290,6 +290,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop reopened a saved attachment and enforced executable confirmation" in result.stdout
             assert "desktop browsed account downloads and deleted only confirmed copies" in result.stdout
             assert "desktop cancelled a tracked TCP attachment before writing it to disk" in result.stdout
+            assert "desktop document bubble tracked the available saved copies" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}

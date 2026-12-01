@@ -8620,6 +8620,11 @@ public:
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this, &DesktopWindow::show_poll_results);
         connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this, &DesktopWindow::show_checklist_tasks);
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) {
+                refresh_document_availability();
+            }
+        });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
             if (peer) for (const auto& message : peer->messages) {
@@ -20076,6 +20081,38 @@ protected:
         return QString::fromUtf8(QJsonDocument(QJsonArray{scope, user}).toJson(QJsonDocument::Compact));
     }
 
+    QString document_availability_account_;
+    std::string document_availability_peer_;
+    bool document_availability_restricted_ = false;
+
+    void refresh_document_availability(bool force = true) {
+        if (!messages_) {
+            return;
+        }
+        const auto account = download_owner_key();
+        const auto peer = store_.selected_conversation_id();
+        const auto restricted = preview_content_sharing_disabled(peer);
+        if (!force && document_availability_account_ == account && document_availability_peer_ == peer
+            && document_availability_restricted_ == restricted) {
+            return;
+        }
+        document_availability_account_ = account;
+        document_availability_peer_ = peer;
+        document_availability_restricted_ = restricted;
+        QSet<QString> available;
+        if (!account.isEmpty() && !peer.empty() && !restricted) {
+            const auto peer_id = qstr(peer);
+            for (const auto& file : local_download_index().records()) {
+                if (file.key.account == account && file.key.peer == peer_id
+                    && file.key.origin == client_downloads::LocalDownloadOrigin::Attachment
+                    && !available.contains(file.key.attachment) && client_downloads::LocalDownloadIndex::valid(file)) {
+                    available.insert(file.key.attachment);
+                }
+            }
+        }
+        messages_->set_document_availability(std::move(available));
+    }
+
     bool try_open_downloaded_attachment(const QString& attachment) {
         const auto peer = store_.selected_conversation_id();
         if (preview_content_sharing_disabled(peer)) {
@@ -20087,6 +20124,7 @@ protected:
         }
         const auto record = local_download_index().find({account, qstr(peer), attachment});
         if (!record) {
+            refresh_document_availability();
             return false;
         }
 
@@ -20431,6 +20469,7 @@ protected:
                     deletion->page->dialog);
             }
         }
+        refresh_document_availability();
         refresh_download_history(download_history_page_);
     }
 
@@ -35720,6 +35759,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             == QDir::cleanPath(destination);
                     }), "Advanced did not read back the configured download path");
                     modal_host_->dismissAll();
+                    const auto attachment = attachment_id_for_message(qstr(queued.message_id));
+                    const auto has_local_document = [&] {
+                        auto* model = messages_->model();
+                        for (int row = 0; row < model->rowCount(); ++row) {
+                            const auto index = model->index(row, 0);
+                            if (index.data(desktop_ui::BubbleMessageModel::AttachmentIdRole).toString() == attachment) {
+                                return index.data(desktop_ui::BubbleMessageModel::DocumentAvailableRole).toBool();
+                            }
+                        }
+                        return false;
+                    };
+                    require(!attachment.isEmpty() && !has_local_document(), "an unsaved file claimed local availability");
                     QMetaObject::invokeMethod(messages_, "attachmentDownloadRequested", Qt::DirectConnection,
                                               Q_ARG(QString, qstr(queued.message_id)));
                     QFile downloaded(QDir(destination).filePath("workflow-video-file (2).mp4"));
@@ -35728,6 +35779,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             "chat download did not use the configured directory and collision-safe filename");
                     require(previous.open(QIODevice::ReadOnly) && previous.readAll() == "existing",
                             "automatic download overwrote an existing file");
+                    require(has_local_document(), "saving the file did not update the document bubble");
                     std::cout << "[ok ] desktop downloaded into the configured folder without overwriting an existing file\n";
                     downloaded.close();
                     QString reopened_path;
@@ -35838,9 +35890,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(wait_for([&] { return !download_tasks_.task(cancelled.id, cancelled.owner); })
                                 && !QFileInfo::exists(cancelled_path),
                             "a late TCP result wrote the cancelled download");
+                    require(has_local_document(), "deleting one copy hid a file still available on disk");
+                    require(QFile::remove(late) && QFile::remove(executable.fileName()),
+                            "could not remove the test's remaining saved copies");
+                    refresh_document_availability();
+                    require(!has_local_document(), "the document stayed locally available after its files were removed");
                     modal_host_->dismissAll();
                     std::cout << "[ok ] desktop browsed account downloads and deleted only confirmed copies\n";
                     std::cout << "[ok ] desktop cancelled a tracked TCP attachment before writing it to disk\n";
+                    std::cout << "[ok ] desktop document bubble tracked the available saved copies\n";
 
 
                 }
@@ -42501,6 +42559,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
         const auto selected_id = store_.selected_conversation_id();
+        refresh_document_availability(false);
         if (selected_id != last_rendered_conversation_id_) {
             narrow_show_list_ = selected_id.empty();
             last_rendered_conversation_id_ = selected_id;
@@ -46189,6 +46248,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             show_native_toast("The file was saved, but its local download record could not be updated.");
         }
         statusBar()->showMessage("Attachment saved");
+        refresh_document_availability();
         refresh_download_history(download_history_page_);
     }
 

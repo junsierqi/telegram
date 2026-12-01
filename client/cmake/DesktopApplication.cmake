@@ -302,3 +302,9 @@ file(GLOB_RECURSE TELEGRAM_DOWNLOAD_UI_ASSETS CONFIGURE_DEPENDS
 qt_add_resources(app_desktop desktop_download_ui_assets PREFIX "/downloads"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads"
     FILES ${TELEGRAM_DOWNLOAD_UI_ASSETS})
+
+file(GLOB TELEGRAM_DOCUMENT_UI_ASSETS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents/*.png")
+qt_add_resources(app_desktop desktop_document_ui_assets PREFIX "/application/documents"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents"
+    FILES ${TELEGRAM_DOCUMENT_UI_ASSETS})

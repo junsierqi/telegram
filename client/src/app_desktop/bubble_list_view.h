@@ -101,6 +101,7 @@ public:
         PollMessageRole,
         PollBodyRole,
         ChecklistMessageRole,
+        DocumentAvailableRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -120,6 +121,7 @@ public:
     // appears in the new map so the delegate repaints with the new image.
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
+    void set_document_availability(QSet<QString> attachments);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});
@@ -140,6 +142,7 @@ private:
     QHash<QString,qint64> voice_durations_;
     std::string account_scope_;
     QHash<QString,QString> sender_names_;
+    QSet<QString> available_documents_;
     QHash<QString,int> message_rows_;
     bool sample_metadata_enabled_=false,scheduled_mode_=false,date_separators_enabled_=true;
     const DesktopChatStore* store_ {nullptr};
@@ -265,6 +268,7 @@ public:
                             const QString& focused_message_id);
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
+    void set_document_availability(QSet<QString> attachments);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148

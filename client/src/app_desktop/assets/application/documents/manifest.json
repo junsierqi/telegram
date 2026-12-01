@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "source_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "license": "GPL-3.0",
+  "assets": [
+    {
+      "path": "history_file_document.png",
+      "sha256": "bfb5f09f45315d75795b69c442c17d4b285c4b07b0ab90a35d258c832b1a6b89",
+      "source_path": "Telegram/Resources/icons/history_file_document.png",
+      "scale": 1,
+      "pixel_size": [
+        32,
+        32
+      ]
+    },
+    {
+      "path": "history_file_document@2x.png",
+      "sha256": "cf1d612cca210153116f57d913d5d34067b413320f27114bee5836b2085f4f74",
+      "source_path": "Telegram/Resources/icons/history_file_document@2x.png",
+      "scale": 2,
+      "pixel_size": [
+        64,
+        64
+      ]
+    },
+    {
+      "path": "history_file_document@3x.png",
+      "sha256": "cb5e81e8db2ed36ed05cb91f4e582bebc45e7473285e7a360e941655a28b091d",
+      "source_path": "Telegram/Resources/icons/history_file_document@3x.png",
+      "scale": 3,
+      "pixel_size": [
+        96,
+        96
+      ]
+    }
+  ],
+  "source_style": "Telegram/SourceFiles/ui/chat/chat_style.style",
+  "source_widget": "Telegram/SourceFiles/history/view/media/history_view_document.cpp",
+  "scope": "Loaded ordinary unthumbed document glyph only; no transfer, audio or media-state claim.",
+  "metrics": {
+    "glyph": [
+      32,
+      32
+    ],
+    "circle": [
+      44,
+      44
+    ],
+    "inset": [
+      6,
+      6
+    ]
+  }
+}
