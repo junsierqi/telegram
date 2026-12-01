@@ -287,6 +287,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop scheduled and delivered a silent animation with typed metadata" in result.stdout
             assert "desktop scheduled and delivered an original video as a downloadable file" in result.stdout
             assert "desktop downloaded into the configured folder without overwriting an existing file" in result.stdout
+            assert "desktop Advanced grouped connection, downloads and local storage in source order" in result.stdout
             assert "desktop reopened a saved attachment and enforced executable confirmation" in result.stdout
             assert "desktop browsed account downloads and deleted only confirmed copies" in result.stdout
             assert "desktop cancelled a tracked TCP attachment before writing it to disk" in result.stdout

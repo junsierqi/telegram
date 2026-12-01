@@ -20657,7 +20657,16 @@ protected:
         refresh_download_history(state);
     }
 
-    void add_download_path_settings(QVBoxLayout* body, QDialog* page) {
+    void add_data_storage_settings(QVBoxLayout* body, QDialog* page, const std::function<bool()>& current) {
+        native_settings_section(body, "Data and storage");
+        auto* connection = native_settings_row(body, "Connection Type", {}, "link");
+        connection->setObjectName("advancedConnectionType");
+        connect(connection, &QPushButton::clicked, page, [this, current] {
+            if (current()) {
+                show_proxy_settings_dialog();
+            }
+        });
+
         QSettings settings;
         const auto preferences = client_downloads::read_preferences(settings);
         const bool system_available = !QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty();
@@ -20665,21 +20674,45 @@ protected:
             client_downloads::directory_label(preferences, system_available), "folder");
         path->setObjectName("advancedDownloadPath");
         path->setVisible(!preferences.ask_path);
-        connect(path, &QPushButton::clicked, page, [this, path, page, system_available] {
+        connect(path, &QPushButton::clicked, page, [this, path, page, system_available, current] {
+            if (!current()) {
+                return;
+            }
             auto* chooser = show_native_download_path_dialog();
-            connect(chooser, &QDialog::finished, page, [path, system_available] {
-                QSettings current;
-                path->setValue(client_downloads::directory_label(client_downloads::read_preferences(current),
-                                                                 system_available));
+            connect(chooser, &QDialog::finished, page, [path, system_available, current] {
+                if (current()) {
+                    QSettings live;
+                    path->setValue(client_downloads::directory_label(client_downloads::read_preferences(live),
+                                                                     system_available));
+                }
             });
         });
+
+        auto* storage = native_settings_row(body, "Manage Local Storage", {}, "battery");
+        storage->setObjectName("advancedLocalStorage");
+        connect(storage, &QPushButton::clicked, page, [this, current] {
+            if (current()) {
+                show_native_storage_page(true);
+            }
+        });
+        auto* downloads = native_settings_row(body, "Downloads", {}, "download");
+        downloads->setObjectName("advancedDownloads");
+        connect(downloads, &QPushButton::clicked, page, [this, current] {
+            if (current()) {
+                show_download_history();
+            }
+        });
+
         auto* ask = new NativeSettingsToggleRow("Ask download path for each file");
         ask->setObjectName("advancedAskDownloadPath");
         ask->toggleButton()->setChecked(preferences.ask_path);
         body->addWidget(ask);
-        connect(ask->toggleButton(), &QPushButton::toggled, page, [this, path, ask](bool enabled) {
-            QSettings current;
-            if (!client_downloads::set_ask_path(current, enabled)) {
+        connect(ask->toggleButton(), &QPushButton::toggled, page, [this, path, ask, current](bool enabled) {
+            if (!current()) {
+                return;
+            }
+            QSettings live;
+            if (!client_downloads::set_ask_path(live, enabled)) {
                 const QSignalBlocker block(ask->toggleButton());
                 ask->toggleButton()->setChecked(!enabled);
                 show_native_toast("The download preference could not be saved.");
@@ -20691,18 +20724,38 @@ protected:
 
 
     void show_native_advanced_page() {
-        auto sheet=native_settings_sheet("Advanced","nativeAdvancedModal"); native_settings_section(sheet.body,"Settings");
-        auto* storage=native_settings_row(sheet.body,"Manage Local Storage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
-        auto* connection=native_settings_row(sheet.body,"Connection Type",{},"link"); QObject::connect(connection,&QPushButton::clicked,sheet.dialog,[this] { show_proxy_settings_dialog(); });
-        auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download");
-        connect(export_data,&QPushButton::clicked,sheet.dialog,[this] { show_native_export_panel();
+        const auto sheet = native_settings_sheet("Advanced", "nativeAdvancedModal");
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto account = download_owner_key();
+        QObject::connect(sheet.dialog, &QDialog::finished, sheet.dialog, [dialog = sheet.dialog] {
+            dialog->setProperty("advancedClosed", true);
         });
-        add_download_path_settings(sheet.body, sheet.dialog);
-        auto* downloads = native_settings_row(sheet.body, "Downloads", {}, "download");
-        downloads->setObjectName("advancedDownloads");
-        connect(downloads, &QPushButton::clicked, sheet.dialog, [this] { show_download_history(); });
-        add_auto_download_settings_rows(sheet.body,sheet.dialog);
-        native_settings_section(sheet.body,"Version and updates"); native_settings_row(sheet.body,"Version",QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion())->setEnabled(false); auto* updates=native_settings_row(sheet.body,"Check for Updates"); QObject::connect(updates,&QPushButton::clicked,sheet.dialog,[this] { statusBar()->showMessage("Updates are unavailable from this account service",3500); }); sheet.body->addStretch(); present_dialog(sheet.dialog);
+        const auto current = [this, dialog = QPointer<QDialog>(sheet.dialog), provider, generation, account] {
+            return dialog && !dialog->property("advancedClosed").toBool() && !shutting_down_
+                && client_ == provider && session_generation_ == generation && download_owner_key() == account;
+        };
+        add_data_storage_settings(sheet.body, sheet.dialog, current);
+        add_auto_download_settings_rows(sheet.body, sheet.dialog);
+        native_settings_section(sheet.body, "Version and updates");
+        const auto version = QCoreApplication::applicationVersion();
+        native_settings_row(sheet.body, "Version", version.isEmpty() ? QStringLiteral("0.1") : version)->setEnabled(false);
+        auto* updates = native_settings_row(sheet.body, "Check for Updates");
+        updates->setObjectName("advancedCheckUpdates");
+        connect(updates, &QPushButton::clicked, sheet.dialog, [this, current] {
+            if (current()) {
+                statusBar()->showMessage("Updates are unavailable from this account service", 3500);
+            }
+        });
+        auto* export_data = native_settings_row(sheet.body, "Export Data", {}, "download");
+        export_data->setObjectName("advancedExportData");
+        connect(export_data, &QPushButton::clicked, sheet.dialog, [this, current] {
+            if (current()) {
+                show_native_export_panel();
+            }
+        });
+        sheet.body->addStretch();
+        present_dialog(sheet.dialog);
     }
 
     QString native_folder_settings_key() const {
@@ -35840,6 +35893,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     auto* advanced = first_top_level("nativeAdvancedModal");
                     auto* path_row = advanced ? advanced->findChild<NativeSettingsRow*>("advancedDownloadPath") : nullptr;
                     require(path_row && path_row->isVisible(), "Advanced did not expose the download destination");
+                    require(wait_for([&] {
+                        int previous_y = -1;
+                        for (const auto* id : {"advancedConnectionType", "advancedDownloadPath",
+                                               "advancedLocalStorage", "advancedDownloads", "advancedAskDownloadPath"}) {
+                            auto* row = advanced->findChild<QWidget*>(id);
+                            if (!row || !row->isVisible()) {
+                                return false;
+                            }
+                            const auto y = row->mapTo(advanced, QPoint()).y();
+                            if (y <= previous_y) {
+                                return false;
+                            }
+                            previous_y = y;
+                        }
+                        return true;
+                    }), "Advanced data and storage controls were out of order");
+                    std::cout << "[ok ] desktop Advanced grouped connection, downloads and local storage in source order\n";
                     path_row->click();
                     auto* path_page = first_top_level("downloadPathModal");
                     auto* custom = path_page ? path_page->findChild<QRadioButton*>("downloadDirectory_2") : nullptr;
