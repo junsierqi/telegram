@@ -4,7 +4,7 @@ Usage: python scripts/_sweep_validators.py
 Skips validators that require external services (Docker, PostgreSQL, live
 TLS proxy) — those are tracked as Pending Actions in 08-atlas-task-library.
 Also skips validators whose backing C++ binary isn't built on this host
-(useful for Linux CI where only chat_client_core + non-Qt test exes ship
+(useful for Linux CI where only client_core + non-Qt test exes ship
 without Qt).
 """
 from __future__ import annotations

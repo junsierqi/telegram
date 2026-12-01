@@ -6,7 +6,7 @@ add_executable(telegram_like_client
 
 target_link_libraries(telegram_like_client
     PRIVATE
-        chat_client_core
+        client_core
 )
 
 add_executable(app_chat
@@ -15,19 +15,19 @@ add_executable(app_chat
 
 target_link_libraries(app_chat
     PRIVATE
-        chat_client_core
+        client_core
 )
 
 include("${PROJECT_SOURCE_DIR}/client/cmake/DesktopPresentation.cmake")
 
 add_executable(core_service_chain_test chat/core_service_chain_test.cpp)
-target_link_libraries(core_service_chain_test PRIVATE chat_client_core)
+target_link_libraries(core_service_chain_test PRIVATE client_core)
 
 add_executable(chat_store_core_test chat/chat_store_test.cpp)
-target_link_libraries(chat_store_core_test PRIVATE chat_client_core)
+target_link_libraries(chat_store_core_test PRIVATE client_core)
 
 add_executable(export_options_test exports/export_options_test.cpp)
-target_link_libraries(export_options_test PRIVATE chat_client_core)
+target_link_libraries(export_options_test PRIVATE client_core)
 
 find_package(Qt6 QUIET COMPONENTS Widgets Quick QuickControls2 Qml)
 if(Qt6_FOUND)
@@ -386,7 +386,7 @@ if(Qt6_FOUND)
         )
         target_link_libraries(app_mobile
             PRIVATE
-                chat_client_core
+                client_core
                 Qt6::Qml
                 Qt6::Quick
                 Qt6::QuickControls2
@@ -476,7 +476,7 @@ add_executable(json_parser_test
 
 target_link_libraries(json_parser_test
     PRIVATE
-        chat_client_core
+        client_core
 )
 
 add_executable(remote_session_smoke
@@ -485,5 +485,5 @@ add_executable(remote_session_smoke
 
 target_link_libraries(remote_session_smoke
     PRIVATE
-        chat_client_core
+        client_core
 )

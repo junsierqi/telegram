@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.22)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(telegram_chat_core LANGUAGES CXX)
+    project(telegram_client_core LANGUAGES CXX)
 endif()
 
 set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
-add_library(chat_client_core STATIC
+add_library(client_core STATIC
     "${core_sources}/app/application.cpp"
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/chat/chat_store.cpp"
@@ -23,21 +23,21 @@ add_library(chat_client_core STATIC
     "${core_sources}/transport/udp_frame_stream.cpp"
 )
 
-target_include_directories(chat_client_core PUBLIC
+target_include_directories(client_core PUBLIC
     "${core_sources}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../shared/include"
 )
-target_compile_features(chat_client_core PUBLIC cxx_std_20)
-set_target_properties(chat_client_core PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+target_compile_features(client_core PUBLIC cxx_std_20)
+set_target_properties(client_core PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 
 find_package(Threads REQUIRED)
-target_link_libraries(chat_client_core PUBLIC Threads::Threads)
+target_link_libraries(client_core PUBLIC Threads::Threads)
 if(WIN32)
-    target_link_libraries(chat_client_core PUBLIC ws2_32 secur32)
+    target_link_libraries(client_core PUBLIC ws2_32 secur32)
 endif()
 
 if(MSVC)
-    target_compile_options(chat_client_core PRIVATE /W4 /permissive-)
+    target_compile_options(client_core PRIVATE /W4 /permissive-)
 else()
-    target_compile_options(chat_client_core PRIVATE -Wall -Wextra -Wpedantic)
+    target_compile_options(client_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()

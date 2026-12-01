@@ -5,7 +5,7 @@
 ;   {APP_PUBLISHER}      - publisher name
 ;   {APP_URL}            - support URL (placeholder until a real site)
 ;   {SOURCE_STAGE_DIR}   - path to the staged build output (the dir
-;                          windeployqt + chat_client_core executables sit in)
+;                          windeployqt + client_core executables sit in)
 ;   {OUTPUT_BASE_NAME}   - installer filename without extension
 ;   {OUTPUT_DIR}         - where to drop the .exe installer
 ;

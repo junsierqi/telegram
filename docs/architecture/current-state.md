@@ -76,7 +76,7 @@ telegram/
 ├── README.md
 ├── client/                       # C++20 client — Win32 today, POSIX-ready
 │   └── src/
-│       ├── CMakeLists.txt        # chat_client_core.lib + CLI/demo/Qt GUI exe targets
+│       ├── CMakeLists.txt        # client_core.lib + CLI/demo/Qt GUI exe targets
 │       ├── main.cpp              # entry for telegram_like_client.exe
 │       ├── app/                  # scripted demo (app_shell)
 │       ├── app_chat/             # interactive chat binary (A3)
@@ -180,7 +180,7 @@ Built with CMake 3.24+. Currently Windows-only at runtime (MSVC-tested).
 POSIX branches in `net/` are structurally correct but not yet
 compile-exercised. Two executables + one static library:
 
-- `chat_client_core.lib` — all non-`main` sources
+- `client_core.lib` — all non-`main` sources
 - `telegram_like_client.exe` — scripted demo (`app_shell`)
 - `app_chat.exe` — interactive chat binary (A3)
 - `app_desktop.exe` — Qt Widgets desktop baseline through incremental sync and device management (C1-C6c)

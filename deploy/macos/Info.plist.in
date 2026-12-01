@@ -39,7 +39,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
 
-    <!-- Networking (the only entitlement chat_client_core needs at runtime). -->
+    <!-- Networking (the only entitlement client_core needs at runtime). -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <!-- Local dev TLS uses self-signed certs; production cuts these

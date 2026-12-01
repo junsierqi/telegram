@@ -130,7 +130,7 @@ std::string DesktopChatStore::render_selected_timeline_html(const std::string& s
     // own messages right, peer left; own bubbles render in brand blue with
     // white text; bottom-right of every own bubble carries a tick (✓ sent,
     // ✓✓ read, ⌛ pending, ✕ failed). Colors flow in via DesktopBubblePalette
-    // so chat_client_core stays Qt-free and the same renderer covers both
+    // so client_core stays Qt-free and the same renderer covers both
     // light and dark themes.
     std::ostringstream out;
     out << "<html><head><style>"

@@ -25,7 +25,7 @@ sudo apt-get install -y \
 
 cmake -S . -B build-linux -GNinja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-linux --target app_desktop app_mobile \
-    chat_client_core json_parser_test app_desktop_store_test \
+    client_core json_parser_test app_desktop_store_test \
     app_chat telegram_like_client remote_session_smoke
 
 ./build-linux/client/src/json_parser_test

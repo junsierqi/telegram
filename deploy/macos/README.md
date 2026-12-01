@@ -19,7 +19,7 @@ in `client/src/CMakeLists.txt` set the bundle properties + point at
 `macos-latest`, installs Qt 6 via Homebrew, configures CMake with
 `-DCMAKE_PREFIX_PATH=$(brew --prefix qt@6)`, and builds:
 
-  * `chat_client_core` (Qt-free portable library — same source the
+  * `client_core` (Qt-free portable library — same source the
     Windows / Linux / Android builds compile)
   * `app_chat`, `telegram_like_client`, `app_desktop_store_test`,
     `json_parser_test`, `remote_session_smoke` (also Qt-free)
@@ -36,7 +36,7 @@ export PATH="$(brew --prefix qt@6)/bin:$PATH"
 cmake -S . -B build-macos -GNinja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_PREFIX_PATH="$(brew --prefix qt@6)"
 cmake --build build-macos --target \
-    chat_client_core app_desktop app_mobile \
+    client_core app_desktop app_mobile \
     app_chat telegram_like_client \
     app_desktop_store_test json_parser_test remote_session_smoke
 

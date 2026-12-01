@@ -14,7 +14,7 @@ gated on a user decision.
   `<sys/socket.h>` / `<unistd.h>` / `<arpa/inet.h>` and is byte-identical to
   the Linux/macOS path. Android NDK provides Bionic libc which exposes the
   same headers, so the existing code should compile unchanged on Android.
-- `chat_client_core` static library is the portable target. `app_chat`
+- `client_core` static library is the portable target. `app_chat`
   (interactive CLI) is the realistic first Android binary candidate; the Qt
   Widgets `app_desktop` would also work but a phone UI is a separate redesign
   task.
@@ -63,7 +63,7 @@ cmake --build build-android --target apk
 
 ## Status
 
-The pure-C++ portion (`chat_client_core` + `app_chat` CLI) is expected to
+The pure-C++ portion (`client_core` + `app_chat` CLI) is expected to
 compile cleanly on Bionic libc once the toolchain is wired. The Qt Widgets
 desktop UI (`app_desktop`) will compile but the layout is desktop-shaped;
 proper Android UX is a separate milestone (probably Qt Quick + a touch-first

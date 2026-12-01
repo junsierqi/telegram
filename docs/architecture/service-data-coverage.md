@@ -184,7 +184,7 @@ Messages 隐私对普通私聊新消息执行接收规则。联系人、Premium 
 
 ## 多端代码边界
 
-`client/core` 是 `chat_client_core` 的独立 CMake 入口。共享核心负责自有协议、会话、消息状态和同步。桌面、Qt Quick 以及未来原生移动客户端分别接入，`shared/` 继续承载跨语言数据契约。
+`client/core` 是 `client_core` 的独立 CMake 入口。共享核心负责自有协议、会话、消息状态和同步。桌面、Qt Quick 以及未来原生移动客户端分别接入，`shared/` 继续承载跨语言数据契约。
 
 ```powershell
 cmake -S client/core -B build-core

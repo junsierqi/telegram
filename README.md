@@ -20,7 +20,7 @@ in-process validators that GitHub Actions runs on every push.
 
 ## Repository layout
 
-- `client/` — `C++20` clients sharing a single `chat_client_core` static library
+- `client/` — `C++20` clients sharing a single `client_core` static library
   - `app/`, `app_chat/`, `app_desktop/`, `app_mobile/`, `net/`, `transport/`, `remote_control/`
 - `server/` — `Python` control plane + UDP media plane + WebSocket bridge
   - `server/web/` — bundled HTML/JS browser client (M110-M124)

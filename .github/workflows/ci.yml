@@ -39,7 +39,7 @@ jobs:
         run: python scripts/_sweep_validators.py
 
   # 2. Linux C++ build of the portable targets (no Qt required).
-  #    Validates that chat_client_core compiles under POSIX libc — the same
+  #    Validates that client_core compiles under POSIX libc — the same
   #    code path Qt for Android already exercises on Bionic — and runs the
   #    portable C++ test exes.
   linux-cpp:
@@ -65,7 +65,7 @@ jobs:
         # find_package(Qt6) returns Qt6_FOUND=FALSE.
         run: |
           cmake --build build-linux --target \
-            chat_client_core \
+            client_core \
             telegram_like_client \
             app_chat \
             core_service_chain_test \
@@ -115,7 +115,7 @@ jobs:
         run: |
           cmake --build build-linux --target \
             app_desktop app_mobile \
-            chat_client_core json_parser_test app_desktop_store_test \
+            client_core json_parser_test app_desktop_store_test \
             app_chat telegram_like_client remote_session_smoke
 
       - name: Run portable C++ tests
@@ -148,7 +148,7 @@ jobs:
       - name: Build Qt desktop + mobile + portable targets
         run: |
           cmake --build build-macos --target \
-            chat_client_core json_parser_test app_desktop_store_test \
+            client_core json_parser_test app_desktop_store_test \
             app_chat telegram_like_client remote_session_smoke \
             app_desktop app_mobile
 
@@ -195,7 +195,7 @@ jobs:
 
       - name: Build all targets
         shell: cmd
-        run: cmake --build build --config Release --target chat_client_core json_parser_test app_desktop_store_test app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
+        run: cmake --build build --config Release --target client_core json_parser_test app_desktop_store_test app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
 
       - name: Run portable C++ tests
         shell: cmd

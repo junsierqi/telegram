@@ -10,7 +10,7 @@ using DesktopConversation=chat::Conversation;
 using DesktopMessageSearchResult=chat::MessageSearchResult;
 
 // M137: bubble palette passed into render_selected_timeline_html so the
-// renderer stays Qt-free (chat_client_core has no Qt link) while the
+// renderer stays Qt-free (client_core has no Qt link) while the
 // caller (app_desktop main.cpp) can inject light/dark theme colors from
 // design::active_theme(). Defaults intentionally retain the M125 light
 // palette so existing call sites + the store_test smoke compile unchanged.

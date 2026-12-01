@@ -63,7 +63,7 @@ def _t3():
 @scenario("workflow_builds_portable_cpp_targets")
 def _t4():
     text = (_load().get("_raw") or WORKFLOW.read_text(encoding="utf-8"))
-    for target in ("chat_client_core", "chat_store_core_test", "core_service_chain_test",
+    for target in ("client_core", "chat_store_core_test", "core_service_chain_test",
                    "json_parser_test", "app_desktop_store_test",
                    "remote_session_smoke", "app_chat", "telegram_like_client"):
         assert target in text, f"linux-cpp job should build {target}"
