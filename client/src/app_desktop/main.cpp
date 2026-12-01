@@ -10,6 +10,7 @@
 #include "downloads/download_preferences.h"
 #include "downloads/local_download_index.h"
 #include "downloads/download_history.h"
+#include "text/search_words.h"
 #include "app_desktop/downloads/native_downloads_pane.h"
 #include "app_desktop/platform/local_file_actions.h"
 #include "downloads/download_storage.h"
@@ -21690,6 +21691,98 @@ protected:
         row->setProperty("starsBalanceKnown",known);return known;
     }
 
+    void add_nested_settings_search(QDialog* dialog, QLineEdit* input, QVBoxLayout* layout) {
+        struct SearchTarget {
+            QString title;
+            QString section;
+            QString keywords;
+            std::function<void()> open;
+            const char* object_name = nullptr;
+        };
+        auto targets = std::make_shared<std::vector<SearchTarget>>(std::initializer_list<SearchTarget>{
+            {"Download path", "Advanced", "download custom folder directory temporary",
+             [this] { show_native_download_path_dialog(); }},
+            {"Downloads", "Advanced", "downloads files saved local disk history",
+             [this] { show_download_history(); }},
+            {"Ask download path for each file", "Advanced", "download path ask choose save destination",
+             [this] { show_native_advanced_page(); }, "advancedAskDownloadPath"},
+            {"Export Data", "Advanced", "export backup archive history",
+             [this] { show_native_export_panel(); }},
+            {"Proxy settings", "Advanced", "connection proxy socks network",
+             [this] { show_proxy_settings_dialog(); }},
+            {"If away for...", "Privacy and Security", "delete inactive account inactivity self destruction retention",
+             [this] { show_account_inactivity_editor(); }},
+        });
+        QSettings settings;
+        if (client_downloads::has_file_open_overrides(client_downloads::read_file_open_preferences(settings))) {
+            targets->push_back({"File open confirmations", "Privacy and Security",
+                                "open files trusted extensions whitelist IP reveal",
+                                [this] { show_file_open_confirmations(); }});
+        }
+        auto* results = new NativeConversationList(dialog);
+        results->setObjectName("settingsNestedSearchResults");
+        results->setAccessibleName("Settings search results");
+        results->setPeerListStyle(false);
+        results->setSelectionMode(QAbstractItemView::SingleSelection);
+        results->hide();
+        layout->addWidget(results);
+
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto account = download_owner_key();
+        const auto activate = [this, page = QPointer<QDialog>(dialog), provider, generation, account,
+                               targets](QListWidgetItem* item) {
+            if (!item || !page || !modal_host_ || modal_host_->activeDialog() != page
+                || client_ != provider || session_generation_ != generation || download_owner_key() != account) {
+                return;
+            }
+            const auto& result = targets->at(static_cast<std::size_t>(item->data(Qt::UserRole).toInt()));
+            result.open();
+            if (!result.object_name || !modal_host_ || modal_host_->activeDialog() == page) {
+                return;
+            }
+            auto* destination = modal_host_->activeDialog();
+            auto* target = destination ? destination->findChild<QWidget*>(result.object_name) : nullptr;
+            if (!target) {
+                return;
+            }
+            for (auto* scroll : destination->findChildren<QScrollArea*>()) {
+                if (scroll->widget() && scroll->widget()->isAncestorOf(target)) {
+                    scroll->ensureWidgetVisible(target);
+                }
+            }
+            target->setFocus(Qt::OtherFocusReason);
+        };
+        connect(input, &QLineEdit::textChanged, dialog, [results, targets](const QString& text) {
+            const auto query = telegram_like::client::text::search_words(text);
+            results->clear();
+            if (!query.isEmpty()) {
+                for (std::size_t i = 0; i < targets->size(); ++i) {
+                    const auto& target = (*targets)[i];
+                    const auto words = telegram_like::client::text::search_words(
+                        target.title + ' ' + target.section + ' ' + target.keywords);
+                    if (telegram_like::client::text::matches_word_prefixes(words, query)) {
+                        auto* item = new QListWidgetItem(target.title + '\n' + target.section, results);
+                        item->setData(Qt::UserRole, static_cast<int>(i));
+                        item->setSizeHint(QSize(0, 52));
+                    }
+                }
+            }
+            results->setVisible(results->count() > 0);
+            if (results->count() > 0) {
+                results->setFixedHeight(std::min(results->count(), 4) * 52);
+                results->setCurrentRow(0);
+            }
+        });
+        connect(input, &QLineEdit::returnPressed, dialog, [results, activate] {
+            if (results->isVisible()) {
+                activate(results->currentItem());
+            }
+        });
+        connect(results, &QListWidget::itemClicked, dialog, activate);
+        connect(results, &QListWidget::itemActivated, dialog, activate);
+    }
+
     void show_settings_hub() {
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -21710,6 +21803,7 @@ protected:
         auto* search_action=make_action("search","Search"); auto* more=make_action("more","More"); auto* close=make_action("close","Close"); root->addWidget(heading);
         QObject::connect(close,&QToolButton::clicked,dialog,&QDialog::reject);
         auto* search=new QLineEdit(); search->setObjectName("settingsHubSearch"); search->setPlaceholderText("Search settings"); search->setClearButtonEnabled(true); search->hide(); root->addWidget(search);
+        add_nested_settings_search(dialog, search, root);
         QObject::connect(search_action,&QToolButton::clicked,dialog,[search] { search->setVisible(!search->isVisible()); if(search->isVisible()) search->setFocus(); else search->clear(); });
         QObject::connect(more,&QToolButton::clicked,dialog,[this,more,page=QPointer<QDialog>(dialog),
             provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
@@ -35899,6 +35993,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     std::cout << "[ok ] desktop browsed account downloads and deleted only confirmed copies\n";
                     std::cout << "[ok ] desktop cancelled a tracked TCP attachment before writing it to disk\n";
                     std::cout << "[ok ] desktop document bubble tracked the available saved copies\n";
+                    const auto open_settings_result = [&](const QString& query, const QString& expected_title,
+                                                          const char* expected_page) {
+                        show_settings_hub();
+                        auto* settings = first_top_level("settingsHubModal");
+                        auto* search_action = settings ? settings->findChild<QToolButton*>("settingsSearch") : nullptr;
+                        require(search_action, "Settings did not expose search");
+                        search_action->click();
+                        auto* input = settings->findChild<QLineEdit*>("settingsHubSearch");
+                        auto* results = settings->findChild<QListWidget*>("settingsNestedSearchResults");
+                        require(input && results, "Settings search did not expose advanced results");
+                        input->setText(query);
+                        require(results->isVisible() && results->currentItem()
+                                    && results->currentItem()->text().section('\n', 0, 0) == expected_title,
+                                "Settings search did not return the expected setting");
+                        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                        QApplication::sendEvent(input, &enter);
+                        require(first_top_level(expected_page), "the selected search result did not open the setting");
+                        modal_host_->dismissAll();
+                    };
+                    open_settings_result("custom download folder", "Download path", "downloadPathModal");
+                    open_settings_result("files saved history", "Downloads", "downloadsManagerModal");
+                    QSettings search_settings;
+                    const auto previous_preferences = client_downloads::read_preferences(search_settings);
+                    open_settings_result("ask save destination", "Ask download path for each file", "nativeAdvancedModal");
+                    require(client_downloads::read_preferences(search_settings) == previous_preferences,
+                            "locating the download preference changed it");
+                    std::cout << "[ok ] desktop Settings search opened download pages without changing preferences\n";
 
 
                 }
