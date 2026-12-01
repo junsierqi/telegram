@@ -16,9 +16,15 @@ Drives an in-process ServerApplication through register → operate → export
 """
 from __future__ import annotations
 
+import base64
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -26,6 +32,7 @@ from server.server.app import ServerApplication  # noqa: E402
 from server.server.protocol import MessageType, make_envelope  # noqa: E402
 from server.server.services.two_fa import generate_totp_code  # noqa: E402
 from server.server.state import ConversationRecord  # noqa: E402
+from scripts.validate_connection_resume import Peer, local_server  # noqa: E402
 
 
 def _login(app, user, password, device, seq, two_fa_code: str = ""):
@@ -241,6 +248,125 @@ def scenario_delete_with_2fa_requires_totp():
     print("[ok ] 2FA-protected delete requires fresh TOTP")
 
 
+def check_delete_write_failure(**storage):
+    now = 1_800_000_000
+    app = ServerApplication(**storage, clock=lambda: now)
+    delete = MessageType.ACCOUNT_DELETE_REQUEST
+    send = MessageType.MESSAGE_SEND
+    peer = "conv_alice_bob"
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(send, {"conversation_id": peer, "text": "before failed deletion"})["type"] == "message_deliver"
+        assert bob.request(MessageType.CONTACT_ADD, {"target_user_id": "u_alice"})["type"] == "contact_list_response"
+        before = deepcopy(app.state._runtime_payload())
+        persisted = ServerApplication(**storage).state._runtime_payload()
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            denied = alice.request(delete, {"password": "alice_pw"})
+        assert denied["type"] == "error" and denied["payload"]["code"] == "unknown"
+        assert app.state._runtime_payload() == before
+        assert ServerApplication(**storage).state._runtime_payload() == persisted
+
+        saving, resume, other_save = Event(), Event(), Event()
+        save = app.state.save_runtime_state
+
+        def fail_deletion():
+            if saving.is_set():
+                other_save.set()
+                return save()
+            saving.set()
+            assert resume.wait(5), "Test did not release the paused account deletion"
+            raise OSError("fixture write failed")
+
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_deletion), ThreadPoolExecutor(2) as workers:
+            deleting = workers.submit(alice.request, delete, {"password": "alice_pw"})
+            try:
+                assert saving.wait(5)
+                sending = workers.submit(bob.request, send, {"conversation_id": peer, "text": "saved alongside retry"})
+                assert not other_save.wait(0.3), "Another writer entered the account deletion transaction"
+            finally:
+                resume.set()
+            assert deleting.result(5)["type"] == "error"
+            assert sending.result(5)["type"] == "message_deliver"
+
+        accepted = alice.request(delete, {"password": "alice_pw"})
+        assert accepted["type"] == "account_delete_response", accepted["type"]
+        restored = ServerApplication(**storage)
+        assert "u_alice" not in restored.state.users and "u_bob" in restored.state.users
+        saved = restored.state.conversations[peer].messages
+        assert any(message["text"] == "saved alongside retry" for message in saved)
+        assert any(message.get("deleted") and message["sender_user_id"] == "u_deleted" for message in saved)
+
+
+def scenario_delete_failure_then_retry():
+    with TemporaryDirectory(prefix="account-deletion-") as directory:
+        check_delete_write_failure(db_file=str(Path(directory) / "accounts.sqlite"))
+        check_delete_write_failure(state_file=str(Path(directory) / "accounts.json"))
+    print("[ok ] failed deletion preserves live and stored accounts, serializes writes, and permits retry")
+
+
+def check_deleted_account_media(**storage):
+    app = ServerApplication(**storage)
+    peer = "conv_alice_bob"
+    content = base64.b64encode(b"account media fixture").decode("ascii")
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        alice.login("alice")
+        bob.login("bob")
+
+        attachments = []
+        for filename in ("forwarded.bin", "orphaned.bin"):
+            reply = alice.request(MessageType.MESSAGE_SEND_ATTACHMENT, {
+                "conversation_id": peer, "caption": filename, "filename": filename,
+                "mime_type": "application/octet-stream", "size_bytes": len(b"account media fixture"),
+                "content_b64": content,
+            })
+            assert reply["type"] == "message_deliver", reply["type"]
+            attachments.append(reply["payload"])
+        forwarded, orphaned = attachments
+        kept_key = app.state.attachments[forwarded["attachment_id"]].storage_key
+        orphaned_key = app.state.attachments[orphaned["attachment_id"]].storage_key
+        forwarded_message = bob.request(MessageType.MESSAGE_FORWARD, {
+            "source_conversation_id": peer, "source_message_id": forwarded["message_id"],
+            "target_conversation_id": peer,
+        })
+        assert forwarded_message["type"] == "message_deliver"
+        assert forwarded_message["payload"]["attachment_id"] == forwarded["attachment_id"]
+        remote = alice.request(MessageType.REMOTE_INVITE, {
+            "requester_device_id": "connection-fixture-alice", "target_device_id": "connection-fixture-bob",
+        })
+        assert remote["type"] == "remote_session_state", remote["type"]
+        remote_id = remote["payload"]["remote_session_id"]
+        assert remote_id in app.state.remote_sessions
+
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            denied = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, {"password": "alice_pw"})
+        assert denied["type"] == "error" and remote_id in app.state.remote_sessions
+        blobs = Path(storage["attachment_dir"])
+        assert (blobs / kept_key).is_file() and (blobs / orphaned_key).is_file()
+        accepted = alice.request(MessageType.ACCOUNT_DELETE_REQUEST, {"password": "alice_pw"})
+        assert accepted["type"] == "account_delete_response", accepted["type"]
+        assert remote_id not in app.state.remote_sessions
+        assert (blobs / kept_key).is_file() and not (blobs / orphaned_key).exists()
+        denied = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": orphaned["attachment_id"]})
+        assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_attachment"
+
+    restored = ServerApplication(**storage)
+    assert remote_id not in restored.state.remote_sessions and "u_alice" not in restored.state.users
+    with local_server(restored) as endpoint, Peer(endpoint) as bob:
+        bob.login("bob")
+        kept = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": forwarded["attachment_id"]})
+        assert kept["type"] == "attachment_fetch_response"
+        assert kept["payload"]["content_b64"] == content and not kept["payload"]["uploader_user_id"]
+
+
+def scenario_delete_media_and_remote_sessions():
+    with TemporaryDirectory(prefix="account-media-deletion-") as directory:
+        root = Path(directory)
+        check_deleted_account_media(db_file=str(root / "accounts.sqlite"), attachment_dir=str(root / "sqlite-blobs"))
+        check_deleted_account_media(state_file=str(root / "accounts.json"), attachment_dir=str(root / "json-blobs"))
+    print("[ok ] deleted accounts release unreferenced media and remote sessions across restart")
+
+
 def main() -> int:
     scenarios = [
         scenario_export_returns_full_snapshot,
@@ -249,6 +375,8 @@ def main() -> int:
         scenario_delete_tombstones_messages,
         scenario_login_after_delete_fails,
         scenario_delete_with_2fa_requires_totp,
+        scenario_delete_failure_then_retry,
+        scenario_delete_media_and_remote_sessions,
     ]
     for s in scenarios:
         s()

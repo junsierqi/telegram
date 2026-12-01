@@ -17,7 +17,9 @@ this runs in O(N) over the user's data.
 """
 from __future__ import annotations
 
+import logging
 import time
+from copy import copy, deepcopy
 from dataclasses import asdict, replace
 from typing import Callable, Optional
 
@@ -29,6 +31,13 @@ from .two_fa import TwoFAService, verify_totp
 
 TOMBSTONE_USER_ID = "u_deleted"
 TOMBSTONE_DISPLAY = "Deleted Account"
+_DELETION_FIELDS = (
+    "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
+    "blocked_users", "conversation_mutes", "drafts", "history_views",
+    "pinned_conversations", "archived_conversations", "account_settings",
+    "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
+    "calls", "call_history", "stories", "attachments", "remote_sessions",
+)
 
 
 class AccountLifecycleService:
@@ -38,7 +47,7 @@ class AccountLifecycleService:
         *,
         clock: Callable[[], float] | None = None,
         two_fa_service: Optional[TwoFAService] = None,
-        discard_story_media: Callable[[str], None] | None = None,
+        discard_media: Callable[[str], None] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
@@ -46,7 +55,7 @@ class AccountLifecycleService:
         # any pending 2FA enrollment that never confirmed (M97 leak fix).
         # Optional because legacy tests construct the service standalone.
         self._two_fa = two_fa_service
-        self._discard_story_media = discard_story_media
+        self._discard_media = discard_media
 
     # ---- export ----
 
@@ -138,40 +147,62 @@ class AccountLifecycleService:
                                                   at=self._clock()):
                 raise ServiceError(ErrorCode.ACCOUNT_DELETE_AUTH_FAILED)
 
+        with self._state.stories_lock, self._state.calls_lock:
+            staged = copy(self._state)
+            vars(staged).update(deepcopy({name: getattr(self._state, name) for name in _DELETION_FIELDS}))
+            summary, orphaned_media = self._remove_account(staged, user_id)
+            try:
+                staged.save_runtime_state()
+            except Exception:
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not delete your account. Try again.") from None
+            vars(self._state).update({name: getattr(staged, name) for name in _DELETION_FIELDS})
+
+        if self._two_fa is not None:
+            self._two_fa.discard_pending_enrollment(user_id)
+        if self._discard_media:
+            for key in orphaned_media:
+                try:
+                    self._discard_media(key)
+                except OSError:
+                    logging.getLogger(__name__).warning("Could not remove a detached account media blob.")
+        return summary
+
+    @staticmethod
+    def _remove_account(state: InMemoryState, user_id: str) -> tuple[dict, list[str]]:
         sessions_revoked = 0
-        for sid in list(self._state.sessions):
-            if self._state.sessions[sid].user_id == user_id:
-                del self._state.sessions[sid]
+        for sid in list(state.sessions):
+            if state.sessions[sid].user_id == user_id:
+                del state.sessions[sid]
                 sessions_revoked += 1
 
         devices_removed = 0
-        for did in list(self._state.devices):
-            if self._state.devices[did].user_id == user_id:
-                del self._state.devices[did]
+        for did in list(state.devices):
+            if state.devices[did].user_id == user_id:
+                del state.devices[did]
                 devices_removed += 1
 
-        push_tokens_removed_before = len(self._state.push_tokens)
-        self._state.push_tokens = [
-            t for t in self._state.push_tokens if t.user_id != user_id
+        push_tokens_removed_before = len(state.push_tokens)
+        state.push_tokens = [
+            t for t in state.push_tokens if t.user_id != user_id
         ]
-        push_tokens_removed = push_tokens_removed_before - len(self._state.push_tokens)
+        push_tokens_removed = push_tokens_removed_before - len(state.push_tokens)
 
         # Contacts: remove user_id as owner, and remove user_id from
         # everyone else's lists too so they don't reference a dead user.
         contacts_removed = 0
-        if user_id in self._state.contacts:
-            contacts_removed += len(self._state.contacts.pop(user_id, []))
-        for owner_id, target_list in self._state.contacts.items():
+        if user_id in state.contacts:
+            contacts_removed += len(state.contacts.pop(user_id, []))
+        for owner_id, target_list in state.contacts.items():
             new_list = [t for t in target_list if t != user_id]
             if len(new_list) != len(target_list):
                 contacts_removed += len(target_list) - len(new_list)
-                self._state.contacts[owner_id] = new_list
+                state.contacts[owner_id] = new_list
 
         # Messages: tombstone authorship instead of deleting. This matches
         # Telegram's behavior (other peers keep their conversation history;
         # the deleted account just shows up as "Deleted Account").
         messages_tombstoned = 0
-        for conv in self._state.conversations.values():
+        for conv in state.conversations.values():
             conv.join_requests.pop(user_id, None)
             # Replace participant references too — the deleted user shouldn't
             # remain in the participant list.
@@ -188,39 +219,51 @@ class AccountLifecycleService:
                     msg["sender_user_id"] = TOMBSTONE_USER_ID
                     msg["text"] = ""
                     msg["deleted"] = True
+                    msg.pop("attachment_id", None)
                     messages_tombstoned += 1
 
-        # Drop any in-flight 2FA enrollment for this user_id so the
-        # secret doesn't dangle in TwoFAService._pending forever.
-        if self._two_fa is not None:
-            self._two_fa.discard_pending_enrollment(user_id)
+        orphaned_media = []
+        visible_attachments = {
+            row["attachment_id"]
+            for conversation in state.conversations.values()
+            for row in conversation.messages
+            if row.get("attachment_id") and not row.get("deleted")
+        }
+        for attachment_id, attachment in list(state.attachments.items()):
+            if attachment.uploader_user_id != user_id:
+                continue
+            if attachment_id in visible_attachments:
+                attachment.uploader_user_id = ""
+            else:
+                state.attachments.pop(attachment_id)
+                orphaned_media.append(attachment.storage_key)
 
         # Finally drop the user record itself.
-        self._state.blocked_users.pop(user_id, None)
-        for owner, entries in list(self._state.blocked_users.items()):
+        state.blocked_users.pop(user_id, None)
+        for owner, entries in list(state.blocked_users.items()):
             remaining = [entry for entry in entries if entry.target_user_id != user_id]
             if remaining:
-                self._state.blocked_users[owner] = remaining
+                state.blocked_users[owner] = remaining
             else:
-                self._state.blocked_users.pop(owner)
-        for key in list(self._state.conversation_mutes):
+                state.blocked_users.pop(owner)
+        for key in list(state.conversation_mutes):
             if key[0] == user_id:
-                self._state.conversation_mutes.pop(key, None)
+                state.conversation_mutes.pop(key, None)
 
-        for key in list(self._state.drafts):
+        for key in list(state.drafts):
             if key[0] == user_id:
-                self._state.drafts.pop(key, None)
-        for key in list(self._state.history_views):
+                state.drafts.pop(key, None)
+        for key in list(state.history_views):
             if key[0] == user_id:
-                self._state.history_views.pop(key, None)
-        self._state.pinned_conversations.pop(user_id, None)
-        self._state.archived_conversations.pop(user_id, None)
+                state.history_views.pop(key, None)
+        state.pinned_conversations.pop(user_id, None)
+        state.archived_conversations.pop(user_id, None)
 
-        self._state.account_settings.pop(user_id, None)
-        for photo_id, photo in list(self._state.avatar_blobs.items()):
+        state.account_settings.pop(user_id, None)
+        for photo_id, photo in list(state.avatar_blobs.items()):
             if photo.user_id == user_id and not photo.conversation_id:
-                self._state.avatar_blobs.pop(photo_id, None)
-        for settings in self._state.account_settings.values():
+                state.avatar_blobs.pop(photo_id, None)
+        for settings in state.account_settings.values():
             voices = settings.get("voice_privacy")
             if voices and (user_id in voices["always"] or user_id in voices["never"]):
                 settings["voice_privacy"] = {
@@ -237,47 +280,39 @@ class AccountLifecycleService:
             for key in ("group_invite_always_allow_user_ids", "group_invite_never_allow_user_ids"):
                 if user_id in settings.get(key, ()):
                     settings[key] = [entry for entry in settings[key] if entry != user_id]
-        self._state.account_features.pop(user_id, None)
-        for features in self._state.account_features.values():
+        state.account_features.pop(user_id, None)
+        for features in state.account_features.values():
             for config in features.get("business_automation", {}).values():
                 rule = config["rule"]
                 if any(user_id in rule[key] for key in ("include_users", "exclude_users")):
                     for key in ("include_users", "exclude_users"):
                         rule[key] = [peer for peer in rule[key] if peer != user_id]
                     config["revision"] += 1
-        self._state.contact_aliases.pop(user_id, None)
-        for aliases in self._state.contact_aliases.values():
+        state.contact_aliases.pop(user_id, None)
+        for aliases in state.contact_aliases.values():
             aliases.pop(user_id, None)
-        self._state.contact_notes.pop(user_id, None)
-        for notes in self._state.contact_notes.values():
+        state.contact_notes.pop(user_id, None)
+        for notes in state.contact_notes.values():
             notes.pop(user_id, None)
 
-        orphaned_story_media = []
-        with self._state.stories_lock, self._state.calls_lock:
-            self._state.users.pop(user_id, None)
-            for records in (self._state.calls, self._state.call_history):
-                for call_id, call in list(records.items()):
-                    if user_id in (call.caller_user_id, call.callee_user_id):
-                        records.pop(call_id)
-            previous_stories = self._state.stories.copy()
-            for story_id, story in previous_stories.items():
-                if story.owner_user_id == user_id:
-                    del self._state.stories[story_id]
-                    orphaned_story_media.append(story.storage_key)
-                elif user_id in story.views or user_id in story.allowed_user_ids or user_id in story.likes:
-                    self._state.stories[story_id] = replace(story,
-                        views={viewer: viewed for viewer, viewed in story.views.items() if viewer != user_id},
-                        likes={viewer: liked for viewer, liked in story.likes.items() if viewer != user_id},
-                        allowed_user_ids=[viewer for viewer in story.allowed_user_ids if viewer != user_id],
-                    )
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                self._state.stories = previous_stories
-                raise
-        if self._discard_story_media:
-            for key in orphaned_story_media:
-                self._discard_story_media(key)
+        state.users.pop(user_id, None)
+        for remote_id, remote in list(state.remote_sessions.items()):
+            if user_id in (remote.requester_user_id, remote.target_user_id):
+                state.remote_sessions.pop(remote_id)
+        for records in (state.calls, state.call_history):
+            for call_id, call in list(records.items()):
+                if user_id in (call.caller_user_id, call.callee_user_id):
+                    records.pop(call_id)
+        for story_id, story in list(state.stories.items()):
+            if story.owner_user_id == user_id:
+                del state.stories[story_id]
+                orphaned_media.append(story.storage_key)
+            elif user_id in story.views or user_id in story.allowed_user_ids or user_id in story.likes:
+                state.stories[story_id] = replace(story,
+                    views={viewer: viewed for viewer, viewed in story.views.items() if viewer != user_id},
+                    likes={viewer: liked for viewer, liked in story.likes.items() if viewer != user_id},
+                    allowed_user_ids=[viewer for viewer in story.allowed_user_ids if viewer != user_id],
+                )
 
         return {
             "user_id": user_id,
@@ -286,7 +321,7 @@ class AccountLifecycleService:
             "push_tokens_removed": push_tokens_removed,
             "messages_tombstoned": messages_tombstoned,
             "contacts_removed": contacts_removed,
-        }
+        }, orphaned_media
 
     def describe(self) -> str:
         return "account lifecycle service — GDPR-style export + tombstoning delete"

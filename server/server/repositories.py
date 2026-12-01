@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 26
+POSTGRES_SCHEMA_VERSION = 27
 
 
 class PostgresStateRepository:
@@ -226,7 +226,7 @@ class PostgresStateRepository:
                     CREATE TABLE IF NOT EXISTS attachments (
                       attachment_id TEXT PRIMARY KEY,
                       conversation_id TEXT NOT NULL REFERENCES conversations(conversation_id) ON DELETE CASCADE,
-                      uploader_user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                      uploader_user_id TEXT REFERENCES users(user_id) ON DELETE CASCADE,
                       filename TEXT NOT NULL,
                       mime_type TEXT NOT NULL,
                       size_bytes INTEGER NOT NULL,
@@ -275,6 +275,9 @@ class PostgresStateRepository:
                     )
                     """
                 )
+                cur.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
+                if cur.fetchone()[0] < 27:
+                    cur.execute("ALTER TABLE attachments ALTER COLUMN uploader_user_id DROP NOT NULL")
                 cur.execute(
                     """
                     INSERT INTO schema_migrations (version, description)
@@ -283,7 +286,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist message selections on chat reports",
+                        "allow anonymized uploaders on surviving forwarded attachments",
                     ),
                 )
 
@@ -590,7 +593,7 @@ class PostgresStateRepository:
                         (
                             a["attachment_id"],
                             a["conversation_id"],
-                            a["uploader_user_id"],
+                            a["uploader_user_id"] or None,
                             a.get("filename", ""),
                             a.get("mime_type", "application/octet-stream"),
                             int(a.get("size_bytes", 0)),
@@ -786,7 +789,7 @@ class PostgresStateRepository:
                     {
                         "attachment_id": row[0],
                         "conversation_id": row[1],
-                        "uploader_user_id": row[2],
+                        "uploader_user_id": row[2] or "",
                         "filename": row[3],
                         "mime_type": row[4],
                         "size_bytes": int(row[5]),

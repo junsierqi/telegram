@@ -3,10 +3,10 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, replace
-from threading import RLock
+from threading import Condition, RLock
 from typing import Any, Callable
 
 from .protocol import (
@@ -298,7 +298,7 @@ class ServerApplication:
         self.two_fa_service = TwoFAService(self.state, clock=self.clock)
         self.account_lifecycle_service = AccountLifecycleService(
             self.state, clock=self.clock, two_fa_service=self.two_fa_service,
-            discard_story_media=self.stories_service.discard_media,
+            discard_media=attachments.discard,
         )
         self.block_mute_service = BlockMuteService(self.state, clock=self.clock)
         self.drafts_service = DraftsService(self.state, clock=self.clock)
@@ -319,6 +319,43 @@ class ServerApplication:
         self.push_dispatch_worker = PushDispatchWorker(self.push_token_service)
         self.connection_registry = connection_registry or ConnectionRegistry()
         self._business_replies: ContextVar[list[MessageDeliverPayload] | None] = ContextVar("business_replies", default=None)
+        self._state_access = Condition()
+        self._active_state_users = 0
+        self._waiting_account_removals = 0
+        self._removing_account = False
+
+    @contextmanager
+    def _access_state(self, *, remove_account: bool = False):
+        # Account deletion commits a cross-domain snapshot. Ordinary requests
+        # and scheduled work can run concurrently between deletions.
+        with self._state_access:
+            if remove_account:
+                self._waiting_account_removals += 1
+                try:
+                    self._state_access.wait_for(lambda: not self._active_state_users and not self._removing_account)
+                finally:
+                    self._waiting_account_removals -= 1
+                self._removing_account = True
+            else:
+                self._state_access.wait_for(lambda: not self._waiting_account_removals and not self._removing_account)
+                self._active_state_users += 1
+        try:
+            yield
+        finally:
+            with self._state_access:
+                if remove_account:
+                    self._removing_account = False
+                else:
+                    self._active_state_users -= 1
+                if not self._active_state_users:
+                    self._state_access.notify_all()
+
+    def maintain(self) -> None:
+        with self._access_state():
+            self.expire_ringing_calls()
+            self.expire_polls()
+            self.chat_service.release_due_scheduled()
+            self.chat_service.expire_messages()
 
     def dispatch(self, message: dict[str, Any], *,
                  business_replies: list[MessageDeliverPayload] | None = None) -> dict[str, Any]:
@@ -330,7 +367,8 @@ class ServerApplication:
         message_type = message.get("type") or "unknown"
         pending = self._business_replies.set(business_replies)
         try:
-            response = self._dispatch_inner(message)
+            with self._access_state(remove_account=message_type == MessageType.ACCOUNT_DELETE_REQUEST.value):
+                response = self._dispatch_inner(message)
         except Exception:
             self.observability.metrics.inc(
                 "dispatch_requests_total",

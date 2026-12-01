@@ -112,10 +112,7 @@ class ThreadedControlPlaneServer(socketserver.ThreadingTCPServer):
         return self._ssl_context.wrap_socket(sock, server_side=True), addr
 
     def service_actions(self) -> None:
-        self.app.expire_ringing_calls()
-        self.app.expire_polls()
-        self.app.chat_service.release_due_scheduled()
-        self.app.chat_service.expire_messages()
+        self.app.maintain()
 
 
 def serve_tcp(
