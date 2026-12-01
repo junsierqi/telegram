@@ -31473,6 +31473,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 throw std::runtime_error("archive context command missing: " + str(label));
             }
         };
+        const auto collapse_key = archive_preference_prefix() + "collapsed";
+        const auto original_collapsed = settings.value(collapse_key);
+        const auto restore_collapsed = qScopeGuard([&] {
+            if (original_collapsed.isValid()) {
+                settings.setValue(collapse_key, original_collapsed);
+            } else {
+                settings.remove(collapse_key);
+            }
+        });
+        settings.setValue(collapse_key, false);
+        refresh_sidebar_folder_tabs();
+        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Collapse");
+        require(sidebar_archive_entry_->height() == 37 && settings.value(collapse_key).toBool(),
+                "the archive did not collapse and persist its preference");
+        set_sidebar_folder(SidebarFolder::All);
+        require(sidebar_archive_entry_->height() == 37, "refresh lost the collapsed archive state");
+        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Expand");
+        require(sidebar_archive_entry_->height() == tdstyle::kDialogsRowHeight
+                    && !settings.value(collapse_key).toBool(),
+                "the archive did not restore its expanded height");
+        std::cout << "[ok ] archive collapse and expand persisted the account preference\n";
         move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Move to main menu");
         require(archive_in_main_menu() && !sidebar_archive_entry_->isVisible(),
                 "moving the archive did not hide its chat list entry");
@@ -43203,6 +43224,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         menu.setObjectName(from_drawer ? "drawerArchiveContextMenu" : "archiveListContextMenu");
         configure_native_icon_menu(&menu);
         const bool in_menu = archive_in_main_menu();
+        if (!in_menu) {
+            const auto key = archive_preference_prefix() + "collapsed";
+            const bool collapsed = QSettings().value(key, false).toBool();
+            auto* toggle = menu.addAction(collapsed ? "Expand" : "Collapse", [this, current, key, collapsed] {
+                if (!current()) {
+                    return;
+                }
+                QSettings settings;
+                const auto previous = settings.value(key);
+                settings.setValue(key, !collapsed);
+                settings.sync();
+                if (settings.status() != QSettings::NoError) {
+                    if (previous.isValid()) {
+                        settings.setValue(key, previous);
+                    } else {
+                        settings.remove(key);
+                    }
+                    show_native_toast("The archive preference could not be saved.");
+                    return;
+                }
+                refresh_sidebar_folder_tabs();
+            });
+            toggle->setObjectName("archiveToggleCollapsed");
+        }
         menu.addAction(in_menu ? "Move to chat list" : "Move to main menu", [this, current, close_origin, in_menu] {
             if (!current()) {
                 return;
@@ -43283,6 +43328,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         set_sidebar_folder_tab_text(sidebar_archived_tab_, QStringLiteral("Archived"), counts.archived);
         if (sidebar_archive_entry_) {
             const bool inside_archive = sidebar_folder_ == SidebarFolder::Archived && selected_native_folder_.isEmpty();
+            const bool collapsed = !inside_archive
+                && QSettings().value(archive_preference_prefix() + "collapsed", false).toBool();
+            sidebar_archive_entry_->setFixedHeight(collapsed ? 37 : tdstyle::kDialogsRowHeight);
+            sidebar_archive_entry_->setAccessibleDescription(collapsed ? "Collapsed" : "Expanded");
             sidebar_archive_entry_->setText(inside_archive ? "Back to Chats" : "Archived Chats");
             sidebar_archive_entry_->setVisible(inside_archive ||
                 (counts.archived > 0 && sidebar_folder_ == SidebarFolder::All && selected_native_folder_.isEmpty()
