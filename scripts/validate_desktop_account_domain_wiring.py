@@ -48,15 +48,20 @@ def main() -> int:
         "publish_story_from_dialog",
         "send_gift_to_selected_chat",
         "client->account_features_get",
-        "client->account_features_update",
         '"drawerEmojiStatusAction"',
     ):
         require(token in main_cpp, f"missing desktop account-domain token: {token}")
+    for entry, call in (
+        ("void show_project_emoji_status(", "backend.emoji_status(update)"),
+        ("void publish_story_from_dialog(", "backend.publish_story("),
+    ):
+        controller = main_cpp.partition(entry)[2].partition("\n    void ")[0]
+        require(call in controller, f"missing typed account operation in {entry}: {call}")
     require("Gift actions are represented by account storage" not in main_cpp,
             "Gift must no longer be a local account-storage placeholder")
     require("Wallet is represented by account storage" not in main_cpp,
             "Wallet must no longer be a local account-storage placeholder")
-    print("[ok ] Settings/Gift/Wallet/Stories/Emoji Status are backend-routed")
+    print("[ok ] Settings, Emoji Status and Stories use typed account operations; Gift entry exists")
 
     print("\nAll 2/2 desktop account-domain wiring scenarios passed.")
     return 0

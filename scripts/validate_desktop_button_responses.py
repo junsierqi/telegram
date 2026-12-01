@@ -30,11 +30,15 @@ def main() -> int:
         "premium_row->setVisible(false)",
         "stories_row->setVisible(false)",
         "open_saved_messages_peer",
-        'setObjectName("drawerArchiveContextMenu")',
         "show_account_export_summary",
-        'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)',
     ):
         require(token in main_cpp, f"missing drawer button response token: {token}")
+    require(re.search(r'setObjectName\([^;\n]*"drawerArchiveContextMenu"', main_cpp),
+            "the drawer archive menu must have a distinct object name")
+    scale_recovery = main_cpp.partition("bool restart_with_default_scale(")[2].partition("\n    }")[0]
+    require(re.search(r"prefs\.setValue\(scaleKey,\s*100\)", scale_recovery)
+            or 'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)' in main_cpp,
+            "the drawer must restore the default scale")
     print("[ok ] drawer account/storage/scale buttons no longer stop at inert rows")
 
     print("[scenario] drawer layout follows tdesktop interaction details")
