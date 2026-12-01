@@ -2684,6 +2684,16 @@ class ChatService:
         return (view is None or not view.hidden_from_list
                 or any(not message.get("deleted") for message in self._visible_history(conversation, user_id)))
 
+    def conversation_history_snapshot(self, conversation_id: str, viewer: str) -> SavedMessagesHistoryUpdatedPayload:
+        conversation = self._require_participant(conversation_id, viewer)
+        if not self.conversation_visible(viewer, conversation_id):
+            return SavedMessagesHistoryUpdatedPayload(conversation_id, True, None)
+        page, before, more = self._message_history_page(conversation, limit=60, viewer_user_id=viewer)
+        snapshot = self._descriptor(conversation, viewer_user_id=viewer, messages=page,
+                                    next_before_message_id=before, has_more=more)
+        snapshot.full_snapshot = True
+        return SavedMessagesHistoryUpdatedPayload(conversation_id, False, snapshot)
+
     def account_archive_page(self, viewer: str, after: str) -> tuple[list[dict], str]:
         with self._membership_lock:
             records = sorted((identifier, conversation)

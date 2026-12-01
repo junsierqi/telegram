@@ -1,6 +1,7 @@
 #include "chat/chat_store.h"
 
 #include "transport/contact_card_codec.h"
+#include "transport/control_plane_client.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
@@ -570,6 +571,23 @@ void ChatStore::fail_pending_message(const std::string& conversation_id,
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    if (type == "conversation_history_updated" || type == "saved_messages_history_updated") {
+        const auto update = transport::parse_conversation_history_event(envelope_json);
+        if (!update.ok || update.conversation_id.empty()) return;
+        backend::SyncResult changed;
+        changed.ok = true;
+        if (update.removed) {
+            changed.removed_conversation_ids.push_back(update.conversation_id);
+        } else if (update.conversation && update.conversation->conversation_id == update.conversation_id) {
+            const auto existing = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+                return peer.conversation_id == update.conversation_id;
+            });
+            if (existing != conversations_.end() && update.conversation->version < existing->sync_version) return;
+            changed.conversations.push_back(*update.conversation);
+        }
+        apply_incremental_sync(changed);
+        return;
+    }
     const std::string conversation_id = extract_payload_string(envelope_json, "conversation_id");
     if (conversation_id.empty()) return;
 

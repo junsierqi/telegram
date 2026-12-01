@@ -3278,6 +3278,7 @@ class ServerApplication:
                     two_fa_code=payload.two_fa_code,
                 )
                 self._forget_revoked_sessions(revoked, target_user_id, "account_deleted", origin=session_id)
+                self._notify_account_history_changes(summary["affected_conversations"])
                 return make_response(
                     MessageType.ACCOUNT_DELETE_RESPONSE,
                     correlation_id=correlation_id,
@@ -3720,6 +3721,23 @@ class ServerApplication:
             message_type=MessageType.CONVERSATION_UPDATED, payload=descriptor,
             correlation_id=f"push_history_reopened_{descriptor.conversation_id}",
         )
+
+    def _notify_account_history_changes(self, conversation_ids: list[str]) -> None:
+        online_users = {
+            session.user_id for session_id in self.connection_registry.active_sessions()
+            if (session := self.state.sessions.get(session_id)) is not None
+        }
+        for conversation_id in conversation_ids:
+            conversation = self.state.conversations[conversation_id]
+            for viewer in online_users.intersection(conversation.participant_user_ids):
+                update = self.chat_service.conversation_history_snapshot(conversation_id, viewer)
+                if update.conversation is not None:
+                    self._apply_conversation_preferences(viewer, update.conversation)
+                self._fanout_to_users(
+                    user_ids=[viewer], origin_session_id="", actor_user_id=viewer,
+                    message_type=MessageType.CONVERSATION_HISTORY_UPDATED, payload=update,
+                    correlation_id=f"push_history_account_deleted_{conversation_id}",
+                )
 
     def _push_delivery_preferences(self, user_id: str, value: ConversationPreferencesChangedPayload) -> None:
         self._fanout_to_users(

@@ -219,6 +219,21 @@ int main(int argc, char** argv) {
                 "The shared parser accepted a session end event for another session or user");
         require(other_device.api->conversation_sync().error_code == "invalid_session", "The revoked backend could still sync");
         require(alice.api->account_delete("alice_pw", "").ok, "The test account could not be deleted");
+        std::string history_update;
+        {
+            std::unique_lock lock(bob.mutex);
+            const auto event = [&] {
+                return std::find_if(bob.events.begin(), bob.events.end(),
+                    [](const auto& entry) { return entry.first == "conversation_history_updated"; });
+            };
+            require(bob.ready.wait_for(lock, std::chrono::seconds(5), [&] { return event() != bob.events.end(); }),
+                    "The online peer did not receive a history update");
+            history_update = event()->second;
+        }
+        auto online_bob = restored_b;
+        online_bob.apply_push("conversation_history_updated", history_update);
+        require(message(online_bob, original).deleted && conversation(online_bob).title == "Deleted Account",
+                "The shared store did not replace the online peer's cached history");
         catch_up(bob, restored_b);
         const auto& deleted = message(restored_b, original);
         require(deleted.deleted && deleted.text.empty() && deleted.sender_user_id == "u_deleted",

@@ -201,6 +201,7 @@ class AccountLifecycleService:
         # Telegram's behavior (other peers keep their conversation history;
         # the deleted account just shows up as "Deleted Account").
         messages_tombstoned = 0
+        affected_conversations = []
         for conv in state.conversations.values():
             changed = conv.join_requests.pop(user_id, None) is not None
             if conv.roles.pop(user_id, None) is not None:
@@ -243,6 +244,7 @@ class AccountLifecycleService:
                 conv.messages = retained_messages
                 conv.change_seq += 1
                 conv.changes.clear()
+                affected_conversations.append(conv.conversation_id)
 
         orphaned_media = []
         visible_attachments = {
@@ -343,6 +345,7 @@ class AccountLifecycleService:
             "push_tokens_removed": push_tokens_removed,
             "messages_tombstoned": messages_tombstoned,
             "contacts_removed": contacts_removed,
+            "affected_conversations": affected_conversations,
         }, orphaned_media
 
     def describe(self) -> str:

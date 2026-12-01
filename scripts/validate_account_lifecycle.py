@@ -388,6 +388,13 @@ def check_deleted_account_media(**storage):
         denied = bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": orphaned["attachment_id"]})
         assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_attachment"
         assert not any(event["type"] == "session_ended" for event in bob.pending)
+        history, = [event for event in bob.pending if event["type"] == "conversation_history_updated"]
+        assert history["actor_user_id"] == bob.actor and history["session_id"] == bob.credential
+        snapshot = history["payload"]["conversation"]
+        assert snapshot["conversation_id"] == peer and snapshot["full_snapshot"] and snapshot["title"] == "Deleted Account"
+        received = {row["message_id"]: row for row in snapshot["messages"]}
+        assert draft_id not in received
+        assert all(received[mid]["deleted"] and not received[mid]["text"] for mid in tombstone_ids)
         assert not app.chat_service.release_due_scheduled(now_ms=due + 1)
 
     restored = ServerApplication(**storage)
