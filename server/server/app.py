@@ -130,6 +130,7 @@ from .protocol import (
     AccountArchiveIndexResponsePayload,
     AccountDeleteRequestPayload,
     AccountDeleteResponsePayload,
+    AccountInactivityRequestPayload,
     BlockUserRequestPayload,
     BlockUserAckPayload,
     BlockedUserDescriptor,
@@ -3271,6 +3272,26 @@ class ServerApplication:
                 actor_user_id=session.user_id,
                 payload=AccountArchiveIndexResponsePayload(session.user_id, json.dumps(metadata), chats, after),
             ).to_dict()
+
+        if message_type == MessageType.ACCOUNT_INACTIVITY_REQUEST:
+            assert isinstance(payload, AccountInactivityRequestPayload)
+            try:
+                policy = (self.account_lifecycle_service.get_inactivity(session.user_id) if payload.days is None
+                          else self.account_lifecycle_service.set_inactivity(session.user_id, payload.days, payload.revision))
+                return make_response(
+                    MessageType.ACCOUNT_INACTIVITY_RESPONSE,
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=policy,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    message=exc,
+                )
 
         if message_type == MessageType.ACCOUNT_DELETE_REQUEST:
             try:

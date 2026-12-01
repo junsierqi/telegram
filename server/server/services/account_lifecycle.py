@@ -24,13 +24,16 @@ from dataclasses import asdict, replace
 from typing import Callable, Optional
 
 from ..crypto import verify_password
-from ..protocol import ErrorCode, ServiceError
+from ..protocol import AccountInactivityResponsePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from .attachment_store import message_attachment_ids
 from .two_fa import TwoFAService, verify_totp
 
 
 TOMBSTONE_DISPLAY = "Deleted Account"
+ACCOUNT_INACTIVITY_DAYS = (30, 90, 180, 365, 548, 720)
+DEFAULT_ACCOUNT_INACTIVITY_DAYS = 365
+_MAX_WIRE_REVISION = (1 << 53) - 1
 _DELETION_FIELDS = (
     "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
     "blocked_users", "conversation_mutes", "drafts", "history_views",
@@ -56,6 +59,49 @@ class AccountLifecycleService:
         # Optional because legacy tests construct the service standalone.
         self._two_fa = two_fa_service
         self._discard_media = discard_media
+
+    @staticmethod
+    def _inactivity_view(user_id: str, settings: dict) -> AccountInactivityResponsePayload:
+        policy = settings.get("account_inactivity")
+        if policy is None:
+            return AccountInactivityResponsePayload(user_id, DEFAULT_ACCOUNT_INACTIVITY_DAYS, 1, False, False)
+        if (not isinstance(policy, dict)
+                or type(policy.get("days")) is not int or not 0 < policy["days"] <= 2_147_483_647
+                or type(policy.get("revision")) is not int or not 0 < policy["revision"] <= _MAX_WIRE_REVISION):
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not read your account inactivity settings.")
+        return AccountInactivityResponsePayload(user_id, policy["days"], policy["revision"], True, False)
+
+    def get_inactivity(self, user_id: str) -> AccountInactivityResponsePayload:
+        with self._state.account_settings_lock:
+            if user_id not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            return self._inactivity_view(user_id, self._state.account_settings.get(user_id, {}))
+
+    def set_inactivity(self, user_id: str, days: int, revision: int) -> AccountInactivityResponsePayload:
+        if (type(days) is not int or days not in ACCOUNT_INACTIVITY_DAYS
+                or type(revision) is not int or not 0 < revision < _MAX_WIRE_REVISION):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.account_settings_lock:
+            if user_id not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            current_settings = self._state.account_settings.get(user_id)
+            current = self._inactivity_view(user_id, current_settings or {})
+            if current.revision != revision:
+                raise ServiceError(ErrorCode.ACCOUNT_INACTIVITY_CONFLICT)
+            if current.configured and current.days == days:
+                return current
+
+            updated = {**(current_settings or {}), "account_inactivity": {"days": days, "revision": revision + 1}}
+            self._state.account_settings[user_id] = updated
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if current_settings is None:
+                    self._state.account_settings.pop(user_id, None)
+                else:
+                    self._state.account_settings[user_id] = current_settings
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your account inactivity settings.") from None
+            return self._inactivity_view(user_id, updated)
 
     # ---- export ----
 

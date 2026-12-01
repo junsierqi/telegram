@@ -419,6 +419,47 @@ def scenario_delete_media_and_remote_sessions():
     print("[ok ] deleted accounts release unreferenced media and remote sessions across restart")
 
 
+def check_inactivity_preference(**storage):
+    app = ServerApplication(**storage)
+    app.state.account_settings["u_alice"] = {"message_preview_enabled": False}
+    request = MessageType.ACCOUNT_INACTIVITY_REQUEST
+    default = {"days": 365, "revision": 1, "configured": False, "expiration_enforced": False}
+    with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+        assert alice.request(request, {})["type"] == "error"
+        alice.login("alice")
+        bob.login("bob")
+        assert alice.request(request, {})["payload"] == {**default, "user_id": alice.actor}
+        assert "account_inactivity" not in app.state.account_settings["u_alice"]
+        assert alice.request(request, {}, actor=bob.actor)["payload"]["code"] == "session_actor_mismatch"
+        for malformed in ({"days": 90}, {"days": True, "revision": 1}, {"days": 86400, "revision": 1},
+                          {"days": 90, "revision": 0}, {"days": 90, "revision": 1, "user_id": bob.actor}):
+            assert alice.request(request, malformed)["payload"]["code"] == "invalid_input_payload"
+        updated = alice.request(request, {"days": 90, "revision": 1})["payload"]
+        assert updated == {**default, "user_id": alice.actor, "days": 90, "revision": 2, "configured": True}
+        assert alice.request(request, {"days": 90, "revision": 2})["payload"] == updated
+        assert alice.request(request, {"days": 180, "revision": 1})["payload"]["code"] == "account_inactivity_conflict"
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failure")):
+            assert alice.request(request, {"days": 180, "revision": 2})["type"] == "error"
+        assert alice.request(request, {})["payload"] == updated
+        assert bob.request(request, {})["payload"] == {**default, "user_id": bob.actor}
+        assert app.state.account_settings["u_alice"]["message_preview_enabled"] is False
+
+    restored = ServerApplication(**storage)
+    with local_server(restored) as endpoint, Peer(endpoint) as alice:
+        alice.login("alice")
+        assert alice.request(request, {})["payload"] == updated
+        retried = alice.request(request, {"days": 180, "revision": 2})["payload"]
+        assert retried == {**updated, "days": 180, "revision": 3}
+
+
+def scenario_inactivity_preference():
+    with TemporaryDirectory(prefix="account-inactivity-") as directory:
+        root = Path(directory)
+        check_inactivity_preference(db_file=str(root / "accounts.sqlite"))
+        check_inactivity_preference(state_file=str(root / "accounts.json"))
+    print("[ok ] account inactivity preferences validate actor, scope and revision and survive JSON/SQLite reload")
+
+
 def main() -> int:
     scenarios = [
         scenario_export_returns_full_snapshot,
@@ -429,6 +470,7 @@ def main() -> int:
         scenario_delete_with_2fa_requires_totp,
         scenario_delete_failure_then_retry,
         scenario_delete_media_and_remote_sessions,
+        scenario_inactivity_preference,
     ]
     for s in scenarios:
         s()

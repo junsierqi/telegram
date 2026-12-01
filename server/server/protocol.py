@@ -136,6 +136,7 @@ class ErrorCode(StrEnum):
     INVALID_TWO_FA_CODE = "invalid_two_fa_code"
     TWO_FA_REQUIRED = "two_fa_required"
     ACCOUNT_DELETE_AUTH_FAILED = "account_delete_auth_failed"
+    ACCOUNT_INACTIVITY_CONFLICT = "account_inactivity_conflict"
     BLOCKED_BY_RECIPIENT = "blocked_by_recipient"
     ALREADY_BLOCKED = "already_blocked"
     NOT_BLOCKED = "not_blocked"
@@ -288,6 +289,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_TWO_FA_CODE: "TOTP code does not match; check the authenticator app and retry.",
     ErrorCode.TWO_FA_REQUIRED: "Two-factor authentication is required; include two_fa_code on login.",
     ErrorCode.ACCOUNT_DELETE_AUTH_FAILED: "Account delete must be confirmed with the current password (and TOTP if 2FA is enabled).",
+    ErrorCode.ACCOUNT_INACTIVITY_CONFLICT: "The inactivity period changed on another device. Reload it and try again.",
     ErrorCode.BLOCKED_BY_RECIPIENT: "The recipient has blocked you; the message was not delivered.",
     ErrorCode.ALREADY_BLOCKED: "That user is already on your block list.",
     ErrorCode.NOT_BLOCKED: "That user is not on your block list.",
@@ -587,6 +589,8 @@ class MessageType(StrEnum):
     ACCOUNT_ARCHIVE_INDEX_RESPONSE = "account_archive_index_response"
     ACCOUNT_DELETE_REQUEST = "account_delete_request"
     ACCOUNT_DELETE_RESPONSE = "account_delete_response"
+    ACCOUNT_INACTIVITY_REQUEST = "account_inactivity_request"
+    ACCOUNT_INACTIVITY_RESPONSE = "account_inactivity_response"
     # M98 block + mute
     BLOCK_USER_REQUEST = "block_user_request"
     UNBLOCK_USER_REQUEST = "unblock_user_request"
@@ -2109,6 +2113,21 @@ class AccountDeleteResponsePayload:
     contacts_removed: int
 
 
+@dataclass(slots=True)
+class AccountInactivityRequestPayload:
+    days: int | None = None
+    revision: int | None = None
+
+
+@dataclass(slots=True)
+class AccountInactivityResponsePayload:
+    user_id: str
+    days: int
+    revision: int
+    configured: bool
+    expiration_enforced: bool
+
+
 # ---- M98 block + mute ----
 
 @dataclass(slots=True)
@@ -2965,6 +2984,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             password=payload.get("password", ""),
             two_fa_code=payload.get("two_fa_code", ""),
         )
+    if message_type == MessageType.ACCOUNT_INACTIVITY_REQUEST:
+        if not payload:
+            return AccountInactivityRequestPayload()
+        if payload.keys() != {"days", "revision"} or any(type(value) is not int for value in payload.values()):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return AccountInactivityRequestPayload(days=payload["days"], revision=payload["revision"])
     if message_type in (MessageType.BLOCK_USER_REQUEST, MessageType.UNBLOCK_USER_REQUEST):
         return BlockUserRequestPayload(target_user_id=payload.get("target_user_id", ""))
     if message_type == MessageType.BLOCKED_USERS_LIST_REQUEST:
