@@ -53,7 +53,7 @@ struct StickerPlayback::Impl {
     qint64 paused_at = 0;
     bool visible = false, animate = false, loop = true;
     int jobs = 0, maximum_entries = 16;
-    unsigned long long generation = 0, requests = 0;
+    unsigned long long generation = 0, requests = 0, updates = 0;
     Impl(StickerPlayback* value, Callbacks cb, int limit)
         : owner(value), callbacks(std::move(cb)), maximum_entries(std::clamp(limit, 1, 128)) {
         clock.start();
@@ -61,8 +61,15 @@ struct StickerPlayback::Impl {
         QObject::connect(&timer, &QTimer::timeout, owner, [this] { tick(); });
     }
     bool current(const std::shared_ptr<Entry>& entry) const {
-        return entries.value(QString::fromStdString(entry->item.message)) == entry &&
-               (!callbacks.current || callbacks.current(scope, entry->item));
+        if (entries.value(QString::fromStdString(entry->item.message)) != entry) {
+            return false;
+        }
+        const QPointer<StickerPlayback> life(owner);
+        const auto expected = updates;
+        const auto check = callbacks.current;
+        const auto checked_scope = scope;
+        const bool valid = !check || check(checked_scope, entry->item);
+        return life && updates == expected && valid;
     }
     void retire() {
         ++generation;
@@ -70,9 +77,15 @@ struct StickerPlayback::Impl {
         wanted.clear();
         const auto old = std::move(entries);
         entries.clear();
-        if (callbacks.present) {
+        const auto present = callbacks.present;
+        const QPointer<StickerPlayback> life(owner);
+        const auto expected = updates;
+        if (present) {
             for (const auto& entry : old) {
-                callbacks.present(entry->item, {}, {});
+                present(entry->item, {}, {});
+                if (!life || updates != expected) {
+                    return;
+                }
             }
         }
         // Jobs own their entry and finish independently. The shared in-flight
@@ -96,6 +109,7 @@ struct StickerPlayback::Impl {
         }
         const auto now = clock.elapsed();
         const QPointer<StickerPlayback> life(owner);
+        const auto expected = updates;
         auto snapshot = entries.values();
         // Unordered entries must not let continuously ready animations starve
         // first posters or other animated cells when decoding takes a frame.
@@ -106,7 +120,14 @@ struct StickerPlayback::Impl {
             return a->requested_order < b->requested_order;
         });
         for (const auto& entry : snapshot) {
-            if (entry->busy || entry->failed || entry->finished || !current(entry)) {
+            if (entry->busy || entry->failed || entry->finished) {
+                continue;
+            }
+            const bool valid = current(entry);
+            if (!life || updates != expected) {
+                return;
+            }
+            if (!valid) {
                 continue;
             }
             if (entry->pending && (!entry->loaded || animate) &&
@@ -126,10 +147,14 @@ struct StickerPlayback::Impl {
                 if (present) {
                     present(entry->item, entry->poster, {});
                 }
-                if (!life) {
+                if (!life || updates != expected) {
                     return;
                 }
-                if (!current(entry)) {
+                const bool still_current = current(entry);
+                if (!life || updates != expected) {
+                    return;
+                }
+                if (!still_current) {
                     continue;
                 }
             }
@@ -219,7 +244,12 @@ struct StickerPlayback::Impl {
                     auto& self = *life->impl_;
                     --self.jobs;
                     entry->busy = false;
-                    if (expected != self.generation || !self.current(entry)) {
+                    if (expected != self.generation) {
+                        return;
+                    }
+                    const auto expected_update = self.updates;
+                    const bool valid = self.current(entry);
+                    if (!life || self.updates != expected_update || !valid) {
                         return;
                     }
                     if (frame && (frame->timestamp_ms < 0 || frame->duration_ms < 0)) {
@@ -251,7 +281,7 @@ struct StickerPlayback::Impl {
                         if (self.visible && present) {
                             present(entry->item, {}, error);
                         }
-                        if (!life) {
+                        if (!life || self.updates != expected_update) {
                             return;
                         }
                     }
@@ -268,13 +298,19 @@ StickerPlayback::~StickerPlayback() {
     impl_->retire();
 }
 void StickerPlayback::clear() {
+    ++impl_->updates;
     impl_->retire();
 }
 void StickerPlayback::synchronize(StickerPlaybackScope scope, std::vector<StickerPlaybackItem> items, bool visible,
                                   bool animate, bool loop) {
     auto& self = *impl_;
+    const QPointer<StickerPlayback> life(this);
+    const auto expected_update = ++self.updates;
     if (scope != self.scope) {
         self.retire();
+        if (!life || self.updates != expected_update) {
+            return;
+        }
         self.scope = std::move(scope);
     }
     std::erase_if(items, [](const auto& item) {
@@ -297,25 +333,37 @@ void StickerPlayback::synchronize(StickerPlaybackScope scope, std::vector<Sticke
     self.visible = visible;
     self.animate = animate;
     self.loop = loop;
-    for (auto it = self.entries.begin(); it != self.entries.end();) {
-        if (std::find(self.wanted.begin(), self.wanted.end(), it.value()->item) == self.wanted.end()) {
-            const auto old = it.value();
-            it = self.entries.erase(it);
-            if (self.callbacks.present) {
-                self.callbacks.present(old->item, {}, {});
+    const auto snapshot = self.entries.values();
+    for (const auto& entry : snapshot) {
+        if (std::find(self.wanted.begin(), self.wanted.end(), entry->item) == self.wanted.end()) {
+            self.entries.remove(QString::fromStdString(entry->item.message));
+            const auto present = self.callbacks.present;
+            if (present) {
+                present(entry->item, {}, {});
+                if (!life || self.updates != expected_update) {
+                    return;
+                }
             }
         } else {
-            if (resumeLoop && it.value()->animated) {
-                if (it.value()->finished && it.value()->timed) {
-                    it.value()->origin = now - it.value()->last_timestamp;
+            if (resumeLoop && entry->animated) {
+                if (entry->finished && entry->timed) {
+                    entry->origin = now - entry->last_timestamp;
                 }
-                it.value()->finished = false;
+                entry->finished = false;
             }
-            if (resumed && self.current(it.value()) && self.callbacks.present &&
-                (!it.value()->poster.isNull() || it.value()->failed)) {
-                self.callbacks.present(it.value()->item, it.value()->poster, it.value()->error);
+            if (resumed) {
+                const bool valid = self.current(entry);
+                if (!life || self.updates != expected_update) {
+                    return;
+                }
+                const auto present = self.callbacks.present;
+                if (valid && present && (!entry->poster.isNull() || entry->failed)) {
+                    present(entry->item, entry->poster, entry->error);
+                    if (!life || self.updates != expected_update) {
+                        return;
+                    }
+                }
             }
-            ++it;
         }
     }
     if (visible && self.scope.backend && !self.wanted.empty()) {

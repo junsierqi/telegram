@@ -141,6 +141,11 @@ jobs:
           ./build-linux/client/src/json_parser_test
           ./build-linux/client/src/app_desktop_store_test
 
+      - name: Check shared sticker playback callback lifetimes
+        run: |
+          cmake --build build-linux --target sticker_playback_lifetime_test
+          ./build-linux/client/src/sticker_playback_lifetime_test
+
       - name: Run download policy and history tests
         run: |
           ./build-linux/client/src/local_download_index_test "$RUNNER_TEMP"
@@ -189,6 +194,11 @@ jobs:
         run: |
           ./build-macos/client/src/json_parser_test
           ./build-macos/client/src/app_desktop_store_test
+
+      - name: Check shared sticker playback callback lifetimes
+        run: |
+          cmake --build build-macos --target sticker_playback_lifetime_test
+          ./build-macos/client/src/sticker_playback_lifetime_test
 
       - name: Confirm .app bundles materialised
         run: |
@@ -243,6 +253,12 @@ jobs:
         run: |
           build\client\src\Release\json_parser_test.exe
           build\client\src\Release\app_desktop_store_test.exe
+
+      - name: Check shared sticker playback callback lifetimes
+        shell: cmd
+        run: |
+          cmake --build build --config Release --target sticker_playback_lifetime_test || exit /b 1
+          build\client\src\Release\sticker_playback_lifetime_test.exe || exit /b 1
 
       - name: Run download policy and history tests
         shell: cmd

@@ -67,3 +67,12 @@ section exposes this metadata. The native archive does not yet download the save
 library files themselves. Chat-history export uses normalized attributes for
 sticker, animation and explicitly sent file categories; real WebP export was
 checked with sticker-only and photo-only selections and original-byte equality.
+
+The shared playback callback lifetime regression reproduces a native access
+violation in the prior implementation when a callback destroys its owner.
+Callbacks now retain their callable and scope values, check QObject lifetime
+after return, and abandon interrupted work after reentrant synchronization.
+The focused regression covers synchronous and queued worker callbacks, clear,
+scope retirement and same-scope removal. Working-tree and isolated candidate
+binaries passed. CI jobs explicitly build and run it; remote execution remains
+unverified.
