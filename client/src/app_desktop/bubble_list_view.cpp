@@ -871,6 +871,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
         case GifKindRole: {
             if (m.deleted || media::is_sent_as_file(m.document_media)) return 0;
+            // A missing decoder entry has kind -1; it does not make a photo animated.
+            if (!media::is_animation(m.document_media, m.mime_type)) {
+                return 0;
+            }
             const auto info = gif_infos_.value(QString::fromStdString(m.attachment_id));
             return info.kind ? info.kind : (media::is_gifv(m.document_media, m.mime_type) ? 1 : 0);
         }
