@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.validate_channel_service import error
 from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
-from server.server.protocol import MessageType
+from server.server.protocol import MessageType, make_envelope
 from server.server.services.attachment_store import AttachmentBlobStore
 
 
@@ -55,6 +55,15 @@ def verify(attachment_dir: str, **storage: str) -> None:
         initial = query(alice)
         assert initial["revision"] == 1 and initial["items"] == [] and initial["next_offset"] == ""
         error(alice, QUERY, {"actor": "u_bob"}, "session_actor_mismatch")
+        alice.sequence += 1
+        invalid_unicode = app.dispatch({
+            **make_envelope(QUERY, correlation_id="gif-invalid-unicode", session_id=alice.credential,
+                            actor_user_id=alice.actor, sequence=alice.sequence),
+            "payload": {"actor": "u_alice", "query": "\ud800"},
+        })
+        assert invalid_unicode["type"] == "error"
+        assert invalid_unicode["payload"]["code"] == "invalid_input_payload"
+        error(alice, QUERY, {"actor": "u_alice", "query": "\U0001f600" * 1025}, "invalid_input_payload")
         original = publish(bob)
         source = query(alice, "cat")["items"]
         assert len(source) == 1 and source[0]["id"] == original and not source[0]["saved"]

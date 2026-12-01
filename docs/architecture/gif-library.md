@@ -8,7 +8,8 @@ must map its own document identities and authorization into those values.
 All requests require an authenticated session. `actor` must match its account.
 An empty query returns saved GIFs without pagination. A nonempty query searches
 saved GIFs and animated documents in chats the account can currently access.
-It does not query a global GIF provider. Search pages contain at most 30 items;
+It does not query a global GIF provider. Queries accept at most 4096 UTF-8 bytes
+and reject invalid Unicode. Search pages contain at most 30 items;
 `next_offset` is opaque and bound to the account, normalized query and library
 revision.
 

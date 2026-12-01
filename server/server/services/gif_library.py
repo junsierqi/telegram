@@ -113,6 +113,11 @@ class GifLibraryService:
         if (not isinstance(query, str) or len(query) > 4096 or "\0" in query
                 or not isinstance(offset, str) or len(offset) > 4096):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        try:
+            if len(query.encode("utf-8")) > 4096:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        except UnicodeEncodeError:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD) from None
         query = query.strip().casefold()
         with self._state.gif_libraries_lock:
             library = self._library(user_id)
