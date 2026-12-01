@@ -43,7 +43,7 @@ def main() -> int:
 
     print("[scenario] Edit proxy SOCKS5 reference surface")
     for token in (
-        'void show_proxy_edit_dialog()',
+        'QDialog* show_proxy_edit_dialog()',
         'setObjectName("proxyEditModal")',
         '"Edit proxy"',
         '"SOCKS5"',

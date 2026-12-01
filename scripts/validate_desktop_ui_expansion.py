@@ -146,12 +146,12 @@ def main() -> int:
         'class NativeSendFilesDialog final',
         'prepare_desktop_file(path)',
         'page->contextValid=valid',
-        'upload_prepared_attachments(files,caption,peer)',
+        'upload_prepared_attachments(files,live ? caption_state.text : caption,peer,restore_failed,options,caption_state)',
         'send_attachments(paths,asPhotos)',
         'attachment_drop_allowed()',
         'zone->containsDrop(zone->mapFrom(this,event->position().toPoint()))',
         'send_voice_attachment()',
-        'client->send_message(conversation, text, silent, scheduled_at_ms)',
+        'client->send_message(conversation,text,silent,scheduled_at_ms)',
         'get_int(',
     ):
         require(token in main_cpp, f"missing composer/drop token: {token}")

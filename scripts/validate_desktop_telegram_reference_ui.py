@@ -150,7 +150,9 @@ def main() -> int:
     require('setObjectName("contactsSearchInput")' in main_cpp, "contacts modal search/add input missing")
     require("client->list_contacts()" in main_cpp and "client->add_contact(user_id)" in main_cpp,
             "contacts modal must use real contact RPCs")
-    require('target.rfind("u_", 0) != 0' in main_cpp and "client->search_users(target, 1)" in main_cpp,
+    require('target.rfind("u_", 0) != 0' in main_cpp
+            and "client->search_users(target, explicitHandle ? 50 : 1)" in main_cpp
+            and "qstr(user.username).compare(qstr(target).mid(1), Qt::CaseInsensitive)==0" in main_cpp,
             "contacts modal should resolve usernames/display names before add_contact")
     require("--smoke-two-client-flow" in main_cpp, "desktop binary must expose two-client real-backend smoke")
     two_client = REPO / "scripts" / "validate_desktop_two_client_flow.py"
@@ -210,15 +212,16 @@ def main() -> int:
         require(token in main_cpp, f"Telegram-style interaction modal missing: {token}")
     require("void show_conversation_create_dialog(bool channel_mode)" in main_cpp,
             "New Group/New Channel must open a Telegram-style create dialog")
-    require("client->create_conversation(ids, title)" in main_cpp,
-            "create dialogs must use the real conversation RPC")
+    require("client->create_group(ids,title,timer)" in main_cpp
+            and "api.create_channel(title,description,username)" in main_cpp,
+            "create dialogs must use the group and channel service methods")
     require("show_search_results_dialog(chat_filter_->text().trimmed())" in main_cpp,
             "sidebar search should open the Telegram-style search results surface")
     require("menu.addAction(line_icon(\"photo\"" in main_cpp and "Save Received File" in main_cpp,
             "attachment button must open a Telegram-style attachment menu")
     print("[ok ] primary interaction entry points moved out of debug controls")
 
-    print("[scenario] pixel-parity wallpaper and executable GUI smoke")
+    print("[scenario] chat wallpaper and executable GUI smoke")
     require("paintTelegramDoodleWallpaper" in (REPO / "client" / "src" / "app_desktop" / "bubble_list_view.cpp").read_text(encoding="utf-8"),
             "BubbleListView must paint Telegram doodle wallpaper")
     require("--gui-smoke" in main_cpp, "app_desktop must expose --gui-smoke")

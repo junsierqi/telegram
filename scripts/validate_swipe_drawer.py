@@ -1,38 +1,4 @@
-"""Validator for M149 + M150 — swipe-to-reply gesture + sliding info drawer.
-
-Static analysis confirming the two final phase-c micro-milestones land in:
-
-  M149 — mobile QML swipe-right-to-reply
-    - ChatPage.qml delegate exposes `property real swipeOffset` with a
-      Behavior easing back to 0 on release.
-    - A reply-hint Label (↩ glyph) fades in proportional to swipeOffset
-      so the user sees the gesture register.
-    - The bubble's leftMargin / x is shifted by swipeOffset for live
-      feedback during the drag.
-    - MouseArea has onPressed (records pressX/pressY, resets state),
-      onPositionChanged (commits to horizontal drag only when |dx| > 12
-      and dx > 1.5 * dy so vertical scroll still wins), onReleased
-      (triggers reply when offset > 50 px), and onPressAndHold gated
-      so a real swipe doesn't ALSO open the long-press menu.
-    - On commit, page.replyToId/page.replyToText are populated and
-      composer.forceActiveFocus() is called so the user can type
-      immediately.
-
-  M150 — desktop sliding info drawer
-    - main.cpp show_chat_info_dialog uses Qt::FramelessWindowHint |
-      Qt::Tool so the panel reads as an attached drawer rather than a
-      floating dialog.
-    - Computes a docked geometry on the right edge of the main window
-      (panel width 360 px) and an off-screen geometry one panel further
-      right.
-    - Slide-in: QPropertyAnimation on "geometry" 220 ms, OutCubic curve,
-      DeleteWhenStopped.
-    - Close button hooks a slide-out animation (180 ms, InCubic) whose
-      finished signal accepts the dialog — so disappearance is a slide,
-      not a pop.
-
-Pure static — no Qt build needed.
-"""
+"""Check the mobile reply gesture and the desktop's in-window profile panel."""
 from __future__ import annotations
 
 import re
@@ -95,35 +61,24 @@ def main() -> int:
         "pressAndHold must early-return when draggingHorizontal is true"
     print("[ok ] long-press menu deferred when a horizontal drag is in progress")
 
-    print("[scenario] M150 — info dialog uses Tool + FramelessWindowHint")
+    print("[scenario] desktop chat info opens inside the same window")
     body = re.search(
         r"void\s+show_chat_info_dialog\s*\(\s*\)\s*\{(?P<b>.*?)\n\s{4}\}",
         m, re.DOTALL,
     )
     assert body, "show_chat_info_dialog body not found"
     bd = body.group("b")
-    assert "Qt::Tool" in bd and "Qt::FramelessWindowHint" in bd, \
-        "dialog must use Qt::Tool | Qt::FramelessWindowHint for the docked feel"
-    # Panel width + docked + off-screen geometries.
-    assert "panelW" in bd or re.search(r"panel\w*\s*=\s*360", bd), \
-        "must compute a panel width for the docked geometry"
-    assert "dockedGeo" in bd, "must define dockedGeo"
-    assert "offGeo" in bd, "must define an off-screen geometry"
-    print("[ok ] tool + frameless flags + dock/off geometries declared")
+    assert "set_details_panel_visible(true)" in bd and "set_right_info_mode(RightInfoMode::Profile)" in bd
+    assert "splitter->addWidget(details_panel_)" in m, "profile panel must belong to the main splitter"
+    assert "new QDialog" not in bd and "Qt::Tool" not in bd, "chat info created a separate window"
+    print("[ok ] chat info reuses the profile column")
 
-    print("[scenario] M150 — slide-in + slide-out QPropertyAnimation")
-    # In animation.
-    assert "QPropertyAnimation" in bd, "must use QPropertyAnimation"
-    assert 'setDuration(220)' in bd, "slide-in duration must be 220 ms"
-    assert "OutCubic" in bd, "slide-in easing must be OutCubic"
-    # Out animation tied to Close button.
-    assert "InCubic" in bd, "slide-out easing must be InCubic"
-    assert "&QDialog::accept" in bd, \
-        "out animation finished must connect to QDialog::accept"
-    # Sanity — both animations use DeleteWhenStopped so we don't leak.
-    assert bd.count("DeleteWhenStopped") >= 2, \
-        "both animations should start with DeleteWhenStopped"
-    print("[ok ] slide-in (220 ms OutCubic) + slide-out (180 ms InCubic) wired")
+    print("[scenario] the profile column uses shared show and hide behavior")
+    toggle = m.split("void set_details_panel_visible(bool visible)", 1)[1]
+    toggle = toggle.split("void adjust_window_for_details_panel(", 1)[0]
+    assert "details_panel_->setVisible(visible)" in toggle and "reset_info_navigation()" in toggle
+    assert "adjust_window_for_details_panel(visible ? column_width : -column_width)" in toggle
+    print("[ok ] profile navigation and layout follow column visibility")
 
     print("\nAll 5/5 scenarios passed.")
     return 0
