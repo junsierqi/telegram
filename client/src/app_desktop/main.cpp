@@ -12659,17 +12659,18 @@ private:
     void request_thumbnails_for_visible_messages() {
         if(!client_)return;const auto* conv=store_.selected_conversation();if(!conv)return;
         const auto preferences=native_auto_download_preferences();
-        for(auto it=conv->messages.rbegin();it!=conv->messages.rend();++it){
-            const auto& m=*it;if(m.deleted||m.attachment_id.empty()||m.mime_type.rfind("image/",0)!=0)continue;
-            const auto key=qstr(m.attachment_id);const bool gif=m.mime_type=="image/gif";
+        const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
+            if(aid.empty()||thumbnail_inflight_.size()>=8)return;
+            const auto key=qstr(aid);const bool gif=!option_photo&&m.mime_type=="image/gif";
             const auto type=gif?desktop_ui::NativeAutoDownloadType::Gif:desktop_ui::NativeAutoDownloadType::Photo;
-            if(!manual_gif_pending_.contains(qstr(m.message_id))&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,m.size_bytes,qstr(conv->conversation_id)))continue;
-            if(thumbnail_cache_.contains(key)||thumbnail_inflight_.contains(key))continue;
-            if(thumbnail_inflight_.size()>=8)break; // Enforce before insertion, including repeated scans.
+            const bool manual=!option_photo&&manual_gif_pending_.contains(qstr(m.message_id));
+            if(!manual&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,
+                option_photo ? 0 : m.size_bytes,qstr(conv->conversation_id)))return;
+            if(thumbnail_cache_.contains(key)||thumbnail_inflight_.contains(key))return;
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
-            const auto aid=m.attachment_id,messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
+            const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type]{
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,option_photo]{
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
@@ -12683,13 +12684,19 @@ private:
                         if(gif&&info.kind==1&&!image.isNull())asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(desktop_ui::PreparedFileContent::fromBytes(std::move(data)),qstr(filename));
                     }
                 }
-                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,image=std::move(image),info,asset=std::move(asset)]()mutable{
+                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
                     bool allowed=false;const auto preferences=native_auto_download_preferences();
                     for(const auto& peer:store_.conversations())if(peer.conversation_id==sourcePeer)
-                        for(const auto& m:peer.messages)if(m.message_id==messageId&&qstr(m.attachment_id)==key&&!m.deleted)
-                            allowed=(store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.contains(qstr(messageId)))||preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),type,m.size_bytes,qstr(peer.conversation_id));
+                        for(const auto& m:peer.messages)if(m.message_id==messageId&&!m.deleted) {
+                            const bool attached = option_photo ? m.poll && std::any_of(m.poll->options.begin(), m.poll->options.end(),
+                                [&](const auto& option) { return option.photo_attachment_id == aid; }) : m.attachment_id==aid;
+                            const bool manual = !option_photo&&store_.selected_conversation_id()==sourcePeer
+                                &&manual_gif_pending_.contains(qstr(messageId));
+                            allowed=attached&&(manual||preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),
+                                type,option_photo ? bytes : m.size_bytes,qstr(peer.conversation_id)));
+                        }
                     if(!allowed||image.isNull())return;
                     if(!thumbnail_cache_.contains(key)&&thumbnail_cache_.size()>=64){const auto old=thumbnail_cache_.begin().key();video_preview_durations_.remove(old);gif_preview_infos_.remove(old);if(const auto asset=gif_assets_.take(old))gif_asset_bytes_-=asset->content.size();thumbnail_cache_.remove(old);}
                     if(gif&&asset){
@@ -12701,8 +12708,18 @@ private:
                     thumbnail_cache_.insert(key,QPixmap::fromImage(image));if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
                     if(gif&&info.kind==0&&store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.remove(qstr(messageId))){open_photo_viewer(qstr(messageId));return;}
                     sync_inline_gifs();
+                    if(option_photo&&store_.selected_conversation_id()==sourcePeer&&thumbnail_cache_.size()<64)
+                        QTimer::singleShot(0,this,[this] { request_thumbnails_for_visible_messages(); });
                 },Qt::QueuedConnection);
             }).detach();
+        };
+        for(auto it=conv->messages.rbegin();it!=conv->messages.rend()&&thumbnail_inflight_.size()<8;++it){
+            const auto& m=*it;
+            if(m.deleted)continue;
+            if(m.mime_type.rfind("image/",0)==0)
+                request(m,m.attachment_id,false);
+            if(m.poll)for(const auto& option:m.poll->options)
+                request(m,option.photo_attachment_id,true);
         }
     }
 
@@ -34883,6 +34900,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         "another account could not read or vote on the new poll");
                 require(wait_for([&] { return find_poll() && find_poll()->poll->options[1].vote_count == 1; }),
                         "the desktop missed the other device's live vote");
+                QModelIndex inline_poll;
+                require(wait_for([&] {
+                    const auto* model = messages_->model();
+                    for (int row = 0; row < model->rowCount(); ++row) {
+                        const auto index = model->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() != qstr(poll_id)) continue;
+                        const auto body = index.data(desktop_ui::BubbleMessageModel::PollBodyRole).toMap();
+                        const auto choices = body.value("options").toList();
+                        if (choices.size() == 2 && !choices[1].toMap().value("photo").value<QPixmap>().isNull()) {
+                            inline_poll = index;
+                            return true;
+                        }
+                    }
+                    return false;
+                }), "the timeline did not load its option photo");
+                QStyleOptionViewItem poll_style;
+                poll_style.widget = messages_->viewport();
+                poll_style.rect = QRect(0, 0, messages_->viewport()->width(), 1);
+                const auto* poll_delegate = messages_->itemDelegate();
+                poll_style.rect.setHeight(poll_delegate->sizeHint(poll_style, inline_poll).height());
+                QImage painted_poll(poll_style.rect.size(), QImage::Format_RGB32);
+                painted_poll.fill(Qt::black);
+                { QPainter painter(&painted_poll); poll_delegate->paint(&painter, poll_style, inline_poll); }
+                bool painted_option = false;
+                for (int y = 0; y < painted_poll.height() && !painted_option; ++y)
+                    for (int x = 0; x < painted_poll.width() && !painted_option; ++x)
+                        painted_option = painted_poll.pixelColor(x, y) == QColor("#379954");
+                require(painted_option, "the chat bubble did not draw the downloaded poll option photo");
                 QMenu poll_menu(this);
                 populate_message_context_menu(&poll_menu, qstr(poll_id));
                 QAction* view_poll = nullptr;

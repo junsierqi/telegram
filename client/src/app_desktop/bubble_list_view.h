@@ -99,6 +99,7 @@ public:
         ContactProfileRole,
         TextFormattingRole,
         PollMessageRole,
+        PollBodyRole,
         ChecklistMessageRole,
     };
 
@@ -211,6 +212,7 @@ private:
         int thumbnailWidth = 0;
         int fileCardHeight = 0;
         int pollCardHeight = 0;
+        int pollCardWidth = 0;
         int systemHeight = 0;
         int textHeight = 0;
         int linkPreviewHeight = 0;

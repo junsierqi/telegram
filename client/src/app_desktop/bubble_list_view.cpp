@@ -269,6 +269,107 @@ QStringList native_text_lines(QString text,const QFont& font,int width,int limit
     }
     layout.endLayout(); return result;
 }
+
+struct PollCardLayout {
+    QStringList question;
+    QStringList description;
+    int optionHeight = 28;
+};
+
+PollCardLayout poll_card_layout(const QVariantMap& poll, int width) {
+    PollCardLayout result;
+    const int text_width = std::max(1, width - 4);
+    result.question = native_text_lines(poll.value("question").toString(), base_font(13, true), text_width, 5);
+    result.description = native_text_lines(poll.value("description").toString(), base_font(13), text_width, 3);
+    const auto options = poll.value("options").toList();
+    if (std::any_of(options.cbegin(), options.cend(), [](const auto& option) {
+        return option.toMap().value("hasPhoto").toBool();
+    })) result.optionHeight = 48;
+    return result;
+}
+
+int poll_card_height(const QVariantMap& poll, const PollCardLayout& layout) {
+    const auto title_height = QFontMetrics(base_font(13, true)).lineSpacing();
+    const auto text_height = QFontMetrics(base_font(13)).lineSpacing();
+    return int(layout.question.size()) * title_height + int(layout.description.size()) * text_height
+        + 24 + int(poll.value("options").toList().size()) * layout.optionHeight + 22;
+}
+
+void paint_poll_card(QPainter* painter, const QRect& rect, const QVariantMap& poll,
+                     const QColor& text, const QColor& secondary, const QColor& accent) {
+    const auto layout = poll_card_layout(poll, rect.width());
+    painter->save();
+    painter->setClipRect(rect, Qt::IntersectClip);
+    int y = rect.top();
+    const auto paint_lines = [&](const QStringList& lines, const QFont& font) {
+        painter->setFont(font);
+        const auto height = painter->fontMetrics().lineSpacing();
+        for (const auto& line : lines) {
+            painter->drawText(QRect(rect.left(), y, rect.width(), height),
+                              Qt::AlignVCenter | Qt::TextSingleLine, line);
+            y += height;
+        }
+    };
+    painter->setPen(text);
+    paint_lines(layout.question, base_font(13, true));
+    paint_lines(layout.description, base_font(13));
+    painter->setPen(secondary);
+    painter->setFont(base_font(11));
+    painter->drawText(QRect(rect.left(), y, rect.width(), 18), Qt::AlignVCenter, poll.value("status").toString());
+    y += 24;
+    const auto options = poll.value("options").toList();
+    const bool results = poll.value("results").toBool();
+    const int leading = results ? 38 : 24;
+    const int trailing = layout.optionHeight == 48 ? 48 : 0;
+    const int option_width = std::max(1, rect.width() - leading - trailing - 4);
+    for (const auto& option : options) {
+        const auto row = option.toMap();
+        const bool picked = row.value("picked").toBool();
+        const int percent = row.value("percent").toInt();
+        const int center_y = y + layout.optionHeight / 2;
+        const auto photo = row.value("photo").value<QPixmap>();
+        if (!photo.isNull()) {
+            const auto size = photo.size().scaled(QSize(42, 42), Qt::KeepAspectRatio);
+            painter->drawPixmap(QRect(rect.right() - 22 - size.width() / 2, center_y - size.height() / 2,
+                                      size.width(), size.height()), photo);
+        }
+        if (results) {
+            painter->setPen(picked ? accent : secondary);
+            painter->setFont(base_font(11, picked));
+            painter->drawText(QRect(rect.left(), y, leading - 4, layout.optionHeight), Qt::AlignVCenter,
+                              QString::number(percent) + QLatin1Char('%'));
+            QColor track = accent;
+            track.setAlpha(60);
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(track);
+            const QRect progress(rect.left() + leading, center_y + 9, option_width, 3);
+            painter->drawRoundedRect(progress, 1.5, 1.5);
+            painter->setBrush(accent);
+            if (percent > 0)
+                painter->drawRoundedRect(QRect(progress.topLeft(), QSize(std::max(1, qRound(option_width * percent / 100.)), 3)),
+                                         1.5, 1.5);
+        } else {
+            painter->setPen(QPen(picked ? accent : secondary, 1.3));
+            painter->setBrush(Qt::NoBrush);
+            painter->drawEllipse(QRect(rect.left() + 2, center_y - 7, 14, 14));
+            if (picked) {
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(accent);
+                painter->drawEllipse(QRect(rect.left() + 6, center_y - 3, 6, 6));
+            }
+        }
+        painter->setPen(text);
+        painter->setFont(base_font(13));
+        painter->drawText(QRect(rect.left() + leading, y - (results ? 3 : 0), option_width, layout.optionHeight),
+                          Qt::AlignVCenter | Qt::TextSingleLine,
+                          painter->fontMetrics().elidedText(row.value("text").toString(), Qt::ElideRight, option_width));
+        y += layout.optionHeight;
+    }
+    painter->setPen(accent);
+    painter->setFont(base_font(12, true));
+    painter->drawText(QRect(rect.left(), y, rect.width(), 20), Qt::AlignVCenter, QStringLiteral("View poll"));
+    painter->restore();
+}
 LinkPreviewTextLayout link_preview_layout(const BubbleLinkPreview& data,int width) {
     LinkPreviewTextLayout result; width=std::max(1,width-17);
     result.lineHeight=std::max(QFontMetrics(base_font(13)).height(),QFontMetrics(base_font(13,true)).height());
@@ -554,7 +655,7 @@ void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbn
     video_durations_ = videoDurations;
     if (!messages_.empty()) {
         emit dataChanged(index(0), index(static_cast<int>(messages_.size()) - 1),
-                         {ThumbnailRole,VideoDurationRole,GifKindRole,GifLoadedRole,MediaDimensionsRole});
+                         {ThumbnailRole,VideoDurationRole,GifKindRole,GifLoadedRole,MediaDimensionsRole,PollBodyRole});
     }
 }
 
@@ -652,6 +753,37 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
         case PollMessageRole: return !m.deleted && m.poll.has_value();
+        case PollBodyRole: {
+            if (m.deleted || !m.poll) return {};
+            const auto& poll = *m.poll;
+            const bool voted = poll.my_choices && !poll.my_choices->empty();
+            const bool results = !poll.results_hidden && (poll.closed || voted);
+            QVariantList options;
+            for (int position = 0; position < int(poll.options.size()); ++position) {
+                const int index = poll.option_at(position);
+                const auto& choice = poll.options[index];
+                const bool picked = voted
+                    && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end();
+                const auto photo_id = QString::fromStdString(choice.photo_attachment_id);
+                options.push_back(QVariantMap{
+                    {"text", QString::fromStdString(choice.text)},
+                    {"picked", picked},
+                    {"percent", results && poll.total_voters > 0
+                        ? int(std::clamp(qRound(100. * choice.vote_count / poll.total_voters), 0, 100)) : 0},
+                    {"hasPhoto", !photo_id.isEmpty()},
+                    {"photo", QVariant::fromValue(thumbnails_.value(photo_id))},
+                });
+            }
+            return QVariantMap{
+                {"question", QString::fromStdString(m.text)},
+                {"description", QString::fromStdString(poll.description)},
+                {"status", poll.closed ? QStringLiteral("Poll ended")
+                    : poll.quiz ? QStringLiteral("Quiz")
+                    : poll.public_votes ? QStringLiteral("Public poll") : QStringLiteral("Anonymous poll")},
+                {"results", results},
+                {"options", options},
+            };
+        }
         case ChecklistMessageRole: return !m.deleted && m.checklist.has_value();
         case TextFormattingRole:
             return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
@@ -871,7 +1003,7 @@ QVector<QPair<QString,QRect>> BubbleDelegate::reactionRects(const QStyleOptionVi
     if(!selectable_timeline_message(index)) return result;
     auto option=original; option.rect.setTop(option.rect.top()+topPadding(original,index));
     const auto layout=measure(index,option.rect.width()); if(layout.reactionsHeight<=0) return result;
-    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),photo=native_media(index) && layout.textHeight==0;
+    const bool outgoing=index.data(BubbleMessageModel::OutgoingRole).toBool(),photo=native_media(index) && layout.textHeight==0 && layout.pollCardHeight==0;
     int x=outgoing ? option.rect.right()-kSideMargin-layout.bubbleSize.width() : option.rect.left()+kSideMargin+(index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize+kAvatarBubbleGap-1);
     const int right=x+layout.bubbleSize.width()-1;
     x+=qRound(selection_progress_*std::clamp(qreal(option.rect.right()-right-11-30),-30.,0.));
@@ -1035,7 +1167,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     const bool deleted = index.data(BubbleMessageModel::DeletedRole).toBool();
     const bool systemMessage = sample_system_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
-    const bool pollMessage = sample_poll_message(index);
+    const auto poll_body = index.data(BubbleMessageModel::PollBodyRole).toMap();
+    const bool pollMessage = sample_poll_message(index) || !poll_body.isEmpty();
     if(systemMessage || dateChipMessage) { m.bubbleSize=service_pill_size(strip_message_markers(text,true),viewportWidth); m.systemHeight=m.bubbleSize.height(); return m; }
     // Section heights are shared with paint().
     if (!outgoing && !sender.isEmpty()) m.senderHeight = 18;
@@ -1094,7 +1227,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     if ((!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
         m.fileCardHeight = 44;
     }
-    if (pollMessage) {
+    if (!poll_body.isEmpty()) {
+        m.pollCardWidth = std::min(contentMax, std::max(250, m.thumbnailWidth));
+        m.pollCardHeight = poll_card_height(poll_body, poll_card_layout(poll_body, m.pollCardWidth));
+    } else if (pollMessage) {
+        m.pollCardWidth = 250;
         m.pollCardHeight = 76;
     }
 
@@ -1114,8 +1251,8 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         textRect=QRect(0,0,contentMax,static_cast<int>(std::ceil(document.size().height())));
     }
     m.textHeight = shownText.isEmpty() ? 0 : std::max(textRect.height(), fm.lineSpacing());
-    if(m.thumbnailHeight>0 && m.textHeight==0) { m.footerHeight=0; if(!photo) m.thumbnailHeight-=6; }
-    else if(photo && m.textHeight>0) m.thumbnailHeight+=5; // mediaCaptionSkip
+    if(m.thumbnailHeight>0 && m.textHeight==0 && poll_body.isEmpty()) { m.footerHeight=0; if(!photo) m.thumbnailHeight-=6; }
+    else if(photo && (m.textHeight>0 || !poll_body.isEmpty())) m.thumbnailHeight+=5; // mediaCaptionSkip
 
     int textWidth = std::min(contentMax, std::max(kMinBubbleWidth, textRect.width()));
     if(m.fileCardHeight>0) { if(m.textHeight==0 && reactions.isEmpty()) m.footerHeight=0; else m.fileCardHeight=50; }
@@ -1133,7 +1270,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         textWidth=contentMax;
     }
 
-    m.reactionsHeight=native_reaction_size(reactions,photo && m.textHeight==0 ? m.thumbnailWidth : contentMax).height();
+    m.reactionsHeight=native_reaction_size(reactions,photo && m.textHeight==0 && m.pollCardHeight==0 ? m.thumbnailWidth : contentMax).height();
 
     const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
     const int footer_width=footer_info_width(index,stamp,outgoing);
@@ -1155,7 +1292,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     }
     int contentWidth = std::max({textWidth, footer_width, m.thumbnailWidth,native_reaction_size(reactions,contentMax).width(),
                                  m.fileCardHeight > 0 ? fileWidth : 0,
-                                 m.pollCardHeight > 0 ? 250 : 0,
+                                 m.pollCardWidth,
                                  m.systemHeight > 0 ? 230 : 0});
     // Reply quote needs at least ~60% of max width to look right.
     if (!replyTo.isEmpty()) {
@@ -1184,7 +1321,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         contentHeight+=m.footerHeight-14;
     }
     const int topInset=photo && m.senderHeight+m.forwardedHeight+m.replyHeight==0 ? 0 : kBubblePaddingY;
-    const int bottomInset=photo && m.textHeight==0 ? 0 : kBubblePaddingY;
+    const int bottomInset=photo && m.textHeight==0 && m.pollCardHeight==0 ? 0 : kBubblePaddingY;
     m.bubbleSize = QSize(contentWidth + 2 * kBubblePaddingX,contentHeight+topInset+bottomInset);
     return m;
 }
@@ -1258,7 +1395,8 @@ void BubbleDelegate::paint(QPainter* painter,
     const bool match = index.data(BubbleMessageModel::MatchRole).toBool();
     const bool systemMessage = sample_system_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
-    const bool pollMessage = sample_poll_message(index);
+    const auto poll_body = index.data(BubbleMessageModel::PollBodyRole).toMap();
+    const bool pollMessage = sample_poll_message(index) || !poll_body.isEmpty();
     const bool hovered = index.row() == hovered_row_;
     const bool pressed = index.row() == pressed_row_;
 
@@ -1300,7 +1438,7 @@ void BubbleDelegate::paint(QPainter* painter,
 
     // Message::needInfoDisplay keeps reactions outside a photo that ends
     // the bubble, including photos with a name/forward/reply header.
-    const bool photoReactionsOutside=native_media(index) && layout.textHeight==0 && layout.reactionsHeight>0;
+    const bool photoReactionsOutside=native_media(index) && layout.textHeight==0 && layout.pollCardHeight==0 && layout.reactionsHeight>0;
     const auto bubbleBody=photoReactionsOutside ? bubbleRect.adjusted(0,0,0,-layout.reactionsHeight) : bubbleRect;
     const auto id=index.data(BubbleMessageModel::MessageIdRole).toString();
     const bool selected=selected_ids_.contains(id);
@@ -1491,7 +1629,7 @@ void BubbleDelegate::paint(QPainter* painter,
                     painter->setPen(foreground);painter->drawText(badge.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter,status);
                 }
             }
-            if(layout.textHeight==0&&(!gif||gifInfo)) imageInfoBounds=media;
+            if(layout.textHeight==0&&layout.pollCardHeight==0&&(!gif||gifInfo)) imageInfoBounds=media;
             if(photo) painter->restore();
             y += layout.thumbnailHeight;
         }
@@ -1534,9 +1672,11 @@ void BubbleDelegate::paint(QPainter* painter,
         y+=layout.fileCardHeight+documentTopMinus;
     }
 
-    // Poll card — visual surface for poll messages while the server RPCs
-    // continue to own vote/close behavior.
-    if (pollMessage && layout.pollCardHeight > 0) {
+    if (!poll_body.isEmpty() && layout.pollCardHeight > 0) {
+        const QRect poll(content.left(), y, std::min(content.width(), layout.pollCardWidth), layout.pollCardHeight);
+        paint_poll_card(painter, poll, poll_body, primaryText, metaText, accentText);
+        y += layout.pollCardHeight;
+    } else if (pollMessage && layout.pollCardHeight > 0) {
         QRect poll(content.left(), y, content.width(), layout.pollCardHeight - 6);
         painter->setPen(QPen(QColor(palette_.primary), 1));
         painter->setBrush(outgoing && !failed ? QColor(255, 255, 255, 36)
