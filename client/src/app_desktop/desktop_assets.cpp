@@ -27,9 +27,8 @@
 #include <random>
 #include <limits>
 
-// Pinned upstream MIT implementation, deliberately compiled in this single TU.
-// It must not also be added to the application's target_sources list.
-#include "assets/native/qrcodegen/qrcodegen.cpp"
+// Pinned upstream MIT encoder is linked through its Qt-free library target.
+#include "qrcodegen.hpp"
 
 namespace desktop_assets {
 namespace {
@@ -543,7 +542,7 @@ QVector<int> native_phone_groups(const QString& calling_code,const QString& tail
 
 const QVector<CountryChoice>& native_countries() {
     static const QVector<CountryChoice> result = {
-#include "assets/native/countries.inc"
+#include "countries/countries.inc"
     };
     return result;
 }

@@ -233,9 +233,15 @@ if(Qt6_FOUND)
         AUTOMOC ON
     )
 
+    add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/qrcodegen" "${CMAKE_CURRENT_BINARY_DIR}/qrcodegen")
+    qt_add_resources(app_desktop desktop_qrcode_legal PREFIX "/native/qrcodegen"
+        BASE "${PROJECT_SOURCE_DIR}/third_party/qrcodegen"
+        FILES "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/LICENSE-MIT.txt"
+              "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/provenance.json")
     target_link_libraries(app_desktop
         PRIVATE
             chat_desktop_presentation
+        client_qrcode
             Qt6::Widgets
     )
 

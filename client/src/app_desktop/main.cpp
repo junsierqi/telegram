@@ -26,7 +26,7 @@
 #include "app_desktop/desktop_rich_message.h"
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
-#include "app_desktop/assets/native/qrcodegen/qrcodegen.hpp"
+#include "qrcodegen.hpp"
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/prepared_files.h"
 #include "app_desktop/prepared_archive.h"

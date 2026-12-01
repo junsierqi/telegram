@@ -4256,9 +4256,9 @@
       "required": true,
       "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.cpp",
       "source_evidence": "Project Nayuki QR Code generator v1.8.0 peeled commit 720f62bddb7226106071d4728c292cb1df519ceb https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.cpp",
-      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; included in desktop_assets.cpp as one translation unit, with integer-module Qt rendering and four-module quiet zone.",
+      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; compiled in the client_qrcode library, with integer-module Qt rendering and four-module quiet zone.",
       "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/qrcodegen/qrcodegen.cpp",
+      "implementation_target": "third_party/qrcodegen/qrcodegen.cpp",
       "license": "MIT"
     },
     {
@@ -4270,9 +4270,9 @@
       "required": true,
       "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.hpp",
       "source_evidence": "Project Nayuki QR Code generator v1.8.0 peeled commit 720f62bddb7226106071d4728c292cb1df519ceb https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.hpp",
-      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; included in desktop_assets.cpp as one translation unit, with integer-module Qt rendering and four-module quiet zone.",
+      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; compiled in the client_qrcode library, with integer-module Qt rendering and four-module quiet zone.",
       "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/qrcodegen/qrcodegen.hpp",
+      "implementation_target": "third_party/qrcodegen/qrcodegen.hpp",
       "license": "MIT"
     },
     {
@@ -4308,7 +4308,7 @@
       "source_evidence": "https://github.com/telegramdesktop/tdesktop/blob/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/SourceFiles/countries/countries_instance.cpp#L18-L250",
       "handling_decision": "Project all 231 checked-in fallback rows to name, ISO2 and first calling code without inferred or network data.",
       "status": "reused",
-      "implementation_target": "client/src/app_desktop/assets/native/countries.inc"
+      "implementation_target": "client/src/countries/countries.inc"
     },
     {
       "id": "A-native-icons-menu-show_in_chat-png",
