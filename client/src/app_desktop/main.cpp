@@ -35401,6 +35401,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && hidden_quiz.poll->explanation_photo_id.empty()
                         && member->fetch_attachment(quiz_photo_id).error_code == "attachment_access_denied",
                         "timed quiz did not persist its deadline or leaked the answer");
+                QTemporaryDir quiz_archives;
+                require(quiz_archives.isValid(), "the quiz export fixture could not create a destination");
+                const auto verify_quiz_archive = [&](bool allow_feedback) {
+                    desktop_ui::ChatExportOptions options;
+                    options.destination = quiz_archives.path();
+                    options.title = "Poll export";
+                    options.json = true;
+                    options.html = true;
+                    options.media_mask = 1;
+                    options.max_attachment_size = 1024 * 1024;
+                    const auto export_result = desktop_ui::export_chat_history(*member, groupId, options, std::atomic_bool(false));
+                    require(export_result.error.isEmpty() && !export_result.directory.isEmpty(), "the authorized quiz archive could not be saved");
+                    const QDir archive(export_result.directory);
+                    QFile manifest(archive.filePath("result.json"));
+                    QFile html(archive.filePath("messages.html"));
+                    require(manifest.open(QIODevice::ReadOnly) && html.open(QIODevice::ReadOnly), "the quiz archive lost its formats");
+                    const auto rows = QJsonDocument::fromJson(manifest.readAll()).object().value("messages").toArray();
+                    const auto poll_from_archive = [&](const std::string& id) {
+                        for (const auto& row : rows) {
+                            if (row.toObject().value("id").toString() == qstr(id))
+                                return row.toObject().value("poll").toObject();
+                        }
+                        return QJsonObject();
+                    };
+                    const auto choices = poll_from_archive(poll_id).value("choices").toArray();
+                    require(choices.size() == 2, "the archive did not retain both poll options");
+                    const auto choice = choices.at(1).toObject();
+                    const auto choice_photo = choice.value("photo_file").toString();
+                    require(!choice_photo.isEmpty() && QImage(archive.filePath(choice_photo)).size() == QSize(160, 120),
+                            "the archive lost the selected option photo");
+                    const auto saved_quiz = poll_from_archive(quiz_id);
+                    const auto feedback = saved_quiz.value("explanation_photo_file").toString();
+                    const auto html_text = html.readAll();
+                    require(saved_quiz.value("results_hidden").toBool() && !saved_quiz.contains("total_voters"),
+                            "the archive exposed hidden quiz tallies");
+                    if (allow_feedback) {
+                        require(!feedback.isEmpty() && QImage(archive.filePath(feedback)).size() == QSize(160, 120)
+                                && html_text.contains(feedback.toUtf8()), "the archive lost authorized quiz feedback");
+                    } else {
+                        require(feedback.isEmpty() && !saved_quiz.contains("explanation")
+                                && !html_text.contains("Quiz explanation from desktop"), "the archive exposed quiz feedback before voting");
+                    }
+                };
+                verify_quiz_archive(false);
                 const auto answer = member->vote_poll(groupId, quiz_id, {1});
                 require(answer.poll && answer.poll->my_choices == std::vector<int>{1}
                         && answer.poll->correct_options == std::vector<int>{0}
@@ -35409,6 +35453,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && decode_project_avatar(member->fetch_attachment(quiz_photo_id)).size() == QSize(160, 120)
                         && !member->vote_poll(groupId, quiz_id, {0}).ok,
                         "quiz feedback, hidden totals or one-vote rule did not match the desktop settings");
+                verify_quiz_archive(true);
                 show_poll_results(qstr(quiz_id));
                 auto* quiz_results = first_top_level("pollResultsModal");
                 require(quiz_results && wait_for([&] {

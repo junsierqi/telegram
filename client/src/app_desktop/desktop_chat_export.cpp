@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -52,7 +53,16 @@ bool in_range(const backend::SyncedMessage& message, const ChatExportOptions& op
         && (!options.till.isValid() || message.created_at_ms <= options.till.toMSecsSinceEpoch());
 }
 
-QJsonObject message_json(const backend::SyncedMessage& message, const QString& file) {
+struct ExportedAttachments {
+    QString file;
+    QHash<QString, QString> poll_photos;
+
+    QString poll_photo(const std::string& attachment) const {
+        return poll_photos.value(QString::fromStdString(attachment));
+    }
+};
+
+QJsonObject message_json(const backend::SyncedMessage& message, const ExportedAttachments& attachments) {
     const auto from_string = &QString::fromStdString;
     QJsonArray spans;
     for (const auto& span : message.formatting.spans) {
@@ -77,19 +87,24 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
     if (!message.attachment_id.empty()) {
         row.insert("attachment", QJsonObject{{"name", from_string(message.filename)},
             {"mime_type", from_string(message.mime_type)}, {"size_bytes", static_cast<qint64>(message.size_bytes)},
-            {"file", file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(file)}});
+            {"file", attachments.file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(attachments.file)}});
     }
     if (const auto& poll = message.poll) {
         QJsonArray choices;
         for (const auto& option : poll->options) {
             QJsonObject choice{{"text", from_string(option.text)}};
             if (!poll->results_hidden) choice.insert("votes", option.vote_count);
+            const auto photo = attachments.poll_photo(option.photo_attachment_id);
+            if (!photo.isEmpty()) choice.insert("photo_file", photo);
             choices.append(choice);
         }
         QJsonObject result{{"choices", choices}, {"multiple_choice", poll->multiple_choice},
             {"closed", poll->closed}, {"results_hidden", poll->results_hidden}};
         if (!poll->results_hidden) result.insert("total_voters", poll->total_voters);
         if (!poll->description.empty()) result.insert("description", from_string(poll->description));
+        if (!poll->explanation.empty()) result.insert("explanation", from_string(poll->explanation));
+        const auto explanation_photo = attachments.poll_photo(poll->explanation_photo_id);
+        if (!explanation_photo.isEmpty()) result.insert("explanation_photo_file", explanation_photo);
         if (poll->close_at_ms > 0) result.insert("deadline_unix_ms", static_cast<qint64>(poll->close_at_ms));
         row.insert("poll", result);
     }
@@ -105,7 +120,7 @@ QJsonObject message_json(const backend::SyncedMessage& message, const QString& f
     return row;
 }
 
-QByteArray message_html(const backend::SyncedMessage& message, const QString& file) {
+QByteArray message_html(const backend::SyncedMessage& message, const ExportedAttachments& attachments) {
     const auto sender = QString::fromStdString(message.sender_user_id).toHtmlEscaped();
     const auto date = QDateTime::fromMSecsSinceEpoch(message.created_at_ms, QTimeZone::UTC).toString(Qt::ISODate);
     const auto body = QString::fromStdString(message.text).toHtmlEscaped();
@@ -116,9 +131,14 @@ QByteArray message_html(const backend::SyncedMessage& message, const QString& fi
         for (const auto& option : poll->options) {
             html += "<li>" + QString::fromStdString(option.text).toHtmlEscaped();
             if (!poll->results_hidden) html += " (" + QString::number(option.vote_count) + ")";
+            const auto photo = attachments.poll_photo(option.photo_attachment_id);
+            if (!photo.isEmpty()) html += " <a href=\"" + photo + "\">Option photo</a>";
             html += "</li>";
         }
         html += "</ul>";
+        if (!poll->explanation.empty()) html += "<p>" + QString::fromStdString(poll->explanation).toHtmlEscaped() + "</p>";
+        const auto explanation_photo = attachments.poll_photo(poll->explanation_photo_id);
+        if (!explanation_photo.isEmpty()) html += "<p><a href=\"" + explanation_photo + "\">Explanation photo</a></p>";
     }
     if (const auto& checklist = message.checklist) {
         html += "<ul>";
@@ -126,7 +146,7 @@ QByteArray message_html(const backend::SyncedMessage& message, const QString& fi
             html += QString("<li>") + (task.done_at_ms > 0 ? "[x] " : "[ ] ") + QString::fromStdString(task.text).toHtmlEscaped() + "</li>";
         html += "</ul>";
     }
-    if (!file.isEmpty()) html += "<p><a download href=\"" + file + "\">" + name + "</a></p>";
+    if (!attachments.file.isEmpty()) html += "<p><a download href=\"" + attachments.file + "\">" + name + "</a></p>";
     else if (!message.attachment_id.empty()) html += "<p>" + name + " (not included)</p>";
     return (html + "</article>\n").toUtf8();
 }
@@ -170,6 +190,7 @@ ChatExportResult export_chat_history(backend::ChatBackend& service,
     const std::string& conversation_id, const ChatExportOptions& options,
     const std::atomic_bool& cancelled) {
     const ChatExportResult write_error{{}, "The export could not be written to the selected folder."};
+    const ChatExportResult download_error{{}, "An attachment could not be downloaded. The export has not been saved."};
     if (cancelled.load()) return {};
     if (options.from.isValid() && options.till.isValid() && options.from > options.till)
         return {{}, "The start date must be before the end date."};
@@ -198,7 +219,7 @@ ChatExportResult export_chat_history(backend::ChatBackend& service,
         for (const auto& message : page->messages) {
             if (cancelled.load()) return {};
             if (!in_range(message, options)) continue;
-            QString file;
+            ExportedAttachments attachments;
             if (!message.attachment_id.empty() && message.size_bytes >= 0 &&
                 message.size_bytes <= options.max_attachment_size && options.media_mask != 0) {
                 const auto [category, extension] = attachment_type(message);
@@ -207,19 +228,38 @@ ChatExportResult export_chat_history(backend::ChatBackend& service,
                     if (cancelled.load()) return {};
                     if (!bytes.ok || bytes.attachment_id != message.attachment_id ||
                         bytes.content.size() != static_cast<size_t>(message.size_bytes)) {
-                        return {{}, "An attachment could not be downloaded. The export has not been saved."};
+                        return download_error;
                     }
                     if (media_count == 0 && !output.mkdir("media")) return write_error;
-                    file = "media/" + QString::number(++media_count) + extension;
-                    if (!write_file(output.filePath(file), QByteArray::fromStdString(bytes.content))) return write_error;
+                    attachments.file = "media/" + QString::number(++media_count) + extension;
+                    if (!write_file(output.filePath(attachments.file), QByteArray::fromStdString(bytes.content))) return write_error;
+                }
+            }
+            if (message.poll && (options.media_mask & 1) && options.max_attachment_size > 0) {
+                std::set<std::string> photos;
+                for (const auto& choice : message.poll->options)
+                    if (!choice.photo_attachment_id.empty()) photos.insert(choice.photo_attachment_id);
+                if (!message.poll->explanation_photo_id.empty()) photos.insert(message.poll->explanation_photo_id);
+                for (const auto& id : photos) {
+                    if (cancelled.load()) return {};
+                    const auto response = service.fetch_attachment(id);
+                    if (cancelled.load()) return {};
+                    if (!response.ok || response.attachment_id != id || response.mime_type != "image/png"
+                        || response.content.empty() || response.content.size() != size_t(response.size_bytes))
+                        return download_error;
+                    if (response.size_bytes > options.max_attachment_size) continue;
+                    if (media_count == 0 && !output.mkdir("media")) return write_error;
+                    const auto file = "media/" + QString::number(++media_count) + ".png";
+                    if (!write_file(output.filePath(file), QByteArray::fromStdString(response.content))) return write_error;
+                    attachments.poll_photos.insert(QString::fromStdString(id), file);
                 }
             }
             has_messages = true;
             if (options.json) {
                 if (!json.isEmpty()) json += ",\n";
-                json += QJsonDocument(message_json(message, file)).toJson(QJsonDocument::Compact);
+                json += QJsonDocument(message_json(message, attachments)).toJson(QJsonDocument::Compact);
             }
-            if (options.html) html += message_html(message, file);
+            if (options.html) html += message_html(message, attachments);
         }
         if (has_messages) {
             const auto number = QString::number(pages++);
