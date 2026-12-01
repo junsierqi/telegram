@@ -6,6 +6,7 @@
 #include "exports/export_preferences.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/settings/account_inactivity_pane.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
@@ -258,6 +259,7 @@ using telegram_like::client::app_desktop::DesktopModalHost;
 using telegram_like::client::app_desktop::DesktopCaption;
 
 namespace desktop_ui = telegram_like::client::app_desktop;
+namespace privacy = telegram_like::client::privacy;
 namespace client_media = telegram_like::client::media;
 
 QList<QPushButton*> native_emoji_section_cells(QWidget* panel,int section) {
@@ -18155,6 +18157,159 @@ protected:
             });
     }
 
+    template <typename Call, typename Complete>
+    void run_account_inactivity_task(QDialog* page, Call call, Complete complete) {
+        if (desktop_ui::is_preview_backend(*client_)) {
+            complete(call(*client_));
+            return;
+        }
+        run_project_invite_task(page, std::move(call), std::move(complete));
+    }
+
+    void refresh_account_inactivity_row(QPointer<QDialog> page, QPointer<NativeSettingsRow> row) {
+        if (!page || !row) {
+            return;
+        }
+        if (!client_ || !client_->capabilities().account_inactivity) {
+            row->setValue("Unavailable");
+            return;
+        }
+        row->setValue("Loading...");
+        const auto actor = store_.current_user_id();
+        const bool preview = desktop_ui::is_preview_backend(*client_);
+        run_account_inactivity_task(page, [](auto& provider) { return provider.account_inactivity_get(); },
+            [row, actor, preview](const privacy::AccountInactivityResult& result) {
+                if (!row) {
+                    return;
+                }
+                if (!result.ok || !result.snapshot || result.snapshot->actor != actor
+                    || !privacy::valid_account_inactivity_snapshot(*result.snapshot)) {
+                    row->setValue("Unavailable");
+                    return;
+                }
+                row->setValue(preview || result.snapshot->expiration_enforced
+                    ? desktop_ui::account_inactivity_days_label(result.snapshot->days) : QStringLiteral("Off"));
+            });
+    }
+
+    QDialog* show_account_inactivity_editor() {
+        auto sheet = native_settings_sheet("Account self-destruction", "accountInactivityModal", 520);
+        const QPointer<QDialog> page(sheet.dialog);
+        auto* pane = new desktop_ui::NativeAccountInactivityPane(page);
+        sheet.body->addWidget(pane);
+
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(16, 8, 16, 12);
+        footer->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        auto* save = new NativeBoxButton("Save");
+        cancel->setObjectName("accountInactivityCancel");
+        save->setObjectName("accountInactivitySave");
+        for (auto* button : {cancel, save}) {
+            button->setAutoDefault(false);
+            button->setFixedHeight(34);
+            button->setProperty("nativeCallFooter", true);
+            style_native_box_button(button);
+            footer->addWidget(button);
+        }
+        sheet.body->addLayout(footer);
+        save->setEnabled(false);
+        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
+
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto account_scope = store_.account_scope();
+        const bool preview = provider && desktop_ui::is_preview_backend(*provider);
+        const auto snapshot = std::make_shared<std::optional<privacy::AccountInactivitySnapshot>>();
+        const auto valid = [this, page, provider, generation, actor, account_scope] {
+            return page && provider && !shutting_down_ && client_ == provider
+                && session_generation_ == generation && store_.current_user_id() == actor
+                && store_.account_scope() == account_scope;
+        };
+        connect(save, &QPushButton::clicked, page, [this, page, pane, save, valid, preview, snapshot] {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page || !save->isEnabled()
+                || !snapshot->has_value()) {
+                return;
+            }
+            const auto expected = snapshot->value();
+            const auto days = pane->selectedDays();
+            if (!privacy::valid_account_inactivity_days(days)) {
+                return;
+            }
+            save->setEnabled(false);
+            pane->setBusy(true);
+            run_account_inactivity_task(page,
+                [expected, days](auto& api) { return api.account_inactivity_update(expected, days); },
+                [page, pane, save, valid, preview, expected, days](const auto& result) {
+                    if (!valid()) {
+                        return;
+                    }
+                    if (result.ok && result.snapshot
+                        && result.snapshot->actor == expected.actor
+                        && result.snapshot->account_scope == expected.account_scope
+                        && result.snapshot->revision >= expected.revision
+                        && result.snapshot->days == days && (preview || result.snapshot->expiration_enforced)) {
+                        page->accept();
+                        return;
+                    }
+                    const auto message = result.error_code == "account_inactivity_conflict"
+                        ? QStringLiteral("This setting changed. Close and reopen it to load the current period.")
+                        : result.error_message.empty()
+                            ? QStringLiteral("The inactivity period could not be saved.")
+                            : qstr(result.error_message);
+                    pane->setError(message);
+                    save->setEnabled(true);
+                });
+        });
+
+        present_dialog(page);
+        if (!provider || !provider->capabilities().account_inactivity) {
+            pane->setError("Account inactivity settings are unavailable for this account.");
+            return page;
+        }
+        run_account_inactivity_task(page, [](auto& api) { return api.account_inactivity_get(); },
+            [pane, save, valid, actor, snapshot](const privacy::AccountInactivityResult& result) {
+                if (!valid()) {
+                    return;
+                }
+                if (!result.ok || !result.snapshot || result.snapshot->actor != actor
+                    || !privacy::valid_account_inactivity_snapshot(*result.snapshot)) {
+                    pane->setError("The inactivity period could not be loaded.");
+                    return;
+                }
+                *snapshot = result.snapshot;
+                pane->setCurrentDays(result.snapshot->days);
+                save->setEnabled(pane->hasCurrent());
+            });
+        return page;
+    }
+
+
+    void add_account_inactivity_section(QVBoxLayout* body, QDialog* page) {
+        native_settings_section(body, "Delete my account");
+        auto* row = native_settings_row(body, "If away for...", "Loading...");
+        row->setObjectName("privacyAccountInactivity");
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        connect(row, &QPushButton::clicked, page,
+            [this, page, row = QPointer<NativeSettingsRow>(row), provider, generation, scope] {
+                if (!row || client_ != provider || session_generation_ != generation
+                    || store_.account_scope() != scope) {
+                    return;
+                }
+                auto* editor = show_account_inactivity_editor();
+                connect(editor, &QDialog::finished, page, [this, page, row, provider, generation, scope] {
+                    if (client_ == provider && session_generation_ == generation && store_.account_scope() == scope) {
+                        refresh_account_inactivity_row(page, row);
+                    }
+                });
+            });
+        refresh_account_inactivity_row(page, row);
+    }
+
+
     void pick_privacy_accounts(QDialog* owner, const QString& title, const std::vector<std::string>& selected,
                                     std::function<void(std::vector<std::string>)> saved, bool allow_groups = false) {
         const auto sheet = native_settings_sheet(title, "privacyExceptionsModal", 540);
@@ -18917,6 +19072,7 @@ protected:
                 });
             }
         });
+        add_account_inactivity_section(sheet.body, sheet.dialog);
         sheet.body->addStretch(); present_dialog(sheet.dialog);
         if (auto* voice = sheet.dialog->findChild<NativeSettingsRow*>("liveVoicePrivacy")) {
             run_project_invite_task(sheet.dialog, [](auto& api) { return api.voice_privacy(); },
@@ -36199,6 +36355,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 std::cout << "[ok ] desktop saved a notification category and privately added, removed and restored a chat exception\n";
                 show_native_privacy_page();
                 auto* privacy_page = first_top_level("privacySettingsModal");
+                auto* inactivity = privacy_page ? privacy_page->findChild<NativeSettingsRow*>("privacyAccountInactivity") : nullptr;
+                require(inactivity && wait_for([&] { return inactivity->value() == "Off"; }),
+                        "privacy page did not identify the unconfigured inactivity policy");
+                inactivity->click();
+                auto* inactivity_editor = first_top_level("accountInactivityModal");
+                require(inactivity_editor, "privacy page did not open the account inactivity editor");
+                auto* save_inactivity = inactivity_editor->findChild<QPushButton*>("accountInactivitySave");
+                require(save_inactivity && wait_for([&] { return save_inactivity->isEnabled(); }),
+                        "account inactivity editor did not load the authenticated policy");
+                QAbstractButton* quarter = nullptr;
+                for (auto* option : inactivity_editor->findChildren<QAbstractButton*>("accountInactivityOption")) {
+                    if (option->property("inactivityDays").toInt() == 90) {
+                        quarter = option;
+                        break;
+                    }
+                }
+                require(quarter, "account inactivity editor does not expose the three-month period");
+                quarter->click();
+                save_inactivity->click();
+                require(wait_for([&] {
+                    return !first_top_level("accountInactivityModal") && inactivity->value() == "3 months";
+                }), "account inactivity setting did not return to privacy with the saved period");
+                const auto live_policy = client_->account_inactivity_get();
+                require(live_policy.ok && live_policy.snapshot && live_policy.snapshot->days == 90
+                            && live_policy.snapshot->expiration_enforced,
+                        "desktop did not persist the selected inactivity policy through the service");
+                std::cout << "[ok ] desktop saved account inactivity through Privacy and Security\n";
+
                 auto* voice_privacy = privacy_page ? privacy_page->findChild<NativeSettingsRow*>("liveVoicePrivacy") : nullptr;
                 require(voice_privacy && wait_for([&] { return voice_privacy->value() == "Everybody"; }),
                         "Privacy and Security did not load the real voice rule");

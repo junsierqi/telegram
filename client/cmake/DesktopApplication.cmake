@@ -73,6 +73,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_qr_export.cpp app_desktop/desktop_qr_export.h
     app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
     app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
+    app_desktop/settings/account_inactivity_pane.cpp
+    app_desktop/settings/account_inactivity_pane.h
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h

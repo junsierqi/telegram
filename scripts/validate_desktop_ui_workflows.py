@@ -213,6 +213,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "Chat Folders saved a selected chat and synchronized changes from a second device" in result.stdout
             assert "Archive Settings changed how live messages move archived chats" in result.stdout
             assert "desktop scheduled, rescheduled and sent the same durable message now" in result.stdout
+            assert "desktop saved account inactivity through Privacy and Security" in result.stdout
             assert "desktop composed, displayed and edited formatted text through the service" in result.stdout
             assert "desktop preserved formatting on replies, stash sends and forwarded messages" in result.stdout
             assert "desktop canceled, cleared, deleted and reopened real Saved Messages history" in result.stdout
@@ -458,6 +459,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.history_views[("u_alice", cleared.conversation_id)].hidden_message_ids
         assert all(record.title != "Channel to delete from the desktop" for record in restored.conversations.values())
         assert restored.account_settings["u_alice"]["default_auto_delete_seconds"] == 86_400
+        inactivity = restored.account_settings["u_alice"]["account_inactivity"]
+        assert inactivity["days"] == 90 and inactivity["active_through_ms"] > 0
         assert restored.conversations["conv_alice_bob"].auto_delete_seconds == 0
         timed_group, = [record for record in restored.conversations.values()
                         if record.title == "Group created with its selected auto-delete period"]
@@ -601,7 +604,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 87 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 88 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
