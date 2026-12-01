@@ -57,3 +57,13 @@ alpha, timing, rewind, malformed input and resource limits. Desktop CI installs
 Rust 1.96.0 explicitly, and Windows CI selects Qt 6.11.3/MSVC 2022. Workflow YAML
 was parsed locally; remote CI execution remains unverified. The standalone
 `client_core` build does not require Qt or Rust.
+
+Account summaries and the archive index now include the owning account's
+favorites, recent selections, installed sets and published sets. Asset metadata
+contains checksums and normalized document attributes, never internal blob paths
+or base64 file contents. Withdrawn favorites survive restart and remain in the
+owner's export; unrelated public sets are excluded. Only the selected archive
+section exposes this metadata. The native archive does not yet download the saved
+library files themselves. Chat-history export uses normalized attributes for
+sticker, animation and explicitly sent file categories; real WebP export was
+checked with sticker-only and photo-only selections and original-byte equality.

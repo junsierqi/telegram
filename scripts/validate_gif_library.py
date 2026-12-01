@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -91,6 +92,12 @@ def verify(attachment_dir: str, **storage: str) -> None:
         assert len(exported) == 1 and exported[0]["id"] == copied_id
         assert exported[0]["sha256"] and not {"storage_key", "content_b64"} & exported[0].keys()
         assert app.account_lifecycle_service.export("u_bob")["saved_gifs"] == []
+        archive = alice.request(MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST, {
+            "after_chat_id": "", "include_chats": False, "sections": ["other"],
+        })
+        assert archive["type"] == "account_archive_index_response", archive["payload"]
+        metadata = json.loads(archive["payload"]["metadata_json"])
+        assert metadata["saved_gifs"] == exported
         assert query(bob)["items"] == []
         error(bob, FETCH, {"attachment_id": copied_id}, "unknown_attachment")
         error(outsider, FETCH, {"attachment_id": copied_id}, "unknown_attachment")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -99,6 +100,16 @@ def verify(attachment_dir: str, **storage: str) -> None:
     bob_page = service.query("u_bob")
     assert any(group["installed"] for group in bob_page["groups"])
     service.update("u_alice", alice["scope"], alice["revision"], identifier, "record_recent", True)
+    exported = app.account_lifecycle_service.archive_metadata("u_alice")["sticker_library"]
+    assert exported["favorite_ids"] == [identifier] and exported["recent_ids"] == [identifier]
+    assert exported["assets"][0]["sha256"]
+    assert not {"storage_key", "content_b64"} & exported["assets"][0].keys()
+    exported["assets"][0]["document_media"]["sticker"]["alt"] = "mutated export"
+    assert app.state.sticker_catalog.assets[identifier].document_media["sticker"]["alt"] == "smile"
+    assert app.account_lifecycle_service.archive_metadata(outsider)["sticker_library"]["assets"] == []
+    bob_export = app.account_lifecycle_service.archive_metadata("u_bob")["sticker_library"]
+    assert bob_export["installed_set_ids"] == [published["set_id"]]
+    assert bob_export["published_set_ids"] == [published["set_id"]]
     app.chat_service.delete_message(conversation_id="conv_alice_bob", actor_user_id="u_bob", message_id=source_message)
     assert base64.b64decode(service.fetch("u_alice", identifier).content_b64) == WEBP
     rejected(lambda: service.withdraw_set("u_alice", published["set_id"], 1),
@@ -114,6 +125,9 @@ def verify(attachment_dir: str, **storage: str) -> None:
     service = StickerLibraryService(restored.state, blobs, restored.chat_service)
     assert base64.b64decode(service.fetch("u_alice", identifier).content_b64) == WEBP
     alice = service.query("u_alice")
+    restored_export = restored.account_lifecycle_service.archive_metadata("u_alice")["sticker_library"]
+    assert restored_export["favorite_ids"] == [identifier] and restored_export["recent_ids"] == [identifier]
+    assert restored_export["sets"] == [] and restored_export["assets"][0]["id"] == identifier
     service.update("u_alice", alice["scope"], alice["revision"], identifier, "favorite", False)
     assert service.fetch("u_alice", identifier), "recent selection must retain the withdrawn asset"
     alice = service.query("u_alice")
@@ -185,6 +199,21 @@ def verify_wire(app: ServerApplication) -> None:
         assert base64.b64decode(fetched["payload"]["content_b64"]) == WEBP
         page = query(alice)
         update(page, identifier, "record_recent", True)
+        exported = alice.request(MessageType.ACCOUNT_EXPORT_REQUEST, {})
+        assert exported["type"] == "account_export_response", exported["payload"]
+        assert exported["payload"]["sticker_library"]["favorite_ids"] == [identifier]
+        archived = alice.request(MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST, {
+            "after_chat_id": "", "include_chats": False, "sections": ["other"],
+        })
+        assert archived["type"] == "account_archive_index_response", archived["payload"]
+        metadata = json.loads(archived["payload"]["metadata_json"])
+        assert metadata["sticker_library"]["recent_ids"] == [identifier]
+        assert metadata["saved_gifs"] == []
+        assert not {"storage_key", "content_b64"} & metadata["sticker_library"]["assets"][0].keys()
+        profile_only = alice.request(MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST, {
+            "after_chat_id": "", "include_chats": False, "sections": ["profile"],
+        })
+        assert "sticker_library" not in json.loads(profile_only["payload"]["metadata_json"])
         withdrawn = bob.request(MessageType.STICKER_SET_WITHDRAW_REQUEST, {
             "actor": "u_bob", "set_id": set_id, "revision": 1,
         })

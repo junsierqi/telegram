@@ -2121,6 +2121,7 @@ class AccountExportResponsePayload:
     authored_messages: list[dict[str, Any]]
     call_history: list[dict[str, Any]] = field(default_factory=list)
     saved_gifs: list[dict[str, Any]] = field(default_factory=list)
+    sticker_library: dict[str, Any] = field(default_factory=dict)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:

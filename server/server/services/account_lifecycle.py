@@ -238,10 +238,41 @@ class AccountLifecycleService:
             library = self._state.gif_libraries.get(user_id)
             saved_gifs = [
                 {"id": item.gif_id, "filename": item.filename, "mime_type": item.mime_type,
-                 "size_bytes": item.size_bytes, "document_media": dict(item.document_media),
+                 "size_bytes": item.size_bytes, "document_media": deepcopy(item.document_media),
                  "caption": item.caption, "saved_at_ms": item.saved_at_ms, "sha256": item.sha256}
                 for item in library.items
             ] if library else []
+        with self._state.sticker_libraries_lock:
+            library = self._state.sticker_libraries.get(user_id)
+            catalog = self._state.sticker_catalog
+            installed_ids = list(library.installed_set_ids) if library else []
+            published_ids = [key for key, pack in catalog.sets.items() if pack.owner_user_id == user_id]
+            set_ids = list(dict.fromkeys([*installed_ids, *published_ids]))
+            packs = [catalog.sets[key] for key in set_ids if key in catalog.sets]
+            favorite_ids = list(library.favorite_ids) if library else []
+            recent_ids = list(library.recent_ids) if library else []
+            asset_ids = list(dict.fromkeys([
+                *favorite_ids, *recent_ids,
+                *(identifier for pack in packs for identifier in pack.sticker_ids),
+            ]))
+            sticker_library = {
+                "revision": library.revision if library else 1,
+                "favorite_ids": favorite_ids,
+                "recent_ids": recent_ids,
+                "installed_set_ids": installed_ids,
+                "published_set_ids": published_ids,
+                "sets": [
+                    {"id": pack.set_id, "title": pack.title, "short_name": pack.short_name,
+                     "sticker_ids": list(pack.sticker_ids)}
+                    for pack in packs
+                ],
+                "assets": [
+                    {"id": asset.sticker_id, "filename": asset.filename, "mime_type": asset.mime_type,
+                     "size_bytes": asset.size_bytes, "document_media": deepcopy(asset.document_media),
+                     "sha256": asset.sha256}
+                    for identifier in asset_ids if (asset := catalog.assets.get(identifier)) is not None
+                ],
+            }
         return {
             "exported_at_ms": int(self._clock() * 1000),
             "user_id": user_id,
@@ -252,6 +283,7 @@ class AccountLifecycleService:
             "push_tokens": push_tokens,
             "call_history": call_history,
             "saved_gifs": saved_gifs,
+            "sticker_library": sticker_library,
         }
 
     # ---- delete ----

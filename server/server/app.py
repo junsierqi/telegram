@@ -3414,6 +3414,7 @@ class ServerApplication:
                     authored_messages=export["authored_messages"],
                     call_history=export["call_history"],
                     saved_gifs=export["saved_gifs"],
+                    sticker_library=export["sticker_library"],
                 ),
             ).to_dict()
 
@@ -3424,7 +3425,7 @@ class ServerApplication:
                 "avatar": (),
                 "contacts": ("contacts",),
                 "sessions": ("devices", "sessions"),
-                "other": ("push_tokens", "call_history"),
+                "other": ("push_tokens", "call_history", "saved_gifs", "sticker_library"),
             }
             if (not isinstance(payload.after_chat_id, str) or len(payload.after_chat_id) > 160
                     or type(payload.include_chats) is not bool or not isinstance(payload.sections, list)

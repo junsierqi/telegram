@@ -1,5 +1,6 @@
 #include "app_desktop/tests/real_sticker_workflow.h"
 
+#include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/emoji/native_sticker_panel.h"
 #include "backend/chat_backend.h"
@@ -10,6 +11,10 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QEventLoop>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageAuthenticationCode>
@@ -192,6 +197,51 @@ void run_real_sticker_workflow(const RealStickerWorkflow& actions) {
     const auto uploaded = actions.service->fetch_attachment(actions.uploaded_attachment());
     require(uploaded.ok && uploaded.mime_type == "image/webp" && uploaded.content == expected.content,
         "the sent real sticker bytes changed during upload");
+    const auto sent_history = actions.service->conversation_history_page(actions.peer, {}, 50);
+    std::string sent_message_id;
+    for (const auto& conversation : sent_history.conversations) {
+        if (conversation.conversation_id != actions.peer) {
+            continue;
+        }
+        for (const auto& message : conversation.messages) {
+            if (message.attachment_id == actions.uploaded_attachment()) {
+                sent_message_id = message.message_id;
+            }
+        }
+    }
+    require(sent_history.ok && !sent_message_id.empty(), "the sent sticker history is unavailable");
+    for (const bool include_stickers : {true, false}) {
+        ChatExportOptions options;
+        options.destination = actions.output_directory;
+        options.title = "Sticker export classification";
+        options.html = false;
+        options.json = true;
+        options.media_mask = include_stickers ? exports::media::sticker : exports::media::photo;
+        options.max_attachment_size = 8 * exports::mebibyte;
+        const auto exported = export_chat_history(*actions.service, actions.peer, options, std::atomic_bool(false));
+        require(exported.error.isEmpty() && !exported.directory.isEmpty(),
+            "the real sticker history could not be exported");
+        QFile manifest(QDir(exported.directory).filePath("result.json"));
+        require(manifest.open(QIODevice::ReadOnly), "the sticker history export manifest is missing");
+        bool found = false;
+        for (const auto& value : QJsonDocument::fromJson(manifest.readAll()).object()["messages"].toArray()) {
+            const auto message = value.toObject();
+            const auto attachment = message["attachment"].toObject();
+            if (message["id"].toString().toStdString() != sent_message_id) {
+                continue;
+            }
+            found = true;
+            const auto file = attachment["file"];
+            require(include_stickers ? file.isString() && file.toString().endsWith(".webp") : file.isNull(),
+                "the export selected a real sticker as a photo or omitted it from stickers");
+            if (include_stickers) {
+                QFile media_file(QDir(exported.directory).filePath(file.toString()));
+                require(media_file.open(QIODevice::ReadOnly) && media_file.readAll().toStdString() == expected.content,
+                    "the exported real sticker file differs from its service bytes");
+            }
+        }
+        require(found, "the sent sticker is absent from the exported history");
+    }
     const auto shared = actions.service->shared_media_page(actions.peer, "media", 0, 100);
     require(shared.ok && std::none_of(shared.entries.begin(), shared.entries.end(), [&](const auto& entry) {
         return entry.attachment_id == actions.uploaded_attachment() || entry.filename == "smile.webp";

@@ -26,8 +26,18 @@ namespace {
 std::pair<int, QString> attachment_type(const backend::SyncedMessage& message) {
     const auto mime = QString::fromStdString(message.mime_type).toLower();
     const auto name = QString::fromStdString(message.filename).toLower();
-    if (mime == "application/x-tgsticker" || (mime == "image/webp" && name.startsWith("sticker.")))
-        return {4, mime == "image/webp" ? ".webp" : ".bin"};
+    if (media::is_sent_as_file(message.document_media)) {
+        return {6, ".bin"};
+    }
+    if (media::is_sticker(message.document_media, message.mime_type)) {
+        return {4, mime == "image/webp" ? ".webp" : mime == "video/webm" ? ".webm" : ".tgs"};
+    }
+    if (media::is_animation(message.document_media, message.mime_type)) {
+        return {5, mime == "video/mp4" ? ".mp4" : ".gif"};
+    }
+    if (mime == "application/x-tgsticker") {
+        return {4, ".tgs"};
+    }
     if (mime == "image/gif") return {5, ".gif"};
     if (mime == "image/jpeg") return {0, ".jpg"};
     if (mime == "image/png") return {0, ".png"};
