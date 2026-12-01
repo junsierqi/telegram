@@ -14950,6 +14950,7 @@ protected:
 
     void show_contacts_dialog() {
         QPointer<QDialog> dlg = new QDialog(this);
+        const auto context_valid = account_dialog_context(dlg);
         dlg->setObjectName("contactsModal");
         dlg->setAttribute(Qt::WA_DeleteOnClose);
         dlg->setWindowTitle("Contacts");
@@ -15047,8 +15048,10 @@ protected:
         body_layout->addWidget(footer);
         root->addWidget(body, 1);
 
-        auto render_result = [this, dlg, client = client_, list = QPointer<QListWidget>(list), status = QPointer<QLabel>(status)](const telegram_like::client::transport::ContactListResult& result) {
-            if (!dlg || !list || !status || client_ != client) return;
+        auto render_result = [this, dlg, context_valid, client = client_, list = QPointer<QListWidget>(list), status = QPointer<QLabel>(status)](const telegram_like::client::transport::ContactListResult& result) {
+            if (!context_valid() || !dlg || !list || !status || client_ != client) {
+                return;
+            }
             if (!result.ok) {
                 status->show(); status->setText("Contact load failed: " + qstr(result.error_code + " " + result.error_message));
                 return;
@@ -15084,26 +15087,36 @@ protected:
             if (item == nullptr) return {};
             return item->data(Qt::UserRole).toString();
         };
-        auto load_contacts = [this, dlg, render_result] {
-            if (!client_ || args_.gui_smoke) return; // This capture has an explicit one-contact fixture below.
+        auto load_contacts = [this, dlg, context_valid, render_result] {
+            // This capture has an explicit one-contact fixture below.
+            if (!context_valid() || !client_ || args_.gui_smoke) {
+                return;
+            }
             auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, render_result] {
+            std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, context_valid, render_result] {
                 const auto result = client->list_contacts();
-                QMetaObject::invokeMethod(qApp, [this, client, dlg, result, render_result, window_guard] {
-                if (!window_guard || client_ != client) return;
-                    if (!dlg || !dlg || client_ != client) return;
+                QMetaObject::invokeMethod(qApp, [this, client, dlg, context_valid, result, render_result, window_guard] {
+                    if (!window_guard || !context_valid() || client_ != client) {
+                        return;
+                    }
+                    if (!dlg || client_ != client) return;
                     render_result(result);
                 }, Qt::QueuedConnection);
             }).detach();
         };
-        const auto add_request=[this,dlg,owner=client_,search=QPointer<QLineEdit>(search),status=QPointer<QLabel>(status),render_result](QString target_text,QString alias_text,ContactFormCompletion complete) {
-            if(!owner || client_!=owner || !dlg) { if(complete) complete("Connect before adding a contact."); return; }
+        const auto add_request=[this,dlg,context_valid,owner=client_,search=QPointer<QLineEdit>(search),status=QPointer<QLabel>(status),render_result](QString target_text,QString alias_text,ContactFormCompletion complete) {
+            if (!context_valid() || !owner || client_ != owner || !dlg) {
+                if (complete) {
+                    complete("Connect before adding a contact.");
+                }
+                return;
+            }
             const auto target=str(target_text.trimmed()), alias=str(alias_text.trimmed());
             if(target.empty()) { if(complete) complete("Enter a phone number or username."); return; }
             if(status) { status->show(); status->setText("Adding contact..."); }
             const auto client=owner; const auto generation=session_generation_;
             const QPointer<DesktopWindow> window_guard(this);
-            std::thread([window_guard,this,dlg,client,generation,target,alias,render_result,search,status,complete] {
+            std::thread([window_guard,this,dlg,client,generation,context_valid,target,alias,render_result,search,status,complete] {
                 std::string user_id=target;
                 telegram_like::client::transport::ContactListResult result;
                 if (target.rfind("u_", 0) != 0) {
@@ -15115,13 +15128,15 @@ protected:
                     if(!found.ok || match==found.results.end()) {
                         result.ok=false; result.error_code=found.ok ? "user_not_found" : found.error_code;
                         result.error_message=found.ok ? "No matching user." : found.error_message;
-                    } else user_id=found.results.front().user_id;
+                    } else user_id=match->user_id;
                 }
                 if(result.error_code.empty()) {
                     result=client->add_contact_with_alias(user_id, alias);
                 }
-                QMetaObject::invokeMethod(qApp,[this,window_guard,client,generation,dlg,result,render_result,search,status,complete] {
-                    if(!window_guard || client_!=client || generation!=session_generation_ || shutting_down_) return;
+                QMetaObject::invokeMethod(qApp,[this,window_guard,client,generation,context_valid,dlg,result,render_result,search,status,complete] {
+                    if (!window_guard || !context_valid() || client_!=client || generation!=session_generation_ || shutting_down_) {
+                        return;
+                    }
                     if(result.ok) {
                         if(dlg) { render_result(result); if(search) search->clear(); }
                         else remember_contacts(result);
@@ -15138,33 +15153,46 @@ protected:
         QObject::connect(execute_add,&QPushButton::clicked,this,[add_request,search=QPointer<QLineEdit>(search),execute_add] {
             if(search) add_request(search->text(),execute_add->property("contactAlias").toString(),{});
         });
-        QObject::connect(add,&QPushButton::clicked,dlg,[this,add_request] {
+        QObject::connect(add,&QPushButton::clicked,dlg,[this,add_request,context_valid] {
+            if (!context_valid()) {
+                return;
+            }
             show_add_contact_form([add_request](QString target,QString alias,ContactFormCompletion complete) { add_request(target,alias,std::move(complete)); });
         });
         auto run_contact_list_action =
-            [this, dlg, status, render_result](const QString& label,
+            [this, dlg, context_valid, status, render_result](const QString& label,
                                                std::function<telegram_like::client::transport::ContactListResult(
                                                    backend::ChatBackend*)> action) {
-                if (!client_) return;
+                if (!context_valid() || !client_) {
+                    return;
+                }
                 status->setText(label);
                 auto client = client_;
-                std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, render_result, action = std::move(action)] {
+                std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, context_valid, render_result, action = std::move(action)] {
                     const auto result = action(client.get());
-                    QMetaObject::invokeMethod(qApp, [this, client, dlg, result, render_result, window_guard] {
-                if (!window_guard || client_ != client) return;
-                        if (!dlg || !dlg || client_ != client) return;
+                    QMetaObject::invokeMethod(qApp, [this, client, dlg, context_valid, result, render_result, window_guard] {
+                        if (!window_guard || !context_valid() || client_ != client) {
+                            return;
+                        }
+                        if (!dlg || client_ != client) return;
                         render_result(result);
                     }, Qt::QueuedConnection);
                 }).detach();
             };
         QObject::connect(edit, &QPushButton::clicked, this,
-                         [this, dlg, list, status, selected_contact_id, render_result] {
+                         [this, dlg, list, status, context_valid, selected_contact_id, render_result] {
+            if (!context_valid()) {
+                return;
+            }
             const QString user_id=selected_contact_id(); auto* item=list->currentItem();
             if(user_id.isEmpty() || !item) { status->setText("Select a contact to edit"); return; }
             show_peer_contact_form(user_id,true,item->data(Qt::UserRole+1).toString(),[dlg,render_result](const auto& result) { if(dlg) render_result(result); });
         });
         QObject::connect(remove, &QPushButton::clicked, this,
-                         [this, list, status, selected_contact_id, run_contact_list_action] {
+                         [this, list, status, context_valid, selected_contact_id, run_contact_list_action] {
+            if (!context_valid()) {
+                return;
+            }
             const QString user_id = selected_contact_id();
             if (user_id.isEmpty()) {
                 status->setText("Select a contact to delete");
@@ -15181,7 +15209,10 @@ protected:
                                     });
         });
         QObject::connect(share, &QPushButton::clicked, this,
-                         [this, dlg, status, selected_contact_id] {
+                         [this, dlg, status, context_valid, selected_contact_id] {
+            if (!context_valid()) {
+                return;
+            }
             const QString user_id = selected_contact_id();
             if (user_id.isEmpty()) {
                 status->setText("Select a contact to share");
@@ -15195,11 +15226,13 @@ protected:
             status->setText("Preparing shared contact...");
             const std::string target = str(user_id);
             auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, target] {
+            std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, context_valid, target] {
                 const auto result = client->share_contact(target);
-                QMetaObject::invokeMethod(qApp, [this, client, dlg, result, window_guard] {
-                if (!window_guard || client_ != client) return;
-                    if (!dlg || !dlg || client_ != client) return;
+                QMetaObject::invokeMethod(qApp, [this, client, dlg, context_valid, result, window_guard] {
+                    if (!window_guard || !context_valid() || client_ != client) {
+                        return;
+                    }
+                    if (!dlg || client_ != client) return;
                     if (!result.ok) {
                         show_warning(dlg, "Share Contact",
                                              "Share failed: "
@@ -15222,7 +15255,10 @@ protected:
             sort->setAccessibleName(online ? "Sort contacts by name" : "Sort contacts by online status"); sort->setToolTip(online ? "Sort by name" : "Sort by online status");
         });
         list->setContextMenuPolicy(Qt::CustomContextMenu);
-        QObject::connect(list, &QListWidget::customContextMenuRequested, dlg, [this, list, edit, share, remove](QPoint pos) {
+        QObject::connect(list, &QListWidget::customContextMenuRequested, dlg, [this, list, edit, share, remove, context_valid](QPoint pos) {
+            if (!context_valid()) {
+                return;
+            }
             if (!list->itemAt(pos)) return;
             list->setCurrentItem(list->itemAt(pos));
             QMenu menu(this); configure_telegram_menu(&menu);
@@ -15231,9 +15267,11 @@ protected:
             menu.addAction("Delete Contact", remove, &QPushButton::click);
             menu.exec(list->viewport()->mapToGlobal(pos));
         });
-        const auto open_contact=[this,dialog=QPointer<QDialog>(dlg)](QListWidgetItem* item) {
+        const auto open_contact=[this,context_valid,dialog=QPointer<QDialog>(dlg)](QListWidgetItem* item) {
             auto* dlg=dialog.data();
-            if(!dlg || !item || dlg->property("openingContact").toBool()) return;
+            if (!context_valid() || !dlg || !item || dlg->property("openingContact").toBool()) {
+                return;
+            }
             const auto target=str(item->data(Qt::UserRole).toString()); if(target.empty()) return;
             dlg->setProperty("openingContact",true);
             for(const auto& conversation:store_.filtered_conversations({})) {
@@ -15242,7 +15280,7 @@ protected:
                 }
             }
             if (has_project_direct_chat_service()) {
-                request_project_direct_chat(target, [dialog] { return dialog && dialog->isVisible(); },
+                request_project_direct_chat(target, [dialog, context_valid] { return context_valid() && dialog && dialog->isVisible(); },
                     [this, dialog](const auto& result) {
                         dialog->setProperty("openingContact", false);
                         if (select_project_direct_chat(result, dialog)) dialog->accept();
@@ -15338,6 +15376,10 @@ protected:
     }
 
     std::function<bool()> own_photo_context(QDialog* page) {
+        return account_dialog_context(page);
+    }
+
+    std::function<bool()> account_dialog_context(QDialog* page) {
         const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();auto open=std::make_shared<bool>(true);
         QObject::connect(page,&QDialog::finished,page,[open]{*open=false;});
         return [this,page=QPointer<QDialog>(page),owner,generation,actor,scope,open]{return page&&*open&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
@@ -36449,6 +36491,32 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             settle(900);
             require(!contacts_guard, "contacts dialog was not deleted");
             std::cout << "[ok ] contacts closed during delayed request without stale widget access\n";
+            {
+                show_contacts_dialog();
+                const auto old_contacts = QPointer<QDialog>(qobject_cast<QDialog*>(first_top_level("contactsModal")));
+                auto* old_list = old_contacts ? old_contacts->findChild<QListWidget*>("contactsModalList") : nullptr;
+                QPushButton* old_add = nullptr;
+                if (old_contacts) {
+                    for (auto* button : old_contacts->findChildren<QPushButton*>()) {
+                        if (button->text() == "Add Contact") {
+                            old_add = button;
+                        }
+                    }
+                }
+                require(old_list && old_add && old_list->count() == 0,
+                    "the delayed Contacts account-switch fixture was not ready");
+                const auto saved_store = store_;
+                const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                store_.set_account_scope("contacts-stale-account");
+                settle(900);
+                require(old_list->count() == 0,
+                    "the previous account's contact response populated the new account's dialog");
+                old_add->click();
+                require(!first_top_level("addContactModal"),
+                    "the previous account's Contacts dialog opened an add-contact editor");
+                old_contacts->reject();
+            }
+            std::cout << "[ok ] Contacts rejected a delayed account response and stale add action\n";
             {
                 const auto labeledButton = [](QWidget* page, const QString& text) -> QPushButton* {
                     if (page) for (auto* button : page->findChildren<QPushButton*>()) {

@@ -137,6 +137,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.stories_service.list = fail_profile_list_once
     app.stories_service.photo = fail_profile_photo_once
     app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
+    similar_contact = app.auth_service.register(
+        username="aaa_contacts_ui_alternative", password="fixture-alternative-password",
+        display_name="Similar Contact Fixture", device_id="contacts-alternative-fixture")
+    similar_contact_id = similar_contact["user_id"]
+    app.auth_service.update_profile_username(similar_contact_id, "contacts_ui_friend_extra")
     friend = app.auth_service.register(username="contacts_ui_friend", password="fixture-contact-password",
                                        display_name="Contact Service Fixture", device_id="contacts-ui-fixture")
     friend_id = friend["user_id"]
@@ -242,6 +247,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop selected, published, opened and removed the real personal channel with account guards" in result.stdout
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
+            assert "Contacts rejected a delayed account response and stale add action" in result.stdout
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
                          "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png"):
@@ -399,7 +405,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Privacy pickers each load Alice's directory once. The final
             # post-deletion sign-in opens Bob's session and loads it once.
-            assert contact_calls == ["u_alice"] * 17 + ["u_bob"], (
+            assert contact_calls == ["u_alice"] * 18 + ["u_bob"], (
                 f"Unexpected contact list requests: {contact_calls}"
             )
             email_dir = Path(tmp) / "email"
@@ -471,6 +477,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert restored.users[created_account.user_id].public_username == "public_desktop_account"
         assert restored.account_settings["u_alice"]["group_invite_always_allow_user_ids"] == ["u_bob"]
         assert restored.contact_aliases["u_alice"][friend_id] == "Personal contact alias"
+        assert similar_contact_id not in restored.contacts["u_alice"]
         assert restored.contact_notes["u_alice"][friend_id]["text"] == "Private desktop contact note"
         card, = [row["contact_card"] for row in restored.conversations["conv_alice_bob"].messages if row.get("contact_card")]
         assert card["user_id"] == friend_id and card["display_name"] != "Personal contact alias"
@@ -660,7 +667,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 96 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 97 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
