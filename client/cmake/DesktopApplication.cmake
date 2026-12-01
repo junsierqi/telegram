@@ -55,6 +55,7 @@ target_link_libraries(app_desktop PRIVATE chat_client_exports)
 target_link_libraries(app_desktop PRIVATE chat_client_files chat_client_downloads)
 
 target_sources(app_desktop PRIVATE
+    app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
     app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
     app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h

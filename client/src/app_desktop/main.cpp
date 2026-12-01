@@ -6,6 +6,7 @@
 #include "exports/export_preferences.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/settings/account_inactivity_pane.h"
 #include "downloads/download_preferences.h"
 #include "downloads/local_download_index.h"
@@ -11187,6 +11188,54 @@ private:
     void bind_emoji_selection_context(){
         if(!native_emoji_popup_)return;const auto actorValid=native_emoji_actor_valid_;const auto peer=store_.selected_conversation_id();const bool scheduled=scheduled_history_active();
         native_emoji_popup_->setSelectionGuard([this,actorValid,peer,scheduled]{return actorValid&&actorValid()&&!peer.empty()&&store_.selected_conversation_id()==peer&&scheduled_history_active()==scheduled&&composer_wrap_->isVisible()&&emoji_panel_->isEnabled()&&(!modal_host_||!modal_host_->activeDialog());});
+        const auto gif_owner = QString::number(quintptr(client_.get())) + ":"
+            + QString::number(session_generation_) + ":" + qstr(store_.account_scope())
+            + ":" + qstr(peer) + ":" + QString::number(scheduled);
+        if (native_emoji_popup_->property("gifContextOwner").toString() != gif_owner) {
+            native_emoji_popup_->setProperty("gifContextOwner", gif_owner);
+            QPointer<NativeEmojiPanel> panel(native_emoji_popup_);
+            const auto valid = [this, panel, actorValid, peer, scheduled] {
+                return panel && panel == native_emoji_popup_ && panel->selectionContextValid()
+                    && actorValid && actorValid() && store_.selected_conversation_id() == peer
+                    && !scheduled && !scheduled_history_active() && !selected_peer_read_only();
+            };
+            desktop_ui::NativeGifProvider gifs;
+            gifs.backend = client_;
+            gifs.actor = store_.current_user_id();
+            gifs.valid = valid;
+            gifs.selected = [this, valid, panel, peer](
+                client_media::GifItem item, QByteArray bytes, QImage poster, bool caption) {
+                if (!valid() || !panel->isVisible() || !client_media::valid_gif_item(item)) {
+                    return;
+                }
+                if (!client_->capabilities().document_media_upload) {
+                    show_native_toast("Sending document GIFs is unavailable for this account service.");
+                    return;
+                }
+                PreparedDesktopFile file;
+                file.name = qstr(item.filename);
+                file.path = file.name;
+                file.mime = qstr(item.mime_type);
+                file.source_mime = file.mime;
+                file.content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
+                file.as_document = false;
+                file.animated = true;
+                file.thumbnail = std::move(poster);
+                file.dimensions = QSize(item.document.width, item.document.height);
+                file.video_duration = item.document.duration_ms;
+                file.video = item.mime_type == "video/mp4";
+                file.video_gifv = file.video;
+                if (!panel->isDocked()) {
+                    panel->hideAnimated();
+                }
+                if (caption) {
+                    show_prepared_files({std::move(file)});
+                } else {
+                    upload_prepared_attachments({file}, {}, peer);
+                }
+            };
+            native_emoji_popup_->setGifProvider(std::move(gifs));
+        }
     }
     bool can_dock_emoji_selector() const{
         if(width()<641)return false;const auto* target=windowHandle()&&windowHandle()->screen()?windowHandle()->screen():screen();
@@ -35535,6 +35584,101 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             require(!QSettings().contains(QStringLiteral("auth/password")), "plaintext password persisted in settings");
             std::cout << "[ok ] visible account login and failed-attempt retry; no fake QR\n";
+
+            {
+                const auto previous_peer = store_.selected_conversation_id();
+                const auto previous_draft = composer_snapshot();
+                const std::string gif_peer = "conv_alice_bob";
+                const auto discard_selector = [this] {
+                    if (native_emoji_popup_) {
+                        detach_emoji_selector(true);
+                        native_emoji_popup_->hide();
+                        native_emoji_popup_->deleteLater();
+                        native_emoji_popup_ = nullptr;
+                        native_emoji_actor_valid_ = {};
+                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    }
+                };
+                const auto restore = qScopeGuard([&] {
+                    discard_selector();
+                    store_.set_selected_conversation(previous_peer);
+                    conversation_->setText(qstr(previous_peer));
+                    render_store();
+                    apply_composer_snapshot(previous_draft);
+                });
+                const auto animation = QByteArray::fromBase64(desktop_ui::test_fixtures::animation_mp4_base64);
+                const client_media::DocumentMedia attributes{client_media::DocumentMediaKind::Animation, 64, 48, 1000};
+                const auto source = client_->send_attachment_with_document_media(gif_peer, "",
+                    "desktop-library-animation.mp4", "video/mp4", animation.toStdString(), attributes);
+                require(source.ok, "real GIF library source upload failed");
+                store_.apply_sync(client_->conversation_sync());
+                store_.set_selected_conversation(gif_peer);
+                conversation_->setText(qstr(gif_peer));
+                render_store();
+                show_emoji_sticker_panel(false);
+                auto* panel = native_emoji_popup_.data();
+                require(panel, "real GIF selector did not open");
+                panel->setHoverEnabled(false);
+                panel->resize(345, 320);
+                auto* tabs = panel->findChild<QTabBar*>("emojiPanelTabs");
+                require(tabs, "real GIF selector tabs were missing");
+                tabs->setCurrentIndex(2);
+                auto* gifs = dynamic_cast<desktop_ui::NativeGifPanel*>(panel->findChild<QWidget*>("nativeGifCatalog"));
+                auto* search = panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
+                require(gifs && search, "real GIF search controls were missing");
+                const auto cells = [&] { return gifs->findChildren<QPushButton*>("gifCatalogItem"); };
+                search->setPlainText("desktop-library-animation");
+                require(wait_for([&] { return cells().size() == 1; }), "real GIF search did not return the uploaded document");
+                require(wait_for([&] { return cells().first()->property("gifFrameNumber").toInt() >= 2; }),
+                    "real GIF search result did not decode and animate");
+                const auto toggle = [&] {
+                    auto* cell = cells().first();
+                    QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
+                        Q_ARG(QPoint, QPoint(10, 10)));
+                    auto* menu = cell->findChild<QMenu*>("gifCatalogMenu");
+                    auto* action = menu ? menu->findChild<QAction*>("gifCatalogSave") : nullptr;
+                    require(action, "real GIF context menu omitted its save/remove action");
+                    action->trigger();
+                    menu->close();
+                };
+                toggle();
+                search->clear();
+                require(wait_for([&] {
+                    return cells().size() == 1 && cells().first()->property("gifId").toString().startsWith("saved_gif_");
+                }), "saving a real GIF did not load its private copy");
+                require(wait_for([&] { return cells().size() == 1
+                    && cells().first()->property("gifFrameNumber").toInt() >= 2; }),
+                    "the real saved GIF copy did not decode and animate");
+                require(gifs->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("real-gif-library.png")),
+                    "real GIF library screenshot failed");
+                auto observer = backend::make_backend("project");
+                require(observer && observer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    && observer->login_with_two_factor(args_.user, args_.password, "desktop-gif-second-device", str(expectedFactor)).ok,
+                    "the second GIF device could not sign in");
+                const auto saved = observer->gif_catalog_query({store_.current_user_id(), "", "", 1});
+                require(saved.items.size() == 1 && observer->gif_catalog_set_saved(store_.current_user_id(),
+                    saved.scope, saved.revision, saved.items.front(), false), "the second device could not remove the saved GIF");
+                require(wait_for([&] { return cells().empty(); }), "the open GIF selector did not refresh another device's removal");
+                search->setPlainText("desktop-library-animation");
+                require(wait_for([&] { return cells().size() == 1; }), "real GIF search did not recover after removal");
+                const auto source_id = qstr(source.attachment_id);
+                cells().first()->click();
+                require(wait_for([&] {
+                    if (attachment_uploads_ != 0) {
+                        return false;
+                    }
+                    const auto* conversation = store_.selected_conversation();
+                    if (!conversation) {
+                        return false;
+                    }
+                    return std::any_of(conversation->messages.begin(), conversation->messages.end(), [&](const auto& message) {
+                        return message.filename == "desktop-library-animation.mp4" && qstr(message.attachment_id) != source_id
+                            && client_media::is_gifv(message.document_media, message.mime_type);
+                    });
+                }), "clicking a real GIF search result did not send an animation through the upload service");
+                observer->disconnect();
+                std::cout << "[ok ] desktop searched, animated, saved, synchronized and sent real service GIFs\n";
+            }
             show_native_privacy_page();
             auto* privacy = first_top_level("privacySettingsModal");
             require(privacy, "privacy settings did not open");

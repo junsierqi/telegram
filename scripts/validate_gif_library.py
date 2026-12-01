@@ -172,8 +172,32 @@ def check_atomic_blob_replace() -> None:
         assert store.get(key) == b"before" and not list(Path(temporary).glob("*.tmp"))
 
 
+def check_inline_gif_copy() -> None:
+    with tempfile.TemporaryDirectory(prefix="gif-library-inline-") as temporary:
+        state_file = str(Path(temporary) / "state.json")
+        app = ServerApplication(state_file=state_file)
+        with local_server(app) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            original = publish(bob)
+            response = alice.request(SAVE, action(alice, query(alice), original, True))
+            assert response["type"] == "gif_library_update_response"
+            copied_id = query(alice)["items"][0]["id"]
+            saved = app.state.gif_libraries["u_alice"].items[0]
+            assert saved.content_b64 and not saved.storage_key
+        restored = ServerApplication(state_file=state_file)
+        with local_server(restored) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
+            alice.login("alice")
+            bob.login("bob")
+            response = alice.request(FETCH, {"attachment_id": copied_id})
+            assert response["type"] == "attachment_fetch_response"
+            assert base64.b64decode(response["payload"]["content_b64"]) == GIF
+            error(bob, FETCH, {"attachment_id": copied_id}, "unknown_attachment")
+
+
 if __name__ == "__main__":
     check_atomic_blob_replace()
+    check_inline_gif_copy()
     for mode in ("sqlite", "json"):
         with tempfile.TemporaryDirectory(prefix=f"gif-library-{mode}-") as temporary:
             root = Path(temporary)

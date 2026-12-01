@@ -1,4 +1,5 @@
 #pragma once
+#include "app_desktop/emoji/native_gif_panel.h"
 #include <array>
 #include <optional>
 #include <vector>
@@ -677,6 +678,7 @@ public:
     [[nodiscard]] bool isHiding() const;
     void setSelectionGuard(std::function<bool()> guard);
     [[nodiscard]] bool selectionContextValid() const;
+    void setGifProvider(NativeGifProvider);
     void setRecentTokens(QStringList tokens);
     void setRecentTokensProvider(std::function<QStringList()> provider);
     void showAt(const QRect& globalAnchor);
@@ -735,6 +737,7 @@ private:
     bool emoji_layout_active_=false;
     std::array<NativeEmojiSearchBar*,3> searches_{};
     QString emoji_search_query_;
+    NativeGifPanel* gifs_ = nullptr;
     QLabel* empty_ = nullptr;
     QWidget* categories_ = nullptr;
 };

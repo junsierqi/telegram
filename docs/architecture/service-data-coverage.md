@@ -206,7 +206,7 @@ Calls 的列表回调、新通话选择器与删除确认已复用账号和页�
 
 ## 多端代码边界
 
-GIF 收藏的自有服务与无 Qt 的 C++ 提供器已接通。收藏保存账号私有副本，来源消息删除后仍可读取；其他账号不能通过附件标识读取副本。SQLite、JSON 和隔离 PostgreSQL 已验证权限、分页、版本冲突、保存与移除失败回滚、文件完整性、重启、导出元数据和账号删除清理。PostgreSQL v29 到 v30 迁移保留头像历史。共享 C++ 已验证真实服务进程重启后的收藏读回和另一登录设备收到变更。桌面选择器的真实服务操作仍在补验，不能用预览收藏测试代替。当前搜索只覆盖收藏和有权访问的聊天动画，全网 GIF 搜索、完整原文件导出另列待办。
+GIF 收藏的自有服务与无 Qt 的 C++ 提供器已接通。收藏保存账号私有副本，来源消息删除后仍可读取；其他账号不能通过附件标识读取副本。SQLite、JSON 和隔离 PostgreSQL 已验证权限、分页、版本冲突、保存与移除失败回滚、文件完整性、重启、导出元数据和账号删除清理。PostgreSQL v29 到 v30 迁移保留头像历史。共享 C++ 已验证真实服务进程重启后的收藏读回和另一登录设备收到变更。桌面选择器已通过真实搜索、动画播放、收藏、另一设备移除后自动刷新和点击发送验证。隔离提交候选和完整工作区分别通过 105 组真实服务联调，工作区综合 UI 预览通过，约 434 秒。当前搜索只覆盖收藏和有权访问的聊天动画，全网 GIF 搜索、完整原文件导出另列待办。
 
 Calls 附加预览综合回归最初在共享聊天照片布局处失败。隔离测量确认普通 PNG 被未解码动画缓存的 `kind=-1` 误判为 GIF，图片实际显示为 320×180。模型现在先按消息媒体属性判断是否为动画，再读取动画缓存；没有改动已有的照片尺寸常量。移除临时诊断后，Qt 6.11.3 的完整 Calls 预览回归通过，包括收发两侧的普通照片信息层、430px 图片宽度、标题图片避免重复时间戳，以及 Calls 菜单、取消清空、跳转、视频重拨和新通话选择器。
 
@@ -243,3 +243,5 @@ Windows 上的 Qt 6.11.3 综合回归通过 166 项。完整桌面预览在原�
 Qt 6.11.3 的隔离截图已通过现有 35 个状态的采集检查。严格比较使用的原图清单绑定的是旧参照 `690d9209ee`，报告为 26 个状态未通过、9 个状态的原图边界待确认。本机运行的官方客户端文件版本为 7.3.3.0。已在隔离目录准备 7.4.4 Windows 便携包，官方 SHA‑256、Telegram FZ‑LLC 签名及可执行文件版本 7.4.4.0 均核验通过。7.4.4 原图仍待用相同窗口尺寸、主题和 DPI 采集。 [Telegram Desktop 7.4.4 官方发布](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.4.4)
 
 桌面代理设置已在浅色及深色 150% 缩放下验证连接模式互斥、保存后立即在列表显示地址和删除入口，以及删除后恢复系统模式。代理配置仍只保存为设备偏好，实际代理连接待实现。
+
+GIF integration regression note: one concurrent run failed to load Business Hours. A diagnostic run returned a Premium schedule and 555 time zones; the original runner then passed 105/105 serially. No cause was established and no timeout was changed. The failed and successful logs are retained under artifacts/gif-library-*.
