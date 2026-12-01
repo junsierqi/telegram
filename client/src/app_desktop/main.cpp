@@ -24522,17 +24522,6 @@ protected:
             auto* layout=new QHBoxLayout(row); layout->setContentsMargins(22,top,22,bottom); layout->setSpacing(0); layout->addWidget(option);
             root->addWidget(row);
         };
-        QObject::connect(more, &QToolButton::clicked, dlg, [this, more] {
-            QMenu menu(this);
-            configure_telegram_menu(&menu);
-            menu.setObjectName("proxySettingsMoreMenu");
-            menu.addAction("Add proxy", this, [this] { show_proxy_edit_dialog(); });
-            menu.addAction("Connection settings", this, [this] {
-                open_settings_page_by_name(QStringLiteral("Connection"));
-            });
-            menu.exec(more->mapToGlobal(QPoint(0, more->height())));
-        });
-
         auto* ipv6 = new NativeCheckBox("Try connecting through IPv6");
         ipv6->setObjectName("proxyCheck");
         ipv6->setChecked(QSettings().value("proxy/ipv6",false).toBool());
@@ -24543,12 +24532,14 @@ protected:
         add_option(disable,6,5);
         auto* system = new NativeRadioButton("Use system proxy settings");
         system->setObjectName("proxyRadio");
-        system->setChecked(QSettings().value("proxy/mode","system").toString()=="system");
         add_option(system,6,5);
         auto* custom = new NativeRadioButton("Use custom proxy");
         custom->setObjectName("proxyRadio");
         add_option(custom,6,5);
-        disable->setChecked(QSettings().value("proxy/mode","system").toString()=="off"); custom->setChecked(QSettings().value("proxy/mode","system").toString()=="custom");
+        auto* mode_group = new QButtonGroup(dlg);
+        for (auto* mode : {disable, system, custom}) mode_group->addButton(mode);
+        const auto mode = QSettings().value("proxy/mode", "system").toString();
+        (mode == "custom" ? custom : mode == "off" ? disable : system)->setChecked(true);
         for(const auto& entry : {std::pair<QRadioButton*,QString>{disable,"off"},{system,"system"},{custom,"custom"}}) QObject::connect(entry.first,&QRadioButton::toggled,dlg,[this,key=entry.second](bool checked) { if(!checked) return; QSettings().setValue("proxy/mode",key); statusBar()->showMessage("Proxy preference saved. Transport activation requires provider support.",3500); });
 
         auto* help = new QLabel("Proxy servers may be helpful in accessing Telegram\nif there is no connection in a specific region.");
@@ -24558,15 +24549,49 @@ protected:
         help->setContentsMargins(22,7,22,14); help->setMinimumHeight(57); help->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
         root->addWidget(help);
         root->addSpacing(56);
-        auto* empty = new QLabel("Your saved proxy list will be here.");
+        auto* empty = new QLabel();
         empty->setObjectName("proxyEmpty"); empty->setFixedHeight(18);
-        if(!QSettings().value("proxy/host").toString().isEmpty()) empty->setText(QSettings().value("proxy/type","socks5").toString().toUpper()+" — "+QSettings().value("proxy/host").toString()+":"+QSettings().value("proxy/port").toString()+"\nSaved (not activated)");
+        empty->setTextFormat(Qt::PlainText);
         empty->setAlignment(Qt::AlignCenter);
         root->addWidget(empty);
-        if(!QSettings().value("proxy/host").toString().isEmpty()) {
-            auto* remove=new QPushButton("Delete proxy"); remove->setObjectName("ghost"); root->addWidget(remove);
-            QObject::connect(remove,&QPushButton::clicked,dlg,[this,empty,remove,custom,system] { QSettings settings; for(const auto& key : {"proxy/host","proxy/port","proxy/username","proxy/type"}) settings.remove(key); settings.setValue("proxy/mode","system"); proxy_session_credentials_.clear(); empty->setText("Your saved proxy list will be here."); remove->hide(); custom->setChecked(false); system->setChecked(true); });
-        }
+        auto* remove = new QPushButton("Delete proxy");
+        remove->setObjectName("ghost");
+        root->addWidget(remove);
+        const auto refresh_saved = [empty, remove] {
+            const QSettings settings;
+            const auto host = settings.value("proxy/host").toString();
+            const bool saved = !host.isEmpty();
+            empty->setText(saved
+                ? QStringLiteral("%1 — %2:%3\nSaved (not activated)")
+                    .arg(settings.value("proxy/type", "socks5").toString().toUpper(), host,
+                         settings.value("proxy/port").toString())
+                : QStringLiteral("Your saved proxy list will be here."));
+            empty->setFixedHeight(saved ? 2 * empty->fontMetrics().lineSpacing() : 18);
+            remove->setVisible(saved);
+        };
+        refresh_saved();
+        connect(remove, &QPushButton::clicked, dlg, [this, system, refresh_saved] {
+            QSettings settings;
+            for (const auto* key : {"proxy/host", "proxy/port", "proxy/username", "proxy/type"}) settings.remove(key);
+            settings.setValue("proxy/mode", "system");
+            proxy_session_credentials_.clear();
+            const QSignalBlocker blocker(system);
+            system->setChecked(true);
+            refresh_saved();
+        });
+        const auto open_edit = [this, dlg, refresh_saved] {
+            connect(show_proxy_edit_dialog(), &QDialog::accepted, dlg, refresh_saved);
+        };
+        connect(more, &QToolButton::clicked, dlg, [this, more, open_edit] {
+            QMenu menu(this);
+            configure_telegram_menu(&menu);
+            menu.setObjectName("proxySettingsMoreMenu");
+            menu.addAction("Add proxy", this, open_edit);
+            menu.addAction("Connection settings", this, [this] {
+                open_settings_page_by_name(QStringLiteral("Connection"));
+            });
+            menu.exec(more->mapToGlobal(QPoint(0, more->height())));
+        });
         root->addStretch(1);
 
         auto* footer=new QWidget(); footer->setFixedHeight(54);
@@ -24580,7 +24605,7 @@ protected:
         buttons->addWidget(add);
         root->addWidget(footer);
         QObject::connect(close, &QPushButton::clicked, dlg, &QDialog::close);
-        QObject::connect(add, &QPushButton::clicked, this, [this] { show_proxy_edit_dialog(); });
+        connect(add, &QPushButton::clicked, dlg, open_edit);
         present_dialog(dlg);
     }
 
@@ -24588,7 +24613,7 @@ protected:
         static const QRegularExpression expression(QStringLiteral("^(?:[0-9a-f]{32}|dd[0-9a-f]{32}|ee[0-9a-f]{32}(?:[0-9a-f]{2}){1,255})$"),QRegularExpression::CaseInsensitiveOption); return expression.match(value.trimmed()).hasMatch();
     }
 
-    void show_proxy_edit_dialog() {
+    QDialog* show_proxy_edit_dialog() {
         auto* dlg = new QDialog(this);
         dlg->setObjectName("proxyEditModal");
         dlg->setAttribute(Qt::WA_DeleteOnClose);
@@ -24689,7 +24714,6 @@ protected:
             QSettings settings; settings.setValue("proxy/host",host->text().trimmed()); settings.setValue("proxy/port",number);
             settings.setValue("proxy/username",mtproto->isChecked() ? QString() : username->toPlainText()); settings.setValue("proxy/type",mtproto->isChecked() ? "mtproto" : http->isChecked() ? "http" : "socks5");
             const auto proxy_key=settings.value("proxy/type").toString()+"/"+host->text().trimmed()+"/"+QString::number(number); proxy_session_credentials_[proxy_key]=mtproto->isChecked() ? secret->text() : password->text();
-            for(auto* label:findChildren<QLabel*>("proxyEmpty")) label->setText(settings.value("proxy/type").toString().toUpper()+" — "+host->text().trimmed()+":"+QString::number(number)+"\nSaved (not activated)");
             statusBar()->showMessage("Proxy saved. This account does not support proxy connections yet.",4000);
             dlg->accept();
         });
@@ -24734,6 +24758,7 @@ protected:
             auto* focused=QApplication::focusWidget();
             if(dialog && host->isVisible() && (!focused || focused==dialog || !dialog->isAncestorOf(focused))) host->setFocus(Qt::OtherFocusReason);
         });
+        return dlg;
     }
 
     static int top_level_count(const char* object_name) {
@@ -27053,8 +27078,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             auto* proxy_help=proxy_list->findChild<QLabel*>("proxyHelp"); auto* proxy_ipv6=proxy_list->findChild<QCheckBox*>("proxyCheck");
             require(proxy_help && proxy_ipv6 && proxy_help->mapTo(proxy_list,QPoint()).y()==190 && proxy_help->height()==57 && proxy_ipv6->mapTo(proxy_list,QPoint()).y()==56 && proxy_ipv6->height()==22,"proxy source48px title/option spacing/divider geometry changed");
             if(!args_.smoke_save_dir.empty()) proxy_list->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("proxy-list-runtime.png"));
-            proxy_list->close();
-            show_proxy_edit_dialog(); auto* proxy=first_top_level("proxyEditModal"); require(proxy,"proxy missing"); auto* proxyUser=proxy->findChild<NativeTaggedTextEdit*>("proxyInput");auto inputs=proxy->findChildren<QLineEdit*>("proxyInput"); require(inputs.size()==3 && proxyUser,"proxy masked and plain fields missing");require(proxy->findChild<NativeTaggedTextEdit*>("proxyInput"),"proxy username source native InputField missing");check_preview_single_line_input(proxyUser,-1,"proxy-username-native-input");
+            auto* mode_group = proxy_list->findChild<QButtonGroup*>();
+            require(mode_group && mode_group->buttons().size() == 3, "proxy modes have no shared button group");
+            const auto modes = mode_group->buttons();
+            for (auto* mode : modes) {
+                mode->click();
+                require(mode_group->checkedButton() == mode
+                        && std::count_if(modes.cbegin(), modes.cend(),
+                            [](auto* candidate) { return candidate->isChecked(); }) == 1,
+                        "more than one proxy mode stayed selected");
+            }
+            auto* add_proxy = button(proxy_list,"Add proxy");
+            require(add_proxy, "proxy list omitted Add proxy");
+            add_proxy->click();
+            auto* proxy=first_top_level("proxyEditModal"); require(proxy,"proxy missing"); auto* proxyUser=proxy->findChild<NativeTaggedTextEdit*>("proxyInput");auto inputs=proxy->findChildren<QLineEdit*>("proxyInput"); require(inputs.size()==3 && proxyUser,"proxy masked and plain fields missing");require(proxy->findChild<NativeTaggedTextEdit*>("proxyInput"),"proxy username source native InputField missing");check_preview_single_line_input(proxyUser,-1,"proxy-username-native-input");
             auto* save=button(proxy,"Save"); require(save,"proxy save missing"); save->click(); require(proxy->isVisible(),"invalid proxy was accepted"); require(proxy->height()==445 && !proxy->findChild<QLabel*>("proxyError"),"proxy error inserted non-native layout content");
             const auto proxyKey=[](QWidget* field,int code) { QKeyEvent press(QEvent::KeyPress,code,Qt::NoModifier); QApplication::sendEvent(field,&press); QKeyEvent release(QEvent::KeyRelease,code,Qt::NoModifier); QApplication::sendEvent(field,&release); };
             inputs[0]->setText("127.0.0.1:1080"); require(wait([&] { return inputs[0]->text()=="127.0.0.1" && inputs[1]->text()=="1080"; }),"proxy IPv4:port paste did not split");
@@ -27064,6 +27101,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto proxyEmoji=QString::fromUcs4(U"\U0001FAEA");proxyUser->setPlainText("proxy-"+proxyEmoji);inputs[2]->clear();button(proxy,"Share")->click();require(QApplication::clipboard()->text().contains(QString::fromUtf8(QUrl::toPercentEncoding("proxy-"+proxyEmoji))),"proxy share leaked native emoji marker instead of Unicode");
             proxyUser->setPlainText("proxy-user"); inputs[2]->clear(); save->click(); qApp->processEvents();
             require(QSettings().value("proxy/host").toString()=="127.0.0.1","valid proxy preference not saved");
+            auto* saved_proxy = proxy_list->findChild<QLabel*>("proxyEmpty");
+            auto* delete_proxy = button(proxy_list, "Delete proxy");
+            require(saved_proxy && saved_proxy->text().contains("127.0.0.1:1080\nSaved (not activated)")
+                    && saved_proxy->height() >= 2 * saved_proxy->fontMetrics().lineSpacing()
+                    && delete_proxy && delete_proxy->isVisible(), "proxy save did not refresh the open list");
+            proxy_list->close();
             show_proxy_edit_dialog(); auto* http_proxy=first_top_level("proxyEditModal"); for(auto* radio:http_proxy->findChildren<QRadioButton*>()) if(radio->text()=="HTTP") radio->setChecked(true);
             require(!button(http_proxy,"Share")->isVisible(),"HTTP proxy exposed a non-native Share action"); require(wait([&] { return http_proxy->height()==445; }),"HTTP proxy did not restore ordinary height"); captureProxy(http_proxy,"proxy-http-runtime.png"); button(http_proxy,"Save")->click(); require(QSettings().value("proxy/type").toString()=="http","HTTP proxy type was lost");
             show_proxy_edit_dialog(); auto* secret_proxy=first_top_level("proxyEditModal"); auto secret_inputs=secret_proxy->findChildren<QLineEdit*>("proxyInput"); secret_inputs[2]->setText("keep-password");
@@ -27085,6 +27128,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(client_->account_settings_update(false,false,"nobody","everybody",true,false,"system","",0,"").ok,"settings sentinel seed failed"); sync_account_settings_to_backend("Connection");
             require(wait([this] { const auto value=client_->account_settings_get(); return value.ok && value.proxy_host=="127.0.0.1"; }),"connection preference merge did not complete");
             const auto preserved=client_->account_settings_get(); require(!preserved.notifications_enabled && !preserved.message_preview_enabled && preserved.who_can_add_to_groups=="nobody" && preserved.phone_number_visibility=="everybody" && preserved.two_step_verification_enabled && !preserved.passcode_lock_enabled,"connection Save overwrote privacy/security flags");
+            show_proxy_settings_dialog();
+            proxy_list = first_top_level("proxySettingsModal");
+            delete_proxy = button(proxy_list, "Delete proxy");
+            require(delete_proxy && delete_proxy->isVisible(), "saved proxy did not restore its delete action");
+            delete_proxy->click();
+            auto* reopened_modes = proxy_list->findChild<QButtonGroup*>();
+            const auto* checked_mode = reopened_modes ? reopened_modes->checkedButton() : nullptr;
+            require(delete_proxy->isHidden() && !QSettings().contains("proxy/host")
+                    && QSettings().value("proxy/mode").toString() == "system"
+                    && checked_mode && checked_mode->text() == "Use system proxy settings",
+                    "proxy removal did not restore the empty system mode");
+            proxy_list->close();
         std::cout << "[ok ] native proxy paste/keyboard/credentials/type drafts/sponsored reflow; transport activation unverified\n";
     }
 
