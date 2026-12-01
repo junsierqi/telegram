@@ -18479,25 +18479,30 @@ protected:
         row->setObjectName(rule.row_name);
         row->setValue({});
         const auto read = [rpc = rule.rpc](backend::ChatBackend& api) { return (api.*rpc)(std::nullopt); };
-        const auto refresh = [this, read, page = QPointer<QDialog>(page), row = QPointer<NativeSettingsRow>(row)] {
-            if (!page || !row) return;
-            run_project_invite_task(page, read,
-                [row](const auto& saved) { if (row && saved.ok) row->setValue(people_privacy_summary(saved.rule)); });
+        const auto revision = std::make_shared<int>(-1);
+        const auto apply_summary = [row = QPointer<NativeSettingsRow>(row), revision](const auto& saved) {
+            if (!row || !saved.ok || saved.rule.revision < *revision) return;
+            *revision = saved.rule.revision;
+            row->setValue(people_privacy_summary(saved.rule));
+        };
+        const auto refresh = [this, read, apply_summary, page = QPointer<QDialog>(page)] {
+            if (!page) return;
+            run_project_invite_task(page, read, apply_summary, false);
         };
         auto* reload = new QAction(page);
         reload->setObjectName(rule.reload_name);
         connect(reload, &QAction::triggered, page, refresh);
         refresh();
-        connect(row, &QPushButton::clicked, page, [this, page, row, refresh, rule, read] {
+        connect(row, &QPushButton::clicked, page, [this, page, row, apply_summary, refresh, rule, read] {
             row->setEnabled(false);
             run_project_invite_task(page, read,
-                [this, page, row, refresh, rule](const auto& saved) {
+                [this, page, row, apply_summary, refresh, rule](const auto& saved) {
                     row->setEnabled(true);
                     if (!saved.ok) {
                         show_native_toast("Could not load these privacy settings.", page);
                         return;
                     }
-                    row->setValue(people_privacy_summary(saved.rule));
+                    apply_summary(saved);
                     const auto photo = rule.rpc == &backend::ChatBackend::profile_photo_privacy
                         ? std::optional<std::string>(saved.public_avatar_attachment_id) : std::nullopt;
                     show_project_people_privacy({rule.id, rule.title, rule.question, rule.help,
@@ -36219,6 +36224,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 require(alice_status().online, "Alice was not initially visible to Bob");
                 auto* presence_rule = open_presence_rule();
+                auto* reload_presence = presence_page->findChild<QAction*>("projectPresencePrivacyReload");
+                require(reload_presence, "the last seen rule did not register for live refresh");
+                presence_row->setValue({});
+                reload_presence->trigger();
+                require(wait_for([&] { return presence_row->value() == "Everybody"; })
+                        && first_top_level("privacyRuleModal") == presence_rule,
+                        "the last seen summary did not refresh behind the open editor");
                 QAbstractButton* presence_nobody = nullptr;
                 for (auto* option : presence_rule->findChildren<QAbstractButton*>("privacyRuleOption"))
                     if (option->property("privacyOption").toString() == "nobody") presence_nobody = option;
