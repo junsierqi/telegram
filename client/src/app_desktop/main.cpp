@@ -15516,10 +15516,17 @@ protected:
         auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("ghost"); auto* save=new QPushButton("Save"); save->setObjectName("ghost");
         for(auto* action:{cancel,save}) { action->setAutoDefault(false); action->setFixedHeight(34); action->setStyleSheet(QString("QPushButton {background:transparent;border:none;padding:0 10px;border-radius:4px;font-size:14px;font-weight:600;color:%1;} QPushButton:hover {background:%2;}").arg(desktop_ui::design::native_settings_colors().active_text,desktop_ui::design::active_theme().hover)); actions->addWidget(action); }
         root->addLayout(actions);
+        connect(dialog, &QDialog::finished, dialog, [dialog] {
+            dialog->setProperty("profileEditClosed", true);
+        });
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         firstField->submit=[last] {last->setFocus();};
         lastField->submit=[first,last,firstField,lastField,save] {if(first->toPlainText().trimmed().isEmpty()) firstField->showError("Enter a first name");else if(last->toPlainText().trimmed().isEmpty()) lastField->showError("Enter a last name");else save->click();};
         QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,first,last,firstField,lastField,save,name_label,owner,generation] {
+            if (!dialog->isVisible() || !modal_host_ || modal_host_->activeDialog() != dialog
+                || dialog->property("profileEditClosed").toBool() || !save->isEnabled()) {
+                return;
+            }
             if(first->toPlainText().trimmed().isEmpty() && last->toPlainText().trimmed().isEmpty()) { firstField->showError("Enter a name"); return; }
             if(!owner || client_!=owner || session_generation_!=generation) { show_native_toast("Account changed. Reopen this form."); return; }
             const auto value=str((first->toPlainText().trimmed()+" "+last->toPlainText().trimmed()).trimmed()); save->setEnabled(false); dialog->setAccessibleDescription({});
@@ -35219,6 +35226,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([bioStatus] { return bioStatus->text()=="Bio saved."; }), "bio save did not receive confirmation");
                 auto* nameRow = accountEditor->findChild<QPushButton*>("accountInformationNameRow");
                 require(nameRow, "profile editor omitted the display name action");
+                const auto name_before_cancel = client_->profile_get().display_name;
+                nameRow->click();
+                auto* cancelled_editor = qobject_cast<QDialog*>(first_top_level("editProfileModal"));
+                require(cancelled_editor, "display name editor did not open for cancellation");
+                auto* cancelled_first = cancelled_editor->findChild<NativeTaggedTextEdit*>("profileEditFirstName");
+                require(cancelled_first, "display name cancellation omitted its input");
+                cancelled_first->setPlainText("Cancelled name");
+                QPointer<QPushButton> cancelled_save;
+                for (auto* button : cancelled_editor->findChildren<QPushButton*>()) {
+                    if (button->text() == "Save") {
+                        cancelled_save = button;
+                    }
+                }
+                require(cancelled_save, "display name cancellation omitted Save");
+                cancelled_editor->reject();
+                if (cancelled_save) {
+                    cancelled_save->click();
+                }
+                require(client_->profile_get().display_name == name_before_cancel,
+                        "a closed display name editor changed the real service profile");
                 nameRow->click();
                 auto* nameEditor = first_top_level("editProfileModal");
                 auto* first = nameEditor ? nameEditor->findChild<NativeTaggedTextEdit*>("profileEditFirstName") : nullptr;

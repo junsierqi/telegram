@@ -53,7 +53,7 @@ python scripts/audit_service_persistence.py --output artifacts/service-data-cove
 | blocked_at_ms / updated_at_ms / registered_at_ms | 毫秒时间戳 | 分别归属黑名单、草稿、推送注册，不与秒混用 |
 | muted_until_ms | 0解除、-1永久、正值为毫秒到期时间；读取过期值返回0 | 各端保持相同 sentinel 规则；过期清理不得变成授权依据 |
 | SyncCursor.version / Conversation.change_seq | 变更序列；普通消息可只推进消息游标而保持版本0 | 游标失效的快照回退、删除/编辑、溢出与幂等仍需明确 |
-| account inactivity.days | 天，现有正式服务未声明可用能力 | 不与会话自动终止的7天或调度秒数混用 |
+| account inactivity.days | 天，服务支持 30、90、180、365、548、720 天，保存后启用到期处理 | 使用账号设置修订号与作用域验证 |
 | 本地 pending ID 与服务端 message ID | ACK 后替换并按 canonical ID 合并 | 当前发送协议没有幂等键；重复 delta 不等于发送重试不重复 |
 
 ## 认证与提供器边界
