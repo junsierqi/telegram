@@ -297,10 +297,23 @@ def test_revoke_device_removes_session_and_push_route(*, pg_dsn=None):
             assert ended["session_id"] == other.credential and ended["actor_user_id"] == "u_alice"
             assert ended["payload"] == {"reason": "device_revoked"}
             assert not any(event["type"] == "session_ended" for event in owner.pending)
+            with Peer(address) as rejoining:
+                login_request = {"username": "alice", "password": "alice_pw", "device_id": device_id}
+                denied = rejoining.request(MessageType.LOGIN_REQUEST, {**login_request, "password": "incorrect"})
+                assert denied["payload"]["code"] == "invalid_credentials" and not app.state.devices[device_id].active
+                with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+                    denied = rejoining.request(MessageType.LOGIN_REQUEST, login_request)
+                assert denied["payload"]["code"] == "unknown" and not app.state.devices[device_id].active
+                active = rejoining.request(MessageType.LOGIN_REQUEST, login_request)
+                assert active["type"] == "login_response" and app.state.devices[device_id].active
+                new_session = active["payload"]["session_id"]
+                assert new_session != other.credential
+                assert other.request(MessageType.CONVERSATION_SYNC, {})["payload"]["code"] == "invalid_session"
 
         restored = ServerApplication(**options, redis_cache=cache)
         assert other.credential not in restored.state.sessions
         assert owner.credential in restored.state.sessions
+        assert new_session in restored.state.sessions and restored.state.devices[device_id].active
 
 
 def main():

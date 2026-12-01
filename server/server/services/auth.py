@@ -120,6 +120,7 @@ class AuthService:
             if existing_device is not None and existing_device.user_id != user.user_id:
                 raise ServiceError(ErrorCode.DEVICE_ID_TAKEN)
             session_id = self._new_session_id()
+            reactivating = existing_device is not None and not existing_device.active
             if existing_device is None:
                 self._state.devices[device_id] = DeviceRecord(
                     device_id=device_id,
@@ -127,6 +128,8 @@ class AuthService:
                     label=device_id,
                     platform="unknown",
                 )
+            elif reactivating:
+                existing_device.active = True
 
             now = self._clock()
             self._state.sessions[session_id] = SessionRecord(
@@ -136,7 +139,7 @@ class AuthService:
                 last_seen_at=now,
             )
             try:
-                if existing_device is None:
+                if existing_device is None or reactivating:
                     self._state.save_runtime_state()
                 else:
                     self._state.persist_session(self._state.sessions[session_id])
@@ -144,6 +147,8 @@ class AuthService:
                 self._state.sessions.pop(session_id, None)
                 if existing_device is None:
                     self._state.devices.pop(device_id, None)
+                elif reactivating:
+                    existing_device.active = False
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the sign-in session. Try again.") from None
             self._write_session_cache(session_id, user.user_id, device_id, now)
             return {
