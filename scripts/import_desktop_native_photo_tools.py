@@ -1,5 +1,6 @@
 """Reproduce pinned Telegram photo brush animations without runtime rlottie."""
 from __future__ import annotations
+from desktop_asset_paths import desktop_asset_path
 import argparse
 import gzip
 import hashlib
@@ -29,12 +30,12 @@ def main():
     for repo, commit in ((args.reference_root, TD), (args.renderer_repo, RL)):
         assert subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip() == commit
     assert subprocess.run(['git', '-C', str(args.renderer_repo), 'diff', '--quiet', 'HEAD']).returncode == 0
-    tool_source = TARGET / 'photo-editor/tools/export.cpp'
-    recipe = TARGET / 'photo-editor/tools/CMakeLists.txt'
+    tool_source = desktop_asset_path(TARGET, 'photo-editor/tools/export.cpp')
+    recipe = desktop_asset_path(TARGET, 'photo-editor/tools/CMakeLists.txt')
     assert args.renderer_source.read_bytes() == tool_source.read_bytes()
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     for item in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / item['path']).read_bytes()) == item['sha256'], item['path']
+        assert digest((desktop_asset_path(TARGET, item['path'])).read_bytes()) == item['sha256'], item['path']
     prepared, records = {}, []
     provenance = dict(schema='native-photo-tool-atlases/v1', tdesktop_commit=TD,
                       rlottie_commit=RL, renderer_source_sha256=digest(tool_source.read_bytes()),
@@ -87,25 +88,25 @@ def main():
     manifest['assets'] = old[:index] + records + old[index:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 788
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Photo drawing tool animations' not in notice:
         notice += ('\n## Photo drawing tool animations\n\n'
                    f'Five original photo_editor TGS resources from Telegram Desktop {TD} are preserved unchanged.\n'
                    f'All30 frames are rendered with desktop-app/rlottie {RL}, at native20px and1x/2x/3x.\n'
                    'Original RGBA artwork is preserved. No artwork is redrawn. Source licensing remains unchanged.\n'
                    'The LGPL-2.1-or-later renderer is obtained separately and used only at build time.\n'
-                   'Copy photo-editor/tools to a temporary directory, configure RLOTTIE_SOURCE_DIR to the pinned\n'
+                   'Copy tools/desktop_assets/native_photo_editor to a temporary directory, configure RLOTTIE_SOURCE_DIR to the pinned\n'
                    'clean source and CMAKE_PREFIX_PATH to Qt6, and build native_photo_frames.\n'
                    'Run scripts/import_desktop_native_photo_tools.py; provenance includes every frame RGBA hash.\n')
     prepared['NOTICE.md'] = notice.encode()
     support = {item['path']: item for item in manifest['support_files']}
     for path in ('NOTICE.md', 'photo-editor/provenance.json', 'photo-editor/tools/export.cpp', 'photo-editor/tools/CMakeLists.txt'):
-        support[path] = dict(path=path, sha256=digest(prepared[path] if path in prepared else (TARGET / path).read_bytes()))
+        support[path] = dict(path=path, sha256=digest(prepared[path] if path in prepared else (desktop_asset_path(TARGET, path)).read_bytes()))
     manifest['support_files'] = list(support.values())
     assert len(support) == 22
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     for path, data in prepared.items():
-        destination = TARGET / path
+        destination = desktop_asset_path(TARGET, path)
         if args.verify_only:
             assert destination.read_bytes() == data, path
         else:

@@ -1,4 +1,5 @@
 """Reproduce current Telegram settings security illustrations with pinned rlottie."""
+from desktop_asset_paths import desktop_asset_path
 from pathlib import Path
 import argparse,gzip,hashlib,json,os,subprocess,tempfile
 from PIL import Image
@@ -25,7 +26,7 @@ def main():
   'Telegram/SourceFiles/settings/settings.style':'settingLocalPasscodeIconPadding: margins(0px, 19px, 0px, 5px)',
  }.items():
   data=subprocess.check_output(['git','-C',str(a.reference_root),'show',TD+':'+path]);assert needle in data.decode();assert (a.reference_root/path).read_text(encoding='utf-8-sig')==data.decode().replace('\r\n','\n');consumers.append(dict(path=path,sha256=digest(data)))
- tools={name:digest((TARGET/'tools'/name).read_bytes()) for name in ('export.cpp','CMakeLists.txt')}
+ tools={name:digest((desktop_asset_path(TARGET, 'tools', name)).read_bytes()) for name in ('export.cpp','CMakeLists.txt')}
  env=os.environ.copy();env['PATH']=str(a.qt_bin)+';'+str(a.renderer.resolve().parent)+';'+env.get('PATH','')
  with tempfile.TemporaryDirectory(prefix='native-security-') as temporary:
   folder=Path(temporary)
@@ -42,10 +43,10 @@ def main():
  payload['manifest.json']=(json.dumps(dict(schema='native-security-settings/v1',tdesktop_commit=TD,rlottie_commit=RL,tools=tools,source_consumers=consumers,animations=animations),indent=2)+'\n').encode()
  payload['NOTICE.md']=(f'# Security settings artwork\n\nOriginal Telegram Desktop resources at {TD}; GPL-3.0-or-later.\nAll original frames rendered at100px and1x/2x/3x with desktop-app/rlottie {RL}.\nOriginal compressed bytes,renderer sources,recipes and RGBA hashes retained;no recoloring or cropping.\nSee https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n').encode()
  if a.verify_only:
-  actual={x.relative_to(TARGET).as_posix() for x in TARGET.rglob('*') if x.is_file() and not x.is_relative_to(TARGET/'tools')};assert actual==set(payload)
-  for name,data in payload.items():assert (TARGET/name).read_bytes()==data,name
+  actual={x.relative_to(TARGET).as_posix() for x in TARGET.rglob('*') if x.is_file() and not x.is_relative_to(desktop_asset_path(TARGET, 'tools'))};assert actual==set(payload)
+  for name,data in payload.items():assert (desktop_asset_path(TARGET, name)).read_bytes()==data,name
  else:
-  for name,data in payload.items():(TARGET/name).write_bytes(data)
+  for name,data in payload.items():(desktop_asset_path(TARGET, name)).write_bytes(data)
  print('Verified' if a.verify_only else 'Imported',len(animations),'current security animations,all source frames and three scales.')
 
 if __name__=='__main__':main()

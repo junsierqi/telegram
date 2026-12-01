@@ -1,4 +1,5 @@
 """Reproduce pinned Story toast Lottie samples without a runtime renderer."""
+from desktop_asset_paths import desktop_asset_path, catalog_file_names
 from pathlib import Path
 import argparse
 import gzip
@@ -51,7 +52,7 @@ def main():
     ]:
         for name in names:
             sources.append(dict(path=name, commit=pin, sha256=digest(read(repo, pin, name))))
-    tools = {name: digest((TARGET / name).read_bytes()) for name in ['tools/export.cpp', 'tools/CMakeLists.txt']}
+    tools = {name: digest((desktop_asset_path(TARGET, name)).read_bytes()) for name in ['tools/export.cpp', 'tools/CMakeLists.txt']}
     payload = {}
     animations = []
     env = os.environ.copy()
@@ -80,12 +81,12 @@ def main():
     payload['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     payload['NOTICE.md'] = (f'# Story toast artwork\n\nOriginal pin.tgs and unpin.tgs from Telegram Desktop {TD}; GPL-3.0-or-later. See https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n\nThe pinned Lottie toast consumer requests20px icons and limitFps. Preserve its60 samples from source frames0,2,..118 at30fps,1967ms one-shot duration and unchanged white RGBA. Atlases cover integer DPR1..8; runtime selects the ceiling DPR. Source animations, consumers, tools and PNG/RGBA hashes are recorded in manifest.json. Pinned rlottie {RL} is build-only; no renderer DLL is added to the application.\n').encode()
     if args.verify_only:
-        assert {f.relative_to(TARGET).as_posix() for f in TARGET.rglob('*') if f.is_file()} == set(payload) | set(tools)
+        assert catalog_file_names(TARGET) == set(payload) | set(tools)
         for name, data in payload.items():
-            assert (TARGET / name).read_bytes() == data, name
+            assert (desktop_asset_path(TARGET, name)).read_bytes() == data, name
     else:
         for name, data in payload.items():
-            (TARGET / name).write_bytes(data)
+            (desktop_asset_path(TARGET, name)).write_bytes(data)
     print(('Verified' if args.verify_only else 'Imported') + ' original Story toast artwork:2TGS/16atlases,60samples30fps20px,DPR1..8,source RGBA preserved')
 
 

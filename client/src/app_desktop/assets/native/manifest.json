@@ -14962,5 +14962,17 @@
     }
   ],
   "integrity_schema_version": 1,
-  "required": true
+  "required": true,
+  "source_locations": {
+    "contact/tools/export.cpp": "tools/desktop_assets/native_contact/export.cpp",
+    "contact/tools/CMakeLists.txt": "tools/desktop_assets/native_contact/CMakeLists.txt",
+    "photo-editor/tools/export.cpp": "tools/desktop_assets/native_photo_editor/export.cpp",
+    "photo-editor/tools/CMakeLists.txt": "tools/desktop_assets/native_photo_editor/CMakeLists.txt",
+    "ttl/tools/export.cpp": "tools/desktop_assets/native_ttl/export.cpp",
+    "ttl/tools/CMakeLists.txt": "tools/desktop_assets/native_ttl/CMakeLists.txt",
+    "report/tools/export.cpp": "tools/desktop_assets/native_report/export.cpp",
+    "report/tools/CMakeLists.txt": "tools/desktop_assets/native_report/CMakeLists.txt",
+    "sharing/tools/export.cpp": "tools/desktop_assets/native_sharing/export.cpp",
+    "sharing/tools/CMakeLists.txt": "tools/desktop_assets/native_sharing/CMakeLists.txt"
+  }
 }

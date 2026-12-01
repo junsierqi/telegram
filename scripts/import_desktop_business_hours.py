@@ -39,7 +39,7 @@ def generate(reference,renderer=RENDERER,renderer_repo=RENDERER_REPO):
     animation='Telegram/Resources/animations/hours.tgs';tgs=read(animation);raw=gzip.decompress(tgs);doc=json.loads(raw)
     assert doc['fr']==60 and doc['w']==doc['h']==512 and doc.get('ip',0)==0
     frames=int(doc['op']);assert 0<frames<=240
-    tools=ROOT/'client/src/app_desktop/assets/application/security/tools'
+    tools=ROOT/'tools/desktop_assets/security'
     catalog=dict(schema='desktop-business-hours/v1',tdesktop_commit=TD,lib_ui_commit=lib_ui,rlottie_commit=RL,inputs=inputs,labels=labels,
         layout=dict(illustration=100,illustration_padding=[0,15,0,5],about_padding=[22,0,22,17],week_height=40,week_padding=[22,4,22,4],toggle_width=70,toggle_skip=20,toggle_border=2,box_width=364,box_title_height=48,picker_height=200,picker_item_height=40),
         intervals=dict(day_minutes=1440,week_minutes=10080,next_day_max_minutes=360,default_interval=[480,1200],minimum_gap=1),
@@ -54,7 +54,7 @@ def generate(reference,renderer=RENDERER,renderer_repo=RENDERER_REPO):
             assert image.size==(2000*scale,((frames+19)//20)*100*scale) and image.getchannel('A').getextrema()[1]>0
             payload[name]=data;catalog['animation']['atlases'].append(dict(path=name,scale=scale,sha256=digest(data),rgba_sha256=digest(image.tobytes()),size=list(image.size)))
     payload['catalog.json']=(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n').encode()
-    payload['NOTICE.md']=(f'# Business Hours artwork\n\nOriginal Telegram Desktop resources at {TD};GPL-3.0-or-later.\nAll original hours.tgs frames rendered without recoloring or cropping at100px and1x/2x/3x with desktop-app/rlottie {RL}.\nShared renderer source: ../security/tools/export.cpp and CMakeLists.txt.\nSource inputs,raw TGS,renderer recipes and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n').encode()
+    payload['NOTICE.md']=(f'# Business Hours artwork\n\nOriginal Telegram Desktop resources at {TD};GPL-3.0-or-later.\nAll original hours.tgs frames rendered without recoloring or cropping at100px and1x/2x/3x with desktop-app/rlottie {RL}.\nShared renderer source: tools/desktop_assets/security/export.cpp and CMakeLists.txt.\nSource inputs,raw TGS,renderer recipes and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n').encode()
     return payload
 
 def main():
