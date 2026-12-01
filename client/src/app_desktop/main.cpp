@@ -20230,9 +20230,17 @@ protected:
         if (ask_confirmation(this,{},desktop_ui::nativePromoSourceLabel("lng_sure_logout"),
                 desktop_ui::nativePromoSourceLabel("lng_settings_logout"),true)!=QMessageBox::Yes
                 || !current()) return;
-        // This backend has no account logout RPC. Retire the local session rather
-        // than substituting device revocation (which forbids the current device).
-        save_cache();
+        finish_local_sign_out();
+    }
+
+    void finish_local_sign_out(bool account_deleted = false) {
+        if (account_deleted) {
+            const auto cache = qstr(std::exchange(active_cache_file_, {}));
+            if (!cache.isEmpty() && QFileInfo::exists(cache) && !QFile::remove(cache))
+                statusBar()->showMessage("The deleted account's local cache could not be removed.", 5000);
+        } else {
+            save_cache();
+        }
         finish_voice_capture(false);
         stop_voice_playback();
         ++session_generation_;
@@ -20251,6 +20259,8 @@ protected:
         thumbnail_inflight_.clear(); sender_names_.clear(); preview_calls_.clear();
         notification_seeded_=false; notification_seen_.clear();
         conversation_->clear(); user_->clear(); password_->clear(); display_name_->clear();
+        advanced_password_->clear();
+        advanced_code_->clear();
         QSettings remembered;
         remembered.remove(QStringLiteral("auth"));
         render_store();
@@ -26700,7 +26710,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
         const auto original=store_; const auto originalInfo=right_info_mode_; const bool originalDetails=!details_panel_->isHidden(); const auto restore=qScopeGuard([this,original,originalInfo,originalDetails] { store_=original; render_store(); set_details_panel_visible(originalDetails); set_right_info_mode(originalInfo); });
-        transport::SyncResult extra; extra.ok=true; auto peer=gui_smoke_conversation("ref_group_exception_fixture","Another group",{"alice","charlie"},{},1); extra.conversations.push_back(peer); store_.apply_incremental_sync(extra);
+        auto fixture = gui_smoke_reference_sync();
+        auto group = gui_smoke_conversation("ref_group_exception_fixture", "Another group", {"alice", "charlie"}, {}, 1);
+        fixture.conversations.push_back(std::move(group));
+        store_.apply_sync(fixture);
         const auto listKey=notification_exception_list_key("Groups"); auto* add=owner->findChild<QPushButton*>("notificationExceptionAdd"); auto* list=dynamic_cast<NativeConversationList*>(owner->findChild<QListWidget*>("notificationExceptionsList")); auto* clear=owner->findChild<QPushButton*>("notificationExceptionsClear"); require(add && add->isEnabled() && list && list->count()==0 && clear,"preview exception controls missing");
         const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
         const auto button=[](QWidget* page,const QString& text)->QPushButton* { for(auto* item:page->findChildren<QPushButton*>()) if(item->text()==text) return item; return nullptr; };
@@ -36728,6 +36741,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "Add Account destroyed active messages, drafts or credentials before authentication");
             login_dialog_->reject();
             std::cout << "[ok ] Add Account preserves active account until another account is authenticated\n";
+            {
+                const auto account = backend::make_backend();
+                require(account && account->connect(args_.host, args_.port), "could not connect the account deletion fixture");
+                const auto registered = account->register_user(
+                    "desktop_delete_fixture", "desktop_delete_secret", "Disposable desktop fixture", "desktop-delete-device");
+                require(registered.ok, "could not register the account deletion fixture");
+                client_ = account;
+                ++session_generation_;
+                store_.set_account_scope("desktop-workflow/deletion");
+                store_.set_current_user(account->user_id());
+                QTemporaryDir cache_fixture;
+                require(cache_fixture.isValid(), "could not prepare the deletion fixture cache");
+                const auto cache_path = cache_fixture.filePath("account-cache.json");
+                {
+                    QFile file(cache_path);
+                    require(file.open(QIODevice::WriteOnly) && file.write("private draft") > 0,
+                            "could not write the deletion fixture cache");
+                }
+                active_cache_file_ = str(cache_path);
+                advanced_code_->clear();
+                const auto open_delete = [&] {
+                    advanced_delete_->click();
+                    auto* page = dynamic_cast<NativeMessageDialog*>(first_top_level("accountDeleteConfirmation"));
+                    require(page && page->standardButton(QMessageBox::No)->isDefault(),
+                            "account deletion did not default to Cancel");
+                    return page;
+                };
+                advanced_password_->setText("desktop_delete_secret");
+                auto* confirmation = open_delete();
+                confirmation->standardButton(QMessageBox::No)->click();
+                require(logged_in_ && account->profile_get().ok && QFileInfo::exists(cache_path),
+                        "canceling the confirmation changed the account or cache");
+                advanced_password_->setText("incorrect");
+                confirmation = open_delete();
+                auto* confirm = confirmation->standardButton(QMessageBox::Yes);
+                confirm->click();
+                require(!confirm->isEnabled() && wait_for([&] { return confirm->isEnabled(); })
+                        && logged_in_ && account->profile_get().ok && QFileInfo::exists(cache_path),
+                        "a rejected deletion changed the account or local state");
+                confirmation->standardButton(QMessageBox::No)->click();
+                advanced_password_->setText("desktop_delete_secret");
+                open_delete()->standardButton(QMessageBox::Yes)->click();
+                require(wait_for([&] { return !logged_in_ && !client_ && store_.current_user_id().empty(); })
+                        && !QFileInfo::exists(cache_path) && advanced_password_->text().isEmpty(),
+                        "successful deletion retained the session or cache");
+                const auto probe = backend::make_backend();
+                require(probe && probe->connect(args_.host, args_.port), "could not check the deleted account");
+                const auto denied = probe->login("desktop_delete_fixture", "desktop_delete_secret", "desktop-delete-probe");
+                require(!denied.ok && denied.error_code == "invalid_credentials", "the service still authenticated a deleted account");
+                std::cout << "[ok ] desktop account deletion confirmed, rejected invalid credentials, and signed out after service success\n";
+            }
             std::cout << "desktop ui workflow smoke ok\n";
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -44511,14 +44575,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void advanced_delete_action() {
-        if (!client_) return;
-        const auto password = str(advanced_password_->text());
-        const auto two_fa = str(advanced_code_->text().trimmed());
-        if (password.empty()) { append_advanced_log("[error] password required for account delete"); return; }
-        auto client = client_;
-        run_advanced_ack("account delete", [client, password, two_fa] {
-            return client->account_delete(password, two_fa);
+        if (!logged_in_ || !uses_project_backend() || account_deleting_backend_.lock() == client_
+            || first_top_level("accountDeleteConfirmation")) return;
+        if (advanced_password_->text().isEmpty()) {
+            append_advanced_log("[error] password required for account delete");
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto current = [owner, provider, generation, actor, scope] {
+            return owner && !owner->shutting_down_ && owner->logged_in_ && owner->client_ == provider
+                && owner->session_generation_ == generation && owner->store_.current_user_id() == actor
+                && owner->store_.account_scope() == scope;
+        };
+        auto* dialog = new NativeMessageDialog(this, "Delete your account?",
+            "This permanently deletes your account from this service and signs you out on every device.",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No, "Delete account", "Cancel", true);
+        dialog->setObjectName("accountDeleteConfirmation");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto page = QPointer<NativeMessageDialog>(dialog);
+        dialog->setConfirmationHandler([this, owner, page, provider, current] {
+            if (!current()) { if (page) page->reject(); return; }
+            if (!page || account_deleting_backend_.lock() == provider) return;
+            const auto password = str(advanced_password_->text());
+            const auto factor = str(advanced_code_->text().trimmed());
+            account_deleting_backend_ = provider;
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            page->standardButton(QMessageBox::No)->setEnabled(false);
+            std::thread([this, owner, page, provider, current, password, factor] {
+                const auto result = provider->account_delete(password, factor);
+                QMetaObject::invokeMethod(qApp, [this, owner, page, provider, current, result] {
+                    if (!owner) return;
+                    if (account_deleting_backend_.lock() == provider) account_deleting_backend_.reset();
+                    if (!current()) return;
+                    if (result.ok) {
+                        finish_local_sign_out(true);
+                        return;
+                    }
+                    const auto error = qstr(result.error_message.empty()
+                        ? "Could not delete your account. Try again." : result.error_message);
+                    if (page) {
+                        page->setErrorMessage(error);
+                        page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                        page->standardButton(QMessageBox::No)->setEnabled(true);
+                    } else {
+                        show_native_toast(error);
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
         });
+        present_dialog(dialog);
     }
 
     void advanced_block_action(bool block) {
@@ -45360,6 +45469,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPushButton* advanced_twofa_disable_ {nullptr};
     QPushButton* advanced_export_ {nullptr};
     QPushButton* advanced_delete_ {nullptr};
+    std::weak_ptr<backend::ChatBackend> account_deleting_backend_;
     QPushButton* advanced_block_ {nullptr};
     QPushButton* advanced_unblock_ {nullptr};
     QPushButton* advanced_mute_ {nullptr};

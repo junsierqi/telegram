@@ -318,6 +318,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
             round_video = "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
+            assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             if args.require_native_audio:
                 assert native_audio, "Windows desktop audio support was required for this run"
                 assert native_video, "Windows desktop video support was required for this run"
@@ -382,6 +383,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         restored = InMemoryState(db_file=database_path, seed_defaults=False)
+        assert all(user.username != "desktop_delete_fixture" for user in restored.users.values())
         saved_channel = restored.conversations[channel.conversation_id]
         assert (saved_channel.title, saved_channel.channel_username, saved_channel.channel_description) == (
             channel.title, channel.channel_username, channel.channel_description)
@@ -579,7 +581,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 83 + int(native_audio) + int(native_video) + int(native_share) + int(round_video)
+        scenarios = 84 + int(native_audio) + int(native_video) + int(native_share) + int(round_video)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
