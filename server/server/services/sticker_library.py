@@ -263,12 +263,14 @@ class StickerLibraryService:
                             + catalog.assets[identifier].document_media["sticker"]["alt"]).casefold())]
             groups = []
             if not set_id and not after:
-                groups.extend([
-                    {"kind": "favorites", "id": "", "title": "Favorite stickers", "installed": False,
-                     "items": items(library.favorite_ids)},
-                    {"kind": "recent", "id": "", "title": "Recent stickers", "installed": False,
-                     "items": items(library.recent_ids)},
-                ])
+                for kind, title, identifiers in (
+                    ("favorites", "Favorite stickers", library.favorite_ids),
+                    ("recent", "Recent stickers", library.recent_ids),
+                ):
+                    selected = items(identifiers)
+                    if selected:
+                        groups.append({"kind": kind, "id": "", "title": title,
+                                       "installed": False, "items": selected})
             packs = []
             for identifier, pack in sorted(catalog.sets.items()):
                 if identifier <= after or (set_id and set_id not in (identifier, pack.short_name)):

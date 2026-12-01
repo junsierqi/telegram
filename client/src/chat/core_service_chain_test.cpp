@@ -407,6 +407,21 @@ int main(int argc, char** argv) {
         b.apply_poll_update(feedback);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
+        const auto shared_photos = alice.api->shared_media_page(peer, "media", 0, 100);
+        const auto shared_files = alice.api->shared_media_page(peer, "files", 0, 100);
+        const auto shared_gifs = alice.api->shared_media_page(peer, "gifs", 0, 100);
+        require(shared_photos.ok && shared_files.ok && shared_gifs.ok,
+                "The core provider could not load shared media categories");
+        require(std::none_of(shared_photos.entries.begin(), shared_photos.entries.end(), [&](const auto& entry) {
+            return entry.attachment_id == typed_attachment.attachment_id
+                || entry.attachment_id == file_attachment.attachment_id || entry.filename == "smile.webp";
+        }), "Shared photos/videos included a sticker, animation or explicitly sent file");
+        require(std::any_of(shared_files.entries.begin(), shared_files.entries.end(), [&](const auto& entry) {
+            return entry.attachment_id == file_attachment.attachment_id;
+        }), "The explicitly sent video file was missing from Files");
+        require(std::any_of(shared_gifs.entries.begin(), shared_gifs.entries.end(), [&](const auto& entry) {
+            return entry.attachment_id == typed_attachment.attachment_id;
+        }), "The animation was missing from GIFs");
         alice.api->disconnect(); bob.api->disconnect();
         std::cout << "ready " << sent.message_id << std::endl;
         std::string new_port, original, offline;
@@ -443,6 +458,10 @@ int main(int argc, char** argv) {
         fresh_upload_sync.apply_sync(bob.api->conversation_sync());
         require(message(fresh_upload_sync, typed_attachment.message_id).document_media == animation,
                 "Service restart lost the uploaded media attributes");
+        const auto restored_files = alice.api->shared_media_page(peer, "files", 0, 100);
+        require(restored_files.ok && std::any_of(restored_files.entries.begin(), restored_files.entries.end(),
+                [&](const auto& entry) { return entry.attachment_id == file_attachment.attachment_id; }),
+                "The service restart changed the explicit file's shared-media category");
         const auto& restored_file = message(fresh_upload_sync, file_attachment.message_id);
         const auto downloaded_file = bob.api->fetch_attachment(restored_file.attachment_id);
         require(restored_file.document_media == file_media && downloaded_file.ok &&

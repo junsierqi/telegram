@@ -43,6 +43,17 @@ invalidation sequence. Each view keeps its own account and widget lifetime guard
 SQLite, JSON and isolated PostgreSQL checks cover storage, publication,
 authorization, pagination, notifications, rollback, withdrawal, account cleanup
 and restart. The pure C++ integration additionally covers a real Python process
-restart and a second logged-in device. Desktop selector integration and acceptance
-are still pending. Mask/custom-emoji catalogues and sticker authoring UI have
+restart and a second logged-in device. The desktop selector now uses the real
+service for search, set installation, favorites, recent selections and typed
+attachment upload. Both the isolated commit candidate and the working tree passed
+107 desktop integration scenarios on Qt 6.11.3. Captured selector rendering and
+WebP/TGS/WebM decoder checks passed; whole-page desktop acceptance remains open. Mask/custom-emoji catalogues and sticker authoring UI have
 separate scope; the regular-sticker selector does not claim those capabilities.
+
+The optional Qt renderer uses pinned upstream tlottie source and FFmpeg public
+headers under `third_party/`; their recorded source hashes were checked locally.
+Its WebP, TGS and WebM decoder tests passed against the Qt 6.11.3 SDK, including
+alpha, timing, rewind, malformed input and resource limits. Desktop CI installs
+Rust 1.96.0 explicitly, and Windows CI selects Qt 6.11.3/MSVC 2022. Workflow YAML
+was parsed locally; remote CI execution remains unverified. The standalone
+`client_core` build does not require Qt or Rust.

@@ -2860,6 +2860,7 @@ class ChatService:
                 attachment_id=attachment_id,
                 mime_type=mime_type,
                 link=link,
+                document_media=message.get("document_media"),
             ):
                 continue
             matches.append(
@@ -3181,9 +3182,21 @@ class ChatService:
         attachment_id: str,
         mime_type: str,
         link: str,
+        document_media: dict | None = None,
     ) -> bool:
         if kind in ("link", "links"):
             return bool(link)
+        document_kind = document_media.get("kind", "") if isinstance(document_media, dict) else ""
+        if document_kind == "sticker":
+            return False
+        sent_as_file = document_kind == "file"
+        animation = not sent_as_file and (document_kind == "animation" or mime_type == "image/gif")
+        if kind in ("gif", "gifs", "animation", "animations"):
+            return bool(attachment_id) and animation
+        if animation:
+            return False
+        if sent_as_file:
+            return bool(attachment_id) and kind in ("file", "files", "documents")
         if kind in ("voice", "audio"):
             return bool(attachment_id) and mime_type.startswith("audio/")
         if kind in ("file", "files", "documents"):

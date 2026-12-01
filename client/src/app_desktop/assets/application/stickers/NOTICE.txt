@@ -1,0 +1,3 @@
+Original Telegram Desktop favorite/unfavorite grayscale masks, copied without modification.
+Copyright Telegram Desktop contributors; GPL-3.0 with OpenSSL exception.
+See the repository LICENSE and manifest.json for exact source provenance.

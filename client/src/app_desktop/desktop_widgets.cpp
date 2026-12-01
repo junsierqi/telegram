@@ -3344,6 +3344,9 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     if (mode_ == Mode::Full) {
         gifs_ = new NativeGifPanel(this);
         gifs_->hide();
+        stickers_ = new NativeStickerPanel(this);
+        stickers_->setObjectName("nativeStickerCatalog");
+        stickers_->hide();
     }
 
     categories_ = new NativeEmojiFooter(this);
@@ -3381,6 +3384,9 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
                         const auto preferences=QSettings().value("emoji/variants").toMap();makeEmojiCell(emoji_search_query_.left(length),-1,0,preferences);
                     }
                     scroll_->verticalScrollBar()->setValue(0);
+                }
+                if (index == 1 && stickers_) {
+                    stickers_->setQuery(query);
                 }
                 if (index == 2 && gifs_) {
                     gifs_->setQuery(query);
@@ -3455,6 +3461,23 @@ void NativeEmojiPanel::hideEvent(QHideEvent* event){
 }
 
 void NativeEmojiPanel::setRecentTokensProvider(std::function<QStringList()> provider){recent_provider_=std::move(provider);}
+void NativeEmojiPanel::setStickerProvider(NativeStickerProvider provider) {
+    if (!stickers_) {
+        return;
+    }
+    const auto check = std::move(provider.valid);
+    QPointer<NativeEmojiPanel> self(this);
+    provider.valid = [self, check] {
+        if (!self || self->isHiding() || !self->selectionContextValid()) {
+            return false;
+        }
+        const bool valid = !check || check();
+        return self && valid;
+    };
+    stickers_->setProperty("stickerProviderConfigured", true);
+    stickers_->configure(std::move(provider));
+}
+
 void NativeEmojiPanel::setGifProvider(NativeGifProvider provider) {
     if (!gifs_) {
         return;
@@ -3553,6 +3576,16 @@ void NativeEmojiPanel::updateTab() {
     for(int index=1;index<3;++index)if(searches_[index])searches_[index]->setGeometry(9,tabsTop+11,std::max(1,width()-19),33);
     empty_->setGeometry(8,tabsTop+49,std::max(1,width()-16),std::max(1,height()-tabsTop-49-bottom));
     layoutEmojiGrid();
+    if (stickers_) {
+        const bool active = tabs_->currentIndex() == 1 && stickers_->property("stickerProviderConfigured").toBool();
+        auto area = empty_->geometry();
+        area.setHeight(area.height() + bottom);
+        stickers_->setGeometry(area);
+        stickers_->setVisible(active);
+        if (active) {
+            empty_->hide();
+        }
+    }
     if (gifs_) {
         const bool active = tabs_->currentIndex() == 2 && gifs_->property("gifProviderConfigured").toBool();
         gifs_->setGeometry(empty_->geometry());

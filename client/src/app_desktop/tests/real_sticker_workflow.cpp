@@ -1,0 +1,243 @@
+#include "app_desktop/tests/real_sticker_workflow.h"
+
+#include "app_desktop/desktop_widgets.h"
+#include "app_desktop/emoji/native_sticker_panel.h"
+#include "backend/chat_backend.h"
+#include <QAction>
+#include <QApplication>
+#include <QDialog>
+#include <QDir>
+#include <QDateTime>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageAuthenticationCode>
+#include <QPointer>
+#include <QPushButton>
+#include <QTabBar>
+#include <QThread>
+#include <QTimer>
+#include <algorithm>
+#include <iostream>
+#include <stdexcept>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+bool wait_for(const std::function<bool()>& condition) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!condition() && elapsed.elapsed() < 8000) {
+        qApp->processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    return condition();
+}
+
+QString fixture_factor(const QByteArray& secret, qint64 unix_seconds) {
+    QByteArray key;
+    unsigned int bucket = 0;
+    int bits = 0;
+    for (const auto character : secret.toUpper()) {
+        if (character == '=') {
+            break;
+        }
+        const int value = character >= 'A' && character <= 'Z' ? character - 'A'
+            : character >= '2' && character <= '7' ? character - '2' + 26 : -1;
+        require(value >= 0, "the fixture TOTP secret is not valid base32");
+        bucket = (bucket << 5) | static_cast<unsigned int>(value);
+        bits += 5;
+        if (bits >= 8) {
+            bits -= 8;
+            key.append(static_cast<char>((bucket >> bits) & 255));
+            bucket &= (1u << bits) - 1;
+        }
+    }
+    require(!key.isEmpty(), "the fixture TOTP secret is empty");
+    QByteArray counter(8, '\0');
+    auto step = static_cast<quint64>(unix_seconds / 30);
+    for (int index = 7; index >= 0; --index) {
+        counter[index] = static_cast<char>(step & 255);
+        step >>= 8;
+    }
+    const auto digest = QMessageAuthenticationCode::hash(counter, key, QCryptographicHash::Sha1);
+    require(digest.size() == 20, "the fixture TOTP hash could not be computed");
+    const auto offset = static_cast<unsigned char>(digest.back()) & 15;
+    quint32 number = static_cast<unsigned char>(digest[offset]) & 127;
+    for (int index = 1; index < 4; ++index) {
+        number = (number << 8) | static_cast<unsigned char>(digest[offset + index]);
+    }
+    return QString::number(number % 1000000).rightJustified(6, '0');
+}
+
+std::string current_fixture_factor(const std::string& fallback) {
+    const auto secret = qgetenv("TELEGRAM_WORKFLOW_FACTOR_SECRET");
+    return secret.isEmpty() ? fallback : fixture_factor(secret, QDateTime::currentSecsSinceEpoch()).toStdString();
+}
+
+void refresh_fixture_factor() {
+    if (qgetenv("TELEGRAM_WORKFLOW_FACTOR_SECRET").isEmpty()) {
+        return;
+    }
+    require(fixture_factor("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 59) == "287082",
+        "the fixture TOTP calculation did not match its independent reference vector");
+    const auto refresh = [] {
+        const auto code = current_fixture_factor({});
+        qputenv("TELEGRAM_WORKFLOW_FACTOR", QByteArray::fromStdString(code));
+    };
+    refresh();
+    if (!qApp->findChild<QTimer*>("workflowFactorRefresh")) {
+        auto* timer = new QTimer(qApp);
+        timer->setObjectName("workflowFactorRefresh");
+        timer->setInterval(5000);
+        QObject::connect(timer, &QTimer::timeout, qApp, refresh);
+        timer->start();
+    }
+}
+}
+
+void run_real_sticker_workflow(const RealStickerWorkflow& actions) {
+    refresh_fixture_factor();
+    QPointer<NativeEmojiPanel> panel;
+    const auto open = [&] {
+        panel = actions.open_selector();
+        require(panel, "the real sticker selector did not open");
+        panel->setHoverEnabled(false);
+        panel->resize(345, 320);
+        auto* tabs = panel->findChild<QTabBar*>("emojiPanelTabs");
+        require(tabs, "the real sticker selector tabs were missing");
+        tabs->setCurrentIndex(1);
+    };
+    open();
+    auto* stickers = panel->findChild<QWidget*>("nativeStickerCatalog");
+    auto* search = panel->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
+    require(stickers && search, "the real sticker selector controls were missing");
+    const auto cells = [&] { return stickers->findChildren<QPushButton*>("stickerCatalogItem"); };
+    const auto loaded = [&] { return cells().size() == 1 && cells().front()->property("stickerLoaded").toBool(); };
+    const auto menu_for = [&](QPushButton* cell) {
+        QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
+            Q_ARG(QPoint, QPoint(10, 10)));
+        auto* menu = cell->findChild<QMenu*>("stickerCatalogMenu");
+        require(menu, "the real sticker context menu did not open");
+        return QPointer<QMenu>(menu);
+    };
+    search->setPlainText("Desktop sticker library");
+    require(wait_for(loaded), "the real sticker search result did not decode its WebP file");
+    const auto identifier = cells().front()->property("stickerId").toString().toStdString();
+    auto menu = menu_for(cells().front());
+    auto* view_set = menu->findChild<QAction*>("stickerCatalogSet");
+    require(view_set, "the real sticker context menu omitted View Pack");
+    view_set->trigger();
+    if (menu) {
+        menu->close();
+    }
+    QPointer<QDialog> set_dialog;
+    require(wait_for([&] {
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget->objectName() == "stickerSetModal" && widget->isVisible()) {
+                set_dialog = qobject_cast<QDialog*>(widget);
+            }
+        }
+        return bool(set_dialog);
+    }), "View Pack did not open its real service dialog");
+    auto* install = set_dialog->findChild<QPushButton*>("stickerSetInstall");
+    require(install && wait_for([&] { return install->isEnabled(); }), "the real set could not be installed");
+    install->click();
+    require(wait_for([&] { return install->isEnabled() && install->text() == "Remove Stickers"; }),
+        "the installed sticker set was not read back from the service");
+    install->click();
+    require(wait_for([&] { return install->isEnabled() && install->text() == "Add stickers"; }),
+        "the removed sticker set remained installed");
+    set_dialog->reject();
+    open();
+    require(wait_for(loaded), "the selector did not recover after its set dialog closed");
+    menu = menu_for(cells().front());
+    auto* favorite = menu->findChild<QAction*>("stickerCatalogFavorite");
+    require(favorite, "the real sticker favorite action was missing");
+    favorite->trigger();
+    if (menu) {
+        menu->close();
+    }
+    search->clear();
+    require(wait_for(loaded), "the saved real sticker favorite was not rendered");
+    require(panel->grab().save(QDir(actions.output_directory).filePath("real-sticker-library.png")),
+        "the real sticker selector screenshot failed");
+    auto observer = backend::make_backend("project");
+    require(observer && observer->connect(actions.host, actions.port)
+        && observer->login_with_two_factor(actions.username, actions.password,
+            "desktop-sticker-second-device", current_fixture_factor(actions.two_factor_code)).ok,
+        "the second sticker device could not sign in");
+    const auto saved = observer->sticker_catalog_query({actions.actor, {}, {}, {}, 1});
+    require(saved.state == media::StickerCatalogState::Ready
+        && observer->sticker_catalog_action({actions.actor, saved.scope, identifier, saved.revision,
+            media::StickerActionKind::SetFavorite, false}).status == media::StickerActionStatus::Applied,
+        "the second device could not remove the sticker favorite");
+    auto* state = stickers->findChild<QLabel*>("stickerCatalogState");
+    require(state && wait_for([&] {
+        return cells().empty() && state->isVisible() && state->text() == "No stickers found";
+    }), "the open sticker selector did not refresh the second device's removal");
+    search->setPlainText("Desktop sticker library");
+    require(wait_for(loaded), "the real sticker search did not recover after favorite removal");
+    const auto expected = actions.service->fetch_attachment(identifier);
+    require(expected.ok, "the selected real sticker file became unavailable");
+    cells().front()->click();
+    require(wait_for([&] { return actions.uploads_idle() && !actions.uploaded_attachment().empty(); }),
+        "clicking the real sticker did not send its document to the service");
+    const auto uploaded = actions.service->fetch_attachment(actions.uploaded_attachment());
+    require(uploaded.ok && uploaded.mime_type == "image/webp" && uploaded.content == expected.content,
+        "the sent real sticker bytes changed during upload");
+    const auto shared = actions.service->shared_media_page(actions.peer, "media", 0, 100);
+    require(shared.ok && std::none_of(shared.entries.begin(), shared.entries.end(), [&](const auto& entry) {
+        return entry.attachment_id == actions.uploaded_attachment() || entry.filename == "smile.webp";
+    }), "a sent sticker leaked into the shared photos/videos directory");
+    require(wait_for([&] {
+        const auto recent = actions.service->sticker_catalog_query({actions.actor, {}, {}, {}, 2});
+        return recent.state == media::StickerCatalogState::Ready
+            && std::any_of(recent.groups.begin(), recent.groups.end(), [&](const auto& group) {
+                return group.kind == media::StickerGroupKind::Recent && !group.items.empty()
+                    && group.items.front().id == identifier;
+            });
+    }), "the queued sticker selection was not persisted in Recent");
+    observer->disconnect();
+
+    const auto legacy_gif = QByteArray::fromBase64(
+        "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+    require(actions.service->send_attachment(actions.peer, "", "legacy-selector.gif", "image/gif",
+        legacy_gif.toStdString()).ok, "the legacy image GIF source could not be uploaded");
+    panel = actions.open_selector();
+    require(panel, "the legacy GIF selector did not open");
+    panel->setHoverEnabled(false);
+    panel->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(2);
+    auto* gifs = panel->findChild<QWidget*>("nativeGifCatalog");
+    auto* gif_search = panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
+    require(gifs && gif_search, "the legacy GIF selector controls were missing");
+    gif_search->setPlainText("legacy-selector");
+    require(wait_for([&] { return gifs->findChildren<QPushButton*>("gifCatalogItem").size() == 1; }),
+        "the real service did not return the legacy GIF result");
+    auto* cell = gifs->findChildren<QPushButton*>("gifCatalogItem").front();
+    QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
+        Q_ARG(QPoint, QPoint(10, 10)));
+    QPointer<QMenu> gif_menu(cell->findChild<QMenu*>("gifCatalogMenu"));
+    auto* save = gif_menu ? gif_menu->findChild<QAction*>("gifCatalogSave") : nullptr;
+    require(save, "the legacy image GIF context menu omitted Add to GIFs");
+    save->trigger();
+    if (gif_menu) {
+        gif_menu->close();
+    }
+    media::GifPage saved_gif;
+    require(wait_for([&] {
+        saved_gif = actions.service->gif_catalog_query({actions.actor, {}, {}, 1});
+        return saved_gif.state == media::GifState::Ready && saved_gif.items.size() == 1
+            && saved_gif.items.front().filename == "legacy-selector.gif" && saved_gif.items.front().saved;
+    }), "the legacy GIF favorite was not persisted by the selector");
+    require(actions.service->gif_catalog_set_saved(actions.actor, saved_gif.scope, saved_gif.revision,
+        saved_gif.items.front(), false), "the legacy GIF favorite could not be removed");
+    std::cout << "[ok ] desktop saved and removed a legacy image GIF through the real selector\n";
+}
+}

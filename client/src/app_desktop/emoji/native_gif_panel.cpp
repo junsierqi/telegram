@@ -213,7 +213,7 @@ struct NativeGifPanel::Impl {
                     auto *caption = menu->addAction(QStringLiteral("Send GIF with caption"));
                     caption->setObjectName("gifCatalogCaption");
                     QObject::connect(caption, &QAction::triggered, owner, [this, id] { activate(id, true); });
-                    if (media::is_gifv(item.document, item.mime_type)) {
+                if (media::is_animation(item.document, item.mime_type)) {
                         auto *save =
                             menu->addAction(item.saved ? QStringLiteral("Delete") : QStringLiteral("Add to GIFs"));
                         save->setObjectName("gifCatalogSave");

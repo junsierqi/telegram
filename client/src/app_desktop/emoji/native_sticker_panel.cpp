@@ -1,0 +1,800 @@
+#include "app_desktop/emoji/native_sticker_panel.h"
+#include "animation/sticker_playback.h"
+#include "app_desktop/desktop_assets.h"
+#include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_animation_policy.h"
+#include <QApplication>
+#include <QDialog>
+#include <QGridLayout>
+#include <QHideEvent>
+#include <QLabel>
+#include <QMenu>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QResizeEvent>
+#include <QWheelEvent>
+#include <QThreadPool>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <exception>
+#include <map>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+void record_recent_selection(std::shared_ptr<backend::ChatBackend> backend, std::string actor, std::string identifier) {
+    QThreadPool::globalInstance()->start(
+        [backend = std::move(backend), actor = std::move(actor), identifier = std::move(identifier)] {
+            try {
+                for (int attempt = 0; attempt < 2; ++attempt) {
+                    const auto page = backend->sticker_catalog_query({actor, {}, {}, {}, 1});
+                    if (page.state != media::StickerCatalogState::Ready ||
+                        !backend->sticker_catalog_item(actor, page.scope, page.revision, identifier)) {
+                        return;
+                    }
+                    const auto result = backend->sticker_catalog_action(
+                        {actor, page.scope, identifier, page.revision, media::StickerActionKind::RecordRecent, true});
+                    if (result.status != media::StickerActionStatus::Stale) {
+                        return;
+                    }
+                }
+            } catch (const std::exception&) {
+                // Sending has already been queued; recent-selection metadata is a separate write.
+            }
+        });
+}
+
+class StickerScrollArea final : public QScrollArea {
+public:
+    std::function<void()> resized;
+    explicit StickerScrollArea(QWidget* parent) : QScrollArea(parent) {}
+
+protected:
+    void resizeEvent(QResizeEvent* e) override {
+        QScrollArea::resizeEvent(e);
+        if (resized) {
+            resized();
+        }
+    }
+    bool viewportEvent(QEvent* e) override {
+        const bool handled = QScrollArea::viewportEvent(e);
+        if (e->type() == QEvent::Resize && resized) {
+            resized();
+        }
+        return handled;
+    }
+};
+class StickerFooterScroll final : public QScrollArea {
+public:
+    explicit StickerFooterScroll(QWidget* parent) : QScrollArea(parent) {}
+
+protected:
+    void wheelEvent(QWheelEvent* e) override {
+        const auto pixels = e->pixelDelta(), angle = e->angleDelta();
+        const int delta = !pixels.isNull() ? (pixels.x() ? pixels.x() : pixels.y())
+                                           : (angle.x() ? angle.x() : angle.y()) * horizontalScrollBar()->singleStep() *
+                                                 QApplication::wheelScrollLines() / 120;
+        horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta);
+        e->accept();
+    }
+};
+class StickerFooterButton final : public QPushButton {
+public:
+    using QPushButton::QPushButton;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        icon().paint(&p, QRect((width() - 24) / 2, (height() - 24) / 2, 24, 24));
+        if (hasFocus()) {
+            p.setPen(palette().color(QPalette::Highlight));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(rect().adjusted(1, 1, -2, -2), 3, 3);
+        }
+    }
+};
+class StickerCell final : public QPushButton {
+public:
+    media::StickerItem item;
+    QImage frame;
+    QString error;
+    explicit StickerCell(QWidget* parent) : QPushButton(parent) {
+        setFocusPolicy(Qt::StrongFocus);
+    }
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        if (underMouse() || hasFocus()) {
+            auto color = palette().color(QPalette::Highlight);
+            color.setAlpha(28);
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawRoundedRect(rect().adjusted(3, 3, -3, -3), 3, 3);
+        }
+        if (!frame.isNull()) {
+            auto size = QSize(item.document.width, item.document.height);
+            size.scale(this->size() - QSize(6, 6), Qt::KeepAspectRatio);
+            p.drawImage(QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size), frame);
+        } else {
+            p.setPen(palette().color(QPalette::PlaceholderText));
+            p.drawText(rect().adjusted(4, 4, -4, -4), Qt::AlignCenter | Qt::TextWordWrap,
+                       error.isEmpty() ? QString::fromStdString(item.document.sticker->alt) : QStringLiteral("!"));
+        }
+    }
+};
+} // namespace
+struct NativeStickerPanel::Impl {
+    NativeStickerPanel* owner;
+    NativeStickerProvider provider;
+    std::unique_ptr<media::StickerCatalog> catalog;
+    animation::StickerPlayback* playback;
+    QScrollArea *scroll, *footer_scroll;
+    QWidget *body, *footer;
+    QGridLayout* grid;
+    QHBoxLayout* footer_layout;
+    QLabel* state;
+    QTimer delay, watch;
+    QString query;
+    std::string set_id;
+    std::vector<QPointer<StickerCell>> cells;
+    std::map<std::string, QPointer<StickerFooterButton>> covers;
+    std::vector<std::pair<QWidget*, std::vector<StickerCell*>>> sections;
+    std::uint64_t generation = 0;
+    std::uint64_t observed_change_sequence = 0;
+    bool busy = false, active = false, action_busy = false;
+    explicit Impl(NativeStickerPanel* o) : owner(o) {
+        auto* layout = new QVBoxLayout(o);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        state = new QLabel(o);
+        state->setObjectName("stickerCatalogState");
+        state->setWordWrap(true);
+        state->setAlignment(Qt::AlignCenter);
+        auto* area = new StickerScrollArea(o);
+        scroll = area;
+        scroll->setObjectName("stickerCatalogScroll");
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        body = new QWidget(scroll);
+        grid = new QGridLayout(body);
+        grid->setContentsMargins(11, 0, 11, 0);
+        grid->setSpacing(0);
+        grid->setAlignment(Qt::AlignTop);
+        grid->setSizeConstraint(QLayout::SetMinimumSize);
+        scroll->setWidget(body);
+        footer_scroll = new StickerFooterScroll(o);
+        footer_scroll->setObjectName("stickerCatalogFooterScroll");
+        footer_scroll->setFixedHeight(36);
+        footer_scroll->setFrameShape(QFrame::NoFrame);
+        footer_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        footer_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        footer_scroll->setWidgetResizable(true);
+        footer = new QWidget(footer_scroll);
+        footer->setObjectName("stickerCatalogFooter");
+        footer->setFixedHeight(36);
+        footer_layout = new QHBoxLayout(footer);
+        footer_layout->setContentsMargins(7, 4, 7, 4);
+        footer_layout->setSpacing(2);
+        footer_scroll->setWidget(footer);
+        layout->addWidget(state);
+        layout->addWidget(scroll, 1);
+        layout->addWidget(footer_scroll);
+        playback = new animation::StickerPlayback(
+            {[this](const auto& scope, const auto& item) {
+                 if (!valid() || scope.generation != generation) {
+                     return false;
+                 }
+                 return std::any_of(cells.begin(), cells.end(), [&](const auto& c) {
+                     return c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
+                            c->item.document == item.document && render_size(c) == item.render_size;
+                 });
+             },
+             [this](const auto& item, QImage image, QString error) {
+                 present_frame(item, std::move(image), std::move(error));
+             }},
+            o, 96);
+        delay.setSingleShot(true);
+        delay.setInterval(400);
+        QObject::connect(&delay, &QTimer::timeout, o, [this] { load(false); });
+        watch.setInterval(100);
+        QObject::connect(&watch, &QTimer::timeout, o, [this] {
+            const QPointer<NativeStickerPanel> life(owner);
+            const bool now = valid();
+            if (!life) {
+                return;
+            }
+            if (!now && active) {
+                suspend();
+            } else if (now && !active) {
+                load(false);
+            } else if (now && !busy && !action_busy && !delay.isActive() &&
+                       observed_change_sequence != provider.backend->sticker_catalog_change_sequence()) {
+                load(false);
+            } else if (now) {
+                sync();
+                paginate();
+            }
+        });
+        QObject::connect(scroll->verticalScrollBar(), &QScrollBar::valueChanged, o, [this] {
+            sync();
+            paginate();
+        });
+        QObject::connect(footer_scroll->horizontalScrollBar(), &QScrollBar::valueChanged, o, [this] { sync(); });
+        area->resized = [this] {
+            QTimer::singleShot(0, owner, [this] {
+                relayout();
+                sync();
+            });
+        };
+        state->setText(QObject::tr("Stickers are unavailable for this account service."));
+    }
+    void present_frame(const animation::StickerPlaybackItem& item, QImage image, QString error) {
+        if (image.isNull() && error.isEmpty()) {
+            return; // Retired offscreen posters remain owned by cells.
+        }
+        for (const auto& c : cells) {
+            if (c && c->item.id == item.message && c->item.attachment_id == item.attachment &&
+                c->item.document == item.document && render_size(c) == item.render_size) {
+                c->frame = image;
+                c->error = error;
+                c->setProperty("stickerLoaded", !image.isNull());
+                c->setToolTip(error.isEmpty() ? c->accessibleName() : error);
+                c->update();
+            }
+        }
+        const auto found = covers.find(item.message);
+        if (found != covers.end() && found->second) {
+            found->second->setIcon(QIcon(QPixmap::fromImage(image)));
+            found->second->setIconSize(QSize(24, 24));
+            found->second->setText({});
+        }
+    }
+    bool owner_valid() const {
+        return provider.backend && catalog && (!provider.owner_valid || provider.owner_valid());
+    }
+    bool valid() const {
+        return owner->isVisible() && owner_valid() && (!provider.valid || provider.valid());
+    }
+    QSize render_size(StickerCell* c) const {
+        auto size = QSize(c->item.document.width, c->item.document.height);
+        size.scale(c->size() - QSize(6, 6), Qt::KeepAspectRatio);
+        return QSize(std::max(1, qRound(size.width() * owner->devicePixelRatioF())),
+                     std::max(1, qRound(size.height() * owner->devicePixelRatioF())));
+    }
+    void clear() {
+        playback->clear();
+        covers.clear();
+        cells.clear();
+        sections.clear();
+        while (auto* i = grid->takeAt(0)) {
+            delete i->widget();
+            delete i;
+        }
+        while (auto* i = footer_layout->takeAt(0)) {
+            delete i->widget();
+            delete i;
+        }
+    }
+    void stop() {
+        ++generation;
+        delay.stop();
+        busy = action_busy = false;
+        if (catalog) {
+            catalog->invalidate();
+        }
+        clear();
+    }
+    // Retire covered work too: a dropped debounce/reply must be reloadable
+    // when selection becomes valid again, without weakening actor ownership.
+    void suspend() {
+        stop();
+        active = false;
+    }
+    void load(bool append) {
+        const QPointer<NativeStickerPanel> current_owner(owner);
+        const bool current = valid();
+        if (!current_owner) {
+            return;
+        }
+        if (!current) {
+            suspend();
+            return;
+        }
+        if (action_busy) {
+            return;
+        }
+        observed_change_sequence = provider.backend->sticker_catalog_change_sequence();
+        auto request = append ? catalog->more() : std::optional(catalog->begin(query.toStdString(), set_id));
+        if (!request) {
+            return;
+        }
+        active = true;
+        busy = true;
+        state->setText(QObject::tr("Loading..."));
+        state->show();
+        if (!append) {
+            ++generation;
+            clear();
+        }
+        const auto gen = generation;
+        const auto backend = provider.backend;
+        const QPointer<NativeStickerPanel> life(owner);
+        QThreadPool::globalInstance()->start([life, backend, request = *request, gen] {
+            media::StickerPage result;
+            result.request = request;
+            try {
+                result = backend->sticker_catalog_query(request);
+            } catch (const std::exception&) {
+                result.error = "Stickers could not be loaded.";
+            }
+            QMetaObject::invokeMethod(
+                qApp,
+                [life, gen, result = std::move(result)] {
+                    if (!life) {
+                        return;
+                    }
+                    auto& s = *life->impl_;
+                    if (gen != s.generation) {
+                        return;
+                    }
+                    if (!s.valid()) {
+                        s.suspend();
+                        return;
+                    }
+                    s.busy = false;
+                    if (!s.catalog->accept(result)) {
+                        s.catalog->invalidate();
+                        s.clear();
+                        s.state->setText(QObject::tr("Sticker results changed. Search again."));
+                        s.state->show();
+                        return;
+                    }
+                    s.render();
+                },
+                Qt::QueuedConnection);
+        });
+    }
+    void render() {
+        clear();
+        const auto& page = catalog->page();
+        const bool ready = page.state == media::StickerCatalogState::Ready;
+        state->setVisible(!ready || page.groups.empty());
+        state->setText(!ready            ? QObject::tr("Stickers are unavailable for this account service.")
+                       : !set_id.empty() ? QObject::tr("Sticker set not found.")
+                                         : QObject::tr("No stickers found"));
+        int row = 0;
+        bool recent = false;
+        for (const auto& group : page.groups) {
+            auto* header = new QLabel(QString::fromStdString(group.title), body);
+            header->setFixedHeight(33);
+            header->setContentsMargins(3, 0, 0, 0);
+            header->setObjectName("stickerCatalogHeader");
+            grid->addWidget(header, row++, 0, 1, 1);
+            auto* section = new QWidget(body);
+            auto* local = new QGridLayout(section);
+            local->setContentsMargins(0, 0, 0, 0);
+            local->setSpacing(0);
+            grid->addWidget(section, row++, 0);
+            std::vector<StickerCell*> members;
+            for (const auto& item : group.items) {
+                auto* c = new StickerCell(section);
+                c->item = item;
+                c->setObjectName("stickerCatalogItem");
+                c->setProperty("stickerId", QString::fromStdString(item.id));
+                c->setProperty("stickerGroup", int(group.kind));
+                c->setAccessibleName(QString::fromStdString(
+                    item.document.sticker->alt.empty() ? item.filename : item.document.sticker->alt));
+                c->setToolTip(c->accessibleName());
+                cells.push_back(c);
+                members.push_back(c);
+                QObject::connect(c, &QPushButton::clicked, owner, [this, id = item.id] { select(id); });
+                c->setContextMenuPolicy(Qt::CustomContextMenu);
+                QObject::connect(
+                    c, &QWidget::customContextMenuRequested, owner,
+                    [this, c = QPointer<StickerCell>(c), kind = group.kind](QPoint position) {
+                        if (!c || !valid() || busy || action_busy || !catalog->find(c->item.id)) {
+                            return;
+                        }
+                        auto* menu = new QMenu(c);
+                        menu->setObjectName("stickerCatalogMenu");
+                        menu->setAttribute(Qt::WA_DeleteOnClose);
+                        const auto item = c->item;
+                        const auto ink = menu->palette().color(QPalette::Text);
+                        if (provider.prepare_send && provider.selected) {
+                            if (provider.silent_allowed) {
+                                auto* quiet = menu->addAction(desktop_assets::native_icon("mute", 24, ink),
+                                                              QObject::tr("Send without sound"));
+                                quiet->setObjectName("stickerCatalogSilent");
+                                QObject::connect(quiet, &QAction::triggered, owner, [this, item] {
+                                    const auto* current = catalog->find(item.id);
+                                    if (current && *current == item) {
+                                        select(item.id, NativeStickerSendMode::Silent);
+                                    }
+                                });
+                            }
+                            if (provider.schedule_allowed) {
+                                auto* schedule = menu->addAction(
+                                    desktop_assets::native_icon("send_schedule", 24, ink),
+                                    QObject::tr(provider.reminder ? "Set a reminder" : "Schedule message"));
+                                schedule->setObjectName("stickerCatalogSchedule");
+                                QObject::connect(schedule, &QAction::triggered, owner, [this, item] {
+                                    const auto* current = catalog->find(item.id);
+                                    if (current && *current == item) {
+                                        select(item.id, NativeStickerSendMode::Schedule);
+                                    }
+                                });
+                            }
+                        }
+                        auto* fave = menu->addAction(
+                            desktop_assets::application_grayscale_icon(
+                                item.favorite ? ":/application/stickers/unfavorite" : ":/application/stickers/favorite",
+                                ink),
+                            item.favorite ? QObject::tr("Remove from Favorites") : QObject::tr("Add to Favorites"));
+                        fave->setObjectName("stickerCatalogFavorite");
+                        QObject::connect(fave, &QAction::triggered, owner, [this, item] {
+                            act(media::StickerActionKind::SetFavorite, item.id, !item.favorite);
+                        });
+                        if (!item.document.sticker->set_id.empty()) {
+                            auto* pack = menu->addAction(desktop_assets::native_icon("power_stickers", 24, ink),
+                                                         QObject::tr("View Sticker Set"));
+                            pack->setObjectName("stickerCatalogSet");
+                            QObject::connect(pack, &QAction::triggered, owner,
+                                             [this, id = item.document.sticker->set_id] { open_set(id); });
+                        }
+                        if (kind == media::StickerGroupKind::Recent) {
+                            auto* remove = menu->addAction(desktop_assets::native_icon("delete", 24, ink),
+                                                           QObject::tr("Remove from Recent"));
+                            remove->setObjectName("stickerCatalogRemoveRecent");
+                            QObject::connect(remove, &QAction::triggered, owner, [this, id = item.id] {
+                                act(media::StickerActionKind::RemoveRecent, id, false);
+                            });
+                        }
+                        menu->popup(c->mapToGlobal(position));
+                    });
+            }
+            sections.push_back({section, std::move(members)});
+            if (group.kind != media::StickerGroupKind::Pack && recent) {
+                continue;
+            }
+            auto* button = new StickerFooterButton(footer);
+            button->setObjectName("stickerCatalogSection");
+            button->setFixedSize(30, 28);
+            button->setFlat(true);
+            button->setToolTip(QString::fromStdString(group.title));
+            if (group.kind != media::StickerGroupKind::Pack) {
+                recent = true;
+                button->setIcon(
+                    desktop_assets::native_icon("emoji_recent", 24, owner->palette().color(QPalette::Text)));
+            } else if (!group.items.empty()) {
+                button->setText(QString::fromStdString(group.items.front().document.sticker->alt));
+                button->setProperty("stickerCover", QString::fromStdString(group.items.front().id));
+                covers[group.items.front().id] = button;
+            }
+            footer_layout->addWidget(button);
+            QObject::connect(button, &QPushButton::clicked, owner, [this, header = QPointer<QWidget>(header)] {
+                if (header) {
+                    scroll->ensureWidgetVisible(header, 0, 0);
+                }
+            });
+        }
+        footer_layout->addStretch();
+        relayout();
+        QTimer::singleShot(0, owner, [this] {
+            sync();
+            paginate();
+        });
+    }
+    void relayout() {
+        const int columns = std::max(1, (scroll->viewport()->width() - 11) / 64),
+                  size = std::max(1, (scroll->viewport()->width() - 22) / columns);
+        for (const auto& [section, members] : sections) {
+            auto* layout = qobject_cast<QGridLayout*>(section->layout());
+            for (int i = 0; i < int(members.size()); ++i) {
+                members[i]->setFixedSize(size, size);
+                layout->addWidget(members[i], i / columns, i % columns);
+            }
+        }
+    }
+    void sync() {
+        std::vector<animation::StickerPlaybackItem> visible;
+        if (valid()) {
+            for (const auto& c : cells) {
+                if (c &&
+                    QRect(c->mapTo(scroll->viewport(), QPoint()), c->size()).intersects(scroll->viewport()->rect())) {
+                    visible.push_back(
+                        {c->item.id, c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
+                }
+            }
+        }
+        // Footer covers are visible media too, even when their pack is far
+        // below the viewport. Reuse the same owned frame and bounded player.
+        if (valid() && footer_scroll->isVisible()) {
+            for (auto* button : footer->findChildren<QPushButton*>("stickerCatalogSection")) {
+                const auto id = button->property("stickerCover").toString();
+                if (id.isEmpty() || !QRect(button->mapTo(footer_scroll->viewport(), QPoint()), button->size())
+                                         .intersects(footer_scroll->viewport()->rect())) {
+                    continue;
+                }
+                for (const auto& c : cells) {
+                    if (c && c->item.id == id.toStdString()) {
+                        visible.push_back(
+                            {c->item.id, c->item.attachment_id, c->item.mime_type, c->item.document, render_size(c)});
+                        break;
+                    }
+                }
+            }
+        }
+        const bool modal = QApplication::activeModalWidget() && QApplication::activeModalWidget() != owner->window();
+        playback->synchronize({provider.backend, "sticker-selector", provider.actor, set_id, generation},
+                              std::move(visible), valid() && !modal,
+                              native_animation_allowed(NativeAnimationCategory::StickersPanel), true);
+    }
+    void paginate() {
+        if (!valid() || busy || delay.isActive() || catalog->page().next_offset.empty()) {
+            return;
+        }
+        const int height = scroll->viewport()->height();
+        if (height > 0 && scroll->verticalScrollBar()->value() + height > body->height() - height * 4) {
+            load(true);
+        }
+    }
+    void act(media::StickerActionKind kind, const std::string& id, bool enabled) {
+        if (!valid() || action_busy) {
+            return;
+        }
+        const auto& p = catalog->page();
+        if (p.state != media::StickerCatalogState::Ready) {
+            return;
+        }
+        // A background page read must not discard a deliberate user action.
+        // Its already known scope/revision is revalidated atomically by provider.
+        if (busy) {
+            ++generation;
+            busy = false;
+        }
+        const media::StickerAction action{provider.actor, p.scope, id, p.revision, kind, enabled};
+        action_busy = true;
+        const auto gen = generation;
+        const auto backend = provider.backend;
+        const QPointer<NativeStickerPanel> life(owner);
+        QThreadPool::globalInstance()->start([life, backend, action, gen] {
+            media::StickerActionResult result;
+            try {
+                result = backend->sticker_catalog_action(action);
+            } catch (const std::exception&) {
+                result.error = "Sticker action failed.";
+            }
+            QMetaObject::invokeMethod(
+                qApp,
+                [life, gen, result] {
+                    if (!life) {
+                        return;
+                    }
+                    auto& s = *life->impl_;
+                    if (gen != s.generation) {
+                        return;
+                    }
+                    if (!s.valid()) {
+                        s.suspend();
+                        return;
+                    }
+                    s.action_busy = false;
+                    if (result.status == media::StickerActionStatus::Applied) {
+                        s.load(false);
+                    } else {
+                        s.state->setText(QString::fromStdString(result.error.empty() ? "Sticker action is unavailable."
+                                                                                     : result.error));
+                        s.state->show();
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    }
+    void select(const std::string& id, NativeStickerSendMode mode = NativeStickerSendMode::Normal) {
+        if (!valid() || busy || action_busy || !catalog->find(id)) {
+            return;
+        }
+        auto intent = provider.prepare_send ? provider.prepare_send(mode)
+                                            : std::optional<NativeStickerSendIntent>(NativeStickerSendIntent{});
+        if (!intent) {
+            return;
+        }
+        const auto queued = std::move(intent->queued);
+        intent->queued = [queued, backend = provider.backend, actor = provider.actor, id] {
+            if (queued) {
+                queued();
+            }
+            record_recent_selection(backend, actor, id);
+        };
+        const auto item = *catalog->find(id);
+        const auto& p = catalog->page();
+        const auto scope = p.scope, actor = provider.actor;
+        const auto revision = p.revision, gen = generation;
+        const auto backend = provider.backend;
+        QImage poster;
+        for (const auto& c : cells) {
+            if (c && c->item.id == id) {
+                poster = c->frame;
+                break;
+            }
+        }
+        if (poster.isNull()) {
+            return;
+        }
+        action_busy = true;
+        const QPointer<NativeStickerPanel> life(owner);
+        QThreadPool::globalInstance()->start([life, backend, item, scope, actor, revision, gen, poster,
+                                              intent = *intent] {
+            QByteArray bytes;
+            try {
+                const auto fresh = backend->sticker_catalog_item(actor, scope, revision, item.id);
+                if (fresh && *fresh == item) {
+                    auto data = backend->fetch_attachment(item.attachment_id);
+                    if (data.ok && data.attachment_id == item.attachment_id && data.mime_type == item.mime_type &&
+                        data.content.size() == item.size_bytes && data.content.size() <= media::maximum_sticker_bytes) {
+                        bytes = QByteArray(data.content.data(), qsizetype(data.content.size()));
+                    }
+                }
+            } catch (const std::exception&) {
+            }
+            QMetaObject::invokeMethod(
+                qApp,
+                [life, item, gen, poster, intent, bytes = std::move(bytes)] {
+                    if (!life) {
+                        return;
+                    }
+                    auto& s = *life->impl_;
+                    if (gen != s.generation) {
+                        return;
+                    }
+                    if (!s.valid()) {
+                        s.suspend();
+                        return;
+                    }
+                    s.action_busy = false;
+                    const auto* current = s.catalog->find(item.id);
+                    if (bytes.isEmpty() || !current || *current != item) {
+                        s.state->setText(QObject::tr("Sticker results changed. Open the panel again."));
+                        s.state->show();
+                        return;
+                    }
+                    const auto callback = s.provider.selected;
+                    if (callback) {
+                        callback(item, bytes, poster, intent);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    }
+    void open_set(const std::string& id) {
+        if (!valid() || busy || action_busy || id.empty()) {
+            return;
+        }
+        auto* dialog = new QDialog(owner->window());
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowModality(Qt::WindowModal);
+        dialog->setObjectName("stickerSetModal");
+        dialog->setWindowTitle(QObject::tr("Sticker Set"));
+        auto* layout = new QVBoxLayout(dialog);
+        auto* panel = new NativeStickerPanel(dialog);
+        panel->impl_->set_id = id;
+        panel->impl_->footer_scroll->hide();
+        layout->addWidget(panel, 1);
+        const QPointer<NativeStickerPanel> parent(owner), child(panel);
+        const QPointer<QDialog> page(dialog);
+        const auto owner_check = provider.owner_valid ? provider.owner_valid : provider.valid;
+        auto nested = provider;
+        nested.valid = [parent, page, owner_check] {
+            return parent && page && page->isVisible() && (!owner_check || owner_check());
+        };
+        nested.owner_valid = nested.valid;
+        auto selected = nested.selected;
+        nested.selected = [page, selected](auto item, auto bytes, auto image, auto intent) {
+            if (page) {
+                page->accept();
+            }
+            if (selected) {
+                selected(std::move(item), std::move(bytes), std::move(image), std::move(intent));
+            }
+        };
+        panel->configure(std::move(nested));
+        auto* toggle = new QPushButton(QObject::tr("Add stickers"));
+        toggle->setObjectName("stickerSetInstall");
+        toggle->setEnabled(false);
+        layout->addWidget(toggle);
+        auto* close = new QPushButton(QObject::tr("Close"));
+        layout->addWidget(close);
+        QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
+        auto* guard = new QTimer(dialog);
+        guard->setInterval(100);
+        QObject::connect(guard, &QTimer::timeout, dialog, [parent, child, page, toggle, owner_check] {
+            if (!parent || (owner_check && !owner_check())) {
+                if (page) {
+                    page->reject();
+                }
+                return;
+            }
+            if (!child) {
+                return;
+            }
+            const auto& p = child->impl_->catalog->page();
+            toggle->setEnabled(p.state == media::StickerCatalogState::Ready && !p.groups.empty() &&
+                               !child->impl_->action_busy && !child->impl_->busy);
+            if (!p.groups.empty()) {
+                toggle->setText(p.groups.front().installed ? QObject::tr("Remove Stickers")
+                                                           : QObject::tr("Add stickers"));
+            }
+        });
+        guard->start();
+        QObject::connect(toggle, &QPushButton::clicked, panel, [child, id] {
+            if (!child || child->impl_->catalog->page().groups.empty()) {
+                return;
+            }
+            const bool installed = child->impl_->catalog->page().groups.front().installed;
+            child->impl_->act(media::StickerActionKind::SetInstalled, id, !installed);
+        });
+        QObject::connect(dialog, &QDialog::finished, owner, [this] {
+            QTimer::singleShot(0, owner, [this] {
+                if (valid()) {
+                    load(false);
+                }
+            });
+        });
+        dialog->resize(360, 420);
+        if (provider.present_dialog) {
+            provider.present_dialog(dialog);
+        } else {
+            dialog->show();
+        }
+    }
+};
+NativeStickerPanel::NativeStickerPanel(QWidget* parent) : QWidget(parent), impl_(std::make_unique<Impl>(this)) {}
+NativeStickerPanel::~NativeStickerPanel() {
+    impl_->playback->clear();
+}
+void NativeStickerPanel::configure(NativeStickerProvider p) {
+    impl_->stop();
+    impl_->provider = std::move(p);
+    impl_->catalog = std::make_unique<media::StickerCatalog>(impl_->provider.actor);
+    impl_->active = false;
+    if (isVisible()) {
+        impl_->load(false);
+    }
+}
+void NativeStickerPanel::setQuery(QString q) {
+    if (q == impl_->query) {
+        return;
+    }
+    impl_->stop();
+    impl_->query = std::move(q);
+    impl_->active = true;
+    impl_->state->setText(tr("Loading..."));
+    impl_->state->show();
+    if (isVisible()) {
+        impl_->delay.start();
+    }
+}
+void NativeStickerPanel::reload() {
+    impl_->load(false);
+}
+void NativeStickerPanel::showEvent(QShowEvent* e) {
+    QWidget::showEvent(e);
+    impl_->watch.start();
+    impl_->load(false);
+}
+void NativeStickerPanel::hideEvent(QHideEvent* e) {
+    impl_->watch.stop();
+    impl_->stop();
+    impl_->active = false;
+    QWidget::hideEvent(e);
+}
+void NativeStickerPanel::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    impl_->relayout();
+    impl_->sync();
+}
+} // namespace telegram_like::client::app_desktop

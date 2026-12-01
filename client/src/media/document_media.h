@@ -46,8 +46,9 @@ normalized_document_media(std::optional<DocumentMedia> value) {
 }
 [[nodiscard]] inline bool valid_document_media_for_mime(const DocumentMedia& value,
                                                         std::string_view mime) {
-    return valid_document_media(value) && (value.kind != DocumentMediaKind::Sticker ||
-                                           sticker_mime(value.sticker->format) == mime);
+    return valid_document_media(value)
+        && (value.kind != DocumentMediaKind::Animation || mime == "image/gif" || mime == "video/mp4")
+        && (value.kind != DocumentMediaKind::Sticker || sticker_mime(value.sticker->format) == mime);
 }
 [[nodiscard]] inline bool is_sticker(const std::optional<DocumentMedia>& value,
                                      std::string_view mime) {
@@ -63,13 +64,36 @@ normalized_document_media(std::optional<DocumentMedia> value) {
 }
 [[nodiscard]] constexpr bool is_animation(const std::optional<DocumentMedia>& value,
                                           std::string_view mime) {
-    return (value && valid_document_media(*value) && value->kind == DocumentMediaKind::Animation) ||
+    return (value && valid_document_media(*value) && value->kind == DocumentMediaKind::Animation
+            && (mime == "image/gif" || mime == "video/mp4")) ||
            inline_media_mime(value, mime) == "image/gif";
 }
 [[nodiscard]] constexpr bool is_gifv(const std::optional<DocumentMedia>& value,
                                      std::string_view mime) {
     return value && valid_document_media(*value) && value->kind == DocumentMediaKind::Animation &&
            mime == "video/mp4";
+}
+
+enum class SharedMediaCategory { PhotoVideo, File, Audio, Animation, Sticker };
+
+[[nodiscard]] inline SharedMediaCategory shared_media_category(
+    const std::optional<DocumentMedia>& value, std::string_view mime) {
+    if (is_sticker(value, mime)) {
+        return SharedMediaCategory::Sticker;
+    }
+    if (is_sent_as_file(value)) {
+        return SharedMediaCategory::File;
+    }
+    if (is_animation(value, mime)) {
+        return SharedMediaCategory::Animation;
+    }
+    if (mime.starts_with("image/") || mime.starts_with("video/")) {
+        return SharedMediaCategory::PhotoVideo;
+    }
+    if (mime.starts_with("audio/")) {
+        return SharedMediaCategory::Audio;
+    }
+    return SharedMediaCategory::File;
 }
 
 } // namespace telegram_like::client::media

@@ -19,7 +19,7 @@ from server.server.services.sticker_library import StickerLibraryService
 
 WEBP = base64.b64decode("UklGRi4AAABXRUJQVlA4TCIAAAAvP8APEA8wKGM+UPMf8FDTtgFT/qQDoOuN6P8EyB/guAMF")
 DOCUMENT = {
-    "kind": "sticker", "width": 512, "height": 512, "duration_ms": 0,
+    "kind": "sticker", "width": 64, "height": 64, "duration_ms": 0,
     "sticker": {"format": "webp", "set_kind": "regular", "set_id": "caller_supplied",
                 "alt": "smile", "premium": False, "text_color": False},
 }
@@ -55,6 +55,7 @@ def verify(attachment_dir: str, **storage: str) -> None:
     app = ServerApplication(attachment_dir=attachment_dir, **storage)
     blobs = AttachmentBlobStore(attachment_dir)
     service = StickerLibraryService(app.state, blobs, app.chat_service)
+    assert service.query("u_alice")["groups"] == [], "an empty account must expose an empty sticker directory"
     registered = app.auth_service.register(username="sticker_outsider", password="sticker_outsider_pw",
                                            display_name="Sticker outsider", device_id="sticker-outsider")
     outsider = registered["user_id"]
@@ -65,6 +66,8 @@ def verify(attachment_dir: str, **storage: str) -> None:
         source_message = uploaded["message_id"]
     rejected(lambda: service.publish_set(outsider, "Forbidden", "forbidden", [source_id]),
              ErrorCode.UNKNOWN_ATTACHMENT)
+    photos, _, _ = app.chat_service.shared_media_page(user_id="u_alice", conversation_id="conv_alice_bob")
+    assert all(item.attachment_id != source_id for item in photos), "a sticker appeared in shared photos/videos"
     rejected(lambda: service.publish_set("u_bob", "\ud800", "invalid_title", [source_id]),
              ErrorCode.INVALID_INPUT_PAYLOAD)
     with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture publication failure")):
@@ -118,6 +121,7 @@ def verify(attachment_dir: str, **storage: str) -> None:
     rejected(lambda: service.fetch("u_alice", identifier), ErrorCode.UNKNOWN_ATTACHMENT)
     assert not list(Path(attachment_dir).glob("sticker_asset_*.bin"))
     assert not ServerApplication(attachment_dir=attachment_dir, **storage).state.sticker_catalog.assets
+    assert service.query("u_alice")["groups"] == [], "removed favorites and recents must not leave empty headers"
     verify_wire(restored)
 
 
@@ -219,7 +223,40 @@ def verify_wire(app: ServerApplication) -> None:
             })["type"] == "sticker_set_withdraw_response"
 
 
+def check_inline_storage() -> None:
+    with tempfile.TemporaryDirectory(prefix="sticker-inline-") as temporary:
+        state_file = str(Path(temporary) / "state.json")
+        app = ServerApplication(state_file=state_file)
+        with local_server(app) as endpoint, Peer(endpoint) as bob, Peer(endpoint) as alice:
+            bob.login("bob")
+            alice.login("alice")
+            source = upload_sticker(bob)
+            published = bob.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                "actor": bob.actor, "title": "Inline sticker", "short_name": "inline_sticker",
+                "attachment_ids": [source["attachment_id"]],
+            })
+            assert published["type"] == "sticker_set_publish_response"
+            page = alice.request(MessageType.STICKER_CATALOG_REQUEST, {
+                "actor": alice.actor, "set_id": published["payload"]["set_id"],
+            })["payload"]
+            identifier = page["groups"][0]["items"][0]["id"]
+            response = alice.request(MessageType.STICKER_LIBRARY_UPDATE_REQUEST, {
+                "actor": alice.actor, "scope": page["scope"], "revision": page["revision"],
+                "id": identifier, "operation": "favorite", "enabled": True,
+            })
+            assert response["type"] == "sticker_library_update_response"
+            asset = app.state.sticker_catalog.assets[identifier]
+            assert asset.content_b64 and not asset.storage_key
+        restored = ServerApplication(state_file=state_file)
+        with local_server(restored) as endpoint, Peer(endpoint) as alice:
+            alice.login("alice")
+            response = alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": identifier})
+            assert response["type"] == "attachment_fetch_response"
+            assert base64.b64decode(response["payload"]["content_b64"]) == WEBP
+
+
 if __name__ == "__main__":
+    check_inline_storage()
     for mode in ("sqlite", "json"):
         with tempfile.TemporaryDirectory(prefix=f"sticker-service-{mode}-") as temporary:
             root = Path(temporary)

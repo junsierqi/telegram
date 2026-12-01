@@ -33,7 +33,6 @@ add_executable(export_options_test exports/export_options_test.cpp)
 target_link_libraries(export_options_test PRIVATE client_core)
 
 find_package(Qt6 QUIET COMPONENTS Core)
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SharedQtCore.cmake")
 
 set(TELEGRAM_LIKE_TARGET_IS_IOS FALSE)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS" OR IOS)
@@ -56,6 +55,8 @@ endif()
 if(TELEGRAM_LIKE_BUILD_MOBILE)
     find_package(Qt6 QUIET COMPONENTS Qml Quick QuickControls2)
 endif()
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/SharedQtFrontend.cmake")
 
 if(WIN32 AND NOT TELEGRAM_LIKE_SKIP_WINDEPLOYQT)
     find_program(TELEGRAM_LIKE_WINDEPLOYQT windeployqt

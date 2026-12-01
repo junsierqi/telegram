@@ -91,6 +91,14 @@ int main(int argc, char** argv) {
             "room", "", "clip.mp4", "video/mp4", "fixture", animation);
         require(!unavailable.ok && unavailable.error_code == "transport_error",
                 "Disconnected typed upload did not report transport failure");
+        require(project->send_attachment_with_document_media(
+                    "room", "", "photo.png", "image/png", "fixture", animation).error_code
+                    == "invalid_document_media"
+                && project->send_attachment_chunked_with_document_media(
+                    "room", "", "audio.ogg", "audio/ogg", "fixture", animation).error_code
+                    == "invalid_document_media"
+                && !media::is_animation(animation, "image/png"),
+                "An unsupported animation MIME type reached the transport or inline player");
         require(project->send_attachment_chunked_with_document_media(
                            "room", "", "clip.mp4", "video/mp4", "fixture", invalid)
                         .error_code == "invalid_document_media",

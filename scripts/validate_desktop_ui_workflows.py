@@ -22,12 +22,14 @@ from unittest.mock import patch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from scripts.validate_connection_resume import Peer
+from scripts.validate_sticker_library import upload_sticker
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.main import _build_call_media_grant
 from server.server.media_plane import ThreadedUdpMediaServer
 from server.server.state import ConversationRecord, InMemoryState
-from server.server.protocol import ErrorCode, ServiceError
+from server.server.protocol import ErrorCode, ServiceError, MessageType
 from server.server.services.two_fa import generate_totp_code, verify_totp
 
 
@@ -175,6 +177,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         participant_user_ids=["u_alice", "u_bob"],
     )
     offsets: list[int] = []
+    classification_queries: list[tuple[str, int, int]] = []
     contact_calls: list[str] = []
     shared_media = app.chat_service.shared_media_page
     list_contacts = app.contacts_service.list
@@ -183,7 +186,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         if kwargs["conversation_id"] == "conv_slow":
             time.sleep(0.4)
         if kwargs["conversation_id"] == "conv_alice_bob":
-            offsets.append(kwargs["offset"])
+            if kwargs["kind"] == "media" and kwargs["limit"] == 100:
+                classification_queries.append((kwargs["user_id"], kwargs["offset"], kwargs["limit"]))
+            else:
+                offsets.append(kwargs["offset"])
         return shared_media(**kwargs)
 
     def delayed_contacts(owner_user_id):
@@ -199,6 +205,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     thread.start()
     relay_thread.start()
     try:
+        with Peer(server.server_address) as publisher:
+            publisher.login("bob")
+            source = upload_sticker(publisher)
+            published = publisher.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                "actor": publisher.actor, "title": "Desktop sticker library", "short_name": "desktop_sticker_library",
+                "attachment_ids": [source["attachment_id"]],
+            })
+            assert published["type"] == "sticker_set_publish_response", published["payload"]
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
             story_fixture = REPO / "scripts" / "fixtures" / "story-blue.mp4"
             (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
@@ -212,6 +226,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
                     env["QML_IMPORT_PATH"] = str(qt_bin.parent / "qml")
             env["TELEGRAM_WORKFLOW_FACTOR"] = generate_totp_code(fixture_secret)
+            env["TELEGRAM_WORKFLOW_FACTOR_SECRET"] = fixture_secret
             env["TELEGRAM_WORKFLOW_WRONG_FACTOR"] = next(
                 code for code in ("000000", "111111", "222222", "333333")
                 if not verify_totp(fixture_secret, code)
@@ -236,7 +251,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -257,6 +272,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop selected, published, opened and removed the real personal channel with account guards" in result.stdout
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             assert "desktop searched, animated, saved, synchronized and sent real service GIFs" in result.stdout
+            assert "desktop searched, installed, favorited, synchronized and sent real service stickers" in result.stdout
+            assert "desktop saved and removed a legacy image GIF through the real selector" in result.stdout
             assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
             assert "My Profile paged real Stories and automatically refreshed without losing loaded pages" in result.stdout
             assert "Contacts rejected a delayed account response and stale add action" in result.stdout
@@ -267,7 +284,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert call_history_deletes[1][2:] == (False, True), call_history_deletes
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name
@@ -467,6 +484,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "account editor changed the verified email without changing identity" in reset_result.stdout
             assert created_account.email == updated_address
         assert offsets == [0, 30, 60], offsets
+        assert classification_queries == [("u_alice", 0, 100)], classification_queries
         created = [c for c in app.state.conversations.values()
                    if c.title == "Workflow Smoke Group"]
         assert len(created) == 1, created
@@ -684,7 +702,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 100 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 102 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

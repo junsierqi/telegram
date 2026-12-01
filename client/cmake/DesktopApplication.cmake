@@ -56,6 +56,8 @@ target_link_libraries(app_desktop PRIVATE chat_client_files chat_client_download
 
 target_sources(app_desktop PRIVATE
     app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
+    app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
+    app_desktop/tests/real_sticker_workflow.cpp app_desktop/tests/real_sticker_workflow.h
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
     app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
     app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h
@@ -96,7 +98,17 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_template_history.cpp app_desktop/desktop_template_history.h
     app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp
     app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
-target_link_libraries(app_desktop PRIVATE Qt6::Svg)
+qt_add_resources(app_desktop desktop_sticker_assets
+    PREFIX "/application/stickers"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/stickers"
+    FILES
+        app_desktop/assets/application/stickers/favorite.png
+        app_desktop/assets/application/stickers/favorite@2x.png
+        app_desktop/assets/application/stickers/favorite@3x.png
+        app_desktop/assets/application/stickers/unfavorite.png
+        app_desktop/assets/application/stickers/unfavorite@2x.png
+        app_desktop/assets/application/stickers/unfavorite@3x.png)
+target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_sticker_playback)
 find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
 target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
 add_executable(app_desktop_animation_policy_test

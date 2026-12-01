@@ -7,6 +7,7 @@
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
+#include "app_desktop/tests/real_sticker_workflow.h"
 #include "app_desktop/settings/account_inactivity_pane.h"
 #include "downloads/download_preferences.h"
 #include "downloads/local_download_index.h"
@@ -7253,6 +7254,7 @@ struct PreparedDesktopFile {
     std::shared_ptr<const char> identity=std::make_shared<const char>(0);
     QString path,name,mime,caption,source_mime; NativeRichTextState caption_rich; client_files::PreparedFileContent content; QImage thumbnail; QSize dimensions,photo_original_dimensions;
     bool animated=false,as_document=true;
+    std::optional<client_media::DocumentMedia> document_media;
     std::optional<bool> group_files;
     std::shared_ptr<const PreparedDesktopArchive> archive; qint64 source_modified_ms=0;
     bool spoiler=false, high_quality=false, caption_above=false, selected=false;
@@ -11185,26 +11187,34 @@ private:
         native_emoji_popup_->setRecentTokens(recent_composer_tokens_);native_emoji_popup_->showAt(emoji_panel_);
     }
 
-    void bind_emoji_selection_context(){
-        if(!native_emoji_popup_)return;const auto actorValid=native_emoji_actor_valid_;const auto peer=store_.selected_conversation_id();const bool scheduled=scheduled_history_active();
-        native_emoji_popup_->setSelectionGuard([this,actorValid,peer,scheduled]{return actorValid&&actorValid()&&!peer.empty()&&store_.selected_conversation_id()==peer&&scheduled_history_active()==scheduled&&composer_wrap_->isVisible()&&emoji_panel_->isEnabled()&&(!modal_host_||!modal_host_->activeDialog());});
-        const auto gif_owner = QString::number(quintptr(client_.get())) + ":"
-            + QString::number(session_generation_) + ":" + qstr(store_.account_scope())
-            + ":" + qstr(peer) + ":" + QString::number(scheduled);
+    void bind_emoji_selection_context() {
+        if (!native_emoji_popup_) {
+            return;
+        }
+        const auto actor_valid = native_emoji_actor_valid_;
+        const auto peer = store_.selected_conversation_id();
+        const bool scheduled = scheduled_history_active();
+        native_emoji_popup_->setSelectionGuard([this, actor_valid, peer, scheduled] {
+            return actor_valid && actor_valid() && !peer.empty() && store_.selected_conversation_id() == peer &&
+                   scheduled_history_active() == scheduled && composer_wrap_->isVisible() &&
+                   emoji_panel_->isEnabled() && (!modal_host_ || !modal_host_->activeDialog());
+        });
+        const auto gif_owner = QString::number(quintptr(client_.get())) + ":" + QString::number(session_generation_) +
+                               ":" + qstr(store_.account_scope()) + ":" + qstr(peer) + ":" + QString::number(scheduled);
         if (native_emoji_popup_->property("gifContextOwner").toString() != gif_owner) {
             native_emoji_popup_->setProperty("gifContextOwner", gif_owner);
             QPointer<NativeEmojiPanel> panel(native_emoji_popup_);
-            const auto valid = [this, panel, actorValid, peer, scheduled] {
-                return panel && panel == native_emoji_popup_ && panel->selectionContextValid()
-                    && actorValid && actorValid() && store_.selected_conversation_id() == peer
-                    && !scheduled && !scheduled_history_active() && !selected_peer_read_only();
+            const auto valid = [this, panel, actor_valid, peer, scheduled] {
+                return panel && panel == native_emoji_popup_ && panel->selectionContextValid() && actor_valid &&
+                       actor_valid() && store_.selected_conversation_id() == peer && !scheduled &&
+                       !scheduled_history_active() && !selected_peer_read_only();
             };
             desktop_ui::NativeGifProvider gifs;
             gifs.backend = client_;
             gifs.actor = store_.current_user_id();
             gifs.valid = valid;
-            gifs.selected = [this, valid, panel, peer](
-                client_media::GifItem item, QByteArray bytes, QImage poster, bool caption) {
+            gifs.selected = [this, valid, panel, peer](client_media::GifItem item, QByteArray bytes, QImage poster,
+                                                       bool caption) {
                 if (!valid() || !panel->isVisible() || !client_media::valid_gif_item(item)) {
                     return;
                 }
@@ -11235,6 +11245,113 @@ private:
                 }
             };
             native_emoji_popup_->setGifProvider(std::move(gifs));
+            const auto sticker_owner = [this, panel, actor_valid, peer, scheduled] {
+                return panel && panel == native_emoji_popup_ && actor_valid && actor_valid() &&
+                       store_.selected_conversation_id() == peer && !scheduled && !scheduled_history_active() &&
+                       !selected_peer_read_only();
+            };
+            desktop_ui::NativeStickerProvider stickers;
+            stickers.backend = client_;
+            stickers.actor = store_.current_user_id();
+            stickers.valid = valid;
+            stickers.owner_valid = sticker_owner;
+            stickers.present_dialog = [this](QDialog* dialog) { present_dialog(dialog); };
+            const auto* sticker_peer = store_.selected_conversation();
+            stickers.silent_allowed =
+                sticker_peer && !is_saved_messages_peer(*sticker_peer) && !current_conversation_is_service();
+            stickers.schedule_allowed = !current_conversation_is_service();
+            stickers.reminder = sticker_peer && is_saved_messages_peer(*sticker_peer);
+            stickers.prepare_send =
+                [this, sticker_owner](
+                    desktop_ui::NativeStickerSendMode mode) -> std::optional<desktop_ui::NativeStickerSendIntent> {
+                if (!sticker_owner()) {
+                    return {};
+                }
+                const auto draft = composer_snapshot();
+                if ((!draft.mode.isEmpty() && draft.mode != "Reply") ||
+                    (draft.mode == "Reply" && draft.target.isEmpty())) {
+                    show_native_toast(
+                        "This sticker reply or forwarding mode isn't available for this account service.");
+                    return {};
+                }
+                desktop_ui::NativeStickerSendIntent intent;
+                intent.schedule = mode == desktop_ui::NativeStickerSendMode::Schedule;
+                intent.options.silent = mode == desktop_ui::NativeStickerSendMode::Silent;
+                if (draft.mode == "Reply") {
+                    intent.options.reply_to_message_id = str(draft.target);
+                }
+                intent.queued = [this, life = QPointer<DesktopWindow>(this), sticker_owner, draft] {
+                    if (!life || !sticker_owner()) {
+                        return;
+                    }
+                    const auto now = composer_snapshot();
+                    if (draft.mode == "Reply" && now.mode == draft.mode && now.target == draft.target &&
+                        now.forward_token == draft.forward_token &&
+                        composer_snapshot_state(now) == composer_snapshot_state(draft)) {
+                        hide_composer_reply_bar();
+                    }
+                };
+                return intent;
+            };
+            stickers.selected = [this, panel, sticker_owner, peer](client_media::StickerItem item, QByteArray bytes,
+                                                                   QImage poster,
+                                                                   desktop_ui::NativeStickerSendIntent intent) {
+                if (!sticker_owner() || !client_media::valid_sticker_item(item)) {
+                    return;
+                }
+                if (!client_->capabilities().document_media_upload) {
+                    show_native_toast("Sending stickers is unavailable for this account service.");
+                    return;
+                }
+                PreparedDesktopFile file;
+                file.name = qstr(item.filename);
+                file.path = file.name;
+                file.mime = qstr(item.mime_type);
+                file.source_mime = file.mime;
+                file.content = client_files::PreparedFileContent::fromBytes(std::move(bytes));
+                file.as_document = false;
+                file.document_media = item.document;
+                file.thumbnail = std::move(poster);
+                file.dimensions = QSize(item.document.width, item.document.height);
+                const auto queue = [this, panel, sticker_owner, peer, file, intent](qint64 time, bool silent,
+                                                                                    int repeat) {
+                    if (!sticker_owner()) {
+                        return false;
+                    }
+                    auto options = intent.options;
+                    options.scheduled_at_ms = time;
+                    options.silent = options.silent || silent;
+                    auto* date = dynamic_cast<QDialog*>(first_top_level("scheduleMediaModal"));
+                    if (repeat || !telegram_like::client::backend::valid_message_send_options(options) ||
+                        (time > 0 && time <= QDateTime::currentMSecsSinceEpoch()) ||
+                        (!options.is_default() && !uses_project_backend() &&
+                         !client_->capabilities().attachment_send_options)) {
+                        show_native_toast(
+                            "These sticker send options aren't available. Your selection and time have been kept.",
+                            date);
+                        return false;
+                    }
+                    auto owned = file;
+                    owned.silent_draft = options.silent;
+                    owned.schedule_draft_ms = options.scheduled_at_ms;
+                    if (!upload_prepared_attachments({owned}, {}, peer, {}, options)) {
+                        return false;
+                    }
+                    if (intent.queued) {
+                        intent.queued();
+                    }
+                    if (panel && !panel->isDocked()) {
+                        panel->hideAnimated();
+                    }
+                    return true;
+                };
+                if (intent.schedule) {
+                    show_schedule_message_dialog(false, {}, queue, sticker_owner);
+                } else {
+                    queue(intent.options.scheduled_at_ms, intent.options.silent, 0);
+                }
+            };
+            native_emoji_popup_->setStickerProvider(std::move(stickers));
         }
     }
     bool can_dock_emoji_selector() const{
@@ -35318,6 +35435,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         } catch(const std::exception& error) { std::cerr << "desktop preview frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
+    void discard_workflow_emoji_selector() {
+        if (!native_emoji_popup_) {
+            return;
+        }
+        detach_emoji_selector(true);
+        native_emoji_popup_->hide();
+        native_emoji_popup_->deleteLater();
+        native_emoji_popup_ = nullptr;
+        native_emoji_actor_valid_ = {};
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+
     void run_ui_workflow_smoke() {
         auto require = [](bool condition, const char* message) {
             if (!condition) throw std::runtime_error(message);
@@ -35589,16 +35718,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto previous_peer = store_.selected_conversation_id();
                 const auto previous_draft = composer_snapshot();
                 const std::string gif_peer = "conv_alice_bob";
-                const auto discard_selector = [this] {
-                    if (native_emoji_popup_) {
-                        detach_emoji_selector(true);
-                        native_emoji_popup_->hide();
-                        native_emoji_popup_->deleteLater();
-                        native_emoji_popup_ = nullptr;
-                        native_emoji_actor_valid_ = {};
-                        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                    }
-                };
+                const auto discard_selector = [this] { discard_workflow_emoji_selector(); };
                 const auto restore = qScopeGuard([&] {
                     discard_selector();
                     store_.set_selected_conversation(previous_peer);
@@ -35678,6 +35798,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "clicking a real GIF search result did not send an animation through the upload service");
                 observer->disconnect();
                 std::cout << "[ok ] desktop searched, animated, saved, synchronized and sent real service GIFs\n";
+            }
+            {
+                const auto previous_peer = store_.selected_conversation_id();
+                const auto previous_draft = composer_snapshot();
+                discard_workflow_emoji_selector();
+                const auto restore = qScopeGuard([&] {
+                    discard_workflow_emoji_selector();
+                    store_.set_selected_conversation(previous_peer);
+                    conversation_->setText(qstr(previous_peer));
+                    render_store();
+                    apply_composer_snapshot(previous_draft);
+                });
+                store_.apply_sync(client_->conversation_sync());
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                desktop_ui::RealStickerWorkflow actions;
+                actions.service = client_;
+                actions.actor = store_.current_user_id();
+                actions.peer = "conv_alice_bob";
+                actions.host = str(host_->text());
+                actions.port = static_cast<unsigned short>(port_->value());
+                actions.username = args_.user;
+                actions.password = args_.password;
+                actions.two_factor_code = str(expectedFactor);
+                actions.output_directory = qstr(args_.smoke_save_dir);
+                actions.open_selector = [this] {
+                    show_emoji_sticker_panel(false);
+                    return native_emoji_popup_.data();
+                };
+                actions.uploads_idle = [this] { return attachment_uploads_ == 0; };
+                actions.uploaded_attachment = [this] {
+                    const auto* selected = store_.selected_conversation();
+                    if (selected) {
+                        for (auto message = selected->messages.rbegin(); message != selected->messages.rend(); ++message) {
+                            if (message->sender_user_id == store_.current_user_id() && message->filename == "smile.webp"
+                                && client_media::is_sticker(message->document_media, message->mime_type)) {
+                                return message->attachment_id;
+                            }
+                        }
+                    }
+                    return std::string{};
+                };
+                desktop_ui::run_real_sticker_workflow(actions);
+                std::cout << "[ok ] desktop searched, installed, favorited, synchronized and sent real service stickers\n";
             }
             show_native_privacy_page();
             auto* privacy = first_top_level("privacySettingsModal");
@@ -43392,16 +43557,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 matches = !link.isEmpty();
             } else if (row_kind == QLatin1String("media")) {
                 matches = !message.attachment_id.empty()
-                    && (message.inline_mime().starts_with("image/")
-                        || message.inline_mime().starts_with("video/"));
+                    && client_media::shared_media_category(message.document_media, message.mime_type)
+                        == client_media::SharedMediaCategory::PhotoVideo;
             } else if (row_kind == QLatin1String("voice")) {
                 matches = !message.attachment_id.empty()
-                    && message.inline_mime().starts_with("audio/");
+                    && client_media::shared_media_category(message.document_media, message.mime_type)
+                        == client_media::SharedMediaCategory::Audio;
             } else {
                 matches = !message.attachment_id.empty()
-                    && !message.inline_mime().starts_with("image/")
-                    && !message.inline_mime().starts_with("video/")
-                    && !message.inline_mime().starts_with("audio/");
+                    && client_media::shared_media_category(message.document_media, message.mime_type)
+                        == client_media::SharedMediaCategory::File;
             }
             if (!matches) continue;
             if (skipped++ < offset) continue;
@@ -46698,21 +46863,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(dialog,&QDialog::finished,owner,[this,owner] { QTimer::singleShot(0,owner,[this,owner] { if(owner && modal_host_ && modal_host_->activeDialog()==owner && (!owner->contextValid || owner->contextValid())) owner->body()->clock->focusFast(); }); }); present_dialog(dialog); dialog->view->setFocus();
     }
 
-    void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={}) {
-        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
+    void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={},std::function<bool(qint64,bool,int)> media_commit={},std::function<bool()> media_valid={}) {
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && !media_commit && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
         if(stash && !compose_stash_allowed()) return;
         if(files && (files->preparing() || (files->contextValid && !files->contextValid()))) return;
-        const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : "scheduleMessageModal";
+        const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : media_commit ? "scheduleMediaModal" : "scheduleMessageModal";
         const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto key=qstr(store_.selected_conversation_id()); const bool scheduled=scheduled_history_active();
         if(auto* existing=first_top_level(name)) { existing->raise(); return; }
         request_header_account_features(); const bool reminder=is_saved_messages_peer(*peer),premium=header_premium_.value_or(false);
         auto* dialog=make_native_date_time_dialog(name,reminder ? "Remind me on..." : "Send this message on...","Schedule",files && files->scheduleDraft()>QDateTime::currentMSecsSinceEpoch()+10000 ? files->scheduleDraft() : QDateTime::currentMSecsSinceEpoch()+600000);
+        if (media_valid) {
+            const auto previous = dialog->contextValid;
+            dialog->contextValid = [previous, media_valid] {
+                return (!previous || previous()) && media_valid();
+            };
+        }
         if(files) { const auto current=dialog->contextValid; dialog->contextValid=[current,files] { return files && (!current || current()) && (!files->contextValid || files->contextValid()); }; connect(files,&QDialog::finished,dialog,&QDialog::reject); }
         auto* repeat=new NativeScheduleRepeatRow(premium,dialog); repeat->setFixedWidth(dialog->body()->inputWidth()); dialog->addExtra(repeat); if(files && !files->files().empty()) repeat->setValue(files->files()[0].schedule_repeat);
         const auto forcedSilent=std::make_shared<bool>(false);
-        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files](qint64 time) {
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files,media_commit](qint64 time) {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
+            if (media_commit) {
+                const bool silent = std::exchange(*forcedSilent, false)
+                    || bool(page->submitModifiers() & Qt::ControlModifier)
+                    || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
+                return media_commit(time, silent, repeat->value());
+            }
             if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); if (uses_project_backend()) { files->send->click(); return files && !files->isVisible(); } show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
             if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
             const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
@@ -47898,7 +48075,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (live && owner->capabilities().document_media_upload) {
             for (size_t i = 0; i < files.size(); ++i) {
                 const auto& file = files[i];
-                if (file.as_document && prepared_desktop_compressible_media(file)) {
+                if (file.document_media && media::valid_document_media_for_mime(*file.document_media, str(file.mime))) {
+                    document_media[i] = file.document_media;
+                } else if (file.as_document && prepared_desktop_compressible_media(file)) {
                     document_media[i] = media::DocumentMedia{media::DocumentMediaKind::File};
                 } else if (file.video_gifv && !file.as_document && file.mime == "video/mp4") {
                     document_media[i] = media::normalized_document_media(media::DocumentMedia{

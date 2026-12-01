@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/telegramdesktop/tdesktop",
+  "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "consumer": "native_sticker_panel.cpp context menu",
+  "files": {
+    "favorite.png": {
+      "source": "Telegram/Resources/icons/menu/favorite.png",
+      "sha256": "03484dd9b83f66d7b2d4dc648722819aa74f9268f17ee23428180b812df5d505"
+    },
+    "favorite@2x.png": {
+      "source": "Telegram/Resources/icons/menu/favorite@2x.png",
+      "sha256": "1046bc4a120bf87ec74cc26a362ff91b7658bc5431ba0a0af332430dedb97023"
+    },
+    "favorite@3x.png": {
+      "source": "Telegram/Resources/icons/menu/favorite@3x.png",
+      "sha256": "61ec0ab0d83bb528a96c8bd299553395d788091f2a2df3668aa7b4d9420ffe64"
+    },
+    "unfavorite.png": {
+      "source": "Telegram/Resources/icons/menu/unfavorite.png",
+      "sha256": "6da2ec79cce00fab25d0bad804943e44a1bfabd9ab6792ede0b2652e3bb9534b"
+    },
+    "unfavorite@2x.png": {
+      "source": "Telegram/Resources/icons/menu/unfavorite@2x.png",
+      "sha256": "d5ee643832f3cd0bfbed393de519899b1c2cbfb5d32233a18e8621a516b05bcd"
+    },
+    "unfavorite@3x.png": {
+      "source": "Telegram/Resources/icons/menu/unfavorite@3x.png",
+      "sha256": "bd9c19fed0b9b7b8f3ad8cfd932683e3172743d77e9d6fb816e51cbfa0cc6b6a"
+    }
+  }
+}
