@@ -325,6 +325,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
             round_video = "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
+            if round_video:
+                assert "desktop media viewer downloaded original bytes and respected Ask where to save" in result.stdout
             native_passcode = "desktop created, locked, reopened, changed and removed its device-local passcode" in result.stdout
             if os.name == "nt":
                 assert native_passcode, "Windows did not complete the local passcode workflow"

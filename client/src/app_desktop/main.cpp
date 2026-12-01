@@ -6557,7 +6557,17 @@ public:
         maximize_=button("viewerMaximize","Maximize","viewer_title_maximize",true,"viewer_title_maximize_shadow");
         minimize_=button("viewerMinimize","Minimize","viewer_title_minimize",true,"viewer_title_minimize_shadow");
         connect(previous_,&QToolButton::clicked,this,[this] { select(index_-1); }); connect(next_,&QToolButton::clicked,this,[this] { select(index_+1); });
-        connect(rotate_,&QToolButton::clicked,this,[this] { rotate(); }); connect(save_,&QToolButton::clicked,this,[this] { if(valid() && saveRequested) saveRequested(index_); });
+        connect(rotate_, &QToolButton::clicked, this, [this] { rotate(); });
+        connect(save_, &QToolButton::clicked, this, [this] {
+            if (!valid()) {
+                return;
+            }
+            if (downloadRequested) {
+                downloadRequested(index_);
+            } else if (saveRequested) {
+                saveRequested(index_);
+            }
+        });
         connect(draw_,&QToolButton::clicked,this,[this] { if(valid() && drawAllowed && drawAllowed(index_) && !currentImage().isNull() && drawRequested) drawRequested(index_); });
         connect(share_,&QToolButton::clicked,this,[this] { if(valid() && shareRequested) shareRequested(index_); });
         connect(more_,&QToolButton::clicked,this,[this] { if(valid() && moreRequested) moreRequested(more_->mapToGlobal(QPoint(0,0))); });
@@ -6596,6 +6606,7 @@ public:
     ~NativePhotoViewer() override { resetVideo(); }
     std::function<bool()> contextValid;
     std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
+    std::function<void(int)> downloadRequested;
     std::function<bool(int)> drawAllowed;
     std::function<void(int)> drawRequested;
     std::function<void(QPoint)> moreRequested,speedMenuRequested;
@@ -37911,6 +37922,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(open_photo_viewer(qstr(sent_note.message_id)) && wait_for([&] {
                         return photo_viewer_ && photo_viewer_->currentImage().size() == QSize(320, 320);
                     }), "the actual chat video viewer could not decode the square video message");
+                    {
+                        namespace downloads = telegram_like::client::downloads;
+                        const QDir output(qstr(args_.smoke_save_dir));
+                        QTemporaryDir viewer_folder(output.filePath("viewer-download-XXXXXX"));
+                        require(viewer_folder.isValid(), "could not create the viewer download fixture");
+                        QSettings settings;
+                        const auto previous = downloads::read_preferences(settings);
+                        const auto restore_settings = qScopeGuard([&] {
+                            (void)downloads::set_directory(settings, previous.directory, previous.custom_directory);
+                            (void)downloads::set_ask_path(settings, previous.ask_path);
+                        });
+                        require(downloads::set_directory(settings, downloads::DirectoryMode::Custom, viewer_folder.path())
+                                    && downloads::set_ask_path(settings, false),
+                                "could not configure automatic viewer saving");
+                        auto* button = photo_viewer_->findChild<QToolButton*>("viewerSave");
+                        require(button && button->isVisible() && button->isEnabled(), "the viewer omitted its download action");
+                        button->click();
+                        const QDir folder(viewer_folder.path());
+                        require(wait_for([&] { return folder.entryList(QDir::Files).size() == 1; }),
+                                "the viewer download did not use the configured folder");
+                        QFile saved(folder.filePath(folder.entryList(QDir::Files).constFirst()));
+                        require(saved.open(QIODevice::ReadOnly) && saved.readAll().toStdString() == peer_clip.content,
+                                "the media viewer download changed the original video bytes");
+                        auto original_save = photo_viewer_->saveRequested;
+                        int picker_requests = 0;
+                        const auto restore_picker = qScopeGuard([&] {
+                            if (photo_viewer_) {
+                                photo_viewer_->saveRequested = std::move(original_save);
+                            }
+                        });
+                        photo_viewer_->saveRequested = [&](int) { ++picker_requests; };
+                        require(downloads::set_ask_path(settings, true), "could not turn on the viewer download picker");
+                        button->click();
+                        require(picker_requests == 1 && folder.entryList(QDir::Files).size() == 1,
+                                "Ask where to save did not invoke the viewer's Save As command");
+                        std::cout << "[ok ] desktop media viewer downloaded original bytes and respected Ask where to save\n";
+                    }
                     if (photo_viewer_) photo_viewer_->close();
                     std::cout << "[ok ] desktop recorded, sent and decoded a round video message through the real service\n";
                 }
@@ -45992,9 +46040,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto path=QFileDialog::getSaveFileName(page,"Save As...",filename.isEmpty() ? "photo.png" : filename);
             if(!path.isEmpty()&&valid()){
                 if(item.video){if(!page->currentItem()||page->currentItem()->id!=item.id)return;if(cached){if(page->videoAsset()!=cached)return;QString error;if(!desktop_ui::native_save_story_video(*cached,path,&error))show_native_toast(error,page);}else save_attachment(item.attachment,path,source);}
-                else save_attachment(item.attachment,path,source);
+                else save_attachment(item.attachment, path, source, client_downloads::SaveIntent::SaveAs, item.id);
             }
         };
+        viewer->downloadRequested = [this, page, valid, source](int index) {
+            if (!valid() || !page->currentItem() || !page->currentItem()->canSave) {
+                return;
+            }
+            QSettings settings;
+            const auto preferences = client_downloads::read_preferences(settings);
+            if (preferences.ask_path) {
+                page->saveRequested(index);
+                return;
+            }
+            const auto item = *page->currentItem();
+            const auto cached = page->videoAsset();
+            if (!item.video || !cached) {
+                save_attachment(item.attachment, {}, source, client_downloads::SaveIntent::Download, item.id);
+                return;
+            }
+            QString error;
+            const auto bytes = cached->content.read(&error);
+            if (!error.isEmpty()) {
+                show_native_toast("Could not read this video.", page);
+                return;
+            }
+            const auto result = client_downloads::write_download(download_directory(preferences), item.filename, bytes);
+            if (!result.ok()) {
+                show_native_toast("Could not save this video.", page);
+                return;
+            }
+            remember_attachment_download(result.path, source, item.attachment,
+                                         {item.id, item.filename, {}, QDateTime::currentMSecsSinceEpoch()});
+        };
+        if (auto* download = viewer->findChild<QToolButton*>("viewerSave")) {
+            download->setToolTip("Download");
+            download->setAccessibleName("Download");
+        }
         viewer->copyRequested=[this,page,valid,source](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->streamingMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source);};
         viewer->shareRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
@@ -46096,6 +46178,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QApplication::clipboard()->setImage(image);
             },Qt::QueuedConnection);
         }).detach();
+    }
+
+    void remember_attachment_download(const QString& path, const std::string& peer, const QString& attachment,
+                                      client_downloads::LocalDownloadDetails details) {
+        desktop_ui::platform::postprocess_downloaded_file(path);
+        const auto account = download_owner_key();
+        if (!account.isEmpty() && !peer.empty()
+            && !local_download_index().record({account, qstr(peer), attachment}, path, std::move(details))) {
+            show_native_toast("The file was saved, but its local download record could not be updated.");
+        }
+        statusBar()->showMessage("Attachment saved");
+        refresh_download_history(download_history_page_);
     }
 
     void save_attachment(const QString& explicit_id = {}, const QString& forced_path = {},
@@ -46201,17 +46295,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     append_line("[error] " + result.error);
                     return;
                 }
-                desktop_ui::platform::postprocess_downloaded_file(result.path);
-                const auto account = download_owner_key();
-                if (!account.isEmpty() && !conversation_id.empty()
-                    && !local_download_index().record(
-                        {account, qstr(conversation_id), attachment_id}, result.path,
-                        {message_id, qstr(fetched.filename), qstr(fetched.mime_type), started_ms})) {
-                    show_native_toast("The file was saved, but its local download record could not be updated.");
-                }
                 set_transfer_progress("Saved " + str(QFileInfo(result.path).fileName()), 100);
-                statusBar()->showMessage("Attachment saved");
-                refresh_download_history(download_history_page_);
+                remember_attachment_download(result.path, conversation_id, attachment_id,
+                                             {message_id, qstr(fetched.filename), qstr(fetched.mime_type), started_ms});
             }, Qt::QueuedConnection);
         }).detach();
     }
