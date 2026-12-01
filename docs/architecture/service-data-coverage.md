@@ -180,6 +180,21 @@ Messages 隐私对普通私聊新消息执行接收规则。联系人、Premium 
 
 账号删除同步会清除受影响会话的旧变更记录，使持有旧游标的设备重新获取会话和消息状态。无 Qt 的 C++ 与 Python 进程重启联调验证了另一参与者可以用原游标刷新，保留私聊记录并拒绝新消息。Qt 6.11.3 的 89 组桌面联调也验证了以另一账号登录后，原私聊显示为只读。
 
+在线参与者也会收到权限范围内的历史快照并更新原会话。Qt 6.11.3 和无 Qt 的共享 C++ 已通过真实 TCP 验证。账号删除会丢弃未发布的定时消息，已发消息仅保留历史占位所需字段。SQLite、JSON 和隔离 PostgreSQL 均已验证重启恢复。
+
+## 多端代码边界
+
+`client/core` 是 `chat_client_core` 的独立 CMake 入口。共享核心负责自有协议、会话、消息状态和同步。桌面、Qt Quick 以及未来原生移动客户端分别接入，`shared/` 继续承载跨语言数据契约。
+
+```powershell
+cmake -S client/core -B build-core
+cmake --build build-core --config Release
+```
+
+- `client/android` 预留给原生 Android 工程。官方工程使用 Java、Gradle 和 JNI/NDK，可以沿这个结构评估原生 UI 复用与 C++ 接入。 [Telegram Android 构建配置](https://github.com/TelegramMessenger/Telegram-Android/blob/master/TMessagesProj/build.gradle) [Android 源码说明](https://github.com/TelegramMessenger/Telegram-Android/blob/master/README.md)
+- `client/ios` 预留给原生 iOS 工程。官方用 Bazel 构建 Swift UI，并支持生成 Xcode 工程。与共享 C++ 的桥接可以通过 Swift/C++ 互操作或 Objective-C++ 实现。 [TelegramUI 构建定义](https://github.com/TelegramMessenger/Telegram-iOS/blob/master/submodules/TelegramUI/BUILD) [iOS 构建指南](https://github.com/TelegramMessenger/Telegram-iOS/blob/master/README.md)
+- `app_mobile` 保持现有 Qt Quick 构建入口。模块和代码名称按职责与平台确定，上游版本记录在参照和导入说明里。自有服务和官方 Telegram 兼容使用各自的提供器。
+
 ## 整体阶段验收状态
 
 | 阶段 | 已有证据 | 尚需验收 |
