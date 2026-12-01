@@ -355,6 +355,7 @@ struct GroupMemberTagSnapshot {
 struct SyncedConversation {
     std::string conversation_id;
     std::string title;
+    std::optional<long long> unread_count;
     std::vector<std::string> participant_user_ids;
     std::vector<SyncedMessage> messages;
     std::vector<ReadMarker> read_markers;

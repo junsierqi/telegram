@@ -322,6 +322,7 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
         conversation.read_markers = source.read_markers;
+        conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, source.unread_count.value_or(0)));
         conversation.sync_version = source.version;
         conversation.history_next_before_message_id = source.next_before_message_id;
         conversation.history_has_more = source.has_more;
@@ -390,6 +391,9 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         conversation.muted_until_ms = source.muted_until_ms;
         for (const auto& message : source.messages) {
             upsert_message(message_from_synced(source.conversation_id, message), false);
+        }
+        if (source.unread_count) {
+            conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, *source.unread_count));
         }
         for (const auto& change : source.changes) {
             if (change.kind == "message_edited") {

@@ -165,7 +165,15 @@ def test_read_markers_in_conversation_sync() -> None:
     alice = _login(app, "alice", "alice_pw", "dev_alice_win", 1)
     bob = _login(app, "bob", "bob_pw", "dev_bob_win", 2)
     m1 = _send_message(app, alice, "conv_alice_bob", "hi", seq=3)
+    before_read = _sync(app, bob, seq=30)
+    unread = next(row for row in before_read["payload"]["conversations"]
+                  if row["conversation_id"] == "conv_alice_bob")
+    assert unread["unread_count"] >= 1
     _mark_read(app, bob, "conv_alice_bob", m1["payload"]["message_id"], seq=4)
+    after_read = _sync(app, bob, seq=31)
+    read = next(row for row in after_read["payload"]["conversations"]
+                if row["conversation_id"] == "conv_alice_bob")
+    assert read["unread_count"] == 0
 
     sync_resp = _sync(app, alice, seq=5)
     conv = sync_resp["payload"]["conversations"][0]

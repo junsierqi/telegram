@@ -21,6 +21,27 @@ backend::SyncResult fixture(){
 int main(int argc,char** argv){
     try{
         require(argc==2,"Expected isolated cache path");
+        {
+            chat::ChatStore unread_store;
+            unread_store.set_current_user("alice");
+            unread_store.set_selected_read_active(false);
+            auto snapshot = fixture();
+            snapshot.conversations.front().unread_count = 57;
+            unread_store.apply_sync(snapshot);
+            require(unread_store.conversation_view().front().unread_count == 57,
+                    "Full sync lost the authoritative unread total outside the loaded page");
+            snapshot.full_snapshot = false;
+            snapshot.conversations.front().messages.clear();
+            snapshot.conversations.front().unread_count = 3;
+            unread_store.apply_incremental_sync(snapshot);
+            require(unread_store.conversation_view().front().unread_count == 3,
+                    "Incremental sync lost the authoritative unread total");
+            snapshot.conversations.front().unread_count.reset();
+            unread_store.apply_incremental_sync(snapshot);
+            require(unread_store.conversation_view().front().unread_count == 3,
+                    "A legacy snapshot cleared an existing unread total");
+        }
+
         static_assert(std::is_same_v<decltype(chat::Conversation{}.messages),std::vector<chat::Message>>);
         chat::ChatStore store;store.set_account_scope("scope-a");store.set_current_user("alice");store.set_selected_read_active(false);const auto initial=fixture();store.apply_sync(initial);store.set_selected_conversation("room");
         require(store.delivery_state("missing","opaque_z").state==chat::DeliveryState::Unknown&&store.delivery_tick("room","missing").empty(),"Unknown identity became a delivery claim");

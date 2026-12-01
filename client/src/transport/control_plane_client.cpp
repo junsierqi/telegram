@@ -263,6 +263,9 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
     c.pinned = extract_bool(object, "pinned");
     c.archived = extract_bool(object, "archived");
     c.muted_until_ms = extract_number(object, "muted_until_ms");
+    if (find_member(object, "unread_count")) {
+        c.unread_count = (std::max)(0LL, extract_number(object, "unread_count"));
+    }
     c.channel_username = extract_string(object, "channel_username");
     c.channel_description = extract_string(object, "channel_description");
     if (const auto* policy = find_member(object, "group_policy"); policy && policy->is_object())

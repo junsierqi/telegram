@@ -2892,6 +2892,16 @@ class ChatService:
             if (include_scheduled or not message.get("scheduled")) and message["message_id"] not in hidden
         ]
         title = self._viewer_title(conversation, viewer_user_id)
+        marker = conversation.read_markers.get(viewer_user_id, "")
+        marker_index = next((index for index, message in enumerate(conversation.messages)
+                             if message["message_id"] == marker), -1)
+        unread_count = sum(
+            1 for index, message in enumerate(conversation.messages)
+            if viewer_user_id and index > marker_index
+            and message["sender_user_id"] != viewer_user_id
+            and not message.get("deleted") and not message.get("scheduled")
+            and message["message_id"] not in hidden
+        )
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),
@@ -2927,6 +2937,7 @@ class ChatService:
                 for message in visible_messages
             ],
             title=title,
+            unread_count=unread_count,
             read_markers={user: mid for user, mid in conversation.read_markers.items() if mid not in hidden},
             version=conversation.change_seq,
             changes=[
