@@ -81,6 +81,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/settings/native_file_open_confirmations_pane.cpp
     app_desktop/settings/native_file_open_confirmations_pane.h
     app_desktop/platform/local_file_actions.cpp app_desktop/platform/local_file_actions.h
+    app_desktop/downloads/native_downloads_pane.cpp
+    app_desktop/downloads/native_downloads_pane.h
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h
@@ -294,3 +296,9 @@ endif()
 if(WIN32)
     target_link_libraries(app_desktop PRIVATE shell32 advapi32)
 endif()
+
+file(GLOB_RECURSE TELEGRAM_DOWNLOAD_UI_ASSETS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads/icons/*")
+qt_add_resources(app_desktop desktop_download_ui_assets PREFIX "/downloads"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads"
+    FILES ${TELEGRAM_DOWNLOAD_UI_ASSETS})

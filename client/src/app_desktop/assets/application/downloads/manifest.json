@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "source_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "license": "GPL-3.0",
+  "assets": [
+    {
+      "path": "icons/info_empty.png",
+      "sha256": "77fa7ae42b15c6f249f3ae81b9671b9d7c303b9bd4845ecad9421ea36fe40f15",
+      "source_path": "Telegram/Resources/icons/info/info_media_file_empty.png"
+    },
+    {
+      "path": "icons/info_empty@2x.png",
+      "sha256": "c3c030e1c6e3190b8377cc5612da878f01fc3f8989ac5cf18fe38db475e91726",
+      "source_path": "Telegram/Resources/icons/info/info_media_file_empty@2x.png"
+    },
+    {
+      "path": "icons/info_empty@3x.png",
+      "sha256": "881f8414220aecd2ddceb007f6284957b36414a339428303a22e37aeab6afb70",
+      "source_path": "Telegram/Resources/icons/info/info_media_file_empty@3x.png"
+    },
+    {
+      "path": "icons/file_cancel.png",
+      "sha256": "39519c25bdc4338c5a6eb2800383d97d8582e0587808a0fdba00621843a9c674",
+      "source_path": "Telegram/Resources/icons/history_file_cancel.png"
+    },
+    {
+      "path": "icons/file_cancel@2x.png",
+      "sha256": "5f70f7daffeca90010f6b57bc2442b8057446cda5de858464039350bb8169abb",
+      "source_path": "Telegram/Resources/icons/history_file_cancel@2x.png"
+    },
+    {
+      "path": "icons/file_cancel@3x.png",
+      "sha256": "c05d1e4224a8d5cdf2b6075a2d3fff59bd137eb990d79de3a9a0170b19824592",
+      "source_path": "Telegram/Resources/icons/history_file_cancel@3x.png"
+    },
+    {
+      "path": "icons/menu_cancel.png",
+      "sha256": "fb87eff6141ad131a603fcd05b6a0786a013673c4f80279b4ecb8305ab149b4d",
+      "source_path": "Telegram/Resources/icons/menu/cancel.png"
+    },
+    {
+      "path": "icons/menu_cancel@2x.png",
+      "sha256": "aadc0c7ad59d64923489dfa2d6965a6440c315153d00d6b6462b539bbab168bf",
+      "source_path": "Telegram/Resources/icons/menu/cancel@2x.png"
+    },
+    {
+      "path": "icons/menu_cancel@3x.png",
+      "sha256": "3874c1a01f2818e00f2bab7859ed925fa9d8901c5a723b2dcc944918069e6126",
+      "source_path": "Telegram/Resources/icons/menu/cancel@3x.png"
+    }
+  ]
+}
