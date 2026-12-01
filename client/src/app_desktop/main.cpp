@@ -12802,12 +12802,18 @@ private:
             }
             return;
         }
-        if (type == "peer_profile_photo_changed" || type == "peer_profile_bio_changed") {
+        if (type == "peer_profile_photo_changed" || type == "peer_profile_bio_changed"
+            || type == "peer_emoji_status_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
-            if (const auto* peer = right_info_peer(); peer && payload.value("user_id").toString() == peer_user_id_for(*peer)) {
+            const auto user = payload.value("user_id").toString();
+            if (type == "peer_emoji_status_changed") {
+                if (const auto* selected = store_.selected_conversation(); selected && peer_user_id_for(*selected) == user)
+                    refresh_chat_header_emoji(true);
+            }
+            if (const auto* peer = right_info_peer(); peer && user == peer_user_id_for(*peer)) {
                 if (type == "peer_profile_photo_changed") {
                     clear_project_peer_avatar();
-                } else {
+                } else if (type == "peer_profile_bio_changed") {
                     detail_project_bio_->clear();
                     detail_project_bio_->hide();
                 }
@@ -36729,13 +36735,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto remote_status = peer->emoji_status(backend::EmojiStatusUpdate{str(QString("☕")), 5, 0});
                 require(remote_status.ok && remote_status.expires_at_ms > QDateTime::currentMSecsSinceEpoch(),
                         "the second account could not set its short-lived emoji status");
+                require(wait_for([&] { return chat_header_title_->statusEmoji() == "☕"; }),
+                        "the active chat header did not receive the peer's new emoji status");
                 set_details_panel_visible(true);
                 require(wait_for([&] { return detail_title_label_->statusEmoji() == "☕"; }),
                         "the peer's saved emoji did not appear with its profile title");
                 require(wait_for([&] {
                     return QDateTime::currentMSecsSinceEpoch() >= remote_status.expires_at_ms
-                        && detail_title_label_->statusEmoji().isEmpty();
-                }), "the visible profile kept the expired emoji status");
+                        && detail_title_label_->statusEmoji().isEmpty() && chat_header_title_->statusEmoji().isEmpty();
+                }), "the visible profile or chat header kept the expired emoji status");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop displayed a peer's live emoji status and dropped it when it expired\n";
             }
@@ -40097,10 +40105,60 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         else project_presence_timer_->start(100);
     }
 
+    void refresh_chat_header_emoji(bool force = false) {
+        const auto* selected = store_.selected_conversation();
+        const bool show_status = selected && selected->peer_kind == "user" && !is_saved_messages_peer(*selected)
+            && peer_user_id_for(*selected) != QStringLiteral("u_deleted")
+            && !scheduled_history_active() && uses_project_backend();
+        const auto id = show_status ? selected->conversation_id : std::string();
+        const auto generation = session_generation_;
+        const auto scope = store_.account_scope();
+        const bool changed = header_emoji_conversation_ != id || header_emoji_generation_ != generation
+            || header_emoji_scope_ != scope;
+        if (!changed && !force) return;
+        if (changed) {
+            header_emoji_expiry_ = 0;
+            chat_header_title_->setStatusEmoji({});
+        }
+        header_emoji_conversation_ = id;
+        header_emoji_generation_ = generation;
+        header_emoji_scope_ = scope;
+        const auto request = ++header_emoji_request_;
+        if (id.empty()) return;
+        const auto provider = client_;
+        const QPointer<DesktopWindow> owner(this);
+        std::thread([owner, provider, generation, scope, request, id] {
+            const auto details = provider->peer_profile_details(id);
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, request, details] {
+                if (!owner || owner->shutting_down_ || provider != owner->client_
+                    || generation != owner->session_generation_ || scope != owner->store_.account_scope()
+                    || request != owner->header_emoji_request_) return;
+                if (!details.ok) {
+                    QTimer::singleShot(5000, owner.data(), [owner, request] {
+                        if (owner && request == owner->header_emoji_request_)
+                            owner->refresh_chat_header_emoji(true);
+                    });
+                    return;
+                }
+                const auto expiry = details.emoji_expires_at_ms;
+                const auto now = QDateTime::currentMSecsSinceEpoch();
+                owner->header_emoji_expiry_ = expiry;
+                owner->chat_header_title_->setStatusEmoji(!expiry || expiry > now
+                    ? qstr(details.emoji_status) : QString());
+                if (expiry <= now) return;
+                QTimer::singleShot(std::chrono::milliseconds(expiry - now), Qt::PreciseTimer, owner.data(), [owner, expiry] {
+                    if (owner && expiry == owner->header_emoji_expiry_)
+                        owner->chat_header_title_->setStatusEmoji({});
+                });
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
     void update_chat_header() {
         const auto* conversation = store_.selected_conversation();
         const bool selected=conversation!=nullptr;
         const bool scheduled=scheduled_history_active();
+        refresh_chat_header_emoji();
         watch_project_presence();
         auto* back=static_cast<NativeTopBarButton*>(narrow_back_); back->setNativeIconKey(scheduled ? "settings_back" : "back"); back->setProperty("nativeHistoryBack",scheduled); back->setFixedWidth(scheduled ? 52 : 36); back->setAccessibleName(scheduled ? "Back to chat" : "Back to chats");
         if(auto* header=findChild<QWidget*>("chatHeader")) header->layout()->setContentsMargins(scheduled ? 0 : 17,0,0,0);
@@ -45513,6 +45571,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     NativeSettingsRow* detail_project_stories_ = nullptr;
     std::string peer_business_hours_conversation_;
     std::uint64_t peer_business_hours_request_ = 0;
+    std::string header_emoji_conversation_;
+    std::string header_emoji_scope_;
+    long long header_emoji_generation_ = 0;
+    std::uint64_t header_emoji_request_ = 0;
+    qint64 header_emoji_expiry_ = 0;
     qint64 peer_business_hours_checked_ = 0;
     QLabel* detail_link_label_ {nullptr};
     QLabel* detail_description_label_ {nullptr};

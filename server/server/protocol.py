@@ -441,6 +441,7 @@ class MessageType(StrEnum):
     EMOJI_STATUS_SET_REQUEST = "emoji_status_set_request"
     EMOJI_STATUS_RESPONSE = "emoji_status_response"
     EMOJI_STATUS_CHANGED = "emoji_status_changed"
+    PEER_EMOJI_STATUS_CHANGED = "peer_emoji_status_changed"
     QUICK_REPLIES_LIST_REQUEST = "quick_replies_list_request"
     QUICK_REPLIES_LIST_RESPONSE = "quick_replies_list_response"
     QUICK_REPLY_GET_REQUEST = "quick_reply_get_request"

@@ -1538,6 +1538,12 @@ class ServerApplication:
                     self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
                         actor_user_id=session.user_id, message_type=MessageType.EMOJI_STATUS_CHANGED,
                         payload=result, correlation_id="push_emoji_status")
+                    peers = {
+                        viewer for conversation in self.state.conversations.copy().values()
+                        if conversation.effective_peer_kind == "user" and session.user_id in conversation.participant_user_ids
+                        for viewer in conversation.participant_user_ids if viewer != session.user_id
+                    }
+                    self._notify_peer_profile_change(session.user_id, peers, MessageType.PEER_EMOJI_STATUS_CHANGED)
                 else:
                     result = self.emoji_status.get(session.user_id, now)
                 return make_response(MessageType.EMOJI_STATUS_RESPONSE, correlation_id=correlation_id,

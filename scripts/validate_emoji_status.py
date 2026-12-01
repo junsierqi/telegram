@@ -34,11 +34,16 @@ def verify(**storage):
             assert alice.request(set_status, request)["type"] == "error"
         initial = alice.request(get, {})["payload"]
         assert not initial["text"] and initial["revision"] == 0
+        assert not bob.request(peer_details, peer)["payload"]["emoji_status"]["text"]
+        assert not any(frame["type"] == "peer_emoji_status_changed" for frame in bob.pending)
         result = alice.request(set_status, request)["payload"]
         assert result == {"text": "🌙", "expires_at_ms": (now + 900) * 1000, "premium": True, "revision": 1}
         assert second_device.request(get, {})["payload"] == result
         published = bob.request(peer_details, peer)["payload"]["emoji_status"]
         assert published == {"text": "🌙", "expires_at_ms": (now + 900) * 1000}
+        event, = [frame for frame in bob.pending if frame["type"] == "peer_emoji_status_changed"]
+        assert event["session_id"] == bob.credential and event["actor_user_id"] == alice.actor
+        assert event["payload"] == {"user_id": alice.actor}
         assert alice.request(peer_details, peer)["payload"]["emoji_status"] == {"text": "", "expires_at_ms": 0}
         assert any(frame["type"] == "emoji_status_changed" and frame["payload"] == result for frame in second_device.pending)
         assert second_device.request(set_status, request)["payload"]["code"] == "emoji_status_conflict"
