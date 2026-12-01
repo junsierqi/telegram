@@ -1,4 +1,5 @@
 #include "app_desktop/bubble_list_view.h"
+#include "animation/sticker_playback.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/desktop_chat_export.h"
@@ -276,6 +277,7 @@ namespace client_files = telegram_like::client::files;
 namespace client_downloads = telegram_like::client::downloads;
 namespace privacy = telegram_like::client::privacy;
 namespace client_media = telegram_like::client::media;
+namespace client_animation = telegram_like::client::animation;
 
 QList<QPushButton*> native_emoji_section_cells(QWidget* panel,int section) {
     QList<QPushButton*> result;for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSection").toInt()==section)result.push_back(cell);return result;
@@ -8621,7 +8623,37 @@ public:
             run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Mute,peer->pinned,peer->archived,peer->muted_until_ms==0 ? -1 : 0);
         });
         inline_gif_timer_=new QTimer(this);inline_gif_timer_->setInterval(100);
-        connect(inline_gif_timer_,&QTimer::timeout,this,[this]{sync_inline_gifs();});inline_gif_timer_->start();
+        const QPointer<DesktopWindow> sticker_owner(this);
+        const QPointer<desktop_ui::BubbleListView> sticker_view(messages_);
+        sticker_playback_ = new client_animation::StickerPlayback({
+            [sticker_owner](const client_animation::StickerPlaybackScope& scope,
+                const client_animation::StickerPlaybackItem& item) {
+                if (!sticker_owner || sticker_owner->shutting_down_ || sticker_owner->client_ != scope.backend
+                    || sticker_owner->session_generation_ != scope.generation
+                    || sticker_owner->store_.account_scope() != scope.account
+                    || sticker_owner->store_.current_user_id() != scope.actor
+                    || sticker_owner->store_.selected_conversation_id() != scope.peer) {
+                    return false;
+                }
+                const auto* peer = sticker_owner->store_.selected_conversation();
+                return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                    return !message.deleted && message.message_id == item.message
+                        && message.attachment_id == item.attachment && message.mime_type == item.mime
+                        && message.document_media == item.document;
+                });
+            },
+            [sticker_view](const client_animation::StickerPlaybackItem& item, QImage image, QString error) {
+                if (sticker_view) {
+                    sticker_view->set_sticker_frame(qstr(item.message), qstr(item.attachment), item.document,
+                        QPixmap::fromImage(image), std::move(error));
+                }
+            }
+        }, this);
+        connect(inline_gif_timer_, &QTimer::timeout, this, [this] {
+            sync_inline_gifs();
+            sync_inline_stickers();
+        });
+        inline_gif_timer_->start();
         voice_capture_=new VoiceCapture(this);
         voice_playback_=new VoicePlayback(this);
         auto update_voice=[this] { messages_->setVoicePlayback(voice_playback_id_,voice_playback_->playing(),voice_playback_->position(),voice_playback_->duration()); };
@@ -12892,6 +12924,37 @@ private:
             if(found!=inline_gifs_.end()){inline_gifs_.erase(found);messages_->setGifFrame(id,aid,{},false);manual_gif_pending_.remove(id);return;}
             manual_gif_pending_.insert(id);request_thumbnails_for_visible_messages();sync_inline_gifs();return;
         }
+    }
+
+    void sync_inline_stickers() {
+        if (!messages_ || !sticker_playback_) {
+            return;
+        }
+        std::vector<client_animation::StickerPlaybackItem> visible_items;
+        const auto* peer = store_.selected_conversation();
+        if (peer) {
+            for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                const auto index = messages_->model()->index(row, 0);
+                if (!messages_->visualRect(index).intersects(messages_->viewport()->rect())) {
+                    continue;
+                }
+                const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
+                for (const auto& message : peer->messages) {
+                    if (!message.deleted && message.delivery_state != "pending" && qstr(message.message_id) == id
+                        && !message.attachment_id.empty()
+                        && client_media::is_sticker(message.document_media, message.mime_type)) {
+                        visible_items.push_back({message.message_id, message.attachment_id,
+                            message.mime_type, *message.document_media});
+                    }
+                }
+            }
+        }
+        const bool visible = !shutting_down_ && isVisible() && !isMinimized() && messages_->isVisible()
+            && !(photo_viewer_ && !photo_viewer_->closed() && photo_viewer_->isVisible())
+            && !(modal_host_ && modal_host_->activeDialog());
+        sticker_playback_->synchronize({client_, store_.account_scope(), store_.current_user_id(),
+            store_.selected_conversation_id(), session_generation_}, std::move(visible_items), visible,
+            desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::StickersChat));
     }
 
     void sync_inline_gifs() {
@@ -49712,6 +49775,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::uint64_t inline_gif_generation_=0;
     QSet<QString> manual_gif_pending_;
     QTimer* inline_gif_timer_=nullptr;
+    client_animation::StickerPlayback* sticker_playback_ = nullptr;
     QWidget* attachment_drop_overlay_ {nullptr};
     QWidget* composer_reply_bar_ {nullptr};
     NativeComposePreview* composer_reply_preview_ {nullptr};

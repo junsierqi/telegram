@@ -40,7 +40,7 @@
 namespace telegram_like::client::app_desktop {
 
 struct NativeGifPreviewInfo {
-    int kind=-1; // Unknown=-1, static/non-GIF=0, verified animated GIF=1.
+    int kind=-1; // Unknown=-1, static/non-animation=0, decoded animation=1.
     QSize dimensions;
     bool loaded=false;
 };
@@ -101,7 +101,13 @@ public:
         PollMessageRole,
         PollBodyRole,
         ChecklistMessageRole,
-        DocumentAvailableRole,
+        DocumentAvailableRole, // Current device/account/peer projection, never server state.
+        AnimatedDocumentRole, // Explicit attributes plus the legacy GIF fallback.
+        StickerDocumentRole,
+        StickerLoadedRole,
+        StickerErrorRole,
+        StickerAltRole,
+        StickerSetIdRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -116,18 +122,19 @@ public:
                  const std::string& current_user_id);
     void setSearchHighlight(const QString& search_query,
                             const QString& focused_message_id);
+    void set_document_availability(QSet<QString> attachments);
     // M148: cache of decoded image thumbnails keyed by attachment_id.
     // Replacing the cache emits dataChanged for every row whose attachment
     // appears in the new map so the delegate repaints with the new image.
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
-    void set_document_availability(QSet<QString> attachments);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});
 
     QModelIndex setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error={});
     void clearGifFrames();
+    QModelIndex set_sticker_frame(const QString& message,const QString& attachment,const media::DocumentMedia&,QPixmap,QString error={});
 
     int rowCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
@@ -142,7 +149,6 @@ private:
     QHash<QString,qint64> voice_durations_;
     std::string account_scope_;
     QHash<QString,QString> sender_names_;
-    QSet<QString> available_documents_;
     QHash<QString,int> message_rows_;
     bool sample_metadata_enabled_=false,scheduled_mode_=false,date_separators_enabled_=true;
     const DesktopChatStore* store_ {nullptr};
@@ -153,11 +159,14 @@ private:
     std::vector<DesktopMessage> messages_;
     QString search_query_;
     QString focused_message_id_;
+    QSet<QString> available_documents_;
     QHash<QString, QPixmap> thumbnails_;  // M148
     QHash<QString,qint64> video_durations_;
     QHash<QString,NativeGifPreviewInfo> gif_infos_;
     struct GifFrame {QString attachment;QPixmap frame;bool active=false;QString error;};
     QHash<QString,GifFrame> gif_frames_;
+    struct StickerFrame {QString attachment;media::DocumentMedia document;QPixmap image;QString error;};
+    QHash<QString,StickerFrame> sticker_frames_;
 };
 
 
@@ -263,17 +272,18 @@ public:
     bool focusMessage(const QString& id);
     void setEmptyStateText(const QString& text);
     void setBusinessIntro(backend::BusinessIntroFields intro);
+    void set_document_availability(QSet<QString> attachments) { model_->set_document_availability(std::move(attachments)); }
     void refresh();
     void setSearchHighlight(const QString& query,
                             const QString& focused_message_id);
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
-    void set_document_availability(QSet<QString> attachments);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148
     void setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error={});
     void clearGifFrames();
+    void set_sticker_frame(const QString& message,const QString& attachment,const media::DocumentMedia&,QPixmap,QString error={});
     QString messageIdAtRow(int row) const;
 
 signals:

@@ -76,3 +76,14 @@ The focused regression covers synchronous and queued worker callbacks, clear,
 scope retirement and same-scope removal. Working-tree and isolated candidate
 binaries passed. CI jobs explicitly build and run it; remote execution remains
 unverified.
+
+Chat-timeline integration uses the same bounded playback engine with current
+provider, actor, account, peer, session and message/document guards. Sticker roles
+exclude stale photo/GIF thumbnails and video durations. The pinned native source
+uses maxStickerSize 224px (ui/chat/chat.style:170); the current chat sizing retains
+that bound. Existing role ordinals and the document-availability API name are
+preserved. The real desktop workflow now waits for the uploaded WebP sticker to
+decode in the visible timeline, saves its rendering, and checks that a data-change
+signal may destroy a test view safely. Whole-page and high-DPI acceptance remain
+open; the current real catalogue fixture covers WebP chat rendering, with TGS and
+WebM verified separately by decoder tests.

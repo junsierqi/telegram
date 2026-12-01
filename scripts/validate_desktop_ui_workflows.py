@@ -251,7 +251,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -284,7 +284,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert call_history_deletes[1][2:] == (False, True), call_history_deletes
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name

@@ -1,6 +1,7 @@
 #include "app_desktop/tests/real_sticker_workflow.h"
 
 #include "app_desktop/desktop_chat_export.h"
+#include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/emoji/native_sticker_panel.h"
 #include "backend/chat_backend.h"
@@ -199,6 +200,7 @@ void run_real_sticker_workflow(const RealStickerWorkflow& actions) {
         "the sent real sticker bytes changed during upload");
     const auto sent_history = actions.service->conversation_history_page(actions.peer, {}, 50);
     std::string sent_message_id;
+    std::optional<media::DocumentMedia> sent_document;
     for (const auto& conversation : sent_history.conversations) {
         if (conversation.conversation_id != actions.peer) {
             continue;
@@ -206,10 +208,52 @@ void run_real_sticker_workflow(const RealStickerWorkflow& actions) {
         for (const auto& message : conversation.messages) {
             if (message.attachment_id == actions.uploaded_attachment()) {
                 sent_message_id = message.message_id;
+                sent_document = message.document_media;
             }
         }
     }
     require(sent_history.ok && !sent_message_id.empty(), "the sent sticker history is unavailable");
+    static_assert(BubbleMessageModel::DocumentAvailableRole == BubbleMessageModel::ChecklistMessageRole + 1);
+    QPointer<BubbleListView> timeline;
+    require(wait_for([&] {
+        for (auto* widget : QApplication::allWidgets()) {
+            auto* view = qobject_cast<BubbleListView*>(widget);
+            if (!view || !view->isVisible()) {
+                continue;
+            }
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                const auto index = view->model()->index(row, 0);
+                if (index.data(BubbleMessageModel::MessageIdRole).toString().toStdString() != sent_message_id) {
+                    continue;
+                }
+                timeline = view;
+                view->scrollTo(index);
+                return index.data(BubbleMessageModel::StickerDocumentRole).toBool()
+                    && index.data(BubbleMessageModel::StickerLoadedRole).toBool()
+                    && !index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
+                    && index.data(BubbleMessageModel::MediaDimensionsRole).toSize() == QSize(64, 64);
+            }
+        }
+        return false;
+    }), "the sent service sticker did not decode in the actual chat timeline");
+    require(timeline && timeline->grab().save(QDir(actions.output_directory).filePath("real-sticker-timeline.png")),
+        "the real sticker timeline screenshot failed");
+    require(sent_document.has_value(), "the sent sticker lost its document attributes");
+    DesktopChatStore signal_store;
+    signal_store.set_account_scope("sticker-signal-lifetime-regression");
+    signal_store.set_current_user(actions.actor);
+    signal_store.apply_sync(sent_history);
+    signal_store.set_selected_conversation(actions.peer);
+    QPointer<BubbleListView> signal_view(new BubbleListView);
+    signal_view->setStore(&signal_store, actions.actor);
+    QObject::connect(signal_view->model(), &QAbstractItemModel::dataChanged, qApp, [signal_view] {
+        delete signal_view.data();
+    });
+    QPixmap signal_frame(64, 64);
+    signal_frame.fill(Qt::transparent);
+    signal_view->set_sticker_frame(QString::fromStdString(sent_message_id),
+        QString::fromStdString(actions.uploaded_attachment()), *sent_document, signal_frame);
+    require(!signal_view, "the sticker data-change lifetime regression did not close its test view");
     for (const bool include_stickers : {true, false}) {
         ChatExportOptions options;
         options.destination = actions.output_directory;

@@ -121,7 +121,8 @@ int settings_preview_padding(const QStyleOptionViewItem& option) {
 bool native_video(const QModelIndex& index) {
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
-        && index.data(BubbleMessageModel::GifKindRole).toInt() == 0
+        && !index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
+        && !index.data(BubbleMessageModel::StickerDocumentRole).toBool()
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("video/");
 }
 
@@ -132,11 +133,13 @@ bool native_video_note(const QModelIndex& index) {
 
 bool native_gif(const QModelIndex& index) {
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && index.data(BubbleMessageModel::AnimatedDocumentRole).toBool()
         && !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
         && index.data(BubbleMessageModel::GifKindRole).toInt()!=0;
 }
 
 bool native_media(const QModelIndex& index) {
+    if(index.data(BubbleMessageModel::StickerDocumentRole).toBool())return false;
     if(native_video(index)||native_gif(index)) return true;
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
         && index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("image/")
@@ -215,6 +218,7 @@ QFont base_font(int px = 11, bool bold = false, bool italic = false) {
 bool native_document(const QModelIndex& index) {
     const auto mime=index.data(BubbleMessageModel::AttachmentMimeRole).toString();
     return !index.data(BubbleMessageModel::DeletedRole).toBool()
+        && !index.data(BubbleMessageModel::StickerDocumentRole).toBool()
         && (!index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()
             || !index.data(BubbleMessageModel::FilenameRole).toString().isEmpty())
         && !mime.startsWith("image/")&&!mime.startsWith("video/")&&!mime.startsWith("audio/")
@@ -577,10 +581,10 @@ BubbleMessageModel::BubbleMessageModel(QObject* parent)
 
 void BubbleMessageModel::setData(const DesktopChatStore* store,
                                  const std::string& current_user_id) {
-    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
+    if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); sticker_frames_.clear(); available_documents_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
     const auto next_conversation=store ? store->selected_conversation_id() : std::string();
     const bool entered=store_!=store || current_user_id_!=current_user_id || conversation_id_!=next_conversation;
-    if(entered) {unread_anchor_.clear();gif_frames_.clear();}
+    if(entered) {unread_anchor_.clear();gif_frames_.clear();sticker_frames_.clear();available_documents_.clear();}
     unread_row_=-1;
     beginResetModel();
     store_ = store;
@@ -637,24 +641,25 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     for(int row=0;row<static_cast<int>(messages_.size());++row) if(!messages_[row].message_id.empty()) message_rows_.insert(QString::fromStdString(messages_[row].message_id),row);
     for(auto it=gif_frames_.begin();it!=gif_frames_.end();){
         const int row=message_rows_.value(it.key(),-1);
-        if(row<0||messages_[row].deleted||!media::is_animation(messages_[row].document_media, messages_[row].mime_type)||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
+        if(row<0||messages_[row].deleted||!media::is_animation(messages_[row].document_media,messages_[row].mime_type)||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=gif_frames_.erase(it);else ++it;
+    }
+    for(auto it=sticker_frames_.begin();it!=sticker_frames_.end();){
+        const int row=message_rows_.value(it.key(),-1);
+        if(row<0||messages_[row].deleted||!media::is_sticker(messages_[row].document_media,messages_[row].mime_type)
+            ||messages_[row].document_media!=it->document||QString::fromStdString(messages_[row].attachment_id)!=it->attachment)it=sticker_frames_.erase(it);else ++it;
     }
     endResetModel();
-}
-
-void BubbleMessageModel::set_document_availability(QSet<QString> attachments) {
-    if (attachments == available_documents_) {
-        return;
-    }
-    available_documents_ = std::move(attachments);
-    if (rowCount() > 0) {
-        emit dataChanged(index(0), index(rowCount() - 1), {DocumentAvailableRole});
-    }
 }
 
 void BubbleMessageModel::setSenderNames(const QHash<QString,QString>& names) {
     if(names==sender_names_) return; sender_names_=names;
     if(rowCount()>0) emit dataChanged(index(0),index(rowCount()-1),{SenderRole,AvatarNameRole,ReplyToSenderRole});
+}
+
+void BubbleMessageModel::set_document_availability(QSet<QString> attachments) {
+    if(available_documents_==attachments)return;
+    available_documents_=std::move(attachments);
+    if(!messages_.empty())emit dataChanged(index(0),index(int(messages_.size())-1),{DocumentAvailableRole});
 }
 
 void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
@@ -671,7 +676,7 @@ void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbn
 
 QModelIndex BubbleMessageModel::setGifFrame(const QString& message,const QString& attachment,QPixmap frame,bool active,QString error) {
     const int row=message_rows_.value(message,-1);
-    if(row<0||messages_[row].deleted||QString::fromStdString(messages_[row].attachment_id)!=attachment||!media::is_animation(messages_[row].document_media, messages_[row].mime_type))return {};
+    if(row<0||messages_[row].deleted||QString::fromStdString(messages_[row].attachment_id)!=attachment||!media::is_animation(messages_[row].document_media,messages_[row].mime_type))return {};
     auto& value=gif_frames_[message];
     if(value.attachment!=attachment)value={attachment};
     value.active=active;value.error=std::move(error);
@@ -679,6 +684,26 @@ QModelIndex BubbleMessageModel::setGifFrame(const QString& message,const QString
     return index(row);
 }
 void BubbleMessageModel::clearGifFrames(){gif_frames_.clear();}
+QModelIndex BubbleMessageModel::set_sticker_frame(const QString& message, const QString& attachment,
+    const media::DocumentMedia& document, QPixmap image, QString error) {
+    const int row = message_rows_.value(message, -1);
+    if (row < 0) {
+        return {};
+    }
+    const auto& value = messages_[row];
+    if (value.deleted || QString::fromStdString(value.attachment_id) != attachment
+        || value.document_media != document || !media::is_sticker(value.document_media, value.mime_type)) {
+        return {};
+    }
+    if (image.isNull() && error.isEmpty()) {
+        sticker_frames_.remove(message);
+    } else {
+        sticker_frames_.insert(message, {attachment, document, std::move(image), std::move(error)});
+    }
+    const auto item = index(row);
+    emit dataChanged(item, item, {ThumbnailRole, StickerLoadedRole, StickerErrorRole});
+    return item;
+}
 
 void BubbleMessageModel::setSearchHighlight(const QString& search_query,
                                             const QString& focused_message_id) {
@@ -770,10 +795,10 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const bool results = !poll.results_hidden && (poll.closed || voted);
             QVariantList options;
             for (int position = 0; position < int(poll.options.size()); ++position) {
-                const int index = poll.option_at(position);
-                const auto& choice = poll.options[index];
+                const int choice_index = poll.option_at(position);
+                const auto& choice = poll.options[choice_index];
                 const bool picked = voted
-                    && std::find(poll.my_choices->begin(), poll.my_choices->end(), index) != poll.my_choices->end();
+                    && std::find(poll.my_choices->begin(), poll.my_choices->end(), choice_index) != poll.my_choices->end();
                 const auto photo_id = QString::fromStdString(choice.photo_attachment_id);
                 options.push_back(QVariantMap{
                     {"text", QString::fromStdString(choice.text)},
@@ -852,10 +877,13 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return QString::fromStdString(m.text).contains(search_query_, Qt::CaseInsensitive);
         }
         case AttachmentIdRole: return m.deleted ? QString() : QString::fromStdString(m.attachment_id);
-        case DocumentAvailableRole:
-            return !m.deleted && available_documents_.contains(QString::fromStdString(m.attachment_id));
         case AttachmentMimeRole: return m.deleted || media::is_sent_as_file(m.document_media)
                 ? QString() : QString::fromStdString(m.mime_type);
+        case DocumentAvailableRole:
+            return !m.deleted && !m.attachment_id.empty()
+                && !m.inline_mime().starts_with("image/") && !m.inline_mime().starts_with("video/") && !m.inline_mime().starts_with("audio/")
+                && !media::is_sticker(m.document_media,m.mime_type) && !media::is_animation(m.document_media,m.mime_type)
+                && available_documents_.contains(QString::fromStdString(m.attachment_id));
         case FilenameRole: return m.deleted ? QString() : QString::fromStdString(m.filename);
         case SizeBytesRole: return QVariant::fromValue<qlonglong>(m.deleted ? 0 : m.size_bytes);
         case BottomViewsRole: return sample_metadata_enabled_ ? parsed_meta_count(QString::fromStdString(m.text), QStringLiteral("views")) : 0;
@@ -869,8 +897,15 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case VoicePlayingRole: return active_voice_id_==QString::fromStdString(m.message_id) && voice_playing_;
         case VoicePositionRole: return active_voice_id_==QString::fromStdString(m.message_id) ? voice_position_ : qint64(0);
         case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
+        case AnimatedDocumentRole: return !m.deleted&&media::is_animation(m.document_media,m.mime_type);
+        case StickerDocumentRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type);
+        case StickerLoadedRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type)&&!sticker_frames_.value(QString::fromStdString(m.message_id)).image.isNull();
+        case StickerErrorRole:return !m.deleted?sticker_frames_.value(QString::fromStdString(m.message_id)).error:QString();
+        case StickerAltRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type)?QString::fromStdString(m.document_media->sticker->alt):QString();
+        case StickerSetIdRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type)?QString::fromStdString(m.document_media->sticker->set_id):QString();
         case GifKindRole: {
             if (m.deleted || media::is_sent_as_file(m.document_media)) return 0;
+            if (media::is_sticker(m.document_media, m.mime_type)) return -1;
             // A missing decoder entry has kind -1; it does not make a photo animated.
             if (!media::is_animation(m.document_media, m.mime_type)) {
                 return 0;
@@ -878,16 +913,17 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const auto info = gif_infos_.value(QString::fromStdString(m.attachment_id));
             return info.kind ? info.kind : (media::is_gifv(m.document_media, m.mime_type) ? 1 : 0);
         }
-        case GifLoadedRole: return !m.deleted&&gif_infos_.value(QString::fromStdString(m.attachment_id)).loaded;
+        case GifLoadedRole: return !m.deleted&&!media::is_sticker(m.document_media,m.mime_type)&&gif_infos_.value(QString::fromStdString(m.attachment_id)).loaded;
         case GifActiveRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)&&state.active;}
         case GifErrorRole: {const auto state=gif_frames_.value(QString::fromStdString(m.message_id));return !m.deleted&&state.attachment==QString::fromStdString(m.attachment_id)?state.error:QString();}
-        case MediaDimensionsRole: {if(m.deleted)return QSize();const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));return info.dimensions.isEmpty()?thumbnails_.value(QString::fromStdString(m.attachment_id)).size():info.dimensions;}
-        case VideoDurationRole: return m.deleted ? qint64(-1) : video_durations_.value(QString::fromStdString(m.attachment_id),-1);
+        case MediaDimensionsRole: {if(m.deleted)return QSize();if(media::is_sticker(m.document_media,m.mime_type))return QSize(m.document_media->width,m.document_media->height);const auto info=gif_infos_.value(QString::fromStdString(m.attachment_id));if(!info.dimensions.isEmpty())return info.dimensions;if(m.document_media&&m.document_media->width>0&&m.document_media->height>0)return QSize(m.document_media->width,m.document_media->height);return thumbnails_.value(QString::fromStdString(m.attachment_id)).size();}
+        case VideoDurationRole: {if(m.deleted||media::is_sticker(m.document_media,m.mime_type))return qint64(-1);const auto decoded=video_durations_.value(QString::fromStdString(m.attachment_id),-1);return decoded>=0?decoded:m.document_media&&m.document_media->duration_ms>0?qint64(m.document_media->duration_ms):qint64(-1);}
         case ThumbnailRole: {
             if (media::is_sent_as_file(m.document_media)) return QVariant::fromValue(QPixmap());
             if(m.deleted) return QVariant::fromValue(QPixmap());
             if (m.attachment_id.empty()) return QVariant::fromValue(QPixmap());
             const QString key = QString::fromStdString(m.attachment_id);
+            if(media::is_sticker(m.document_media,m.mime_type))return QVariant::fromValue(sticker_frames_.value(QString::fromStdString(m.message_id)).image);
             const auto gif=gif_frames_.value(QString::fromStdString(m.message_id));
             if(gif.active&&gif.attachment==key&&!gif.frame.isNull())return QVariant::fromValue(gif.frame);
             auto it = thumbnails_.find(key);
@@ -925,11 +961,11 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {FocusedRole,       "focused"},
         {MatchRole,         "match"},
         {AttachmentIdRole,  "attachmentId"},
-        {AttachmentMimeRole,"attachmentMime"},
-        {DocumentAvailableRole, "documentAvailable"},
+        {AttachmentMimeRole,"attachmentMime"}, {DocumentAvailableRole,"documentAvailable"},
         {FilenameRole,      "filename"},
         {VideoDurationRole, "videoDuration"},
-        {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},
+        {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},{AnimatedDocumentRole,"animatedDocument"},
+        {StickerDocumentRole,"stickerDocument"},{StickerLoadedRole,"stickerLoaded"},{StickerErrorRole,"stickerError"},{StickerAltRole,"stickerAlt"},{StickerSetIdRole,"stickerSetId"},
         {SizeBytesRole,     "sizeBytes"},
         {BottomViewsRole,   "bottomViews"},
         {BottomRepliesRole, "bottomReplies"},
@@ -962,6 +998,10 @@ void BubbleDelegate::clearDocumentTooltip() {
 bool BubbleDelegate::helpEvent(QHelpEvent* event,QAbstractItemView* view,
                               const QStyleOptionViewItem& option,const QModelIndex& index) {
     if(!event||!view)return false;
+    if(event->type()==QEvent::ToolTip&&index.data(BubbleMessageModel::StickerDocumentRole).toBool()){
+        const auto error=index.data(BubbleMessageModel::StickerErrorRole).toString();
+        QToolTip::showText(event->globalPos(),error.isEmpty()?index.data(BubbleMessageModel::StickerAltRole).toString():error,view);return true;
+    }
     if(event->type()!=QEvent::ToolTip||!native_document(index))
         return QStyledItemDelegate::helpEvent(event,view,option,index);
     const auto card=attachmentCardRect(option,index);
@@ -1171,6 +1211,8 @@ QString BubbleDelegate::formatTime(qint64 ms) const {
 BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                                                       int viewportWidth) const {
     LayoutMetrics m;
+    const bool sticker=index.data(BubbleMessageModel::StickerDocumentRole).toBool();
+    if(sticker)m.footerHeight=24;
     const bool photo=native_media(index);
     const bool gif=native_gif(index), videoNote=native_video_note(index);
     const int mediaMaximum=videoNote ? 240 : gif ? 320 : 430;
@@ -1208,6 +1250,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     const QSize knownSize=index.data(BubbleMessageModel::MediaDimensionsRole).toSize();
     const QSize mediaSize=videoNote ? QSize(240,240) : knownSize.isEmpty()
         ? (thumb.isNull()?QSize(1,1):thumb.size()) : knownSize;
+    if(sticker){
+        auto size=mediaSize;const int available=std::max(1,std::min(224,contentMax));
+        if(size.width()>available||size.height()>available)size.scale(available,available,Qt::KeepAspectRatio);
+        m.thumbnailWidth=std::max(1,size.width());m.thumbnailHeight=std::max(1,size.height());
+    }
     if (standalone_media(index)) {
         // Native maxMediaSize (GIF320 / photo-video430) / minPhotoSize100; downscale original media
         // before fitting the available column. Do not enlarge a normal small photo.
@@ -1239,7 +1286,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         if(m.thumbnailWidth>=optimalWidth) m.thumbnailHeight=std::min(m.thumbnailHeight,optimalHeight);
         if(videoNote) m.thumbnailHeight=m.thumbnailWidth;
         contentMax=std::max(1,m.thumbnailWidth-2*kBubblePaddingX);
-    } else if (!thumb.isNull()) {
+    } else if (!thumb.isNull()&&!sticker) {
         const int maxW = std::min(240, contentMax);
         const int maxH = 240;
         const QSize scaled = thumb.size().scaled(QSize(maxW, maxH),
@@ -1247,7 +1294,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         m.thumbnailWidth  = scaled.width();
         m.thumbnailHeight = scaled.height() + 6;  // 6px gap below image
     }
-    if ((!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
+    if (!sticker&&(!filename.isEmpty() || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) && !mimeType.startsWith(QStringLiteral("image/")) && !native_video(index)) {
         m.fileCardHeight = 44;
     }
     if (!poll_body.isEmpty()) {
@@ -1274,7 +1321,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         textRect=QRect(0,0,contentMax,static_cast<int>(std::ceil(document.size().height())));
     }
     m.textHeight = shownText.isEmpty() ? 0 : std::max(textRect.height(), fm.lineSpacing());
-    if(m.thumbnailHeight>0 && m.textHeight==0 && poll_body.isEmpty()) { m.footerHeight=0; if(!photo) m.thumbnailHeight-=6; }
+    if(!sticker&&m.thumbnailHeight>0 && m.textHeight==0 && poll_body.isEmpty()) { m.footerHeight=0; if(!photo) m.thumbnailHeight-=6; }
     else if(photo && (m.textHeight>0 || !poll_body.isEmpty())) m.thumbnailHeight+=5; // mediaCaptionSkip
 
     int textWidth = std::min(contentMax, std::max(kMinBubbleWidth, textRect.width()));
@@ -1485,7 +1532,7 @@ void BubbleDelegate::paint(QPainter* painter,
     const bool attached_next=index.data(BubbleMessageModel::AttachedNextRole).toBool();
     const bool tail=index.data(BubbleMessageModel::TailRole).toBool();
     const bool standalonePhoto=standalone_media(index);
-    if(!standalonePhoto) {
+    if(!standalonePhoto&&!index.data(BubbleMessageModel::StickerDocumentRole).toBool()) {
         QBrush background;
         if(selected)background=outgoing?selection_palette_.outgoing:selection_palette_.incoming;
         else if(outgoing){QLinearGradient gradient(bubbleBody.topLeft(),bubbleBody.bottomLeft());gradient.setColorAt(0,QColor(palette_.own_bubble_top));gradient.setColorAt(1,QColor(palette_.own_bubble));background=gradient;}
@@ -1595,11 +1642,12 @@ void BubbleDelegate::paint(QPainter* painter,
     // Image information is painted once, with the common bottom-info state.
     if (layout.thumbnailHeight > 0) {
         const QPixmap thumb = index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>();
+        const bool sticker=index.data(BubbleMessageModel::StickerDocumentRole).toBool();
         const bool video=native_video(index),gif=native_gif(index);
-        if (!thumb.isNull() || video || gif) {
+        if (!thumb.isNull() || video || gif || sticker) {
             const bool photo=native_media(index);
-            const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? (photo ? 5 : 6) : 0));
-            const int imageLeft=embeddedPhoto ? bubbleRect.left() : content.left();
+            const QSize target(layout.thumbnailWidth,layout.thumbnailHeight-(layout.textHeight>0 ? (photo ? 5 : sticker ? 0 : 6) : 0));
+            const int imageLeft=embeddedPhoto ? bubbleRect.left() : sticker&&outgoing?content.right()+1-target.width():content.left();
             const QRect media(imageLeft,y,target.width(),target.height());
             if(photo) {
                 painter->save(); const auto rounded=standalonePhoto ? media : bubbleBody;
@@ -1612,7 +1660,11 @@ void BubbleDelegate::paint(QPainter* painter,
                 }
                 painter->setClipRect(media,Qt::IntersectClip);
             }
-            if(thumb.isNull()) painter->fillRect(media,QColor(palette_.text_muted));
+            if(thumb.isNull()&&sticker){
+                painter->setPen(QColor(palette_.text_muted));painter->setFont(base_font(13));
+                const auto error=index.data(BubbleMessageModel::StickerErrorRole).toString();
+                painter->drawText(media,Qt::AlignCenter|Qt::TextWordWrap,error.isEmpty()?index.data(BubbleMessageModel::StickerAltRole).toString():error);
+            }else if(thumb.isNull()) painter->fillRect(media,QColor(palette_.text_muted));
             else {
                 if(video||gif){
                     const auto ratio=painter->device()->devicePixelRatioF();auto frame=native_streamed_frame(thumb.toImage(),QSize(qRound(target.width()*ratio),qRound(target.height()*ratio)));frame.setDevicePixelRatio(ratio);painter->drawImage(media.topLeft(),frame);
@@ -1623,6 +1675,7 @@ void BubbleDelegate::paint(QPainter* painter,
                 }
             }
             if(selected) painter->fillRect(media,selection_palette_.overlay);
+            if(sticker)imageInfoBounds=QRect(bubbleRect.left(),media.bottom()+2,bubbleRect.width(),24);
             const bool gifInfo=gif&&(hovered||index.data(BubbleMessageModel::PendingRole).toBool()
                 ||(!embeddedPhoto&&outgoing&&index.row()+1==index.model()->rowCount()));
             if(video||gif) {
@@ -1652,7 +1705,7 @@ void BubbleDelegate::paint(QPainter* painter,
                     painter->setPen(foreground);painter->drawText(badge.adjusted(8,2,-8,-2),Qt::AlignLeft|Qt::AlignVCenter,status);
                 }
             }
-            if(layout.textHeight==0&&layout.pollCardHeight==0&&(!gif||gifInfo)) imageInfoBounds=media;
+            if(!sticker&&layout.textHeight==0&&layout.pollCardHeight==0&&(!gif||gifInfo)) imageInfoBounds=media;
             if(photo) painter->restore();
             y += layout.thumbnailHeight;
         }
@@ -1680,12 +1733,9 @@ void BubbleDelegate::paint(QPainter* painter,
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
-        else if (native_document(index) && index.data(BubbleMessageModel::DocumentAvailableRole).toBool()) {
-            desktop_assets::application_grayscale_icon(":/application/documents/history_file_document", Qt::white)
-                .paint(painter, circle.adjusted(6, 6, -6, -6));
-        } else {
-            desktop_assets::native_icon("download", 32, Qt::white).paint(painter, circle.adjusted(6, 6, -6, -6));
-        }
+        else if(native_document(index)&&index.data(BubbleMessageModel::DocumentAvailableRole).toBool())
+            desktop_assets::application_grayscale_icon(":/application/documents/history_file_document",Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
+        else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
         const bool document=native_document(index);const int left=circle.right()+(document?12:11); const qint64 duration=index.data(BubbleMessageModel::VoiceDurationRole).toLongLong(); const qint64 position=index.data(BubbleMessageModel::VoicePositionRole).toLongLong();
         painter->setFont(base_font(13,true)); painter->setPen(primaryText);
         if(voice) { const int width=std::max(0,card.right()-left-2); const int bars=width/3; const qreal progress=duration>0 ? qreal(position)/duration : 0; for(int bar=0;bar<bars;++bar) { QColor color=accent; if(bar>=bars*progress) color.setAlpha(90); painter->setPen(Qt::NoPen); painter->setBrush(color); painter->drawRoundedRect(QRectF(left+bar*3,card.top()+12,2,3),1,1); } }
@@ -2160,10 +2210,6 @@ bool BubbleListView::focusMessage(const QString& id) {
     return false;
 }
 
-void BubbleListView::set_document_availability(QSet<QString> attachments) {
-    model_->set_document_availability(std::move(attachments));
-}
-
 void BubbleListView::setSenderNames(const QHash<QString,QString>& names) {
     model_->setSenderNames(names);
 }
@@ -2205,6 +2251,14 @@ void BubbleListView::setGifFrame(const QString& message,const QString& attachmen
     if(item.isValid())viewport()->update(visualRect(item));
 }
 void BubbleListView::clearGifFrames(){model_->clearGifFrames();viewport()->update();}
+void BubbleListView::set_sticker_frame(const QString& message, const QString& attachment,
+    const media::DocumentMedia& document, QPixmap image, QString error) {
+    const QPointer<BubbleListView> life(this);
+    const auto item = model_->set_sticker_frame(message, attachment, document, std::move(image), std::move(error));
+    if (life && item.isValid()) {
+        viewport()->update(visualRect(item));
+    }
+}
 
 void BubbleListView::paintTelegramDoodleWallpaper(QPainter& painter, const QRect& rect) const {
     const QColor base(palette_.chat_area_bg);
