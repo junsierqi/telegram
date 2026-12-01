@@ -283,6 +283,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop displayed a peer's published weekly business hours and hid them after withdrawal" in result.stdout
             assert "desktop displayed a peer's live emoji status and dropped it when it expired" in result.stdout
             assert "desktop scheduled and delivered a silent attachment with its formatted caption" in result.stdout
+            assert "desktop scheduled and delivered a silent animation with typed metadata" in result.stdout
             account_archive, = list((Path(tmp) / "account-exports").iterdir())
             manifest = json.loads((account_archive / "result.json").read_text(encoding="utf-8"))
             assert set(manifest["account"]) == {"profile", "contacts", "devices", "sessions", "exported_at_ms"}
@@ -439,6 +440,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert released_file["silent"] and not released_file["scheduled"]
         assert released_file["formatting"]["spans"] == [{"offset": 0, "length": 6, "tags": "**"}]
         assert restored.attachments[released_file["attachment_id"]].filename == "workflow-attachment.txt"
+        animation, = [message for message in restored.conversations["conv_alice_bob"].messages
+                      if message["text"] == "Review this animation"]
+        assert animation["silent"] and not animation["scheduled"]
+        assert animation["formatting"]["spans"] == [{"offset": 0, "length": 6, "tags": "**"}]
+        assert animation["document_media"] == {"kind": "animation", "width": 64, "height": 32, "duration_ms": 1000}
+        assert restored.attachments[animation["attachment_id"]].filename == "workflow-animation.mp4"
         cleared, = [record for record in restored.conversations.values()
                     if set(record.participant_user_ids) == {"u_alice", history_peer["user_id"]}]
         assert cleared.messages == []
