@@ -115,6 +115,7 @@ struct TextFormatting {
 struct PollOption {
     std::string text;
     int vote_count {0};
+    std::string photo_attachment_id {};
 };
 
 struct PollSnapshot {
@@ -154,6 +155,7 @@ struct PollSettings {
     bool public_votes = false;
     bool open_answers = false;
     bool shuffle_options = false;
+    std::vector<std::string> option_photos_b64 {};
 };
 
 struct PollVoter {

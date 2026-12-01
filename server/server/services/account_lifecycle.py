@@ -26,6 +26,7 @@ from typing import Callable, Optional
 from ..crypto import verify_password
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
+from .attachment_store import message_attachment_ids
 from .two_fa import TwoFAService, verify_totp
 
 
@@ -248,10 +249,8 @@ class AccountLifecycleService:
 
         orphaned_media = []
         visible_attachments = {
-            row["attachment_id"]
-            for conversation in state.conversations.values()
-            for row in conversation.messages
-            if row.get("attachment_id") and not row.get("deleted")
+            key for conversation in state.conversations.values() for row in conversation.messages
+            if not row.get("deleted") for key in message_attachment_ids(row)
         }
         for attachment_id, attachment in list(state.attachments.items()):
             if attachment.uploader_user_id != user_id:

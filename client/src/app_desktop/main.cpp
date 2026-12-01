@@ -34847,6 +34847,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 question_image = question_image.copy(20, 30, 600, 360);
                 question_image.fill(QColor("#a25876"));
                 poll_photo->setEditedImage(question_image);
+                const auto option_file = poll_files.filePath("option.png");
+                QImage option_image(160, 120, QImage::Format_RGB32);
+                option_image.fill(QColor("#379954"));
+                require(option_image.save(option_file), "could not save the poll option photo");
+                const auto option_buttons = poll_editor->findChildren<QAbstractButton*>("pollOptionAttach");
+                require(option_buttons.size() >= 2, "the editor lost an option photo button");
+                auto* option_photo = dynamic_cast<NativePollMediaButton*>(option_buttons[1]);
+                require(option_photo && option_photo->loadLocalFile(option_file), "the editor could not select an option photo");
                 poll_editor->findChild<QAbstractButton*>("pollMultiple")->click();
                 poll_editor->findChild<QPushButton*>("pollCreate")->click();
                 const auto find_poll = [&]() -> const desktop_ui::DesktopMessage* {
@@ -34864,6 +34872,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(delivered_poll_photo.size() == QSize(480, 288)
                         && delivered_poll_photo.pixelColor(0, 0) == QColor("#a25876"),
                         "the service did not retain the edited photo or its aspect ratio");
+                const auto& options = find_poll()->poll->options;
+                require(options[0].photo_attachment_id.empty() && !options[1].photo_attachment_id.empty(),
+                        "the service changed which option carries the photo");
+                const auto delivered_option_photo = decode_project_avatar(member->fetch_attachment(options[1].photo_attachment_id));
+                require(delivered_option_photo.size() == QSize(160, 120)
+                        && delivered_option_photo.pixelColor(0, 0) == QColor("#379954"),
+                        "the service did not retain the option photo");
                 require(member->get_poll(groupId, poll_id).ok && member->vote_poll(groupId, poll_id, {1}).ok,
                         "another account could not read or vote on the new poll");
                 require(wait_for([&] { return find_poll() && find_poll()->poll->options[1].vote_count == 1; }),
@@ -34881,6 +34896,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const auto* photo = results->findChild<QLabel*>("pollResultsPhoto");
                     return photo && photo->isVisible() && !photo->pixmap().isNull();
                 }), "the live poll result did not display its photo");
+                require(wait_for([&] {
+                    const auto* photo = results->findChild<QLabel*>("pollChoicePhoto1");
+                    return photo && photo->isVisible() && !photo->pixmap().isNull();
+                }) && !results->findChild<QLabel*>("pollChoicePhoto0"), "the result displayed the photo on the wrong option");
                 results->findChild<QAbstractButton*>("pollChoice0")->click();
                 results->findChild<QAbstractButton*>("pollChoice1")->click();
                 results->findChild<QPushButton*>("pollVote")->click();
@@ -42369,8 +42388,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         sheet.body->addLayout(controls);
         auto painted_revision = std::make_shared<int>(-1);
         auto confirmed_choices = std::make_shared<QSet<int>>();
+        auto choice_photos = std::make_shared<QHash<QString,QImage>>();
         const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, add_option,
-                           is_author, group, options, conversation, target, painted_revision, confirmed_choices](
+                           is_author, group, options, conversation, target, painted_revision, confirmed_choices, choice_photos](
                               const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
@@ -42431,18 +42451,46 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (keep_pending ? pending_choices.contains(index) : confirmed_choices->contains(index))
                     button->setChecked(true);
                 group->addButton(button, index);
-                if (poll.public_votes && !poll.results_hidden && option.vote_count > 0) {
+                const bool public_voters = poll.public_votes && !poll.results_hidden && option.vote_count > 0;
+                if (public_voters || !option.photo_attachment_id.empty()) {
                     auto* row = new QWidget();
                     auto* layout = new QHBoxLayout(row);
                     layout->setContentsMargins(0, 0, 0, 0);
                     layout->addWidget(button, 1);
-                    auto* voters = new NativeBoxButton("View voters");
-                    voters->setObjectName("pollVotersForChoice" + QString::number(index));
-                    style_native_box_button(voters);
-                    layout->addWidget(voters);
-                    connect(voters, &QPushButton::clicked, row, [this, valid, conversation, target, index, name = qstr(option.text)] {
-                        if (valid()) show_poll_voters(conversation, target, index, name, valid);
-                    });
+                    if (!option.photo_attachment_id.empty()) {
+                        auto* photo = new QLabel();
+                        photo->setObjectName("pollChoicePhoto" + QString::number(index));
+                        photo->setAccessibleName(qstr(option.text) + " photo");
+                        photo->setFixedSize(44, 44);
+                        photo->setAlignment(Qt::AlignCenter);
+                        layout->addWidget(photo);
+                        const auto id = qstr(option.photo_attachment_id);
+                        const auto apply_photo = [valid, target = QPointer<QLabel>(photo), choice_photos, id](const QImage& image) {
+                            if (!valid() || !target || image.isNull()) return;
+                            if (!choice_photos->contains(id)) choice_photos->insert(id, image);
+                            const auto scale = target->devicePixelRatioF();
+                            const auto size = target->size() * scale;
+                            auto pixmap = QPixmap::fromImage(image.scaled(size, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                            pixmap.setDevicePixelRatio(scale);
+                            target->setPixmap(pixmap);
+                        };
+                        if (const auto cached = choice_photos->constFind(id); cached != choice_photos->cend()) {
+                            apply_photo(cached.value());
+                        } else {
+                            run_project_invite_task(page, [id = option.photo_attachment_id](auto& backend) {
+                                return decode_project_avatar(backend.fetch_attachment(id));
+                            }, apply_photo);
+                        }
+                    }
+                    if (public_voters) {
+                        auto* voters = new NativeBoxButton("View voters");
+                        voters->setObjectName("pollVotersForChoice" + QString::number(index));
+                        style_native_box_button(voters);
+                        layout->addWidget(voters);
+                        connect(voters, &QPushButton::clicked, row, [this, valid, conversation, target, index, name = qstr(option.text)] {
+                            if (valid()) show_poll_voters(conversation, target, index, name, valid);
+                        });
+                    }
                     options->addWidget(row);
                 } else {
                     options->addWidget(button);
@@ -42631,13 +42679,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             std::vector<std::string> choices;
             backend::PollSettings settings;
             bool rich_choices = false;
+            std::vector<const NativePollMediaData*> choice_media;
             for (const auto& answer : state->answers) {
-                rich_choices |= answer.attach->media().present() || answer.field->requiresRichSubmission();
+                const auto& option_media = answer.attach->media();
+                rich_choices |= answer.field->requiresRichSubmission()
+                    || (option_media.present() && option_media.kind != NativePollMediaData::Kind::Photo);
                 const auto option = answer.field->richState().text.trimmed();
-                if (option.isEmpty()) continue;
+                if (option.isEmpty()) {
+                    if (option_media.present()) { fail("Enter text for this option.", answer.field); return; }
+                    continue;
+                }
                 if (option.size() > 100) { fail("Please shorten this option.", answer.field); return; }
                 if (state->quiz->isChecked() && answer.correct->isChecked()) settings.correct_options.push_back(int(choices.size()));
                 choices.push_back(str(option));
+                choice_media.push_back(&option_media);
             }
             if (choices.size() < 2) { fail("Please enter at least two options.", state->answers.front().field); return; }
             if (state->quiz->isChecked() && settings.correct_options.empty()) { fail("Please choose the correct answer."); return; }
@@ -42664,16 +42719,33 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto description = state->description->richState().text.trimmed();
             if (description.size() > 1024) { fail("Please shorten the description.", state->description); return; }
             settings.description = str(description);
-            if (media.present()) {
-                const auto photo = media.image.width() > 480 || media.image.height() > 480
-                    ? media.image.scaled(480, 480, Qt::KeepAspectRatio, Qt::SmoothTransformation) : media.image;
+            qsizetype remaining_photo_bytes = 1024 * 1024;
+            const auto prepare_photo = [&remaining_photo_bytes](const QImage& original) -> std::optional<std::string> {
+                const auto photo = original.width() > 480 || original.height() > 480
+                    ? original.scaled(480, 480, Qt::KeepAspectRatio, Qt::SmoothTransformation) : original;
                 QByteArray bytes;
                 QBuffer output(&bytes);
-                if (!output.open(QIODevice::WriteOnly) || !photo.save(&output, "PNG") || bytes.size() > 1024 * 1024) {
+                if (!output.open(QIODevice::WriteOnly) || !photo.save(&output, "PNG")
+                    || bytes.size() > remaining_photo_bytes) return std::nullopt;
+                remaining_photo_bytes -= bytes.size();
+                return bytes.toBase64().toStdString();
+            };
+            if (media.present()) {
+                auto photo = prepare_photo(media.image);
+                if (!photo) {
                     fail("This photo couldn't be prepared for the poll.", state->description);
                     return;
                 }
-                settings.photo_b64 = bytes.toBase64().toStdString();
+                settings.photo_b64 = std::move(*photo);
+            }
+            if (std::any_of(choice_media.begin(), choice_media.end(), [](const auto* attachment) {
+                return attachment->present();
+            })) {
+                for (const auto* attachment : choice_media) {
+                    auto photo = attachment->present() ? prepare_photo(attachment->image) : std::optional<std::string>("");
+                    if (!photo) { fail("The poll photos couldn't be prepared within 1 MB."); return; }
+                    settings.option_photos_b64.push_back(std::move(*photo));
+                }
             }
             settings.revoting = state->revoting->isChecked();
             settings.public_votes = state->publicVotes && state->publicVotes->isChecked();
@@ -42686,6 +42758,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 settings.hide_results = state->hideResults->toggleButton()->isChecked();
             }
             const bool configured = !settings.description.empty() || !settings.photo_b64.empty()
+                || !settings.option_photos_b64.empty()
                 || !settings.revoting || settings.public_votes
                 || settings.open_answers || settings.shuffle_options
                 || !settings.correct_options.empty() || settings.close_at_ms > 0;

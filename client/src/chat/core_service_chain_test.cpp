@@ -157,15 +157,20 @@ int main(int argc, char** argv) {
         backend::PollSettings settings;
         settings.photo_b64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVVgLAAEwAOPvCBQSAAAAAElFTkSuQmCC";
+        settings.option_photos_b64 = {"", settings.photo_b64};
         const auto poll = alice.api->create_configured_poll(peer, "Shared core photo poll", {"Yes", "No"}, false, settings);
         require(poll.ok && poll.poll && poll.created && !poll.attachment_id.empty() && poll.mime_type == "image/png",
                 "The real poll response lost its photo descriptor");
+        const auto option_photo = poll.poll->options[1].photo_attachment_id;
+        require(poll.poll->options[0].photo_attachment_id.empty() && !option_photo.empty()
+                && option_photo != poll.attachment_id, "The response assigned the photo to the wrong option");
         a.apply_poll_update(poll);
         bob.await_message(b, poll.message_id);
         const auto& pushed = message(b, poll.message_id);
         require(pushed.attachment_id == poll.attachment_id && pushed.filename == poll.filename
                 && pushed.mime_type == poll.mime_type && pushed.size_bytes == poll.size_bytes && pushed.poll,
                 "The real poll push lost its photo or voting controls");
+        require(pushed.poll->options[1].photo_attachment_id == option_photo, "The poll push dropped the option photo");
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         alice.api->disconnect(); bob.api->disconnect();
@@ -184,6 +189,9 @@ int main(int argc, char** argv) {
         require(photo.ok && photo.content.starts_with("\x89PNG\r\n\x1a\n")
                 && photo.content.size() == static_cast<std::size_t>(poll.size_bytes),
                 "The restarted service could not deliver the poll photo");
+        const auto saved_option = bob.api->fetch_attachment(saved_poll.poll->options[1].photo_attachment_id);
+        require(saved_poll.poll->options[1].photo_attachment_id == option_photo
+                && saved_option.ok && saved_option.content == photo.content, "The option photo did not survive restart");
         const auto vote = bob.api->vote_poll(peer, poll.message_id, {1});
         require(vote.ok && vote.poll && vote.poll->my_choices == std::vector<int>{1},
                 "The restored poll rejected a valid vote");

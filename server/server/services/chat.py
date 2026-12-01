@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
 from typing import Callable
 
@@ -47,7 +48,7 @@ from ..state import (
     AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
     InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
 )
-from .attachment_store import AttachmentBlobStore
+from .attachment_store import AttachmentBlobStore, message_attachment_ids
 from .archive import ArchiveService
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
@@ -274,6 +275,8 @@ class ChatService:
         if self._role_of(conversation, actor) in ("owner", "admin"):
             return
         required = GroupPermission.POLL if message.get("poll") else GroupPermission(0)
+        if message.get("poll", {}).get("option_photo_ids"):
+            required |= GroupPermission.PHOTO
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
             required |= attachment_permission(filename, mime)
@@ -390,42 +393,24 @@ class ChatService:
                 if not message or message.get("deleted") or message.get("expires_at_ms") != expires_at:
                     continue
                 actor = message["sender_user_id"]
-                attachment_id = message.get("attachment_id")
-                previous = self._state.attachments.get(attachment_id)
-                retained = []
-                if previous is not None:
-                    retained = [
-                        peer.conversation_id for peer in self._state.conversations.values()
-                        if any(row is not message and row.get("attachment_id") == attachment_id and not row.get("deleted")
-                               for row in peer.messages)
-                    ]
+                previous, detached = self._detach_message_attachments(message, message_attachment_ids(message))
                 try:
                     with self._save_message_mutation(conversation, message):
-                        if previous is not None:
-                            if not retained:
-                                self._state.attachments.pop(attachment_id)
-                            elif previous.conversation_id not in retained:
-                                self._state.attachments[attachment_id] = replace(previous, conversation_id=retained[0])
                         created = message["created_at_ms"]
                         message.clear()
                         message.update(message_id=mid, sender_user_id=actor, created_at_ms=created, text="", deleted=True)
                         conversation.changes = [change for change in conversation.changes if change.get("message_id") != mid]
                         self._record_change(conversation, kind="message_deleted", message_id=mid, sender_user_id=actor)
                 except ServiceError:
-                    if previous is not None:
-                        self._state.attachments[attachment_id] = previous
+                    self._state.attachments.update(previous)
                     retry.append(entry)
                     continue
-                if previous is not None and not retained:
-                    orphaned.append(previous.storage_key)
+                orphaned.extend(detached)
                 deleted.append(MessageDeletedPayload(cid, mid, actor))
             for entry in retry:
                 heapq.heappush(self._expiry, entry)
         for key in orphaned:
-            try:
-                self._attachment_store.discard(key)
-            except OSError:
-                pass  # The attachment is no longer present in the durable index.
+            self._discard_attachment_blob(key)
         if self._on_auto_delete is not None:
             for event in deleted:
                 self._on_auto_delete(event)
@@ -704,11 +689,46 @@ class ChatService:
                 ))
 
     def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
-                            photo_b64: str = "") -> None:
+                            photo_b64: str, option_photos_b64: list[str]) -> None:
         self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
-        if not photo_b64:
+        uploads = [photo_b64, *option_photos_b64]
+        if not any(uploads):
             self._commit_new_message(conversation, message, now_ms)
             return
+        if sum(map(len, uploads)) > ((MAX_ATTACHMENT_SIZE_BYTES + 2) // 3 + len(uploads)) * 4:
+            raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+        images = [self._decode_poll_photo(encoded) if encoded else b"" for encoded in uploads]
+        if sum(map(len, images)) > MAX_ATTACHMENT_SIZE_BYTES:
+            raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
+        attachments = []
+        image_ids = []
+        try:
+            for encoded, image in zip(uploads, images):
+                if not image:
+                    image_ids.append("")
+                    continue
+                photo_id = "att_" + secrets.token_hex(16)
+                image_ids.append(photo_id)
+                storage_key = self._attachment_store.put(photo_id, image)
+                attachments.append(AttachmentRecord(
+                    attachment_id=photo_id, conversation_id=conversation.conversation_id,
+                    uploader_user_id=message["sender_user_id"], filename="poll-photo.png",
+                    mime_type="image/png", size_bytes=len(image), content_b64="" if storage_key else encoded,
+                    storage_key=storage_key,
+                ))
+            if image_ids[0]:
+                message["attachment_id"] = image_ids[0]
+            if any(image_ids[1:]):
+                message["poll"]["option_photo_ids"] = image_ids[1:]
+            self._commit_attachment_message(conversation, message, attachments[0],
+                                            now_ms=now_ms, additional=tuple(attachments[1:]))
+        except OSError:
+            for image_id in filter(None, image_ids):
+                self._discard_attachment_blob(f"{image_id}.bin")
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not store the poll photos. Try again.") from None
+
+    @staticmethod
+    def _decode_poll_photo(photo_b64: str) -> bytes:
         limit = MAX_ATTACHMENT_SIZE_BYTES
         if len(photo_b64) > ((limit + 2) // 3) * 4:
             raise ServiceError(ErrorCode.ATTACHMENT_TOO_LARGE)
@@ -723,20 +743,38 @@ class ChatService:
                 or not 1 <= int.from_bytes(image[16:20], "big") <= 480
                 or not 1 <= int.from_bytes(image[20:24], "big") <= 480):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        attachment_id = "att_" + secrets.token_hex(16)
-        storage_key = self._attachment_store.put(attachment_id, image)
-        attachment = AttachmentRecord(
-            attachment_id=attachment_id,
-            conversation_id=conversation.conversation_id,
-            uploader_user_id=message["sender_user_id"],
-            filename="poll-photo.png",
-            mime_type="image/png",
-            size_bytes=len(image),
-            content_b64="" if storage_key else photo_b64,
-            storage_key=storage_key,
-        )
-        message["attachment_id"] = attachment_id
-        self._commit_attachment_message(conversation, message, attachment, now_ms=now_ms)
+        return image
+
+    def _discard_attachment_blob(self, key: str) -> None:
+        try:
+            self._attachment_store.discard(key)
+        except OSError:
+            pass
+
+    def _retained_attachment_locations(self, ids: set[str], *, excluding: dict | None = None) -> dict[str, set[str]]:
+        locations: dict[str, set[str]] = {}
+        if not ids:
+            return locations
+        for conversation in self._state.conversations.copy().values():
+            for message in conversation.messages:
+                if message is excluding or message.get("deleted"):
+                    continue
+                for attachment_id in ids.intersection(message_attachment_ids(message)):
+                    locations.setdefault(attachment_id, set()).add(conversation.conversation_id)
+        return locations
+
+    def _detach_message_attachments(self, message: dict, ids: Iterable[str]) -> tuple[dict[str, AttachmentRecord], list[str]]:
+        previous = {key: self._state.attachments[key] for key in ids
+                    if key in self._state.attachments}
+        locations = self._retained_attachment_locations(set(previous), excluding=message)
+        orphaned = []
+        for key, record in previous.items():
+            if key not in locations:
+                self._state.attachments.pop(key)
+                orphaned.append(record.storage_key)
+            elif record.conversation_id not in locations[key]:
+                self._state.attachments[key] = replace(record, conversation_id=min(locations[key]))
+        return previous, orphaned
 
     def commit_poll_update(self, conversation: ConversationRecord, message: dict) -> None:
         with self._delivery_lock:
@@ -1328,14 +1366,17 @@ class ChatService:
         )
 
     def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
-                                   attachment: AttachmentRecord, *, now_ms: int | None = None) -> None:
+                                   attachment: AttachmentRecord, *, now_ms: int | None = None,
+                                   additional: tuple[AttachmentRecord, ...] = ()) -> None:
+        attachments = (attachment, *additional)
         with self._delivery_lock:
-            self._state.attachments[attachment.attachment_id] = attachment
+            self._state.attachments.update((record.attachment_id, record) for record in attachments)
             try:
                 self._commit_new_message(conversation, message, self._now_ms() if now_ms is None else now_ms)
             except ServiceError:
-                self._state.attachments.pop(attachment.attachment_id, None)
-                self._attachment_store.discard(attachment.storage_key)
+                for record in attachments:
+                    self._state.attachments.pop(record.attachment_id, None)
+                    self._discard_attachment_blob(record.storage_key)
                 raise
 
     def fetch_attachment(
@@ -1362,7 +1403,7 @@ class ChatService:
             if requester_user_id not in peer.participant_user_ids:
                 return False
             hidden = self.hidden_message_ids(peer.conversation_id, requester_user_id)
-            return any(entry.get("attachment_id") == attachment_id and not entry.get("deleted")
+            return any(attachment_id in message_attachment_ids(entry) and not entry.get("deleted")
                        and entry["message_id"] not in hidden
                        and (not entry.get("scheduled") or entry.get("sender_user_id") == requester_user_id)
                        for entry in peer.messages)
@@ -1682,7 +1723,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
             pending = [message for message in conversation.messages
                        if not remove and message.get("scheduled") and not message.get("deleted")]
-            removed_ids = {str(message.get("attachment_id", "")) for message in conversation.messages}
+            removed_ids = {key for message in conversation.messages for key in message_attachment_ids(message)}
             if remove:
                 removed_ids.update(key for key, attachment in self._state.attachments.copy().items()
                                    if attachment.conversation_id == conversation_id)
@@ -1706,22 +1747,17 @@ class ChatService:
                 conversation.read_markers = {}
                 conversation.changes = []
                 conversation.change_seq += 1
-            referenced = {}
-            for record in sorted(self._state.conversations.copy().values(), key=lambda item: item.conversation_id):
-                for message in record.messages:
-                    attachment_id = message.get("attachment_id")
-                    if attachment_id in removed_ids and not message.get("deleted"):
-                        referenced.setdefault(attachment_id, record.conversation_id)
+            referenced = self._retained_attachment_locations(removed_ids)
             orphaned = {key: self._state.attachments[key] for key in removed_ids - referenced.keys() if key in self._state.attachments}
             moved = {}
             for key in orphaned:
                 self._state.attachments.pop(key)
             if remove:
-                for key, retained_conversation in referenced.items():
+                for key, locations in referenced.items():
                     attachment = self._state.attachments.get(key)
                     if attachment is not None and attachment.conversation_id == conversation_id:
                         moved[key] = attachment
-                        self._state.attachments[key] = replace(attachment, conversation_id=retained_conversation)
+                        self._state.attachments[key] = replace(attachment, conversation_id=min(locations))
             try:
                 self._state.save_runtime_state()
             except Exception:
@@ -1777,10 +1813,9 @@ class ChatService:
                 conversation.messages = [message for message in conversation.messages if message.get("scheduled")]
                 conversation.read_markers = {}
                 conversation.changes = []
-                removed_ids = {message.get("attachment_id") for message in cleared if message.get("attachment_id")}
-                referenced = {message.get("attachment_id") for record in self._state.conversations.copy().values()
-                              for message in record.messages if not message.get("deleted")}
-                for key in removed_ids - referenced:
+                removed_ids = {key for message in cleared for key in message_attachment_ids(message)}
+                referenced = self._retained_attachment_locations(removed_ids)
+                for key in removed_ids - referenced.keys():
                     if key in self._state.attachments:
                         orphaned[key] = self._state.attachments.pop(key)
             try:
@@ -1837,15 +1872,10 @@ class ChatService:
                         flag_owners.append((flags, user_id))
             original_attachments = {key: attachment for key, attachment in self._state.attachments.items()
                                     if attachment.conversation_id == conversation_id}
-            retained = {}
-            for peer in self._state.conversations.values():
-                for message in peer.messages:
-                    attachment_id = message.get("attachment_id")
-                    if not message.get("deleted") and attachment_id in original_attachments:
-                        retained.setdefault(attachment_id, peer.conversation_id)
+            retained = self._retained_attachment_locations(set(original_attachments))
             for key, attachment in original_attachments.items():
                 if key in retained:
-                    self._state.attachments[key] = replace(attachment, conversation_id=retained[key])
+                    self._state.attachments[key] = replace(attachment, conversation_id=min(retained[key]))
                 else:
                     self._state.attachments.pop(key)
             try:
@@ -2387,15 +2417,24 @@ class ChatService:
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             scheduled = bool(message.get("scheduled"))
-            with self._save_message_mutation(conversation, message):
-                message["deleted"] = True
-                message["text"] = ""
-                message.pop("contact_card", None)
-                message.pop("formatting", None)
-                if not scheduled:
-                    self._record_change(
-                        conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
-                    )
+            previous, orphaned = self._detach_message_attachments(
+                message, message.get("poll", {}).get("option_photo_ids", ()),
+            )
+            try:
+                with self._save_message_mutation(conversation, message):
+                    message["deleted"] = True
+                    message["text"] = ""
+                    message.pop("contact_card", None)
+                    message.pop("formatting", None)
+                    if not scheduled:
+                        self._record_change(
+                            conversation, kind="message_deleted", message_id=message_id, sender_user_id=actor_user_id,
+                        )
+            except ServiceError:
+                self._state.attachments.update(previous)
+                raise
+            for key in orphaned:
+                self._discard_attachment_blob(key)
             if scheduled:
                 self._schedule_revision += 1
             return MessageDeletedPayload(

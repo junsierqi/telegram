@@ -45,7 +45,7 @@ class PollsService:
         state: InMemoryState,
         *,
         clock: Callable[[], float] | None = None,
-        commit_message: Callable[[ConversationRecord, dict, int, str], None] | None = None,
+        commit_message: Callable[[ConversationRecord, dict, int, str, list[str]], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
     ) -> None:
         self._state = state
@@ -79,12 +79,20 @@ class PollsService:
         conv = self._state.conversations[conversation_id]
         if sender_user_id not in conv.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-        if not isinstance(photo_b64, str) or (photo_b64 and self._commit_message is None):
+        if not isinstance(photo_b64, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         if not isinstance(question, str) or type(multiple_choice) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if not isinstance(options, list) or len(options) > MAX_POLL_OPTIONS or any(not isinstance(option, str) for option in options):
             raise ServiceError(ErrorCode.POLL_INVALID_OPTION)
+        option_photos_b64 = settings.get("option_photos_b64") if isinstance(settings, dict) else None
+        if option_photos_b64 is not None and (
+                not isinstance(option_photos_b64, list) or len(option_photos_b64) != len(options)
+                or any(not isinstance(photo, str) for photo in option_photos_b64)):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        option_photos = option_photos_b64 or []
+        if (photo_b64 or any(option_photos)) and self._commit_message is None:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         question = question.strip()
         if not question:
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
@@ -117,7 +125,7 @@ class PollsService:
         }
         with self._lock:
             if self._commit_message is not None:
-                self._commit_message(conv, record, now_ms, photo_b64)
+                self._commit_message(conv, record, now_ms, photo_b64, option_photos)
             else:
                 conv.messages.append(record)
                 try:
@@ -134,7 +142,7 @@ class PollsService:
         if settings is None:
             return {}
         allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results",
-                   "public_votes", "open_answers", "shuffle_options"}
+                   "public_votes", "open_answers", "shuffle_options", "option_photos_b64"}
         if not isinstance(settings, dict) or any(key not in allowed for key in settings):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         description = settings.get("description", "")
@@ -376,6 +384,7 @@ class PollsService:
         shuffle_options = bool(poll.get("shuffle_options", False))
         reveal_quiz = poll["closed"] or bool(viewer and (viewer in votes or viewer == message["sender_user_id"]))
         tallies = [0] * len(poll.get("options", []))
+        photos = poll.get("option_photo_ids", ())
         for picks in votes.values() if available else ():
             for idx in picks:
                 if 0 <= idx < len(tallies):
@@ -402,6 +411,8 @@ class PollsService:
             "shuffle_options": shuffle_options,
             "option_order": PollsService.option_order(message["message_id"], viewer, len(tallies))
             if shuffle_options and viewer != message["sender_user_id"] else None,
+            "option_photo_ids": [photos[i] if i < len(photos) else "" for i in range(len(tallies))]
+            if photos else None,
         }
 
     def describe(self) -> str:

@@ -159,12 +159,16 @@ def check_group_poll_photo(**storage):
         })["payload"]
         target = {"conversation_id": group["conversation_id"]}
         request = {**target, "question": "Vote on this photo?", "options": ["Yes", "No"],
-                   "settings": {}, "photo_b64": photo}
+                   "settings": {"option_photos_b64": ["", photo]}, "photo_b64": photo}
+        option_only = {**request, "photo_b64": ""}
         error(bob, create, {**request, "photo_b64": "invalid!"}, "invalid_attachment_payload")
+        error(bob, create, {**request, "settings": {"option_photos_b64": [photo]}}, "invalid_attachment_payload")
+        error(bob, create, {**request, "settings": {"option_photos_b64": ["", "invalid!"]}}, "invalid_attachment_payload")
         before = set(app.state.attachments)
         for revision, allowed in enumerate((GroupPermission.PHOTO, GroupPermission.POLL)):
             alice.request(policy, {**target, "allowed": int(allowed), "revision": revision, "slowmode_seconds": 0})
             error(bob, create, request, "group_send_forbidden")
+            error(bob, create, option_only, "group_send_forbidden")
         alice.request(policy, {**target, "allowed": int(GroupPermission.POLL | GroupPermission.PHOTO),
                                "revision": 2, "slowmode_seconds": 0})
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
@@ -176,16 +180,32 @@ def check_group_poll_photo(**storage):
         assert created["type"] == "poll_updated", created
         row = created["payload"]
         assert row["filename"] == "poll-photo.png" and row["mime_type"] == "image/png"
+        empty, option_id = row["poll"]["option_photo_ids"]
+        assert not empty and option_id and option_id != row["attachment_id"]
         if blob_dir is not None:
             attachment = app.state.attachments[row["attachment_id"]]
             assert attachment.content_b64 == "" and (blob_dir / attachment.storage_key).read_bytes() == png()
         vote = alice.request(MessageType.POLL_VOTE_REQUEST, {**target, "message_id": row["message_id"],
                                                             "option_indices": [1]})
         assert vote["payload"]["poll"]["my_choices"] == [1]
+        assert vote["payload"]["poll"]["option_photo_ids"] == ["", option_id]
         assert any(frame["type"] == "poll_updated" and frame["payload"].get("attachment_id") == row["attachment_id"]
                    for frame in alice.pending)
         fetch = {"attachment_id": row["attachment_id"]}
+        option_fetch = {"attachment_id": option_id}
         assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, fetch)["payload"]["content_b64"] == photo
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, option_fetch)["payload"]["content_b64"] == photo
+
+        extra = bob.request(create, {**option_only, "question": "Photo removal test"})["payload"]
+        extra_photo = extra["poll"]["option_photo_ids"][1]
+        delete = {**target, "message_id": extra["message_id"]}
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("fixture write failed")):
+            error(bob, MessageType.MESSAGE_DELETE, delete, "unknown")
+        assert extra_photo in app.state.attachments
+        assert bob.request(MessageType.MESSAGE_DELETE, delete)["type"] == "message_deleted"
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, {"attachment_id": extra_photo}, "unknown_attachment")
+        if blob_dir is not None:
+            assert not (blob_dir / f"{extra_photo}.bin").exists()
 
     with local_server(ServerApplication(**storage)) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
@@ -193,10 +213,13 @@ def check_group_poll_photo(**storage):
         restored = next(item for item in snapshot(alice, target["conversation_id"])["messages"]
                         if item["message_id"] == row["message_id"])
         assert restored["attachment_id"] == row["attachment_id"] and restored["poll"]["options"][1]["vote_count"] == 1
+        assert restored["poll"]["option_photo_ids"] == ["", option_id]
         assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, fetch)["payload"]["content_b64"] == photo
+        assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, option_fetch)["payload"]["content_b64"] == photo
         left = bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})
         assert left["type"] == "conversation_updated" and not left["payload"]["participant_user_ids"], left
         error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, fetch, "attachment_access_denied")
+        error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, option_fetch, "attachment_access_denied")
 
 
 if __name__ == "__main__":

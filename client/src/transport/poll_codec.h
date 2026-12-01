@@ -48,7 +48,14 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
         if (!entry) return {};
         auto text = string_or_empty(*entry, "text");
         if (text.empty()) return {};
-        result.options.push_back({std::move(text), integer(find_member(*entry, "vote_count"))});
+        result.options.push_back({std::move(text), integer(find_member(*entry, "vote_count")), {}});
+    }
+    if (const auto* photos = find_member(*object, "option_photo_ids"); photos && photos->is_array()
+        && photos->as_array()->size() == result.options.size()) {
+        for (std::size_t i = 0; i < result.options.size(); ++i) {
+            const auto* id = (*photos->as_array())[i].as_string();
+            if (id && id->size() <= 128) result.options[i].photo_attachment_id = *id;
+        }
     }
     const auto read_choices = [&](std::string_view key) -> std::optional<std::vector<int>> {
         const auto* picks = find_member(*object, key);
@@ -85,6 +92,16 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
         out << ",\"vote_count\":" << poll.options[i].vote_count << '}';
     }
     out << ']';
+    if (std::any_of(poll.options.begin(), poll.options.end(), [](const auto& option) {
+        return !option.photo_attachment_id.empty();
+    })) {
+        out << ",\"option_photo_ids\":[";
+        for (std::size_t i = 0; i < poll.options.size(); ++i) {
+            if (i) out << ',';
+            write_string(out, poll.options[i].photo_attachment_id);
+        }
+        out << ']';
+    }
     const auto write_choices = [&out](const char* key, const std::vector<int>& choices) {
         out << ",\"" << key << "\":[";
         for (std::size_t i = 0; i < choices.size(); ++i) {
