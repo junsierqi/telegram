@@ -73,6 +73,7 @@ parser.add_argument("--build-dir", type=Path, action="append", default=[],
                     help="Search this build directory for validator binaries; can be repeated")
 parser.add_argument("--qt-bin", type=Path)
 parser.add_argument("--reference-root", type=Path)
+parser.add_argument("--typing-renderer", type=Path, help="Built renderer for native typing reference cases")
 args = parser.parse_args()
 for directory in args.build_dir:
     if not directory.is_dir():
@@ -81,6 +82,12 @@ for option in ("qt_bin", "reference_root"):
     directory = getattr(args, option)
     if directory is not None and not directory.is_dir():
         parser.error(f"--{option.replace('_', '-')} is not a directory: {directory}")
+if args.typing_renderer and not args.typing_renderer.is_file():
+    parser.error(f"--typing-renderer is not an executable file: {args.typing_renderer}")
+if args.typing_renderer and (
+    not args.reference_root or not (args.reference_root / "Telegram/lib_ui").is_dir()
+):
+    parser.error("--typing-renderer requires --reference-root with the Telegram/lib_ui checkout")
 roots = ([directory.resolve() for directory in args.build_dir] if args.build_dir
          else sorted(path for path in REPO.glob("build*") if path.is_dir()))
 env = os.environ.copy()
@@ -138,9 +145,18 @@ for path in scripts:
             continue
         command.extend(("--reference-root", str(args.reference_root.resolve())))
     if name == REFERENCE_RENDERER:
-        print(f"[--] {name:46s} SKIP_REFERENCE_RENDERER (run with the prepared renderer)")
-        skipped += 1
-        continue
+        if not args.typing_renderer:
+            print(f"[--] {name:46s} SKIP_REFERENCE_RENDERER (use --typing-renderer)")
+            skipped += 1
+            continue
+        command.extend((
+            "--reference-root", str(args.reference_root.resolve()),
+            "--lib-ui-root", str((args.reference_root / "Telegram/lib_ui").resolve()),
+            "--renderer", str(args.typing_renderer.resolve()),
+            "--verify-only",
+        ))
+        if args.qt_bin:
+            command.extend(("--qt-bin", str(args.qt_bin.resolve())))
     needed_platform = NEEDS_PLATFORM.get(name)
     if needed_platform and sys.platform not in needed_platform:
         print(f"[--] {name:46s} SKIP_PLATFORM ({sys.platform} not in {sorted(needed_platform)})")

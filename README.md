@@ -310,13 +310,17 @@ wsl bash -lc "docker compose -f deploy/docker/docker-compose.yml --env-file depl
 
 ## Verification
 
-`scripts/_sweep_validators.py` runs every `validate_*.py` (~100 in-process
-validators, 300+ scenarios) with three skip categories:
-- `SKIP_EXTERNAL` — needs Docker / live PostgreSQL / live TLS proxy (4 today)
-- `SKIP_NO_BINARY` — backing C++ binary not built on this host
-- `SKIP_PLATFORM` (M119) — Windows-only validators on POSIX runners
+`scripts/_sweep_validators.py` runs each `validate_*.py` and reports the result
+for each validator. Pass `--build-dir` more than once when desktop, Qt Quick,
+and portable C++ targets use separate builds. Pass `--qt-bin` for the Qt runtime
+and `--reference-root` for checks that read the pinned upstream checkout.
+`--typing-renderer` adds the native typing comparison when the renderer and
+the reference checkout's `Telegram/lib_ui` sources are present.
 
-CI runs the same sweep + 6 build/verify jobs on every push.
+The sweep reports `SKIP_EXTERNAL` for external services,
+`SKIP_NO_BINARY` for missing build outputs, `SKIP_PLATFORM` for host-specific
+checks, and `SKIP_NO_REFERENCE` or `SKIP_REFERENCE_RENDERER` for missing
+reference inputs. CI also runs the sweep alongside platform builds.
 
 ```bash
 python scripts/_sweep_validators.py             # full local sweep
