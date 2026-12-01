@@ -53,6 +53,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential cmake ninja-build
 
+      - name: Build standalone client_core
+        run: |
+          cmake -S client/core -B build-core -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
+          cmake --build build-core --target client_core
+
       - name: Configure
         run: |
           cmake -S . -B build-linux -GNinja \
