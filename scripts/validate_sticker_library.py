@@ -35,16 +35,19 @@ def rejected(operation, code: ErrorCode) -> None:
         raise AssertionError(f"operation did not reject with {code}")
 
 
-def upload_sticker(bob: Peer) -> dict:
+def upload_sticker(
+    bob: Peer, *, filename: str = "smile.webp", mime_type: str = "image/webp",
+    contents: bytes = WEBP, document: dict | None = None,
+) -> dict:
     initialized = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
-        "conversation_id": "conv_alice_bob", "filename": "smile.webp",
-        "mime_type": "image/webp", "total_size_bytes": len(WEBP),
-        "options": {"document_media": DOCUMENT},
+        "conversation_id": "conv_alice_bob", "filename": filename,
+        "mime_type": mime_type, "total_size_bytes": len(contents),
+        "options": {"document_media": document if document is not None else DOCUMENT},
     })
     assert initialized["type"] == "attachment_upload_init_response", initialized["payload"]
     upload_id = initialized["payload"]["upload_id"]
     chunk = bob.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, {
-        "upload_id": upload_id, "sequence": 0, "content_b64": base64.b64encode(WEBP).decode(),
+        "upload_id": upload_id, "sequence": 0, "content_b64": base64.b64encode(contents).decode(),
     })
     assert chunk["type"] == "attachment_upload_chunk_ack", chunk["payload"]
     sent = bob.request(MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {"upload_id": upload_id, "caption": ""})

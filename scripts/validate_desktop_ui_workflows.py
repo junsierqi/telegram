@@ -23,7 +23,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from scripts.validate_connection_resume import Peer
-from scripts.validate_sticker_library import upload_sticker
+from scripts.validate_sticker_library import DOCUMENT, upload_sticker
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.main import _build_call_media_grant
@@ -213,6 +213,22 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 "attachment_ids": [source["attachment_id"]],
             })
             assert published["type"] == "sticker_set_publish_response", published["payload"]
+            animated_sources = []
+            for filename, mime_type, sticker_format in (
+                ("moving_square.tgs", "application/x-tgsticker", "tgs"),
+                ("transparent.webm", "video/webm", "webm"),
+            ):
+                document = {**DOCUMENT, "duration_ms": 1000,
+                            "sticker": {**DOCUMENT["sticker"], "format": sticker_format}}
+                source = upload_sticker(publisher, filename=filename, mime_type=mime_type,
+                    contents=(REPO / "client/src/animation/tests/fixtures" / filename).read_bytes(),
+                    document=document)
+                animated_sources.append(source["attachment_id"])
+            published = publisher.request(MessageType.STICKER_SET_PUBLISH_REQUEST, {
+                "actor": publisher.actor, "title": "Desktop animated stickers",
+                "short_name": "desktop_animated_stickers", "attachment_ids": animated_sources,
+            })
+            assert published["type"] == "sticker_set_publish_response", published["payload"]
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
             story_fixture = REPO / "scripts" / "fixtures" / "story-blue.mp4"
             (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
@@ -251,7 +267,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -273,6 +289,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             assert "desktop searched, animated, saved, synchronized and sent real service GIFs" in result.stdout
             assert "desktop searched, installed, favorited, synchronized and sent real service stickers" in result.stdout
+            assert "desktop sent and animated real service TGS and WebM stickers in the chat timeline" in result.stdout
             assert "desktop saved and removed a legacy image GIF through the real selector" in result.stdout
             assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
             assert "My Profile paged real Stories and automatically refreshed without losing loaded pages" in result.stdout
@@ -284,7 +301,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert call_history_deletes[1][2:] == (False, True), call_history_deletes
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name
@@ -702,7 +719,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 102 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 104 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

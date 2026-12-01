@@ -7,6 +7,7 @@
 #include "backend/chat_backend.h"
 #include <QAction>
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
 #include <QDateTime>
@@ -26,6 +27,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <iostream>
+#include <set>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -299,6 +301,111 @@ void run_real_sticker_workflow(const RealStickerWorkflow& actions) {
             });
     }), "the queued sticker selection was not persisted in Recent");
     observer->disconnect();
+
+    const auto animated_page = actions.service->sticker_catalog_query(
+        {actions.actor, "Desktop animated stickers", {}, {}, 3});
+    std::vector<media::StickerItem> animated_items;
+    for (const auto& group : animated_page.groups) {
+        animated_items.insert(animated_items.end(), group.items.begin(), group.items.end());
+    }
+    require(animated_page.state == media::StickerCatalogState::Ready && animated_items.size() == 2,
+        "the real animated sticker fixture catalogue is incomplete");
+    require(std::count_if(animated_items.begin(), animated_items.end(), [](const auto& item) {
+        return item.mime_type == "application/x-tgsticker";
+    }) == 1 && std::count_if(animated_items.begin(), animated_items.end(), [](const auto& item) {
+        return item.mime_type == "video/webm";
+    }) == 1, "the real fixture must cover both TGS and WebM sticker formats");
+    for (const auto& item : animated_items) {
+        panel = actions.open_selector();
+        require(panel, "the animated service sticker selector did not open");
+        panel->setHoverEnabled(false);
+        panel->findChild<QTabBar*>("emojiPanelTabs")->setCurrentIndex(1);
+        auto* animated_panel = panel->findChild<QWidget*>("nativeStickerCatalog");
+        auto* animated_search = panel->findChild<NativeTaggedTextEdit*>("stickerPanelSearch");
+        require(animated_panel && animated_search, "the animated sticker selector controls are missing");
+        animated_search->setPlainText("Desktop animated stickers");
+        QPointer<QPushButton> selected;
+        require(wait_for([&] {
+            for (auto* cell : animated_panel->findChildren<QPushButton*>("stickerCatalogItem")) {
+                if (cell->property("stickerId").toString().toStdString() == item.id
+                    && cell->property("stickerLoaded").toBool()) {
+                    selected = cell;
+                    return true;
+                }
+            }
+            return false;
+        }), "the service TGS/WebM sticker did not decode in the selector");
+        const auto original = actions.service->fetch_attachment(item.attachment_id);
+        std::set<std::string> previous_attachments;
+        const auto previous_history = actions.service->conversation_history_page(actions.peer, {}, 50);
+        require(previous_history.ok, "the animated sticker history baseline is unavailable");
+        for (const auto& conversation : previous_history.conversations) {
+            for (const auto& message : conversation.messages) {
+                previous_attachments.insert(message.attachment_id);
+            }
+        }
+        std::string attachment;
+        selected->click();
+        require(wait_for([&] {
+            if (!actions.uploads_idle()) {
+                return false;
+            }
+            const auto history = actions.service->conversation_history_page(actions.peer, {}, 50);
+            if (!history.ok) {
+                return false;
+            }
+            for (const auto& conversation : history.conversations) {
+                if (conversation.conversation_id != actions.peer) {
+                    continue;
+                }
+                for (const auto& message : conversation.messages) {
+                    if (message.sender_user_id == actions.actor && message.mime_type == item.mime_type
+                        && message.document_media == item.document && message.filename == item.filename
+                        && !message.attachment_id.empty() && !previous_attachments.contains(message.attachment_id)) {
+                        attachment = message.attachment_id;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }), "the animated sticker selection did not complete a real service upload");
+        const auto transferred = actions.service->fetch_attachment(attachment);
+        require(original.ok && transferred.ok && transferred.mime_type == item.mime_type
+            && transferred.content == original.content, "the animated sticker send changed its original bytes");
+        const auto animated_index = [&] {
+            if (timeline) {
+                for (int row = 0; row < timeline->model()->rowCount(); ++row) {
+                    const auto index = timeline->model()->index(row, 0);
+                    if (index.data(BubbleMessageModel::AttachmentIdRole).toString().toStdString() == attachment) {
+                        timeline->scrollTo(index);
+                        return index;
+                    }
+                }
+            }
+            return QModelIndex{};
+        };
+        require(wait_for([&] {
+            const auto index = animated_index();
+            return index.isValid() && index.data(BubbleMessageModel::StickerLoadedRole).toBool()
+                && index.data(BubbleMessageModel::StickerDocumentRole).toBool()
+                && !index.data(BubbleMessageModel::AnimatedDocumentRole).toBool();
+        }), "the sent TGS/WebM sticker did not decode in the actual chat timeline");
+        const auto frame_hash = [&] {
+            const auto frame = animated_index().data(BubbleMessageModel::ThumbnailRole)
+                .value<QPixmap>().toImage().convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            return QCryptographicHash::hash(QByteArray(reinterpret_cast<const char*>(frame.constBits()),
+                frame.sizeInBytes()), QCryptographicHash::Sha256);
+        };
+        const auto first_frame = frame_hash();
+        require(wait_for([&] {
+            return animated_index().data(BubbleMessageModel::StickerLoadedRole).toBool()
+                && frame_hash() != first_frame;
+        }),
+            "the real service TGS/WebM chat sticker remained on a static poster");
+    }
+    require(timeline && timeline->grab().save(QDir(actions.output_directory).filePath("real-animated-sticker-timeline.png")),
+        "the real animated sticker timeline screenshot failed");
+    std::cout << "[ok ] desktop sent and animated real service TGS and WebM stickers in the chat timeline\n";
 
     const auto legacy_gif = QByteArray::fromBase64(
         "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");

@@ -85,5 +85,8 @@ that bound. Existing role ordinals and the document-availability API name are
 preserved. The real desktop workflow now waits for the uploaded WebP sticker to
 decode in the visible timeline, saves its rendering, and checks that a data-change
 signal may destroy a test view safely. Whole-page and high-DPI acceptance remain
-open; the current real catalogue fixture covers WebP chat rendering, with TGS and
-WebM verified separately by decoder tests.
+open; the real catalogue fixtures cover WebP, TGS and WebM chat rendering. The two
+animated formats are sent by clicking decoded selector results, read back from
+real service history with their exact document attributes and original bytes,
+and observed producing different decoded frames in the actual chat timeline.
+Both the working tree and the isolated candidate passed 109 desktop workflows.
