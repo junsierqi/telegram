@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+import re
 
 
 REPO = Path(__file__).resolve().parent.parent
 MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
-STORE_H = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.h"
-STORE_CPP = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.cpp"
+STORE_H = REPO / "client" / "src" / "chat" / "chat_store.h"
+STORE_CPP = REPO / "client" / "src" / "chat" / "chat_store.cpp"
 
 
 def require(condition: bool, message: str) -> None:
@@ -61,7 +62,7 @@ def main() -> int:
 
     print("[scenario] saved messages opens a self peer like tdesktop")
     require("ensure_local_conversation" in store_h, "store header missing ensure_local_conversation")
-    require("void DesktopChatStore::ensure_local_conversation" in store_cpp,
+    require("void ChatStore::ensure_local_conversation" in store_cpp,
             "store implementation missing ensure_local_conversation")
     for token in (
         "void open_saved_messages_peer()",
@@ -86,11 +87,12 @@ def main() -> int:
         "dt::set_active_theme(variant)",
         "dt::set_active_theme(pending_variant_)",
         "QSettings prefs",
-        'setObjectName("drawerArchiveContextMenu")',
         'open_account_features_surface(QStringLiteral("Premium"))',
         'open_account_features_surface(QStringLiteral("Stories"))',
     ):
         require(token in main_cpp, f"missing drawer interaction token: {token}")
+    require(re.search(r'setObjectName\([^;\n]*"drawerArchiveContextMenu"\s*:\s*"archiveListContextMenu"', main_cpp),
+            "archive placement must have context menus in the drawer and chat list")
     require("night->setVisible(false)" not in main_cpp,
             "drawer night toggle must not use the old hidden checkbox bridge")
     print("[ok ] drawer exposes account switch, archive count and animated night toggle")

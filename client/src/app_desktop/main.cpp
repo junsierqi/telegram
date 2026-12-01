@@ -8384,6 +8384,22 @@ public:
         folders_layout->addStretch(1);
         folders_tabs->setVisible(false);
         auto* folders_scroll=new QScrollArea(); sidebar_folders_scroll_=folders_scroll; folders_scroll->setFrameShape(QFrame::NoFrame); folders_scroll->setWidgetResizable(true); folders_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded); folders_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); folders_scroll->setFixedHeight(50); folders_scroll->setWidget(folders_tabs); folders_scroll->hide(); sidebar_layout->addWidget(folders_scroll);
+        sidebar_archive_entry_ = new QPushButton("Archived Chats");
+        sidebar_archive_entry_->setObjectName("sidebarArchiveEntry");
+        sidebar_archive_entry_->setIcon(line_icon("folder", 22, native_settings_body_ink()));
+        sidebar_archive_entry_->setMinimumHeight(38);
+        sidebar_archive_entry_->setCursor(Qt::PointingHandCursor);
+        sidebar_archive_entry_->setContextMenuPolicy(Qt::CustomContextMenu);
+        sidebar_archive_entry_->hide();
+        sidebar_layout->addWidget(sidebar_archive_entry_);
+        connect(sidebar_archive_entry_, &QPushButton::clicked, this, [this] {
+            set_sidebar_folder(sidebar_folder_ == SidebarFolder::Archived ? SidebarFolder::All : SidebarFolder::Archived);
+        });
+        connect(sidebar_archive_entry_, &QPushButton::customContextMenuRequested, this, [this](const QPoint& position) {
+            if (sidebar_folder_ == SidebarFolder::All) {
+                show_archive_entry_menu(sidebar_archive_entry_, position, false);
+            }
+        });
         sidebar_layout->addWidget(conversations_, 1);
         auto* reconnect_button=new NativeConnectingButton(sidebar); reconnect_indicator_=reconnect_button;
         reconnect_indicator_text_=new QLabel("Loading...",reconnect_button); reconnect_indicator_text_->setObjectName("reconnectIndicatorText"); reconnect_indicator_text_->hide();
@@ -13205,7 +13221,7 @@ private:
                 ? QStringLiteral("Archived Chats  %1").arg(folder_counts.archived)
                 : QStringLiteral("Archived Chats"));
         archive_row->setObjectName("drawerArchiveRow");
-        archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0);
+        archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0 && archive_in_main_menu());
         archive_row->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(archive_row, &QPushButton::clicked, drawer, [this, close_drawer] {
             close_drawer();
@@ -13213,19 +13229,7 @@ private:
         });
         QObject::connect(archive_row, &QPushButton::customContextMenuRequested, drawer,
                          [this, archive_row, close_drawer](const QPoint& pos) {
-            QMenu menu;
-            menu.setObjectName("drawerArchiveContextMenu");
-            menu.addAction(line_icon("folder", 22, QColor("#7d8790")), "Open Archived Chats",
-                           [this, close_drawer] {
-                               close_drawer();
-                               set_sidebar_folder(SidebarFolder::Archived);
-                           });
-            menu.addAction(line_icon("settings", 22, QColor("#7d8790")), "Archive Settings",
-                           [this, close_drawer] {
-                               close_drawer();
-                               show_archive_settings_dialog();
-                           });
-            menu.exec(archive_row->mapToGlobal(pos));
+            show_archive_entry_menu(archive_row, pos, true, close_drawer);
         });
         auto* archive_separator_wrap=new QWidget(content); archive_separator_wrap->setObjectName("drawerArchiveSeparatorWrap"); archive_separator_wrap->setFixedHeight(13);
         auto* archive_separator_layout=new QVBoxLayout(archive_separator_wrap); archive_separator_layout->setContentsMargins(0,6,0,6); archive_separator_layout->setSpacing(0);
@@ -31413,11 +31417,80 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout << "[ok ] rich formats, source tags/weights/selection, undo-redo, quote/pre snapshots, Notes rules, kept drafts/Stash/attachment Cancel and plain transport guards\n";
     }
 
+    void check_preview_archive_placement() {
+        const auto require = [](bool condition, const char* text) {
+            if (!condition) {
+                throw std::runtime_error(text);
+            }
+        };
+        const auto room = std::find_if(store_.conversation_view().begin(), store_.conversation_view().end(),
+            [](const auto& conversation) { return conversation.conversation_id == "ref_service_telegram"; });
+        require(room != store_.conversation_view().end(), "archive placement fixture is missing");
+        const auto fixture = *room;
+        const auto original_folder = sidebar_folder_;
+        QSettings settings;
+        const auto key = archive_preference_prefix() + "in_main_menu";
+        const auto original_setting = settings.value(key);
+        const auto restore = qScopeGuard([&] {
+            if (original_setting.isValid()) {
+                settings.setValue(key, original_setting);
+            } else {
+                settings.remove(key);
+            }
+            store_.apply_conversation_flags(fixture.conversation_id, fixture.pinned, fixture.archived,
+                                            fixture.muted_until_ms);
+            set_sidebar_folder(original_folder);
+        });
+        settings.setValue(key, false);
+        store_.apply_conversation_flags(fixture.conversation_id, fixture.pinned, true, fixture.muted_until_ms);
+        set_sidebar_folder(SidebarFolder::All);
+        require(sidebar_archive_entry_->isVisible(), "the archive was missing from the chat list");
+        sidebar_archive_entry_->click();
+        require(sidebar_folder_ == SidebarFolder::Archived && sidebar_archive_entry_->text() == "Back to Chats",
+                "the archive entry did not open the archived chat list with a way back");
+        sidebar_archive_entry_->click();
+        require(sidebar_folder_ == SidebarFolder::All, "the archive return control did not restore the chat list");
+
+        const auto move_archive = [&](QPushButton* entry, const char* menu_name, const QString& label) {
+            const auto invoked = std::make_shared<bool>(false);
+            QTimer::singleShot(0, this, [this, invoked, menu_name, label] {
+                auto* menu = findChild<QMenu*>(menu_name);
+                if (!menu) {
+                    return;
+                }
+                const auto actions = menu->actions();
+                const auto move = std::find_if(actions.cbegin(), actions.cend(),
+                    [&](const auto* action) { return action->text() == label; });
+                if (move != actions.cend()) {
+                    *invoked = true;
+                    (*move)->trigger();
+                }
+                menu->close();
+            });
+            QMetaObject::invokeMethod(entry, "customContextMenuRequested", Qt::DirectConnection,
+                                      Q_ARG(QPoint, entry->rect().center()));
+            require(*invoked, "the archive move command was missing from the context menu");
+        };
+        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Move to main menu");
+        require(archive_in_main_menu() && !sidebar_archive_entry_->isVisible(),
+                "moving the archive did not hide its chat list entry");
+        show_account_drawer();
+        auto* drawer_entry = account_drawer_ ? account_drawer_->findChild<QPushButton*>("drawerArchiveRow") : nullptr;
+        require(drawer_entry && drawer_entry->isVisible(), "moving the archive did not add its main menu entry");
+        move_archive(drawer_entry, "drawerArchiveContextMenu", "Move to chat list");
+        require(!archive_in_main_menu() && sidebar_archive_entry_->isVisible(),
+                "returning the archive did not restore its chat list entry");
+        std::cout << "[ok ] archive opened from the chat list and moved between both account-scoped locations\n";
+    }
+
     void run_preview_focused_frontend_smoke() {
         activate_smoke_window();
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
+            if (args_.preview_menus) {
+                check_preview_archive_placement();
+            }
             if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
@@ -33468,7 +33541,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                 } probe;
                 desktop_ui::DesktopConversation archive_fixture; bool archive_found=false; for(const auto& peer:store_.conversations()) if(peer.conversation_id=="ref_service_telegram") { archive_fixture=peer; archive_found=true; break; } require(archive_found,"archive separator fixture missing");
-                store_.apply_conversation_flags(archive_fixture.conversation_id,archive_fixture.pinned,true,archive_fixture.muted_until_ms); render_store();
+                QSettings archive_settings;
+                const auto archive_menu_key = archive_preference_prefix() + "in_main_menu";
+                const auto previous_archive_menu = archive_settings.value(archive_menu_key);
+                const auto restore_archive_menu = qScopeGuard([&] {
+                    if (previous_archive_menu.isValid()) {
+                        archive_settings.setValue(archive_menu_key, previous_archive_menu);
+                    } else {
+                        archive_settings.remove(archive_menu_key);
+                    }
+                });
+                archive_settings.setValue(archive_menu_key, true);
+                store_.apply_conversation_flags(archive_fixture.conversation_id, archive_fixture.pinned, true,
+                                                archive_fixture.muted_until_ms);
+                render_store();
                 qApp->installEventFilter(&probe); show_account_drawer(); qApp->removeEventFilter(&probe);
                 if(!probe.windows.isEmpty()) std::cerr << "unexpected drawer top-level Show: " << probe.windows.join(", ").toStdString() << "\n";
                 require(probe.windows.isEmpty(),"opening drawer transiently shows an extra top-level window");
@@ -42962,6 +43048,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    QString archive_preference_prefix() const {
+        const auto identity = QJsonDocument(QJsonArray{qstr(store_.current_user_id()), qstr(store_.account_scope())})
+                                  .toJson(QJsonDocument::Compact);
+        return "window/archive/" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex())
+            + '/';
+    }
+
+    bool archive_in_main_menu() const {
+        return QSettings().value(archive_preference_prefix() + "in_main_menu", false).toBool();
+    }
+
+    void show_archive_entry_menu(QWidget* anchor, const QPoint& position, bool from_drawer,
+                                 std::function<void()> close_origin = {}) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto account = download_owner_key();
+        const auto current = [this, provider, generation, account] {
+            return provider && !account.isEmpty() && !shutting_down_ && client_ == provider
+                && session_generation_ == generation && download_owner_key() == account;
+        };
+        if (!current()) {
+            return;
+        }
+        QMenu menu(this);
+        menu.setObjectName(from_drawer ? "drawerArchiveContextMenu" : "archiveListContextMenu");
+        configure_native_icon_menu(&menu);
+        const bool in_menu = archive_in_main_menu();
+        menu.addAction(in_menu ? "Move to chat list" : "Move to main menu", [this, current, close_origin, in_menu] {
+            if (!current()) {
+                return;
+            }
+            QSettings settings;
+            const auto key = archive_preference_prefix() + "in_main_menu";
+            const auto previous = settings.value(key);
+            settings.setValue(key, !in_menu);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) {
+                if (previous.isValid()) {
+                    settings.setValue(key, previous);
+                } else {
+                    settings.remove(key);
+                }
+                show_native_toast("The archive preference could not be saved.");
+                return;
+            }
+            if (close_origin) {
+                close_origin();
+            }
+            refresh_sidebar_folder_tabs();
+        });
+        menu.addAction("Archive Settings", [this, current, close_origin] {
+            if (!current()) {
+                return;
+            }
+            if (close_origin) {
+                close_origin();
+            }
+            show_archive_settings_dialog();
+        });
+        menu.exec(anchor->mapToGlobal(position));
+    }
+
     void set_sidebar_folder(SidebarFolder folder) {
         selected_native_folder_.clear(); sidebar_folder_ = folder;
         refresh_sidebar_folder_tabs();
@@ -42990,6 +43138,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         set_sidebar_folder_tab_text(sidebar_unread_tab_, QStringLiteral("Unread"), counts.unread);
         set_sidebar_folder_tab_text(sidebar_pinned_tab_, QStringLiteral("Pinned"), counts.pinned);
         set_sidebar_folder_tab_text(sidebar_archived_tab_, QStringLiteral("Archived"), counts.archived);
+        if (sidebar_archive_entry_) {
+            const bool inside_archive = sidebar_folder_ == SidebarFolder::Archived && selected_native_folder_.isEmpty();
+            sidebar_archive_entry_->setText(inside_archive ? "Back to Chats" : "Archived Chats");
+            sidebar_archive_entry_->setVisible(inside_archive ||
+                (counts.archived > 0 && sidebar_folder_ == SidebarFolder::All && selected_native_folder_.isEmpty()
+                 && !archive_in_main_menu()));
+        }
     }
 
     bool conversation_matches_sidebar_folder(
@@ -47690,6 +47845,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPushButton* sidebar_unread_tab_ {nullptr};
     QPushButton* sidebar_pinned_tab_ {nullptr};
     QPushButton* sidebar_archived_tab_ {nullptr};
+    QPushButton* sidebar_archive_entry_ {nullptr};
     bool drawer_accounts_expanded_ {false};
     QWidget* search_row_wrap_ {nullptr};
     QLineEdit* message_search_ {nullptr};

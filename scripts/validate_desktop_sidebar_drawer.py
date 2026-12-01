@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 
 REPO = Path(__file__).resolve().parent.parent
 MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
-STORE_H = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.h"
-STORE_CPP = REPO / "client" / "src" / "app_desktop" / "desktop_chat_store.cpp"
+STORE_H = REPO / "client" / "src" / "chat" / "chat_store.h"
+STORE_CPP = REPO / "client" / "src" / "chat" / "chat_store.cpp"
 PROTO = REPO / "server" / "server" / "protocol.py"
 APP = REPO / "server" / "server" / "app.py"
 CLIENT_H = REPO / "client" / "src" / "transport" / "control_plane_client.h"
@@ -57,10 +58,9 @@ def main() -> int:
     print("[scenario] drawer archive/night/account entries are wired")
     for token in (
         'setObjectName("drawerArchiveRow")',
-        "archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0)",
+        "archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0 && archive_in_main_menu())",
         "set_sidebar_folder(SidebarFolder::Archived)",
         "show_account_export_summary",
-        'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)',
         'setObjectName("drawerResetScaleButton")',
         'show_calls_dialog()',
         'open_settings_page_by_name(QStringLiteral("Account"))',
@@ -69,7 +69,6 @@ def main() -> int:
         'setObjectName("drawerStoriesRow")',
         'open_account_features_surface(QStringLiteral("Premium"))',
         'open_account_features_surface(QStringLiteral("Stories"))',
-        'setObjectName("drawerArchiveContextMenu")',
         'setObjectName("drawerNightAnimatedToggle")',
         "&QPushButton::toggled",
         'QSettings prefs',
@@ -79,6 +78,12 @@ def main() -> int:
         "footer->setMinimumHeight(std::max(76, docked.height() - 810))",
     ):
         require(token in main_cpp, f"missing drawer behavior token: {token}")
+    require(re.search(r'setObjectName\([^;\n]*"drawerArchiveContextMenu"\s*:\s*"archiveListContextMenu"', main_cpp),
+            "archive locations must offer separate context menus")
+    scale_recovery = main_cpp.partition("bool restart_with_default_scale(")[2].partition("\n    }")[0]
+    require(re.search(r"prefs\.setValue\(scaleKey,\s*100\)", scale_recovery)
+            or 'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)' in main_cpp,
+            "the drawer must restore the default scale")
     print("[ok ] drawer routes account/profile/archive/night behavior")
 
     print("[scenario] conversation flags round-trip through protocol/client/store/cache")
@@ -106,7 +111,7 @@ def main() -> int:
         "conversation.archived = source.archived",
         "conversation.muted_until_ms = source.muted_until_ms",
         '"muted_until_ms"',
-        "void DesktopChatStore::ensure_local_conversation",
+        "void ChatStore::ensure_local_conversation",
     ):
         require(token in store_cpp, f"store implementation missing {token}")
     print("[ok ] conversation flags parse, cache and update local state")
