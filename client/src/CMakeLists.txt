@@ -349,6 +349,16 @@ if(Qt6_FOUND)
             app_mobile/mobile_chat_bridge.cpp
             app_mobile/mobile_chat_bridge.h
         )
+        if(NOT ANDROID AND NOT TELEGRAM_LIKE_TARGET_IS_IOS)
+            add_executable(mobile_request_lifecycle_test
+                app_mobile/mobile_request_lifecycle_test.cpp
+                app_mobile/mobile_chat_bridge.cpp app_mobile/mobile_chat_bridge.h
+                async/qt_request_context.h)
+            set_target_properties(mobile_request_lifecycle_test PROPERTIES AUTOMOC ON)
+            target_link_libraries(mobile_request_lifecycle_test PRIVATE
+                client_core chat_client_presentation Qt6::Core Qt6::Qml)
+            target_include_directories(mobile_request_lifecycle_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+        endif()
         # AUTOMOC is required for the Q_OBJECT / QML_ELEMENT / Q_INVOKABLE
         # plumbing in mobile_chat_bridge.h; CMake's qt6_extract_metatypes
         # explicitly errors if it's off.
@@ -384,6 +394,7 @@ if(Qt6_FOUND)
         target_link_libraries(app_mobile
             PRIVATE
                 client_core
+                chat_client_presentation
                 Qt6::Qml
                 Qt6::Quick
                 Qt6::QuickControls2

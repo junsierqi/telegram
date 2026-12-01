@@ -1,3 +1,4 @@
+#include "presentation/message_media_summary.h"
 #include "app_mobile/mobile_chat_bridge.h"
 
 #include <QMetaObject>
@@ -6,7 +7,7 @@
 #include <unordered_map>
 #include <utility>
 
-using telegram_like::client::transport::ControlPlaneClient;
+using telegram_like::client::async::QtRequestContext;
 
 namespace {
 
@@ -15,13 +16,15 @@ std::string to_std(const QString& s) { return s.toStdString(); }
 
 }  // namespace
 
-MobileChatBridge::MobileChatBridge(QObject* parent) : QObject(parent) {
+MobileChatBridge::MobileChatBridge(QObject* parent) : QObject(parent), requests_(this) {
     setStatus(QStringLiteral("Disconnected"));
 }
 
 MobileChatBridge::~MobileChatBridge() {
+    requests_.invalidate();
     shutting_down_ = true;
-    if (client_) client_->disconnect();
+    auto previous = std::move(client_);
+    if (previous) requests_.run([previous] { previous->disconnect(); });
 }
 
 QString MobileChatBridge::currentUserId() const {
@@ -58,6 +61,16 @@ void MobileChatBridge::emitStoreChanged() {
 void MobileChatBridge::connectAndLogin(const QString& host, int port,
                                        const QString& user, const QString& password,
                                        const QString& device) {
+    requests_.next_generation();
+    const bool had_identity = client_ != nullptr || !display_name_.isEmpty();
+    auto previous = std::move(client_);
+    if (previous) requests_.run([previous] { previous->disconnect(); });
+    store_.clear();
+    display_name_.clear();
+    device_id_.clear();
+    if (had_identity) emit identityChanged();
+    emit connectedChanged();
+    emitStoreChanged();
     setStatus(QStringLiteral("Connecting..."));
     const auto h = to_std(host);
     const auto u = to_std(user);
@@ -65,38 +78,40 @@ void MobileChatBridge::connectAndLogin(const QString& host, int port,
     const auto dev = to_std(device);
     const auto port16 = static_cast<unsigned short>(port);
 
-    std::thread([this, h, port16, u, pw, dev] {
-        auto next_client = std::make_shared<ControlPlaneClient>();
-        if (!next_client->connect(h, port16)) {
-            QMetaObject::invokeMethod(this, [this] {
+    requests_.run([this, token = requests_.capture(), h, port16, u, pw, dev] {
+        auto next_client = telegram_like::client::backend::make_backend();
+        if (next_client) next_client->set_timeout_ms(5000);
+        if (!next_client || !next_client->connect(h, port16)) {
+            QtRequestContext::post(token, [this] {
                 if (shutting_down_) return;
                 setStatus(QStringLiteral("Connect failed"));
                 emit errorReported(QStringLiteral("connect failed"));
-            }, Qt::QueuedConnection);
+            });
             return;
         }
         const auto auth = next_client->login(u, pw, dev);
         if (!auth.ok) {
-            QMetaObject::invokeMethod(this, [this, code = auth.error_code, msg = auth.error_message] {
+            QtRequestContext::post(token, [this, code = auth.error_code, msg = auth.error_message] {
                 if (shutting_down_) return;
                 setStatus(QStringLiteral("Login failed"));
                 emit errorReported(to_q(code + " " + msg));
-            }, Qt::QueuedConnection);
+            });
             return;
         }
-        next_client->set_push_handler([this](const std::string& type, const std::string& env_json) {
-            QMetaObject::invokeMethod(this, [this, type, env_json] {
+        next_client->set_push_handler([this, token](const std::string& type, const std::string& env_json) {
+            QtRequestContext::post(token, [this, type, env_json] {
                 if (shutting_down_) return;
                 store_.apply_push(type, env_json);
                 emitStoreChanged();
-            }, Qt::QueuedConnection);
+            });
         });
         next_client->start_heartbeat(10000);
         const auto sync = next_client->conversation_sync();
 
-        QMetaObject::invokeMethod(this, [this, auth, sync, dev, client = std::move(next_client)] {
+        QtRequestContext::post(token, [this, auth, sync, h, port16, dev, client = std::move(next_client)] {
             if (shutting_down_) return;
             client_ = client;
+            store_.set_account_scope("project://" + h + ":" + std::to_string(port16) + "/" + auth.user_id);
             store_.set_current_user(auth.user_id);
             display_name_ = to_q(auth.display_name);
             device_id_ = to_q(dev);
@@ -110,8 +125,8 @@ void MobileChatBridge::connectAndLogin(const QString& host, int port,
             emit identityChanged();
             emit connectedChanged();
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::selectChat(const QString& conversationId) {
@@ -127,9 +142,9 @@ void MobileChatBridge::sendMessage(const QString& text) {
     const auto pending_id = store_.add_pending_message(conv, body);
     emitStoreChanged();
     auto client = client_;
-    std::thread([this, client, conv, body, pending_id] {
+    requests_.run([this, token = requests_.capture(), client, conv, body, pending_id] {
         const auto sent = client->send_message(conv, body);
-        QMetaObject::invokeMethod(this, [this, conv, pending_id, sent] {
+        QtRequestContext::post(token, [this, conv, pending_id, sent] {
             if (shutting_down_) return;
             if (!sent.ok) {
                 store_.fail_pending_message(conv, pending_id, sent.error_code + " " + sent.error_message);
@@ -137,8 +152,8 @@ void MobileChatBridge::sendMessage(const QString& text) {
                 store_.resolve_pending_message(conv, pending_id, sent);
             }
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 QVariantList MobileChatBridge::conversationList() const {
@@ -175,9 +190,9 @@ QVariantMap remote_error(const Result& r) {
 void MobileChatBridge::refreshProfile() {
     if (!client_) return;
     auto client = client_;
-    std::thread([this, client] {
+    requests_.run([this, token = requests_.capture(), client] {
         const auto r = client->profile_get();
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("profile " + r.error_code + " " + r.error_message)); return; }
             QVariantMap p;
@@ -187,17 +202,17 @@ void MobileChatBridge::refreshProfile() {
             display_name_ = to_q(r.display_name);
             emit identityChanged();
             emit profileReady(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::saveProfile(const QString& displayName) {
     if (!client_) return;
     const auto name = to_std(displayName);
     auto client = client_;
-    std::thread([this, client, name] {
+    requests_.run([this, token = requests_.capture(), client, name] {
         const auto r = client->profile_update(name);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("save_profile " + r.error_code + " " + r.error_message)); return; }
             QVariantMap p;
@@ -207,16 +222,16 @@ void MobileChatBridge::saveProfile(const QString& displayName) {
             display_name_ = to_q(r.display_name);
             emit identityChanged();
             emit profileReady(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::refreshContacts() {
     if (!client_) return;
     auto client = client_;
-    std::thread([this, client] {
+    requests_.run([this, token = requests_.capture(), client] {
         const auto r = client->list_contacts();
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("contacts " + r.error_code + " " + r.error_message)); return; }
             QVariantList out;
@@ -228,45 +243,45 @@ void MobileChatBridge::refreshContacts() {
                 out.append(row);
             }
             emit contactsReady(out);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::addContact(const QString& userId) {
     if (!client_) return;
     const auto uid = to_std(userId);
     auto client = client_;
-    std::thread([this, client, uid] {
+    requests_.run([this, token = requests_.capture(), client, uid] {
         const auto r = client->add_contact(uid);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("contact_add " + r.error_code + " " + r.error_message)); return; }
             refreshContacts();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::removeContact(const QString& userId) {
     if (!client_) return;
     const auto uid = to_std(userId);
     auto client = client_;
-    std::thread([this, client, uid] {
+    requests_.run([this, token = requests_.capture(), client, uid] {
         const auto r = client->remove_contact(uid);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("contact_remove " + r.error_code + " " + r.error_message)); return; }
             refreshContacts();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::searchUsers(const QString& query) {
     if (!client_) return;
     const auto q = to_std(query);
     auto client = client_;
-    std::thread([this, client, q] {
+    requests_.run([this, token = requests_.capture(), client, q] {
         const auto r = client->search_users(q);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("user_search " + r.error_code + " " + r.error_message)); return; }
             QVariantList out;
@@ -280,16 +295,16 @@ void MobileChatBridge::searchUsers(const QString& query) {
                 out.append(row);
             }
             emit searchUsersReady(out);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::refreshDevices() {
     if (!client_) return;
     auto client = client_;
-    std::thread([this, client] {
+    requests_.run([this, token = requests_.capture(), client] {
         const auto r = client->list_devices();
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("devices " + r.error_code + " " + r.error_message)); return; }
             QVariantList out;
@@ -303,36 +318,36 @@ void MobileChatBridge::refreshDevices() {
                 out.append(row);
             }
             emit devicesReady(out);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::revokeDevice(const QString& deviceId) {
     if (!client_) return;
     const auto did = to_std(deviceId);
     auto client = client_;
-    std::thread([this, client, did] {
+    requests_.run([this, token = requests_.capture(), client, did] {
         const auto r = client->revoke_device(did);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("revoke " + r.error_code + " " + r.error_message)); return; }
             refreshDevices();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::updateDeviceTrust(const QString& deviceId, bool trusted) {
     if (!client_) return;
     const auto did = to_std(deviceId);
     auto client = client_;
-    std::thread([this, client, did, trusted] {
+    requests_.run([this, token = requests_.capture(), client, did, trusted] {
         const auto r = client->update_device_trust(did, trusted);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("trust " + r.error_code + " " + r.error_message)); return; }
             refreshDevices();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 // ---- M121: server message search / remote-control / attachments ----
@@ -343,9 +358,9 @@ void MobileChatBridge::searchMessages(const QString& query) {
     if (conv.empty()) return;
     const auto q = to_std(query);
     auto client = client_;
-    std::thread([this, client, conv, q] {
+    requests_.run([this, token = requests_.capture(), client, conv, q] {
         const auto r = client->search_messages(q, conv);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("search " + r.error_code + " " + r.error_message)); return; }
             QVariantList out;
@@ -358,8 +373,8 @@ void MobileChatBridge::searchMessages(const QString& query) {
                 out.append(row);
             }
             emit searchMessagesReady(out);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::remoteInvite(const QString& targetDevice) {
@@ -368,26 +383,26 @@ void MobileChatBridge::remoteInvite(const QString& targetDevice) {
     const auto target = to_std(targetDevice);
     if (requester.empty() || target.empty()) return;
     auto client = client_;
-    std::thread([this, client, requester, target] {
+    requests_.run([this, token = requests_.capture(), client, requester, target] {
         const auto r = client->remote_invite(requester, target);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["remoteSessionId"] = to_q(r.remote_session_id);
             p["state"] = to_q(r.state);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit remoteResult(QStringLiteral("invite"), r.ok, p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::remoteApprove(const QString& remoteSessionId) {
     if (!client_) return;
     const auto rs = to_std(remoteSessionId);
     auto client = client_;
-    std::thread([this, client, rs] {
+    requests_.run([this, token = requests_.capture(), client, rs] {
         const auto r = client->remote_approve(rs);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["remoteSessionId"] = to_q(r.remote_session_id);
@@ -395,34 +410,34 @@ void MobileChatBridge::remoteApprove(const QString& remoteSessionId) {
             p["relayEndpoint"] = to_q(r.relay_endpoint);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit remoteResult(QStringLiteral("approve"), r.ok, p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::remoteTerminate(const QString& remoteSessionId) {
     if (!client_) return;
     const auto rs = to_std(remoteSessionId);
     auto client = client_;
-    std::thread([this, client, rs] {
+    requests_.run([this, token = requests_.capture(), client, rs] {
         const auto r = client->remote_terminate(rs);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["remoteSessionId"] = to_q(r.remote_session_id);
             p["state"] = to_q(r.state);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit remoteResult(QStringLiteral("terminate"), r.ok, p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::remoteRendezvous(const QString& remoteSessionId) {
     if (!client_) return;
     const auto rs = to_std(remoteSessionId);
     auto client = client_;
-    std::thread([this, client, rs] {
+    requests_.run([this, token = requests_.capture(), client, rs] {
         const auto r = client->remote_rendezvous_request(rs);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["remoteSessionId"] = to_q(r.remote_session_id);
@@ -432,8 +447,8 @@ void MobileChatBridge::remoteRendezvous(const QString& remoteSessionId) {
             p["candidates"] = static_cast<int>(r.candidates.size());
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit remoteResult(QStringLiteral("rendezvous"), r.ok, p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 QVariantList MobileChatBridge::selectedAttachments() const {
@@ -457,15 +472,15 @@ void MobileChatBridge::fetchAttachment(const QString& attachmentId) {
     if (!client_) return;
     const auto aid = to_std(attachmentId);
     auto client = client_;
-    std::thread([this, client, aid] {
+    requests_.run([this, token = requests_.capture(), client, aid] {
         const auto r = client->fetch_attachment(aid);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("fetch " + r.error_code + " " + r.error_message)); return; }
             emit attachmentReady(to_q(r.attachment_id), to_q(r.filename),
                                  to_q(r.mime_type), static_cast<qlonglong>(r.size_bytes));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 // ---- M122: voice/video calls ----
@@ -478,9 +493,9 @@ void MobileChatBridge::callInvite(const QString& calleeUserId,
     const auto d = to_std(calleeDeviceId);
     const auto k = to_std(kind.isEmpty() ? QStringLiteral("audio") : kind);
     auto client = client_;
-    std::thread([this, client, u, d, k] {
+    requests_.run([this, token = requests_.capture(), client, u, d, k] {
         const auto r = client->call_invite(u, d, k);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["callId"] = to_q(r.call_id);
@@ -488,59 +503,59 @@ void MobileChatBridge::callInvite(const QString& calleeUserId,
             p["kind"] = to_q(r.kind);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit callStateChanged(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::callAccept(const QString& callId) {
     if (!client_) return;
     const auto id = to_std(callId);
     auto client = client_;
-    std::thread([this, client, id] {
+    requests_.run([this, token = requests_.capture(), client, id] {
         const auto r = client->call_accept(id);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["callId"] = to_q(r.call_id);
             p["state"] = to_q(r.state);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit callStateChanged(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::callDecline(const QString& callId) {
     if (!client_) return;
     const auto id = to_std(callId);
     auto client = client_;
-    std::thread([this, client, id] {
+    requests_.run([this, token = requests_.capture(), client, id] {
         const auto r = client->call_decline(id);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["callId"] = to_q(r.call_id);
             p["state"] = to_q(r.state);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit callStateChanged(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::callEnd(const QString& callId) {
     if (!client_) return;
     const auto id = to_std(callId);
     auto client = client_;
-    std::thread([this, client, id] {
+    requests_.run([this, token = requests_.capture(), client, id] {
         const auto r = client->call_end(id);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             QVariantMap p;
             p["callId"] = to_q(r.call_id);
             p["state"] = to_q(r.state);
             if (!r.ok) { p["errorCode"] = to_q(r.error_code); p["errorMessage"] = to_q(r.error_message); }
             emit callStateChanged(p);
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 // ---- tdesktop account settings / account features parity ----
@@ -582,14 +597,14 @@ QVariantMap account_features_map(const telegram_like::client::transport::Account
 void MobileChatBridge::refreshAccountSettings() {
     if (!client_) return;
     auto client = client_;
-    std::thread([this, client] {
+    requests_.run([this, token = requests_.capture(), client] {
         const auto r = client->account_settings_get();
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("account_settings " + r.error_code + " " + r.error_message)); return; }
             emit accountSettingsReady(account_settings_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::saveAccountSettings(bool notificationsEnabled,
@@ -609,44 +624,44 @@ void MobileChatBridge::saveAccountSettings(bool notificationsEnabled,
     const auto mode = to_std(proxyMode);
     const auto host = to_std(proxyHost);
     const auto secret = to_std(proxySecret);
-    std::thread([this, client, notificationsEnabled, messagePreviewEnabled, groups, phone,
+    requests_.run([this, token = requests_.capture(), client, notificationsEnabled, messagePreviewEnabled, groups, phone,
                  twoStepVerificationEnabled, passcodeLockEnabled, mode, host, proxyPort, secret] {
         const auto r = client->account_settings_update(
             notificationsEnabled, messagePreviewEnabled, groups, phone,
             twoStepVerificationEnabled, passcodeLockEnabled, mode, host, proxyPort, secret);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("account_settings_save " + r.error_code + " " + r.error_message)); return; }
             emit accountSettingsReady(account_settings_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::refreshAccountFeatures() {
     if (!client_) return;
     auto client = client_;
-    std::thread([this, client] {
+    requests_.run([this, token = requests_.capture(), client] {
         const auto r = client->account_features_get();
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("account_features " + r.error_code + " " + r.error_message)); return; }
             emit accountFeaturesReady(account_features_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::setEmojiStatus(const QString& emojiStatus) {
     if (!client_) return;
     auto client = client_;
     const auto emoji = to_std(emojiStatus);
-    std::thread([this, client, emoji] {
+    requests_.run([this, token = requests_.capture(), client, emoji] {
         const auto r = client->account_features_update(emoji, "", "", "", "");
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("emoji_status " + r.error_code + " " + r.error_message)); return; }
             emit accountFeaturesReady(account_features_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::publishStory(const QString& title, const QString& text) {
@@ -654,14 +669,14 @@ void MobileChatBridge::publishStory(const QString& title, const QString& text) {
     auto client = client_;
     const auto t = to_std(title);
     const auto body = to_std(text);
-    std::thread([this, client, t, body] {
+    requests_.run([this, token = requests_.capture(), client, t, body] {
         const auto r = client->account_features_update("", t, body, "", "");
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("story " + r.error_code + " " + r.error_message)); return; }
             emit accountFeaturesReady(account_features_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::sendGift(const QString& title, const QString& recipientUserId) {
@@ -669,14 +684,14 @@ void MobileChatBridge::sendGift(const QString& title, const QString& recipientUs
     auto client = client_;
     const auto gift = to_std(title);
     const auto recipient = to_std(recipientUserId);
-    std::thread([this, client, gift, recipient] {
+    requests_.run([this, token = requests_.capture(), client, gift, recipient] {
         const auto r = client->account_features_update("", "", "", gift, recipient);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("gift " + r.error_code + " " + r.error_message)); return; }
             emit accountFeaturesReady(account_features_map(r));
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 QVariantList MobileChatBridge::selectedMessages() const {
@@ -697,8 +712,23 @@ QVariantList MobileChatBridge::selectedMessages() const {
         row["pending"] = (m.delivery_state == "pending");
         row["failed"] = (m.delivery_state == "failed");
         row["createdAtMs"] = static_cast<qlonglong>(m.created_at_ms);
+        row["documentMediaKind"] = m.document_media?QString::fromLatin1(telegram_like::client::media::document_media_kind_name(m.document_media->kind).data(),int(telegram_like::client::media::document_media_kind_name(m.document_media->kind).size())):QString();
+        row["animatedDocument"] = telegram_like::client::media::is_animation(m.document_media,m.mime_type);
+        row["mediaWidth"] = m.document_media?m.document_media->width:0;
+        row["mediaHeight"] = m.document_media?m.document_media->height:0;
+        row["mediaDurationMs"] = static_cast<qlonglong>(m.document_media?m.document_media->duration_ms:0);
+        const bool sticker = !m.deleted&&telegram_like::client::media::is_sticker(m.document_media,m.mime_type);
+        row["stickerDocument"] = sticker;
+        row["mediaSummary"] = telegram_like::client::presentation::message_media_summary(m).value_or(QString());
+        const auto* stickerData = sticker?&*m.document_media->sticker:nullptr;
+        row["stickerFormat"] = stickerData?to_q(std::string(telegram_like::client::media::sticker_format_name(stickerData->format))):QString();
+        row["stickerSetKind"] = stickerData?to_q(std::string(telegram_like::client::media::sticker_set_kind_name(stickerData->set_kind))):QString();
+        row["stickerAlt"] = stickerData?to_q(stickerData->alt):QString();
+        row["stickerSetId"] = stickerData?to_q(stickerData->set_id):QString();
+        row["stickerPremium"] = stickerData&&stickerData->premium;
+        row["stickerTextColor"] = stickerData&&stickerData->text_color;
         // M137: tick category drives the ✓ / ✓✓ / ⌛ / ✕ glyph in ChatPage.qml.
-        // Computed once per message via DesktopChatStore::delivery_tick so
+        // Computed once per message via chat::ChatStore::delivery_tick so
         // mobile + desktop stay on the same state machine.
         row["deliveryTick"] = to_q(store_.delivery_tick(conv->conversation_id, m.message_id));
         // M143: surface the reply / forward / reactions / pinned / edit
@@ -731,16 +761,16 @@ void MobileChatBridge::replyMessage(const QString& targetMessageId, const QStrin
     const auto target = to_std(targetMessageId);
     const auto body = to_std(text);
     auto client = client_;
-    std::thread([this, client, conv, target, body] {
+    requests_.run([this, token = requests_.capture(), client, conv, target, body] {
         const auto sent = client->reply_message(conv, target, body);
-        QMetaObject::invokeMethod(this, [this, sent, conv] {
+        QtRequestContext::post(token, [this, sent, conv] {
             if (shutting_down_) return;
             if (!sent.ok) { emit errorReported(to_q("reply " + sent.error_code + " " + sent.error_message)); return; }
             // The message gets fanned back via push; nothing more to do here.
             (void)conv;
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::forwardMessage(const QString& sourceMessageId,
@@ -752,14 +782,14 @@ void MobileChatBridge::forwardMessage(const QString& sourceMessageId,
     auto dest = to_std(destinationConversationId);
     if (dest.empty()) dest = src_conv;  // forward into the same chat by default
     auto client = client_;
-    std::thread([this, client, src_conv, src_id, dest] {
+    requests_.run([this, token = requests_.capture(), client, src_conv, src_id, dest] {
         const auto sent = client->forward_message(src_conv, src_id, dest);
-        QMetaObject::invokeMethod(this, [this, sent] {
+        QtRequestContext::post(token, [this, sent] {
             if (shutting_down_) return;
             if (!sent.ok) { emit errorReported(to_q("forward " + sent.error_code + " " + sent.error_message)); return; }
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::toggleReaction(const QString& messageId, const QString& emoji) {
@@ -769,15 +799,15 @@ void MobileChatBridge::toggleReaction(const QString& messageId, const QString& e
     const auto mid = to_std(messageId);
     const auto e = to_std(emoji);
     auto client = client_;
-    std::thread([this, client, conv, mid, e] {
+    requests_.run([this, token = requests_.capture(), client, conv, mid, e] {
         const auto r = client->toggle_reaction(conv, mid, e);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("react " + r.error_code + " " + r.error_message)); return; }
             store_.apply_reaction_summary(r.conversation_id, r.message_id, r.reaction_summary);
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::pinMessage(const QString& messageId, bool pinned) {
@@ -786,15 +816,15 @@ void MobileChatBridge::pinMessage(const QString& messageId, bool pinned) {
     if (conv.empty()) return;
     const auto mid = to_std(messageId);
     auto client = client_;
-    std::thread([this, client, conv, mid, pinned] {
+    requests_.run([this, token = requests_.capture(), client, conv, mid, pinned] {
         const auto r = client->set_message_pin(conv, mid, pinned);
-        QMetaObject::invokeMethod(this, [this, r] {
+        QtRequestContext::post(token, [this, r] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("pin " + r.error_code + " " + r.error_message)); return; }
             store_.apply_pin_state(r.conversation_id, r.message_id, r.pinned);
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::editMessage(const QString& messageId, const QString& newText) {
@@ -804,15 +834,15 @@ void MobileChatBridge::editMessage(const QString& messageId, const QString& newT
     const auto mid = to_std(messageId);
     const auto body = to_std(newText);
     auto client = client_;
-    std::thread([this, client, conv, mid, body] {
+    requests_.run([this, token = requests_.capture(), client, conv, mid, body] {
         const auto r = client->edit_message(conv, mid, body);
-        QMetaObject::invokeMethod(this, [this, r, conv, mid] {
+        QtRequestContext::post(token, [this, r, conv, mid] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("edit " + r.error_code + " " + r.error_message)); return; }
             store_.apply_message_edited(conv, mid, r.text);
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }
 
 void MobileChatBridge::deleteMessage(const QString& messageId) {
@@ -821,14 +851,14 @@ void MobileChatBridge::deleteMessage(const QString& messageId) {
     if (conv.empty()) return;
     const auto mid = to_std(messageId);
     auto client = client_;
-    std::thread([this, client, conv, mid] {
+    requests_.run([this, token = requests_.capture(), client, conv, mid] {
         const auto r = client->delete_message(conv, mid);
-        QMetaObject::invokeMethod(this, [this, r, conv, mid] {
+        QtRequestContext::post(token, [this, r, conv, mid] {
             if (shutting_down_) return;
             if (!r.ok) { emit errorReported(to_q("delete " + r.error_code + " " + r.error_message)); return; }
             // Apply locally; the server fanout will redundantly land later.
             store_.apply_message_deleted(conv, mid);
             emitStoreChanged();
-        }, Qt::QueuedConnection);
-    }).detach();
+        });
+    });
 }

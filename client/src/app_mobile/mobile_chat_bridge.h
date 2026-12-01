@@ -1,7 +1,8 @@
 #pragma once
 
-#include "app_desktop/desktop_chat_store.h"
-#include "transport/control_plane_client.h"
+#include "chat/chat_store.h"
+#include "backend/chat_backend.h"
+#include "async/qt_request_context.h"
 
 #include <QAbstractListModel>
 #include <QObject>
@@ -13,15 +14,14 @@
 #include <memory>
 #include <thread>
 
-// Thin QML-facing facade over ControlPlaneClient + DesktopChatStore.
+// QML-facing facade over ChatBackend + shared chat::ChatStore.
 // In the global namespace so qt_add_qml_module's auto-generated type
 // registration code can resolve the QML_ELEMENT without a using-declaration.
 //
 // QML invokes connect()/sendMessage()/selectChat() through Q_INVOKABLE; the
 // bridge fans state changes back via signals so QML's ListView/Repeater can
-// re-bind. Threading: every RPC happens on a detached worker thread and
-// marshals the result back via QMetaObject::invokeMethod (same shape as the
-// Qt Widgets desktop app).
+// re-bind. RPC workers only post through the receiver lifetime/account epoch
+// context. Shared state and result signals remain on the owning Qt thread.
 class MobileChatBridge : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString currentUserId READ currentUserId NOTIFY identityChanged)
@@ -132,8 +132,10 @@ private:
     void setStatus(const QString& s);
     void emitStoreChanged();
 
-    std::shared_ptr<telegram_like::client::transport::ControlPlaneClient> client_;
-    telegram_like::client::app_desktop::DesktopChatStore store_;
+    friend struct MobileChatBridgeTestAccess;
+    telegram_like::client::async::QtRequestContext requests_;
+    std::shared_ptr<telegram_like::client::backend::ChatBackend> client_;
+    telegram_like::client::chat::ChatStore store_;
     QString status_;
     QString display_name_;
     QString device_id_;
