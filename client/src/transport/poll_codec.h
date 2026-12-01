@@ -33,6 +33,8 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     result.total_voters = integer(find_member(*object, "total_voters"));
     result.description = string_or_empty(*object, "description");
     result.explanation = string_or_empty(*object, "explanation");
+    auto explanation_photo = string_or_empty(*object, "explanation_photo_id");
+    if (explanation_photo.size() <= 128) result.explanation_photo_id = std::move(explanation_photo);
     result.revoting = flag("revoting", true);
     result.results_hidden = flag("results_hidden");
     result.public_votes = flag("public_votes");
@@ -123,6 +125,10 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
     write_string(out, poll.description);
     out << ",\"explanation\":";
     write_string(out, poll.explanation);
+    if (!poll.explanation_photo_id.empty()) {
+        out << ",\"explanation_photo_id\":";
+        write_string(out, poll.explanation_photo_id);
+    }
     out << '}';
 }
 

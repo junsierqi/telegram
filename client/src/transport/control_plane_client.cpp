@@ -3386,6 +3386,7 @@ PollActionResult ControlPlaneClient::create_configured_poll(const std::string& c
         + (settings.photo_b64.empty() ? "" : ",\"photo_b64\":" + quote(settings.photo_b64))
         + ",\"settings\":{\"description\":" + quote(settings.description)
         + (settings.option_photos_b64.empty() ? "" : ",\"option_photos_b64\":" + quote_string_array(settings.option_photos_b64))
+        + (settings.explanation_photo_b64.empty() ? "" : ",\"explanation_photo_b64\":" + quote(settings.explanation_photo_b64))
         + ",\"revoting\":" + (settings.revoting ? "true" : "false")
         + ",\"close_at_ms\":" + std::to_string(settings.close_at_ms)
         + ",\"hide_results\":" + (settings.hide_results ? "true" : "false")

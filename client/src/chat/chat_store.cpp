@@ -1279,6 +1279,7 @@ void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const st
             if (poll.correct_options.empty()) {
                 poll.correct_options = message->poll->correct_options;
                 poll.explanation = message->poll->explanation;
+                poll.explanation_photo_id = message->poll->explanation_photo_id;
             }
         }
     }

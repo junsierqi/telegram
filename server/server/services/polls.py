@@ -45,7 +45,7 @@ class PollsService:
         state: InMemoryState,
         *,
         clock: Callable[[], float] | None = None,
-        commit_message: Callable[[ConversationRecord, dict, int, str, list[str]], None] | None = None,
+        commit_message: Callable[[ConversationRecord, dict, int, str, list[str], str], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
     ) -> None:
         self._state = state
@@ -86,12 +86,15 @@ class PollsService:
         if not isinstance(options, list) or len(options) > MAX_POLL_OPTIONS or any(not isinstance(option, str) for option in options):
             raise ServiceError(ErrorCode.POLL_INVALID_OPTION)
         option_photos_b64 = settings.get("option_photos_b64") if isinstance(settings, dict) else None
+        explanation_photo = settings.get("explanation_photo_b64", "") if isinstance(settings, dict) else ""
         if option_photos_b64 is not None and (
                 not isinstance(option_photos_b64, list) or len(option_photos_b64) != len(options)
                 or any(not isinstance(photo, str) for photo in option_photos_b64)):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         option_photos = option_photos_b64 or []
-        if (photo_b64 or any(option_photos)) and self._commit_message is None:
+        if not isinstance(explanation_photo, str):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if (photo_b64 or any(option_photos) or explanation_photo) and self._commit_message is None:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         question = question.strip()
         if not question:
@@ -107,6 +110,8 @@ class PollsService:
         message_id = f"msg_poll_{uuid.uuid4().hex[:12]}"
         now_ms = int(self._clock() * 1000)
         configuration = self._configuration(settings, len(cleaned_options), multiple_choice, now_ms)
+        if explanation_photo and not configuration.get("correct_options"):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Only a quiz can include an explanation photo.")
         if configuration.get("public_votes") and conv.effective_peer_kind == "channel":
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Broadcast channel polls are anonymous.")
         record = {
@@ -125,7 +130,7 @@ class PollsService:
         }
         with self._lock:
             if self._commit_message is not None:
-                self._commit_message(conv, record, now_ms, photo_b64, option_photos)
+                self._commit_message(conv, record, now_ms, photo_b64, option_photos, explanation_photo)
             else:
                 conv.messages.append(record)
                 try:
@@ -142,7 +147,7 @@ class PollsService:
         if settings is None:
             return {}
         allowed = {"description", "revoting", "correct_options", "explanation", "close_at_ms", "hide_results",
-                   "public_votes", "open_answers", "shuffle_options", "option_photos_b64"}
+                   "public_votes", "open_answers", "shuffle_options", "option_photos_b64", "explanation_photo_b64"}
         if not isinstance(settings, dict) or any(key not in allowed for key in settings):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         description = settings.get("description", "")
@@ -371,6 +376,11 @@ class PollsService:
         return sorted(range(option_count), key=lambda index: hashlib.sha256(seed + bytes([index])).digest())
 
     @staticmethod
+    def reveals_feedback(message: dict, viewer: str) -> bool:
+        poll = message["poll"]
+        return poll["closed"] or bool(viewer and (viewer in poll.get("votes", {}) or viewer == message["sender_user_id"]))
+
+    @staticmethod
     def descriptor_from_message(message: dict, viewer: str = "") -> dict | None:
         """Build the wire-shape PollDescriptor (as a dict) for clients.
         Returns None for non-poll messages so MessageDescriptor can leave
@@ -382,7 +392,7 @@ class PollsService:
         available = not poll.get("hide_results", False) or poll["closed"]
         correct = poll.get("correct_options", [])
         shuffle_options = bool(poll.get("shuffle_options", False))
-        reveal_quiz = poll["closed"] or bool(viewer and (viewer in votes or viewer == message["sender_user_id"]))
+        reveal_quiz = PollsService.reveals_feedback(message, viewer)
         tallies = [0] * len(poll.get("options", []))
         photos = poll.get("option_photo_ids", ())
         for picks in votes.values() if available else ():
@@ -406,6 +416,7 @@ class PollsService:
             "quiz": bool(correct),
             "correct_options": list(correct) if reveal_quiz else [],
             "explanation": str(poll.get("explanation", "")) if reveal_quiz else "",
+            "explanation_photo_id": str(poll.get("explanation_photo_id", "")) if reveal_quiz else "",
             "public_votes": bool(poll.get("public_votes", False)),
             "open_answers": bool(poll.get("open_answers", False)),
             "shuffle_options": shuffle_options,

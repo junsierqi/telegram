@@ -207,6 +207,26 @@ def check_group_poll_photo(**storage):
         if blob_dir is not None:
             assert not (blob_dir / f"{extra_photo}.bin").exists()
 
+        quiz_settings = {"correct_options": [1], "explanation": "Private feedback", "explanation_photo_b64": photo}
+        quiz_request = {**target, "question": "Find the correct option", "options": ["First", "Second"],
+                        "settings": quiz_settings}
+        error(bob, create, {**quiz_request, "settings": {"explanation_photo_b64": photo}}, "invalid_input_payload")
+        created_quiz = bob.request(create, quiz_request)
+        assert created_quiz["type"] == "poll_updated"
+        quiz = created_quiz["payload"]
+        explanation_id = quiz["poll"]["explanation_photo_id"]
+        quiz_target = {**target, "message_id": quiz["message_id"]}
+        feedback_file = {"attachment_id": explanation_id}
+        assert explanation_id
+        before_vote = alice.request(MessageType.POLL_GET_REQUEST, quiz_target)["payload"]["poll"]
+        assert not before_vote["explanation_photo_id"] and not before_vote["explanation"]
+        assert any(event["type"] == "poll_updated" and event["payload"]["message_id"] == quiz["message_id"]
+                   and not event["payload"]["poll"]["explanation_photo_id"] for event in alice.pending)
+        error(alice, MessageType.ATTACHMENT_FETCH_REQUEST, feedback_file, "attachment_access_denied")
+        feedback = alice.request(MessageType.POLL_VOTE_REQUEST, {**quiz_target, "option_indices": [1]})
+        assert feedback["payload"]["poll"]["explanation_photo_id"] == explanation_id
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, feedback_file)["payload"]["content_b64"] == photo
+
     with local_server(ServerApplication(**storage)) as endpoint, Peer(endpoint) as alice, Peer(endpoint) as bob:
         alice.login("alice")
         bob.login("bob")
@@ -216,6 +236,8 @@ def check_group_poll_photo(**storage):
         assert restored["poll"]["option_photo_ids"] == ["", option_id]
         assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, fetch)["payload"]["content_b64"] == photo
         assert bob.request(MessageType.ATTACHMENT_FETCH_REQUEST, option_fetch)["payload"]["content_b64"] == photo
+        assert alice.request(MessageType.POLL_GET_REQUEST, quiz_target)["payload"]["poll"]["explanation_photo_id"] == explanation_id
+        assert alice.request(MessageType.ATTACHMENT_FETCH_REQUEST, feedback_file)["payload"]["content_b64"] == photo
         left = bob.request(MessageType.CONVERSATION_LEAVE_REQUEST, {**target, "confirmed": True})
         assert left["type"] == "conversation_updated" and not left["payload"]["participant_user_ids"], left
         error(bob, MessageType.ATTACHMENT_FETCH_REQUEST, fetch, "attachment_access_denied")

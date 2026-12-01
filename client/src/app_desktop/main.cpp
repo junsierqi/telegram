@@ -35376,28 +35376,37 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 quiz_editor->findChild<QPushButton*>("pollQuiz")->click();
                 quiz_editor->findChildren<QCheckBox*>("pollCorrectOption").front()->click();
                 quiz_editor->findChild<QTextEdit*>("pollSolution")->setPlainText("Quiz explanation from desktop");
+                auto* quiz_photo = dynamic_cast<NativePollMediaButton*>(quiz_editor->findChild<QAbstractButton*>("pollSolutionAttach"));
+                require(quiz_photo && quiz_photo->loadLocalFile(option_file), "the quiz editor could not select feedback media");
                 quiz_editor->findChild<QPushButton*>("pollDuration")->click();
                 auto* hidden = dynamic_cast<NativeSettingsToggleRow*>(quiz_editor->findChild<QWidget*>("pollHideResults"));
                 require(hidden, "timed quiz did not offer a result privacy switch");
                 hidden->toggleButton()->click();
                 quiz_editor->findChild<QPushButton*>("pollCreate")->click();
-                std::string quiz_id;
+                std::string quiz_id, quiz_photo_id;
                 require(wait_for([&] {
                     if (first_top_level("createPollModal")) return false;
                     for (const auto& item : store_.selected_conversation()->messages) {
-                        if (item.text == "Desktop timed quiz" && item.poll && item.poll->quiz) quiz_id = item.message_id;
+                        if (item.text == "Desktop timed quiz" && item.poll && item.poll->quiz) {
+                            quiz_id = item.message_id;
+                            quiz_photo_id = item.poll->explanation_photo_id;
+                        }
                     }
                     return !quiz_id.empty();
-                }), "desktop did not create the configured quiz");
+                }) && !quiz_photo_id.empty(), "desktop did not create the configured quiz with feedback media");
                 const auto hidden_quiz = member->get_poll(groupId, quiz_id);
                 require(hidden_quiz.poll && hidden_quiz.poll->results_hidden && !hidden_quiz.poll->revoting
                         && hidden_quiz.poll->close_at_ms > QDateTime::currentMSecsSinceEpoch() + 23 * 3600 * 1000
-                        && hidden_quiz.poll->correct_options.empty() && hidden_quiz.poll->explanation.empty(),
+                        && hidden_quiz.poll->correct_options.empty() && hidden_quiz.poll->explanation.empty()
+                        && hidden_quiz.poll->explanation_photo_id.empty()
+                        && member->fetch_attachment(quiz_photo_id).error_code == "attachment_access_denied",
                         "timed quiz did not persist its deadline or leaked the answer");
                 const auto answer = member->vote_poll(groupId, quiz_id, {1});
                 require(answer.poll && answer.poll->my_choices == std::vector<int>{1}
                         && answer.poll->correct_options == std::vector<int>{0}
                         && answer.poll->explanation == "Quiz explanation from desktop" && answer.poll->total_voters == 0
+                        && answer.poll->explanation_photo_id == quiz_photo_id
+                        && decode_project_avatar(member->fetch_attachment(quiz_photo_id)).size() == QSize(160, 120)
                         && !member->vote_poll(groupId, quiz_id, {0}).ok,
                         "quiz feedback, hidden totals or one-vote rule did not match the desktop settings");
                 show_poll_results(qstr(quiz_id));
@@ -35407,6 +35416,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && quiz_results->findChild<QLabel*>("pollResultsDescription")->text() == "Quiz description from desktop"
                         && quiz_results->findChild<QLabel*>("pollResultsDeadline")->isVisible();
                 }), "desktop results did not show the saved description, deadline or result privacy");
+                require(wait_for([&] {
+                    const auto* photo = quiz_results->findChild<QLabel*>("pollResultsExplanationPhoto");
+                    return photo && photo->isVisible() && !photo->pixmap().isNull();
+                }), "the quiz results did not show the authorized explanation photo");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop created a timed quiz with private results and saved feedback\n";
                 header_features_owner_.reset();
@@ -42901,11 +42914,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         auto* description = new QLabel();
         auto* explanation = new QLabel();
+        auto* explanation_photo = new QLabel();
         auto* deadline = new QLabel();
         auto* status = new QLabel("Loading poll…");
         status->setObjectName("pollResultsStatus");
         description->setObjectName("pollResultsDescription");
         explanation->setObjectName("pollResultsExplanation");
+        explanation_photo->setObjectName("pollResultsExplanationPhoto");
+        explanation_photo->setAccessibleName("Quiz explanation photo");
+        explanation_photo->setAlignment(Qt::AlignCenter);
+        explanation_photo->hide();
         deadline->setObjectName("pollResultsDeadline");
         for (auto* label : {description, deadline, status, explanation}) {
             label->setWordWrap(true);
@@ -42914,6 +42932,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             label->setVisible(label == status);
             sheet.body->addWidget(label);
         }
+        sheet.body->addWidget(explanation_photo);
+        const auto show_feedback_photo = [this, page, valid, picture = QPointer<QLabel>(explanation_photo)](const std::string& attachment) {
+            if (!picture) return;
+            const auto id = qstr(attachment);
+            if (picture->property("pollExplanationPhotoId").toString() == id) return;
+            picture->setProperty("pollExplanationPhotoId", id);
+            picture->clear();
+            picture->hide();
+            if (id.isEmpty()) return;
+            run_project_invite_task(page, [attachment](auto& backend) {
+                return decode_project_avatar(backend.fetch_attachment(attachment));
+            }, [picture, valid, id](const QImage& image) {
+                if (!valid() || !picture || picture->property("pollExplanationPhotoId").toString() != id) return;
+                if (image.isNull()) {
+                    picture->setProperty("pollExplanationPhotoId", QString());
+                    return;
+                }
+                const auto scale = picture->devicePixelRatioF();
+                auto pixmap = QPixmap::fromImage(image.scaled(QSize(396, 220) * scale, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                pixmap.setDevicePixelRatio(scale);
+                picture->setPixmap(pixmap);
+                picture->show();
+            });
+        };
         auto* list = new QWidget();
         auto* options = new QVBoxLayout(list);
         options->setContentsMargins(22, 0, 22, 0);
@@ -42938,7 +42980,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto painted_revision = std::make_shared<int>(-1);
         auto confirmed_choices = std::make_shared<QSet<int>>();
         auto choice_photos = std::make_shared<QHash<QString,QImage>>();
-        const auto show = [this, page, valid, status, description, explanation, deadline, vote, end, add_option,
+        const auto show = [this, page, valid, status, description, explanation, show_feedback_photo, deadline, vote, end, add_option,
                            is_author, group, options, conversation, target, painted_revision, confirmed_choices, choice_photos](
                               const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
@@ -42981,6 +43023,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             description->setVisible(!poll.description.empty());
             explanation->setText(qstr(poll.explanation));
             explanation->setVisible(!poll.explanation.empty());
+            show_feedback_photo(poll.explanation_photo_id);
             deadline->setVisible(!poll.closed && poll.close_at_ms > 0);
             if (deadline->isVisible())
                 deadline->setText("Ends " + QLocale().toString(QDateTime::fromMSecsSinceEpoch(poll.close_at_ms), QLocale::ShortFormat));
@@ -43258,10 +43301,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return;
             }
             const auto& media = state->descriptionMedia->media();
+            const auto& feedback = state->solutionMedia->media();
             if (scheduled_history_active() || rich_choices || state->question->requiresRichSubmission()
                     || state->description->requiresRichSubmission()
                     || (media.present() && media.kind != NativePollMediaData::Kind::Photo)
-                    || (state->quiz->isChecked() && (state->solution->requiresRichSubmission() || state->solutionMedia->media().present()))) {
+                    || (state->quiz->isChecked() && (state->solution->requiresRichSubmission()
+                        || (feedback.present() && feedback.kind != NativePollMediaData::Kind::Photo)))) {
                 fail("This poll includes an option the account service does not support yet.");
                 return;
             }
@@ -43296,6 +43341,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     settings.option_photos_b64.push_back(std::move(*photo));
                 }
             }
+            if (state->quiz->isChecked() && feedback.present()) {
+                auto photo = prepare_photo(feedback.image);
+                if (!photo) { fail("The quiz explanation photo couldn't be prepared within 1 MB.", state->solution); return; }
+                settings.explanation_photo_b64 = std::move(*photo);
+            }
             settings.revoting = state->revoting->isChecked();
             settings.public_votes = state->publicVotes && state->publicVotes->isChecked();
             settings.open_answers = state->addOptions && state->addOptions->isChecked();
@@ -43308,6 +43358,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const bool configured = !settings.description.empty() || !settings.photo_b64.empty()
                 || !settings.option_photos_b64.empty()
+                || !settings.explanation_photo_b64.empty()
                 || !settings.revoting || settings.public_votes
                 || settings.open_answers || settings.shuffle_options
                 || !settings.correct_options.empty() || settings.close_at_ms > 0;

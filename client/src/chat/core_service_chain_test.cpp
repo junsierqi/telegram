@@ -171,6 +171,21 @@ int main(int argc, char** argv) {
                 && pushed.mime_type == poll.mime_type && pushed.size_bytes == poll.size_bytes && pushed.poll,
                 "The real poll push lost its photo or voting controls");
         require(pushed.poll->options[1].photo_attachment_id == option_photo, "The poll push dropped the option photo");
+        backend::PollSettings quiz_settings;
+        quiz_settings.correct_options = {0};
+        quiz_settings.explanation_photo_b64 = settings.photo_b64;
+        const auto quiz = alice.api->create_configured_poll(peer, "Shared core quiz feedback", {"Yes", "No"}, false, quiz_settings);
+        require(quiz.ok && quiz.poll && !quiz.poll->explanation_photo_id.empty(), "The author did not receive the quiz feedback photo");
+        const auto explanation_photo = quiz.poll->explanation_photo_id;
+        a.apply_poll_update(quiz);
+        bob.await_message(b, quiz.message_id);
+        require(message(b, quiz.message_id).poll && message(b, quiz.message_id).poll->explanation_photo_id.empty()
+                && bob.api->fetch_attachment(explanation_photo).error_code == "attachment_access_denied",
+                "The quiz leaked its feedback photo before voting");
+        const auto feedback = bob.api->vote_poll(peer, quiz.message_id, {1});
+        require(feedback.ok && feedback.poll && feedback.poll->explanation_photo_id == explanation_photo,
+                "The valid vote did not reveal the quiz feedback photo");
+        b.apply_poll_update(feedback);
         catch_up(alice, a); catch_up(bob, b);
         require(a.save_to_file((directory / "alice.json").string()) && b.save_to_file((directory / "bob.json").string()), "Cache save failed");
         alice.api->disconnect(); bob.api->disconnect();
@@ -192,6 +207,10 @@ int main(int argc, char** argv) {
         const auto saved_option = bob.api->fetch_attachment(saved_poll.poll->options[1].photo_attachment_id);
         require(saved_poll.poll->options[1].photo_attachment_id == option_photo
                 && saved_option.ok && saved_option.content == photo.content, "The option photo did not survive restart");
+        const auto& quiz_feedback = message(restored_b, quiz.message_id);
+        const auto saved_feedback = bob.api->fetch_attachment(explanation_photo);
+        require(quiz_feedback.poll && quiz_feedback.poll->explanation_photo_id == explanation_photo
+                && saved_feedback.ok && saved_feedback.content == photo.content, "Quiz feedback did not survive restart");
         const auto vote = bob.api->vote_poll(peer, poll.message_id, {1});
         require(vote.ok && vote.poll && vote.poll->my_choices == std::vector<int>{1},
                 "The restored poll rejected a valid vote");

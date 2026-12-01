@@ -48,13 +48,14 @@ from ..state import (
     AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
     InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
 )
-from .attachment_store import AttachmentBlobStore, message_attachment_ids
+from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
 from .archive import ArchiveService
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
 from .message_privacy import MessagePrivacy
+from .polls import PollsService
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
     GroupPermission, attachment_permission,
@@ -275,7 +276,7 @@ class ChatService:
         if self._role_of(conversation, actor) in ("owner", "admin"):
             return
         required = GroupPermission.POLL if message.get("poll") else GroupPermission(0)
-        if message.get("poll", {}).get("option_photo_ids"):
+        if any(poll_attachment_ids(message)):
             required |= GroupPermission.PHOTO
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
@@ -689,9 +690,9 @@ class ChatService:
                 ))
 
     def commit_poll_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
-                            photo_b64: str, option_photos_b64: list[str]) -> None:
+                            photo_b64: str, option_photos_b64: list[str], explanation_photo_b64: str) -> None:
         self.require_message_delivery(conversation.conversation_id, message["sender_user_id"])
-        uploads = [photo_b64, *option_photos_b64]
+        uploads = [photo_b64, explanation_photo_b64, *option_photos_b64]
         if not any(uploads):
             self._commit_new_message(conversation, message, now_ms)
             return
@@ -718,8 +719,10 @@ class ChatService:
                 ))
             if image_ids[0]:
                 message["attachment_id"] = image_ids[0]
-            if any(image_ids[1:]):
-                message["poll"]["option_photo_ids"] = image_ids[1:]
+            if image_ids[1]:
+                message["poll"]["explanation_photo_id"] = image_ids[1]
+            if any(image_ids[2:]):
+                message["poll"]["option_photo_ids"] = image_ids[2:]
             self._commit_attachment_message(conversation, message, attachments[0],
                                             now_ms=now_ms, additional=tuple(attachments[1:]))
         except OSError:
@@ -1406,6 +1409,8 @@ class ChatService:
             return any(attachment_id in message_attachment_ids(entry) and not entry.get("deleted")
                        and entry["message_id"] not in hidden
                        and (not entry.get("scheduled") or entry.get("sender_user_id") == requester_user_id)
+                       and (attachment_id != entry.get("poll", {}).get("explanation_photo_id")
+                            or PollsService.reveals_feedback(entry, requester_user_id))
                        for entry in peer.messages)
 
         if not (conversation and allows(conversation)) and not any(
@@ -2418,7 +2423,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             scheduled = bool(message.get("scheduled"))
             previous, orphaned = self._detach_message_attachments(
-                message, message.get("poll", {}).get("option_photo_ids", ()),
+                message, poll_attachment_ids(message),
             )
             try:
                 with self._save_message_mutation(conversation, message):
@@ -3022,8 +3027,6 @@ class ChatService:
         return ",".join(parts)
 
     def _poll_descriptor(self, message: dict, viewer: str):
-        from .polls import PollsService
-
         return PollsService.wire_descriptor(message, viewer)
 
     def _messages_after(

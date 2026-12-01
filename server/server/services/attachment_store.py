@@ -8,8 +8,14 @@ from pathlib import Path
 def message_attachment_ids(message: dict) -> Iterator[str]:
     if attachment_id := message.get("attachment_id"):
         yield attachment_id
+    yield from poll_attachment_ids(message)
+
+
+def poll_attachment_ids(message: dict) -> Iterator[str]:
     if isinstance(poll := message.get("poll"), dict):
         yield from (attachment_id for attachment_id in poll.get("option_photo_ids", ()) if attachment_id)
+        if explanation := poll.get("explanation_photo_id"):
+            yield explanation
 
 
 class AttachmentBlobStore:

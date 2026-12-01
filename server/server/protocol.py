@@ -1294,6 +1294,7 @@ class PollDescriptor:
     shuffle_options: bool = False
     option_order: list[int] | None = None
     option_photo_ids: list[str] | None = None
+    explanation_photo_id: str = ""
 
 
 @dataclass(slots=True)
