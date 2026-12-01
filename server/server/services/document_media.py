@@ -52,10 +52,18 @@ def _validate_sticker(value: Any, mime_type: str) -> dict:
     text_color = value.get("text_color", False)
     if (not isinstance(sticker_format, str) or _STICKER_MIME.get(sticker_format) != mime_type
             or set_kind not in ("regular", "masks", "custom_emoji")
-            or not isinstance(alt, str) or len(alt.encode("utf-8", "surrogatepass")) > 4096
-            or not isinstance(set_id, str) or len(set_id.encode("utf-8", "surrogatepass")) > 512
+            or not _valid_utf8(alt, 4096) or not _valid_utf8(set_id, 512)
             or type(premium) is not bool or type(text_color) is not bool
             or (text_color and set_kind != "custom_emoji")):
         raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
     return {"format": sticker_format, "set_kind": set_kind, "alt": alt, "set_id": set_id,
             "premium": premium, "text_color": text_color}
+
+
+def _valid_utf8(value: Any, byte_limit: int) -> bool:
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= byte_limit
+    except UnicodeEncodeError:
+        return False

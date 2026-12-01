@@ -36,11 +36,20 @@ def verify(attachment_dir, *, document_media=None, **storage):
                 "options": {"silent": True, "scheduled_at_ms": due, "reply_to_message_id": anchor, "formatting": formatting}}
         assert alice.request(init, {**form, "options": {"silent": 1}})["payload"]["code"] == "invalid_attachment_payload"
         if document_media:
-            form.update(filename="release.mp4", mime_type="video/mp4")
+            if document_media["kind"] == "sticker":
+                form.update(filename="release.webp", mime_type="image/webp")
+            else:
+                form.update(filename="release.mp4", mime_type="video/mp4")
             form["options"]["document_media"] = document_media
-            for invalid in (None, {**document_media, "width": True}, {**document_media, "height": 0},
-                            {**document_media, "kind": "sticker",
-                             "sticker": {"format": "webp", "set_kind": "regular"}}):
+            invalid_attributes = [None, {**document_media, "width": True}, {**document_media, "height": 0}]
+            if document_media["kind"] == "sticker":
+                sticker = document_media["sticker"]
+                for fields in ({"format": "webm"}, {"alt": "\u2605" * 1400}, {"set_id": "pack\x00extra"}):
+                    invalid_attributes.append({**document_media, "sticker": {**sticker, **fields}})
+            else:
+                invalid_attributes.append({**document_media, "kind": "sticker",
+                                           "sticker": {"format": "webp", "set_kind": "regular"}})
+            for invalid in invalid_attributes:
                 rejected = {**form, "options": {**form["options"], "document_media": invalid}}
                 assert alice.request(init, rejected)["payload"]["code"] == "invalid_attachment_payload"
 
@@ -99,3 +108,10 @@ if __name__ == "__main__":
         verify(root / "sqlite-media-blobs", document_media=animation, db_file=str(root / "media.sqlite"))
         verify(root / "json-media-blobs", document_media=animation, state_file=str(root / "media.json"))
         print("[ok ] SQLite and JSON document media validation, rollback, reload and push")
+        sticker = {
+            "kind": "sticker", "width": 64, "height": 64, "duration_ms": 0,
+            "sticker": {"format": "webp", "set_kind": "regular", "alt": "\u2605",
+                        "set_id": "sample", "premium": False, "text_color": False},
+        }
+        verify(root / "sqlite-sticker-blobs", document_media=sticker, db_file=str(root / "sticker.sqlite"))
+        print("[ok ] SQLite sticker metadata, MIME matching and UTF-8 validation")
