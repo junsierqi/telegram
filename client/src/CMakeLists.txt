@@ -244,6 +244,8 @@ if(Qt6_FOUND)
             Qt6::Widgets
     )
 
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/DesktopLocalPasscode.cmake")
+
     file(GLOB TELEGRAM_INTRO_MASKS CONFIGURE_DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/*.png")
     qt_add_resources(app_desktop desktop_intro_assets

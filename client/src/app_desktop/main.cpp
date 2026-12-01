@@ -1,5 +1,6 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_animation_policy.h"
+#include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/exports/native_export_panel.h"
 #include "exports/export_preferences.h"
@@ -69,6 +70,7 @@
 #include <QInputMethodEvent>
 #include <QSaveFile>
 #include <QBuffer>
+#include <sstream>
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
 #endif
@@ -8324,6 +8326,14 @@ public:
         menu_btn->setFixedSize(52, 54);
         sidebar_search_layout->addWidget(menu_btn);
         sidebar_search_layout->addWidget(chat_filter_);
+        local_lock_button_ = new NativeTopBarButton("lock");
+        local_lock_button_->setObjectName("localPasscodeLock");
+        local_lock_button_->setAccessibleName("Lock app");
+        local_lock_button_->setToolTip("Lock app");
+        local_lock_button_->setFixedSize(34, 42);
+        local_lock_button_->hide();
+        sidebar_search_layout->addWidget(local_lock_button_);
+        QObject::connect(local_lock_button_, &QToolButton::clicked, this, [this] { lock_local_desktop(); });
         sidebar_layout->addWidget(sidebar_search_wrap);
         auto* folders_tabs = new QWidget();
         folders_tabs->setObjectName("sidebarFoldersTabs"); sidebar_folders_tabs_=folders_tabs;
@@ -9651,6 +9661,7 @@ public:
                          [this] { toggle_details_panel(); });
         has_remembered_login_ = has_remembered_login && !args_.gui_smoke;
         connecting_ = has_remembered_login_ && !password_->text().isEmpty();
+        initialize_local_passcode();
         store_.set_selected_conversation(args.conversation);
         load_cache();
         update_chat_header();
@@ -9923,6 +9934,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        desktop_ui::clear_local_passcode_key(local_cache_key_);
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
         if(voice_playback_) voice_playback_->stop();
@@ -9973,6 +9985,8 @@ private:
     }
     bool dispatch_native_shortcut(const QString& command) {
         if(command=="Quit") { qApp->quit(); return true; }
+        if(local_desktop_locked_) return false;
+        if(command=="Lock" && local_passcode_enabled_) { lock_local_desktop(); return true; }
         if(command=="Close") { if(modal_host_ && modal_host_->depth()) modal_host_->dismissTop(); else if(auto* window=QApplication::activeWindow();window && window!=this) window->close(); else close(); return true; }
         if(command=="Search" && shortcut_page_active()) { native_shortcut_pane_->searchField()->setFocus(); native_shortcut_pane_->searchField()->selectAll(); return true; }
         if(command=="StashMessage" && modal_host_) if(auto* files=dynamic_cast<NativeSendFilesDialog*>(modal_host_->activeDialog())) return files->stash();
@@ -10199,7 +10213,7 @@ private:
     }
 
     void refresh_native_notifications() {
-        if(args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke) return;
+        if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
         if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
         QSettings prefs; const auto now=QDateTime::currentMSecsSinceEpoch();
@@ -10245,7 +10259,7 @@ private:
     }
 
     void show_native_toast(const QString& text,QWidget* context=nullptr,int duration=1500) {
-        if(shutting_down_ || !native_toast_) return;
+        if(shutting_down_ || local_desktop_locked_ || !native_toast_) return;
         auto* feedbackOwner=context?context->window():this;for(auto* widget:feedbackOwner->findChildren<QWidget*>("storyFeedbackToast",Qt::FindDirectChildrenOnly))if(auto* toast=dynamic_cast<desktop_ui::NativeStoryFeedbackToast*>(widget))toast->dismissAnimated();
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
         QObject::disconnect(native_toast_context_destroyed_); native_toast_context_=context;
@@ -10904,7 +10918,7 @@ private:
         const bool callee = event.callee_user_id == current;
         if (!caller && !callee) return;
         if (event.state == "ringing") {
-            if (callee && !native_call_window_
+            if (!local_desktop_locked_ && callee && !native_call_window_
                 && (event.callee_device_id.empty() || event.callee_device_id == current_device_id_)) {
                 show_call_window(true, qstr(event.call_id), qstr(event.caller_user_id), event.kind == "video");
             }
@@ -12993,6 +13007,7 @@ private:
     }
 
     void show_account_drawer() {
+        if (local_desktop_locked_) return;
         if (account_drawer_layer_ != nullptr && account_drawer_layer_->isVisible()) {
             account_drawer_layer_->raise();
             account_drawer_layer_->setFocus();
@@ -13477,7 +13492,7 @@ protected:
         const bool windowReadable = fixture || (isVisible() && !isMinimized()
             && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
         const bool atBottom = !messages_ || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum()-2;
-        const bool readable = windowReadable && atBottom;
+        const bool readable = !local_desktop_locked_ && windowReadable && atBottom;
         if (store_.selected_read_active() == readable) return;
         store_.set_selected_read_active(readable);
         update_tray_unread_icon();
@@ -13596,6 +13611,7 @@ protected:
 
     void resizeEvent(QResizeEvent* event) override {
         QMainWindow::resizeEvent(event);
+        if(local_lock_page_) local_lock_page_->setGeometry(rect());
         sync_account_drawer_geometry();
         apply_responsive_layout();
         if(native_toast_ && native_toast_->isVisible()) layout_native_toast();
@@ -13612,7 +13628,7 @@ protected:
     }
 
     bool attachment_drop_allowed() const {
-        return client_ && store_.selected_conversation() && !scheduled_history_active() && !selected_peer_read_only() && (!voice_recording_bar_ || !voice_recording_bar_->isVisible());
+        return !local_desktop_locked_ && client_ && store_.selected_conversation() && !scheduled_history_active() && !selected_peer_read_only() && (!voice_recording_bar_ || !voice_recording_bar_->isVisible());
     }
     QStringList attachment_drop_paths(const QMimeData* data) const {
         QStringList paths; if(!data || !data->hasUrls()) return paths;
@@ -13849,6 +13865,7 @@ protected:
     void show_login_dialog() { show_login_dialog(false); }
 
     void show_login_dialog(bool secondary) {
+        if (local_desktop_locked_) return;
         if (connecting_ || (logged_in_ && !secondary)) return;
         if (login_dialog_) {
             login_dialog_->show();
@@ -14459,6 +14476,7 @@ protected:
     }
 
     void present_dialog(QDialog* dialog) {
+        if (local_desktop_locked_) { dialog->deleteLater(); return; }
         activate_smoke_window();
         ensure_modal_host();
         if (auto* popup = QApplication::activePopupWidget()) popup->close();
@@ -18986,18 +19004,397 @@ protected:
         request(Task::Load);
     }
 
-    void show_native_security_form(const QString& title) {
+    static QString local_passcode_record_key() {
+        return QStringLiteral("security/localCacheKeyRecord");
+    }
+
+    bool write_local_passcode_record(const QByteArray& record) {
+        QSettings settings;
+        if (record.isEmpty()) settings.remove(local_passcode_record_key());
+        else settings.setValue(local_passcode_record_key(), record);
+        settings.sync();
+        return settings.status() == QSettings::NoError;
+    }
+
+    bool save_protected_chat_cache(QByteArrayView key) {
+        if (active_cache_file_.empty()) return true;
+        std::ostringstream stream;
+        if (!store_.save_to_stream(stream)) return false;
+        auto plaintext = std::move(stream).str();
+        const auto sealed = desktop_ui::protect_local_cache(QByteArrayView(plaintext.data(), qsizetype(plaintext.size())), key);
+        std::fill(plaintext.begin(), plaintext.end(), '\0');
+        if (sealed.isEmpty()) return false;
+        QSaveFile file(qstr(active_cache_file_));
+        return file.open(QIODevice::WriteOnly) && file.write(sealed) == sealed.size() && file.commit();
+    }
+
+    std::optional<bool> load_protected_chat_cache() {
+        if (local_cache_key_.isEmpty()) return std::nullopt;
+        QFile file(qstr(active_cache_file_));
+        if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+        const auto bytes = file.readAll();
+        if (bytes.startsWith('{')) return std::nullopt;
+        auto plaintext = desktop_ui::open_local_cache(bytes, local_cache_key_);
+        if (!plaintext) return false;
+        std::istringstream stream(plaintext->toStdString());
+        desktop_ui::clear_local_passcode_key(*plaintext);
+        return store_.load_from_stream(stream);
+    }
+
+    void initialize_local_passcode() {
+        if (args_.ui_preview || args_.gui_smoke || !desktop_ui::local_passcode_supported()) return;
+        connect(&local_idle_timer_, &QTimer::timeout, this, [this] {
+            const auto limit = qint64(local_auto_lock_minutes()) * 60'000;
+            if (local_unlock_time_.hasExpired(limit) && desktop_ui::local_passcode_device_idle_ms() >= limit)
+                lock_local_desktop();
+        });
+        local_passcode_record_ = QSettings().value(local_passcode_record_key()).toByteArray();
+        if (local_passcode_record_.isEmpty()) return;
+        local_cache_key_ = desktop_ui::restore_local_cache_key(local_passcode_record_);
+        local_passcode_enabled_ = local_cache_key_.isEmpty();
+        local_lock_button_->setVisible(local_passcode_enabled_);
+        if (local_passcode_enabled_) lock_local_desktop();
+    }
+
+    void lock_local_desktop() {
+        if (!local_passcode_enabled_ || local_desktop_locked_) return;
+        if (!local_cache_key_.isEmpty()) save_cache();
+        local_desktop_locked_ = true;
+        local_idle_timer_.stop();
+        desktop_ui::clear_local_passcode_key(local_cache_key_);
+        if (auto* popup = QApplication::activePopupWidget()) popup->close();
+        if (modal_host_) modal_host_->dismissAll();
+        if (native_toast_) native_toast_->hide();
+        QList<QPointer<QWidget>> owned;
+        for (auto* window : QApplication::topLevelWidgets()) {
+            for (auto* parent = window->parentWidget(); parent; parent = parent->parentWidget()) {
+                if (parent != this) continue;
+                owned.push_back(window);
+                break;
+            }
+        }
+        for (const auto& window : owned) if (window) window->close();
+        centralWidget()->setEnabled(false);
+        centralWidget()->hide();
+        store_.set_selected_read_active(false);
+        notification_seeded_ = false;
+
+        auto* page = new QWidget(this);
+        local_lock_page_ = page;
+        page->setObjectName("localPasscodeLockPage");
+        page->setAutoFillBackground(true);
+        auto colors = page->palette();
+        colors.setColor(QPalette::Window, QColor(desktop_ui::design::active_theme().surface));
+        page->setPalette(colors);
+        page->setGeometry(rect());
+        auto* layout = new QVBoxLayout(page);
+        layout->setContentsMargins(20, 20, 20, 20);
+        layout->addStretch();
+        auto* title = new NativeSettingsTitle("Enter local passcode");
+        title->setAlignment(Qt::AlignHCenter | Qt::AlignVCenter);
+        layout->addWidget(title);
+        auto* input = new QLineEdit();
+        input->setObjectName("localUnlockPasscode");
+        input->setEchoMode(QLineEdit::Password);
+        input->setPlaceholderText("Passcode");
+        input->setAccessibleName("Passcode");
+        input->setMaxLength(256);
+        input->setFixedWidth(256);
+        layout->addWidget(input, 0, Qt::AlignHCenter);
+        auto* error = new QLabel();
+        error->setObjectName("localUnlockError");
+        error->setAlignment(Qt::AlignCenter);
+        layout->addWidget(error);
+        auto* unlock = new NativeBoxButton("Unlock");
+        unlock->setObjectName("localUnlockSubmit");
+        style_native_box_button(unlock);
+        layout->addWidget(unlock, 0, Qt::AlignHCenter);
+        auto* reset = new NativeBoxButton("Forgot passcode?");
+        reset->setObjectName("resetLocalPasscode");
+        style_native_box_button(reset);
+        layout->addWidget(reset, 0, Qt::AlignHCenter);
+        layout->addStretch();
+        const auto submit = [this, page = QPointer<QWidget>(page), input, error, unlock] {
+            if (!page || !local_desktop_locked_ || !unlock->isEnabled() || input->text().isEmpty()) return;
+            auto password = input->text();
+            input->clear();
+            unlock->setEnabled(false);
+            error->clear();
+            const QPointer<DesktopWindow> guard(this);
+            std::thread([guard, page, input, error, unlock, record = local_passcode_record_, password = std::move(password)]() mutable {
+                auto key = desktop_ui::unlock_local_passcode(record, password);
+                password.fill(QChar());
+                QMetaObject::invokeMethod(qApp, [guard, page, input, error, unlock, key = std::move(key)]() mutable {
+                    if (!guard || !page || !guard->local_desktop_locked_) {
+                        desktop_ui::clear_local_passcode_key(key);
+                        return;
+                    }
+                    if (key.isEmpty()) {
+                        error->setText("Incorrect passcode");
+                        QTimer::singleShot(1000, page, [input, unlock] {
+                            unlock->setEnabled(true);
+                            input->setFocus();
+                        });
+                        return;
+                    }
+                    guard->local_cache_key_ = std::move(key);
+                    guard->local_desktop_locked_ = false;
+                    guard->start_local_auto_lock();
+                    guard->local_lock_page_.clear();
+                    page->hide();
+                    page->deleteLater();
+                    guard->centralWidget()->setEnabled(true);
+                    guard->centralWidget()->show();
+                    if (guard->logged_in_) {
+                        guard->save_cache();
+                        guard->render_store();
+                    } else if (guard->connecting_ && !guard->password_->text().isEmpty()) {
+                        guard->connect_and_sync();
+                    } else {
+                        guard->show_login_dialog();
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        connect(unlock, &QPushButton::clicked, page, submit);
+        connect(input, &QLineEdit::returnPressed, page, submit);
+        connect(reset, &QPushButton::clicked, page, [this, page = QPointer<QWidget>(page), error] {
+            if (!page || !local_desktop_locked_) return;
+            NativeMessageDialog confirmation(this, "Reset local passcode",
+                "Sign out and reset local cache access on this device? You can sign in again to recover messages from the service.",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Sign out", "Cancel", true);
+            if (confirmation.exec() != QMessageBox::Yes || !page || !local_desktop_locked_) return;
+            if (!write_local_passcode_record({})) {
+                error->setText("Couldn't reset the local passcode.");
+                return;
+            }
+            if (client_) finish_local_sign_out();
+            connecting_ = false;
+            password_->clear();
+            QSettings().remove(QStringLiteral("auth"));
+            local_passcode_record_.clear();
+            local_passcode_enabled_ = false;
+            local_desktop_locked_ = false;
+            local_lock_button_->hide();
+            local_lock_page_.clear();
+            page->hide();
+            page->deleteLater();
+            centralWidget()->setEnabled(true);
+            centralWidget()->show();
+            show_login_dialog();
+        });
+        page->show();
+        page->raise();
+        input->setFocus();
+    }
+
+    void set_desktop_passcode(QDialog* owner, const std::function<bool()>& valid, QString password) {
+        const auto page = QPointer<QDialog>(owner);
+        const auto submit = QPointer<QPushButton>(owner->findChild<QPushButton*>("securityContinue1"));
+        if (!submit || !submit->isEnabled()) return;
+        submit->setEnabled(false);
+        const auto existing_record = local_passcode_record_;
+        const QPointer<DesktopWindow> guard(this);
+        std::thread([guard, page, submit, valid, existing_record, existing_key = local_cache_key_,
+                     password = std::move(password)]() mutable {
+            auto setup = desktop_ui::create_local_passcode(password, existing_key);
+            password.fill(QChar());
+            desktop_ui::clear_local_passcode_key(existing_key);
+            QMetaObject::invokeMethod(qApp, [guard, page, submit, valid, existing_record, setup = std::move(setup)]() mutable {
+                if (!guard || !page || !submit || !page->isVisible() || guard->local_desktop_locked_
+                    || !valid() || guard->local_passcode_record_ != existing_record) {
+                    if (setup) desktop_ui::clear_local_passcode_key(setup->key);
+                    return;
+                }
+                bool saved = false;
+                if (setup && guard->write_local_passcode_record(setup->record)) {
+                    saved = guard->save_protected_chat_cache(setup->key);
+                    if (!saved) guard->write_local_passcode_record(existing_record);
+                }
+                if (!saved) {
+                    if (setup) desktop_ui::clear_local_passcode_key(setup->key);
+                    submit->setEnabled(true);
+                    guard->show_native_toast("Couldn't save the local passcode. Try again.", page);
+                    return;
+                }
+                desktop_ui::clear_local_passcode_key(guard->local_cache_key_);
+                guard->local_cache_key_ = std::move(setup->key);
+                guard->local_passcode_record_ = std::move(setup->record);
+                guard->local_passcode_enabled_ = true;
+                guard->local_lock_button_->show();
+                guard->start_local_auto_lock();
+                page->accept();
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void verify_desktop_passcode(QDialog* owner, bool turn_off) {
+        auto sheet = native_settings_sheet(turn_off ? "Turn off passcode" : "Change passcode",
+                                           "localPasscodeVerifyModal", 310);
+        const QPointer<QDialog> page(sheet.dialog), settings(owner);
+        auto* input = new QLineEdit();
+        input->setObjectName("localCurrentPasscode");
+        input->setPlaceholderText("Current passcode");
+        input->setEchoMode(QLineEdit::Password);
+        input->setMaxLength(256);
+        auto* status = new QLabel();
+        auto* submit = new NativeBoxButton("Continue");
+        submit->setObjectName("localCurrentPasscodeSubmit");
+        style_native_box_button(submit);
+        sheet.body->addWidget(input);
+        sheet.body->addWidget(status);
+        sheet.body->addWidget(submit, 0, Qt::AlignHCenter);
+        sheet.body->addStretch();
+        const auto confirm = [this, input, status, submit, page, settings, turn_off] {
+            if (!page || !settings || !submit->isEnabled() || input->text().isEmpty()) return;
+            const QPointer<DesktopWindow> guard(this);
+            const auto record = local_passcode_record_;
+            const auto generation = session_generation_;
+            auto password = input->text();
+            input->clear();
+            status->clear();
+            submit->setEnabled(false);
+            std::thread([guard, page, settings, status, submit, turn_off, record, generation, password = std::move(password)]() mutable {
+                auto key = desktop_ui::unlock_local_passcode(record, password);
+                password.fill(QChar());
+                QMetaObject::invokeMethod(qApp, [guard, page, settings, status, submit, turn_off, record, generation,
+                                                 key = std::move(key)]() mutable {
+                    if (!guard || !page || !settings || guard->local_desktop_locked_
+                        || guard->local_passcode_record_ != record || guard->session_generation_ != generation) {
+                        desktop_ui::clear_local_passcode_key(key);
+                        return;
+                    }
+                    const bool valid = !key.isEmpty() && key == guard->local_cache_key_;
+                    desktop_ui::clear_local_passcode_key(key);
+                    if (!valid) {
+                        status->setText("Incorrect passcode");
+                        QTimer::singleShot(1000, page, [submit] { submit->setEnabled(true); });
+                        return;
+                    }
+                    if (!turn_off) {
+                        page->accept();
+                        guard->show_native_security_form("Local Passcode", true);
+                        return;
+                    }
+                    auto cached_key = desktop_ui::protect_local_cache_key(guard->local_cache_key_);
+                    if (cached_key.isEmpty() || !guard->write_local_passcode_record(cached_key)) {
+                        status->setText("Couldn't turn off the passcode. Try again.");
+                        submit->setEnabled(true);
+                        return;
+                    }
+                    guard->local_passcode_record_ = std::move(cached_key);
+                    guard->local_passcode_enabled_ = false;
+                    guard->local_idle_timer_.stop();
+                    guard->local_lock_button_->hide();
+                    page->accept();
+                    if (settings) settings->accept();
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        connect(submit, &QPushButton::clicked, page, confirm);
+        connect(input, &QLineEdit::returnPressed, page, confirm);
+        present_dialog(sheet.dialog);
+        input->setFocus();
+    }
+
+    static int local_auto_lock_minutes() {
+        return std::clamp(QSettings().value("security/localAutoLockMinutes", 60).toInt(), 1, 1440);
+    }
+
+    void start_local_auto_lock() {
+        local_unlock_time_.start();
+        local_idle_timer_.start(5000);
+    }
+
+    void show_local_auto_lock_settings(QDialog* owner, NativeSettingsRow* summary) {
+        auto sheet = native_settings_sheet("Auto-lock", "localAutoLockModal", 320);
+        const QPointer<QDialog> page(sheet.dialog), parent(owner);
+        const QPointer<NativeSettingsRow> label(summary);
+        auto* choices = new QComboBox();
+        for (const auto minutes : {1, 5, 60, 300}) choices->addItem(QString("%1 min").arg(minutes), minutes);
+        choices->setItemText(2, "1 hour");
+        choices->setItemText(3, "5 hours");
+        choices->addItem("Custom", 0);
+        choices->setObjectName("localAutoLockChoice");
+        const auto initial = local_auto_lock_minutes();
+        const auto index = choices->findData(initial);
+        choices->setCurrentIndex(index < 0 ? choices->count() - 1 : index);
+        auto* custom = new QSpinBox();
+        custom->setRange(1, 1440);
+        custom->setValue(initial);
+        custom->setSuffix(" min");
+        custom->setAccessibleName("Auto-lock minutes");
+        custom->setVisible(index < 0);
+        connect(choices, &QComboBox::currentIndexChanged, custom, [choices, custom] {
+            custom->setVisible(choices->currentData().toInt() == 0);
+        });
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("localAutoLockSave");
+        style_native_box_button(save);
+        sheet.body->addWidget(choices);
+        sheet.body->addWidget(custom);
+        sheet.body->addWidget(save, 0, Qt::AlignHCenter);
+        sheet.body->addStretch();
+        connect(save, &QPushButton::clicked, page, [this, page, parent, label, choices, custom, record = local_passcode_record_] {
+            if (!page || !parent || local_desktop_locked_ || local_passcode_record_ != record) return;
+            const auto preset = choices->currentData().toInt();
+            const auto minutes = preset > 0 ? preset : custom->value();
+            QSettings settings;
+            settings.setValue("security/localAutoLockMinutes", minutes);
+            settings.sync();
+            if (settings.status() != QSettings::NoError) {
+                show_native_toast("Couldn't save the auto-lock time.", page);
+                return;
+            }
+            if (label) label->setValue(QString("%1 min").arg(minutes));
+            page->accept();
+        });
+        present_dialog(sheet.dialog);
+    }
+
+    void show_local_passcode_settings() {
+        auto sheet = native_settings_sheet("Local passcode", "localPasscodeSettingsModal", 350);
+        auto* automatic = native_settings_row(sheet.body, "Auto-lock", QString("%1 min").arg(local_auto_lock_minutes()), "timer");
+        auto* lock = native_settings_row(sheet.body, "Lock app now", {}, "lock");
+        auto* change = native_settings_row(sheet.body, "Change passcode", {}, "edit");
+        auto* remove = native_settings_row(sheet.body, "Turn off passcode", {}, "close");
+        automatic->setObjectName("localPasscodeAutoLock");
+        change->setObjectName("localChangePasscode");
+        remove->setObjectName("localTurnOffPasscode");
+        sheet.body->addStretch();
+        connect(automatic, &QPushButton::clicked, sheet.dialog,
+                [this, page = sheet.dialog, automatic] { show_local_auto_lock_settings(page, automatic); });
+        connect(lock, &QPushButton::clicked, sheet.dialog, [this] { lock_local_desktop(); });
+        connect(change, &QPushButton::clicked, sheet.dialog, [this, page = sheet.dialog] { verify_desktop_passcode(page, false); });
+        connect(remove, &QPushButton::clicked, sheet.dialog, [this, page = sheet.dialog] { verify_desktop_passcode(page, true); });
+        present_dialog(sheet.dialog);
+    }
+
+    void show_native_security_form(const QString& title, bool changing_passcode = false) {
         if (title == "Two-Step Verification" && client_ && client_->is_connected() &&
             args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_)) {
             show_authenticator_settings();
             return;
         }
-        const bool local=title=="Local Passcode"; auto sheet=native_settings_sheet(local ? "Local passcode" : "Two-Step Verification","securitySetupModal",600);
+        const bool local=title=="Local Passcode";
+        if (local && local_passcode_enabled_ && !changing_passcode) {
+            show_local_passcode_settings();
+            return;
+        }
+        auto sheet=native_settings_sheet(local ? "Local passcode" : "Two-Step Verification","securitySetupModal",600);
         auto* flow=new NativeSecurityFlow(local,sheet.dialog); sheet.body->addWidget(flow); sheet.body->addStretch();
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id(); const QPointer<QDialog> page(sheet.dialog);
         const auto valid=[this,page,owner,generation,scope,user] { const bool ok=page && client_==owner && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id(); if(!ok && page) page->reject(); return ok; }; flow->contextValid=valid;
         auto* header=sheet.dialog->findChild<QLabel*>("nativeSettingsHeaderTitle"); auto* back=sheet.dialog->findChild<QToolButton*>("nativeSettingsBack"); const bool hadParent=back->isVisibleTo(sheet.dialog); flow->titleChanged=[header,back,flow,local,hadParent](const QString& text) { header->setText(text); const bool shown=hadParent || (!local && flow->stage()>0); back->setVisible(shown); if(auto* bar=back->parentWidget()->layout()) bar->setContentsMargins(shown ? 0 : 24,0,0,0); };
-        flow->finished=[this,page,valid] { if(valid()) show_native_toast("Password protection isn't available for this account service yet. Your entries have been kept and protection has not been enabled.",page); };
+        flow->finished=[this,page,valid,local] {
+            if (!valid()) return;
+            if (local && logged_in_ && !args_.ui_preview && !args_.gui_smoke && desktop_ui::local_passcode_supported()) {
+                if (const auto* field = page->findChild<QLineEdit*>("securityPassword"))
+                    set_desktop_passcode(page, valid, field->text());
+                return;
+            }
+            show_native_toast("Password protection isn't available here yet. Your entries have been kept.",page);
+        };
         flow->skipEmailRequested=[this,page,valid] {
             if(!valid()) return; auto* box=new NativeMessageDialog(this,{},"Warning! Are you sure you don't want to\nadd a password recovery email?\n\nIf you forget your password, you will\nlose access to your Telegram account.",QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Skip email","Cancel",true); box->setObjectName("securitySkipEmailModal"); box->setAttribute(Qt::WA_DeleteOnClose);
             box->setConfirmationHandler([box,valid] { if(valid()) box->setErrorMessage("Password protection isn't available for this account service yet."); }); connect(page,&QDialog::finished,box,&QDialog::reject); present_dialog(box);
@@ -36972,6 +37369,112 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "the desktop retained the deleted account's original message");
                 std::cout << "[ok ] desktop account deletion confirmed, rejected invalid credentials, and signed out after service success\n";
             }
+            if (desktop_ui::local_passcode_supported()) {
+                const auto previous_record = QSettings().value(local_passcode_record_key()).toByteArray();
+                const auto previous_delay = QSettings().value("security/localAutoLockMinutes");
+                const auto previous_cache = active_cache_file_;
+                const auto restore = qScopeGuard([&] {
+                    write_local_passcode_record(previous_record);
+                    QSettings settings;
+                    if (previous_delay.isValid()) settings.setValue("security/localAutoLockMinutes", previous_delay);
+                    else settings.remove("security/localAutoLockMinutes");
+                    active_cache_file_ = previous_cache;
+                    desktop_ui::clear_local_passcode_key(local_cache_key_);
+                });
+                require(previous_record.isEmpty() && client_ && logged_in_, "passcode workflow was not isolated or signed in");
+                QTemporaryDir cache;
+                require(cache.isValid(), "could not create an isolated passcode cache");
+                active_cache_file_ = str(cache.filePath("protected-chat.json"));
+                const auto cache_bytes = [&] {
+                    QFile saved(qstr(active_cache_file_));
+                    return saved.open(QIODevice::ReadOnly) ? saved.readAll() : QByteArray();
+                };
+                if (login_dialog_) login_dialog_->reject();
+                modal_host_->dismissAll();
+                const auto passcode = QStringLiteral("Fixture passcode A");
+                const auto changed = QStringLiteral("Fixture passcode B");
+                const auto submit_passcode = [&](const QString& value) {
+                    auto* form = first_top_level("securitySetupModal");
+                    require(form, "the passcode settings did not open its form");
+                    form->findChild<QLineEdit*>("securityPassword")->setText(value);
+                    form->findChild<QLineEdit*>("securityConfirm")->setText(value);
+                    form->findChild<QPushButton*>("securityContinue1")->click();
+                    require(wait_for([] { return !first_top_level("securitySetupModal"); }),
+                            "the desktop did not save the local passcode");
+                };
+                save_cache();
+                require(cache_bytes().startsWith('{'), "the fixture did not start with its legacy cache");
+                show_native_security_form("Local Passcode");
+                submit_passcode(passcode);
+                require(local_passcode_enabled_ && !local_lock_button_->isHidden()
+                        && cache_bytes().startsWith("TLCC") && desktop_ui::open_local_cache(cache_bytes(), local_cache_key_).has_value(),
+                        "enabling the passcode did not protect the active cache");
+                show_native_security_form("Local Passcode");
+                auto* settings = first_top_level("localPasscodeSettingsModal");
+                require(settings && settings->findChild<QPushButton*>("localPasscodeAutoLock"),
+                        "passcode settings did not expose the auto-lock time");
+                settings->findChild<QPushButton*>("localPasscodeAutoLock")->click();
+                auto* auto_lock = first_top_level("localAutoLockModal");
+                require(auto_lock && auto_lock->findChild<QComboBox*>("localAutoLockChoice"),
+                        "the auto-lock choices did not open");
+                auto_lock->findChild<QComboBox*>("localAutoLockChoice")->setCurrentIndex(1);
+                auto_lock->findChild<QPushButton*>("localAutoLockSave")->click();
+                require(local_auto_lock_minutes() == 5, "the auto-lock setting did not persist");
+                modal_host_->dismissAll();
+                const auto submit_unlock = [&](const QString& value) {
+                    auto* page = local_lock_page_.data();
+                    require(page, "the in-window passcode lock was unavailable");
+                    auto* submit = page->findChild<QPushButton*>("localUnlockSubmit");
+                    require(submit && wait_for([&] { return submit->isEnabled(); }), "the lock did not accept a retry");
+                    page->findChild<QLineEdit*>("localUnlockPasscode")->setText(value);
+                    submit->click();
+                };
+                local_lock_button_->click();
+                require(local_desktop_locked_ && centralWidget()->isHidden() && local_cache_key_.isEmpty(),
+                        "the lock left the desktop or the cache key accessible");
+                show_account_drawer();
+                require(!first_top_level("accountDrawer"), "the drawer opened over the passcode lock");
+                submit_unlock("Incorrect");
+                require(wait_for([&] { return local_lock_page_->findChild<QLabel*>("localUnlockError")->text() == "Incorrect passcode"; }),
+                        "the desktop accepted an incorrect passcode");
+                submit_unlock(passcode);
+                require(wait_for([&] { return !local_desktop_locked_; }) && !centralWidget()->isHidden(),
+                        "the correct passcode did not restore the signed-in desktop");
+                {
+                    auto boot_args = args_;
+                    boot_args.ui_workflow_smoke = false;
+                    boot_args.user.clear();
+                    boot_args.password.clear();
+                    boot_args.cache_file.clear();
+                    boot_args.cache_file_set = true;
+                    DesktopWindow boot(boot_args);
+                    require(boot.local_desktop_locked_ && boot.local_lock_page_ && boot.centralWidget()->isHidden(),
+                            "a fresh desktop window exposed the shell before unlocking");
+                }
+                const auto confirm_current = [&](const char* action, const QString& value) {
+                    show_native_security_form("Local Passcode");
+                    auto* manage = first_top_level("localPasscodeSettingsModal");
+                    require(manage && manage->findChild<QPushButton*>(action), "the passcode management action was missing");
+                    manage->findChild<QPushButton*>(action)->click();
+                    auto* confirm = first_top_level("localPasscodeVerifyModal");
+                    require(confirm, "the passcode management action did not ask for the current passcode");
+                    confirm->findChild<QLineEdit*>("localCurrentPasscode")->setText(value);
+                    confirm->findChild<QPushButton*>("localCurrentPasscodeSubmit")->click();
+                    require(wait_for([] { return !first_top_level("localPasscodeVerifyModal"); }),
+                            "the passcode verification did not finish");
+                };
+                confirm_current("localChangePasscode", passcode);
+                submit_passcode(changed);
+                modal_host_->dismissAll();
+                require(desktop_ui::unlock_local_passcode(local_passcode_record_, passcode).isEmpty()
+                        && desktop_ui::open_local_cache(cache_bytes(), local_cache_key_).has_value(),
+                        "passcode rotation kept the old credential or lost the cache");
+                confirm_current("localTurnOffPasscode", changed);
+                require(!local_passcode_enabled_ && local_lock_button_->isHidden()
+                        && desktop_ui::restore_local_cache_key(local_passcode_record_) == local_cache_key_,
+                        "turning off the passcode did not restore device access to the cache");
+                std::cout << "[ok ] desktop created, locked, reopened, changed and removed its device-local passcode\n";
+            }
             std::cout << "desktop ui workflow smoke ok\n";
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -41187,6 +41690,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
+        if (local_desktop_locked_) return;
         const auto auth_generation = ++session_generation_;
         if (client_) client_->disconnect();
         client_.reset();
@@ -45329,18 +45833,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void load_cache() {
+        if (local_desktop_locked_) return;
         configure_cache_scope();
         if (active_cache_file_.empty()) return;
+        if (const auto protected_cache = load_protected_chat_cache()) {
+            if (!*protected_cache) append_line("[cache] could not read the protected chat cache");
+            else store_.set_selected_conversation(str(conversation_->text()));
+            return;
+        }
         std::string error;
         if (!store_.load_from_file(active_cache_file_, &error)) {
             if (error != "open_for_read_failed") append_line("[cache] load failed: " + qstr(error));
             return;
         }
         store_.set_selected_conversation(str(conversation_->text()));
+        if (!local_cache_key_.isEmpty()) save_cache();
     }
 
     void save_cache() {
-        if (active_cache_file_.empty()) return;
+        if (local_desktop_locked_ || active_cache_file_.empty()) return;
+        if (!local_cache_key_.isEmpty()) {
+            if (!save_protected_chat_cache(local_cache_key_))
+                append_line("[cache] could not save the protected chat cache");
+            return;
+        }
         std::string error;
         if (!store_.save_to_file(active_cache_file_, &error)) {
             append_line("[cache] save failed: " + qstr(error));
@@ -45795,6 +46311,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 contact_cache_generation_=0;
     quint64 session_generation_ {0};
     std::string active_cache_file_;
+    QToolButton* local_lock_button_ = nullptr;
+    QPointer<QWidget> local_lock_page_;
+    QByteArray local_passcode_record_;
+    QByteArray local_cache_key_;
+    QElapsedTimer local_unlock_time_;
+    QTimer local_idle_timer_;
+    bool local_passcode_enabled_ = false;
+    bool local_desktop_locked_ = false;
     telegram_like::client::app_desktop::DesktopChatStore store_;
     int current_search_index_ {-1};
     std::atomic<bool> shutting_down_ {false};

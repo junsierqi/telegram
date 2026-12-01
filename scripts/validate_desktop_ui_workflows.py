@@ -318,6 +318,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
             round_video = "desktop recorded, sent and decoded a round video message through the real service" in result.stdout
+            native_passcode = "desktop created, locked, reopened, changed and removed its device-local passcode" in result.stdout
+            if os.name == "nt":
+                assert native_passcode, "Windows did not complete the local passcode workflow"
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
             if args.require_native_audio:
@@ -585,7 +588,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 85 + int(native_audio) + int(native_video) + int(native_share) + int(round_video)
+        scenarios = 85 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
