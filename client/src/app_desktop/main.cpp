@@ -10603,8 +10603,13 @@ private:
         auto* cancel=new NativeBoxButton("Cancel"); auto* clear=new NativeBoxButton(entryId.isEmpty() ? "Clear" : "Delete"); clear->setObjectName(entryId.isEmpty() ? "callsClearConfirm" : "callsDeleteConfirm");
         for(auto* action:{cancel,clear}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addWidget(footer);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
-        QObject::connect(clear,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId,preview,clear,everyone] {
-            if(!page || !history || owner!=client_ || generation!=session_generation_) return;
+        const auto confirmation_valid = account_dialog_context(dialog);
+        const auto history_valid = account_dialog_context(history);
+        QObject::connect(clear,&QPushButton::clicked,dialog,[this,confirmation_valid,history_valid,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId,preview,clear,everyone] {
+            if (!confirmation_valid() || !history_valid() || !page || !history
+                || owner != client_ || generation != session_generation_) {
+                return;
+            }
             if(preview) {
                 if(entryId.isEmpty()) preview_calls_.clear();
                 else preview_calls_.erase(std::remove_if(preview_calls_.begin(),preview_calls_.end(),[&](const auto& entry) { return entry.id==entryId; }),preview_calls_.end());
@@ -10615,7 +10620,10 @@ private:
             clear->setEnabled(false);
             run_project_invite_task(page, [id=str(entryId), shared=everyone->isChecked()](auto& backend) {
                 return backend.delete_call_history(id, id.empty(), shared);
-            }, [this, page, history, clear, refresh](const auto& result) {
+            }, [this, page, history, clear, refresh, confirmation_valid](const auto& result) {
+                if (!confirmation_valid()) {
+                    return;
+                }
                 if (!result.ok) {
                     clear->setEnabled(true);
                     show_native_toast(result.error_message.empty() ? QString("Could not delete the calls.") : qstr(result.error_message), page);
@@ -10640,7 +10648,11 @@ private:
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* close=new NativeBoxButton("Close"); auto* create=new NativeBoxButton("Create"); create->setObjectName("newCallSubmit");
         for(auto* action:{close,create}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addLayout(actions);
         QObject::connect(close,&QPushButton::clicked,dialog,&QDialog::reject);
-        const auto owner=client_; const auto generation=session_generation_; auto lastVideo=std::make_shared<bool>(false);
+        const auto owner=client_; const auto generation=session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto picker_valid = account_dialog_context(dialog);
+        auto lastVideo=std::make_shared<bool>(false);
         const auto unavailable=[note] { note->setText("Conference calls and call links are not available for this account."); note->show(); };
         QObject::connect(link,&QPushButton::clicked,dialog,unavailable);
         QObject::connect(list,&QListWidget::itemSelectionChanged,dialog,[this,list,create,dialog] { create->setText(list->selectedItems().empty() ? "Create" : "Call"); refresh_calls_dialog_palette(dialog); });
@@ -10652,18 +10664,28 @@ private:
         };
         QObject::connect(search,&QLineEdit::textChanged,list,[list,link](const QString& query) { int count=0; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const bool match=item->text().contains(query.trimmed(),Qt::CaseInsensitive); item->setHidden(!match); count+=match; } link->setVisible(query.trimmed().isEmpty()); list->setStatus(count ? QString() : QString("No contacts found")); });
         QObject::connect(search,&QLineEdit::returnPressed,dialog,[list,lastVideo] { for(int row=0;row<list->count();++row) { auto* item=list->item(row); if(item->isHidden()) continue; item->setData(Qt::UserRole+11,*lastVideo); item->setSelected(!item->isSelected()); list->setCurrentItem(item,QItemSelectionModel::NoUpdate); break; } });
-        QObject::connect(create,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner,generation,list,unavailable] {
-            if(!page || owner!=client_ || generation!=session_generation_ || !owner) return;
+        QObject::connect(create,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner,generation,actor,scope,picker_valid,list,unavailable] {
+            if (!picker_valid() || !page || owner != client_ || generation != session_generation_ || !owner) {
+                return;
+            }
             const auto chosen=list->selectedItems(); if(chosen.size()!=1) { unavailable(); return; }
             const auto peer=chosen.front()->data(Qt::UserRole).toString(); const bool video=chosen.front()->data(Qt::UserRole+11).toBool();
-            page->accept(); if(history) history->accept(); QTimer::singleShot(0,this,[this,owner,generation,peer,video] { if(owner==client_ && generation==session_generation_) show_call_window(false,{},peer,video); });
+            page->accept(); if(history) history->accept(); QTimer::singleShot(0, this, [this,owner,generation,actor,scope,peer,video] {
+                if (owner == client_ && generation == session_generation_
+                    && actor == store_.current_user_id() && scope == store_.account_scope()) {
+                    show_call_window(false, {}, peer, video);
+                }
+            });
         });
         present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
         if(!owner) { list->setStatus("Connect to load contacts."); create->setEnabled(false); return; }
-        std::thread([this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation,picker_valid] {
             const auto result=owner->list_contacts();
-            QMetaObject::invokeMethod(qApp,[this,guard,page,list,owner,generation,result] {
-                if(!guard || !page || !list || owner!=client_ || generation!=session_generation_ || shutting_down_) return;
+            QMetaObject::invokeMethod(qApp,[this,guard,page,list,owner,generation,picker_valid,result] {
+                if (!guard || !picker_valid() || !page || !list || owner != client_
+                    || generation != session_generation_ || shutting_down_) {
+                    return;
+                }
                 if(!result.ok) { list->setStatus("Contacts could not be loaded. Close and try again."); return; }
                 remember_contacts(result); list->clear();
                 for(const auto& contact:result.contacts) {
@@ -10693,8 +10715,8 @@ private:
         more->setObjectName("callsLoadMore"); more->setProperty("nativeCallFooter", true);
         more->setFixedHeight(34); more->setAutoDefault(false); more->hide(); root->addWidget(more, 0, Qt::AlignHCenter);
         auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->setSpacing(0); footer->addStretch(); auto* close=new NativeBoxButton("Close"); close->setProperty("nativeCallFooter",true); close->setObjectName("callsClose"); close->setAutoDefault(false); close->setFixedHeight(34); footer->addWidget(close); root->addLayout(footer);
-        const auto owner=client_; const auto generation=session_generation_;
-        const auto valid=[this,owner,generation] { return owner==client_ && generation==session_generation_; };
+        const auto owner=client_;
+        const auto valid = account_dialog_context(dialog);
         struct HistoryView {
             std::vector<CallHistoryEntry> entries;
             std::string next;
@@ -10715,8 +10737,10 @@ private:
             more->setEnabled(false);
             const auto revision = ++view->revision;
             run_project_invite_task(page, [before](auto& backend) { return backend.list_call_history(before, 50); },
-                [this, page, list, more, view, draw, before, revision](const auto& result) {
-                    if (revision != view->revision) return;
+                [this, page, list, more, view, draw, valid, before, revision](const auto& result) {
+                    if (!valid() || revision != view->revision) {
+                        return;
+                    }
                     more->setEnabled(true);
                     if (!result.ok) {
                         const auto message = result.error_message.empty() ? QString("Could not load call history.") : qstr(result.error_message);
@@ -36827,6 +36851,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && log->item(0)->data(Qt::UserRole + 10).toInt() == 1
                     && log->item(1)->data(Qt::UserRole).toString() == qstr(incoming.call_id)
                     && log->item(1)->data(Qt::UserRole + 11).toBool(), "call history lost ordering, direction or video");
+                {
+                    show_new_call_dialog(qobject_cast<QDialog*>(history.data()));
+                    const auto picker = QPointer<QDialog>(qobject_cast<QDialog*>(first_top_level("newCallModal")));
+                    auto* peers = picker ? picker->findChild<QListWidget*>("newCallPeers") : nullptr;
+                    auto* dial = picker ? picker->findChild<QPushButton*>("newCallSubmit") : nullptr;
+                    require(peers && dial && wait_for([&] { return peers->count() > 0; }),
+                        "the real call picker did not load contacts for the account guard check");
+                    peers->item(0)->setSelected(true);
+                    const auto saved_store = store_;
+                    const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                    store_.set_account_scope("calls-stale-account");
+                    dial->click();
+                    qApp->processEvents();
+                    require(picker && picker->isVisible()
+                            && (!native_call_window_ || !native_call_window_->isVisible()),
+                        "a previous account's call picker started a call");
+                    picker->reject();
+                }
                 const auto openClear = [&] {
                     QTimer::singleShot(0, this, [] {
                         auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
@@ -36843,6 +36885,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(clearPage, "Calls menu did not offer Clear All");
                 auto* cancelClear = qobject_cast<QDialog*>(clearPage);
                 require(cancelClear, "Clear All was missing its cancelable confirmation");
+                {
+                    const auto saved_store = store_;
+                    const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                    store_.set_account_scope("calls-stale-confirmation");
+                    clearPage->findChild<QPushButton*>("callsClearConfirm")->click();
+                    const auto preserved = client_->list_call_history({}, 20);
+                    require(preserved.ok && preserved.entries.size() == 2 && cancelClear->isVisible(),
+                        "a previous account's confirmation deleted the live call history");
+                }
+                std::cout << "[ok ] Calls rejected stale-account dialing and history deletion\n";
                 cancelClear->reject();
                 require(wait_for([&] { return !first_top_level("clearCallsModal") && log->count() == 2; }),
                     "canceling Clear All changed the call list");

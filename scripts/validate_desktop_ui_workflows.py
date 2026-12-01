@@ -111,6 +111,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return message
 
     app.polls_service.create = provision_checklist_fixture
+    call_history_deletes: list[tuple[str, str, bool, bool]] = []
+    delete_call_history = app.call_session_service.delete_history
+
+    def observe_call_history_delete(
+        user_id: str, call_id: str, delete_all: bool, for_everyone: bool
+    ) -> dict[str, list[str]]:
+        call_history_deletes.append((user_id, call_id, delete_all, for_everyone))
+        return delete_call_history(user_id, call_id, delete_all, for_everyone)
+
+    app.call_session_service.delete_history = observe_call_history_delete
     list_stories = app.stories_service.list
     story_photo = app.stories_service.photo
     story_grid_failures = {"list": 0, "photo": 0}
@@ -248,6 +258,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop refreshed a peer's personal channel card and revoked its association" in result.stdout
             assert "My Profile rendered real Stories thumbnails, opened them and refreshed profile removal" in result.stdout
             assert "Contacts rejected a delayed account response and stale add action" in result.stdout
+            assert "Calls rejected stale-account dialing and history deletion" in result.stdout
+            assert len(call_history_deletes) == 2, call_history_deletes
+            assert call_history_deletes[0] == ("u_alice", "", True, False), call_history_deletes
+            assert call_history_deletes[1][0] == "u_bob" and call_history_deletes[1][1]
+            assert call_history_deletes[1][2:] == (False, True), call_history_deletes
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
                          "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png"):
@@ -405,7 +420,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Privacy pickers each load Alice's directory once. The final
             # post-deletion sign-in opens Bob's session and loads it once.
-            assert contact_calls == ["u_alice"] * 18 + ["u_bob"], (
+            assert contact_calls == ["u_alice"] * 19 + ["u_bob"], (
                 f"Unexpected contact list requests: {contact_calls}"
             )
             email_dir = Path(tmp) / "email"
@@ -667,7 +682,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 97 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 98 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
