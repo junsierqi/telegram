@@ -8,8 +8,11 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/settings/account_inactivity_pane.h"
 #include "downloads/download_preferences.h"
+#include "downloads/local_download_index.h"
+#include "app_desktop/platform/local_file_actions.h"
 #include "downloads/download_storage.h"
 #include "app_desktop/settings/native_download_path_pane.h"
+#include "app_desktop/settings/native_file_open_confirmations_pane.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
@@ -8616,7 +8619,11 @@ public:
                 }
             }
             if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0)) { open_photo_viewer(id); return; }
-            const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()) { attachment_id_->setText(aid); save_attachment(aid, {}, {}, client_downloads::SaveIntent::Download); }
+            const auto attachment = attachment_id_for_message(id);
+            if (!attachment.isEmpty() && !try_open_downloaded_attachment(attachment)) {
+                attachment_id_->setText(attachment);
+                save_attachment(attachment, {}, {}, client_downloads::SaveIntent::Download);
+            }
         });
         QObject::connect(qApp,&QCoreApplication::aboutToQuit,voice_playback_,&VoicePlayback::stop);
         voice_recording_bar_=new QWidget(); voice_recording_bar_->setObjectName("voiceRecordingBar"); voice_recording_bar_->setFixedHeight(46);
@@ -18291,6 +18298,61 @@ protected:
     }
 
 
+    QDialog* show_file_open_confirmations() {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("fileOpenSettingsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto* title = new NativeSettingsTitle("File open confirmations");
+        title->setFixedHeight(60);
+        title->setContentsMargins(24, 0, 24, 0);
+        layout->addWidget(title);
+        auto* ip = new NativeSettingsToggleRow("IP reveal warning");
+        QSettings settings;
+        auto* pane = new desktop_ui::NativeFileOpenConfirmationsPane(
+            client_downloads::read_file_open_preferences(settings), ip, ip->toggleButton(), dialog);
+        pane->setObjectName("fileOpenConfirmationsPane");
+        layout->addWidget(pane);
+
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(6, 10, 10, 10);
+        footer->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        cancel->setObjectName("fileOpenSettingsCancel");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("fileOpenSettingsSave");
+        for (auto* button : {cancel, save}) {
+            button->setAutoDefault(false);
+            button->setProperty("nativeCallFooter", true);
+            style_native_box_button(button);
+            button->setFixedHeight(34);
+            footer->addWidget(button);
+        }
+        layout->addLayout(footer);
+        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+        const auto generation = session_generation_;
+        const auto provider = client_;
+        const auto account = download_owner_key();
+        connect(save, &QPushButton::clicked, dialog, [this, dialog, pane, generation, provider, account] {
+            if (shutting_down_ || client_ != provider || session_generation_ != generation || download_owner_key() != account) {
+                dialog->reject();
+                return;
+            }
+            QSettings live;
+            if (!client_downloads::set_file_open_preferences(live, pane->preferences())) {
+                pane->set_error("The file opening settings could not be saved.");
+                return;
+            }
+            dialog->accept();
+        });
+        dialog->resize(364, layout->sizeHint().height());
+        present_dialog(dialog);
+        return dialog;
+    }
+
     void add_account_inactivity_section(QVBoxLayout* body, QDialog* page) {
         native_settings_section(body, "Delete my account");
         auto* row = native_settings_row(body, "If away for...", "Loading...");
@@ -19076,6 +19138,29 @@ protected:
                     }
                 });
             }
+        });
+        auto* file_confirmations = new QWidget();
+        file_confirmations->setObjectName("privacyFileConfirmationsSection");
+        auto* confirmations_layout = new QVBoxLayout(file_confirmations);
+        confirmations_layout->setContentsMargins(0, 0, 0, 0);
+        confirmations_layout->setSpacing(0);
+        native_settings_section(confirmations_layout, "File open confirmations");
+        auto* extensions = native_settings_row(confirmations_layout, "Extensions whitelist");
+        extensions->setObjectName("privacyFileConfirmationsRow");
+        native_settings_help(confirmations_layout,
+                             "Open files with the following extensions without additional confirmation.");
+        sheet.body->addWidget(file_confirmations);
+        const auto refresh_confirmations = [section = QPointer<QWidget>(file_confirmations)] {
+            if (section) {
+                QSettings settings;
+                section->setVisible(client_downloads::has_file_open_overrides(
+                    client_downloads::read_file_open_preferences(settings)));
+            }
+        };
+        refresh_confirmations();
+        connect(extensions, &QPushButton::clicked, sheet.dialog, [this, page = sheet.dialog, refresh_confirmations] {
+            auto* editor = show_file_open_confirmations();
+            connect(editor, &QDialog::finished, page, refresh_confirmations);
         });
         add_account_inactivity_section(sheet.body, sheet.dialog);
         sheet.body->addStretch(); present_dialog(sheet.dialog);
@@ -19954,6 +20039,139 @@ protected:
 
     std::function<void(QString, desktop_ui::NativeDownloadPathPane::FolderResult)> download_path_picker_;
     client_downloads::TemporaryDownloads temporary_downloads_;
+
+    std::unique_ptr<client_downloads::LocalDownloadIndex> local_download_index_;
+    std::function<bool(client_downloads::FileOpenAction, QString)> download_open_operation_;
+
+    client_downloads::LocalDownloadIndex& local_download_index() {
+        if (!local_download_index_) {
+            const auto root = args_.smoke_save_dir.empty()
+                ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
+                : qstr(args_.smoke_save_dir);
+            const auto path = root.isEmpty() ? QString() : QDir(root).filePath("local-download-index.json");
+            local_download_index_ = std::make_unique<client_downloads::LocalDownloadIndex>(path);
+        }
+        return *local_download_index_;
+    }
+
+    QString download_owner_key() const {
+        const auto scope = qstr(store_.account_scope());
+        const auto user = qstr(store_.current_user_id());
+        if (scope.isEmpty() || user.isEmpty()) {
+            return {};
+        }
+        return QString::fromUtf8(QJsonDocument(QJsonArray{scope, user}).toJson(QJsonDocument::Compact));
+    }
+
+    bool try_open_downloaded_attachment(const QString& attachment) {
+        const auto peer = store_.selected_conversation_id();
+        if (preview_content_sharing_disabled(peer)) {
+            return true;
+        }
+        const auto account = download_owner_key();
+        if (account.isEmpty() || peer.empty()) {
+            return false;
+        }
+        const auto record = local_download_index().find({account, qstr(peer), attachment});
+        if (!record) {
+            return false;
+        }
+
+        const auto generation = session_generation_;
+        const auto provider = client_;
+        const QPointer<DesktopWindow> window(this);
+        const auto current = [window, provider, generation, peer, record] {
+            return window && !window->shutting_down_ && window->client_ == provider
+                && window->session_generation_ == generation && window->download_owner_key() == record->key.account
+                && window->store_.selected_conversation_id() == peer
+                && !window->preview_content_sharing_disabled(peer)
+                && client_downloads::LocalDownloadIndex::valid(*record);
+        };
+        const auto open = [window, current, path = record->path](client_downloads::FileOpenAction action) {
+            if (!current()) {
+                return;
+            }
+            if (const auto& operation = window->download_open_operation_) {
+                if (!operation(action, path)) {
+                    window->show_native_toast("Could not open this file.");
+                }
+                return;
+            }
+            const auto& args = window->args_;
+            if (args.ui_preview || args.preview_smoke || args.gui_smoke || args.ui_workflow_smoke || args.smoke) {
+                window->show_native_toast("File opening is unavailable in this preview.");
+                return;
+            }
+            if (!desktop_ui::platform::open_local_file(action, path)) {
+                window->show_native_toast("Could not open this file.");
+            }
+        };
+        QSettings settings;
+        const auto type = client_downloads::detect_file_launch_type(record->path);
+        const auto decision = client_downloads::decide_file_open(type, client_downloads::read_file_open_preferences(settings));
+        if (decision.action != client_downloads::FileOpenAction::Confirm) {
+            open(decision.action);
+            return true;
+        }
+
+        const auto executable = decision.warning == client_downloads::FileWarning::Executable;
+        const auto extension = "." + type.extension;
+        const auto message = decision.warning == client_downloads::FileWarning::IpReveal
+            ? QStringLiteral("Opening this file can potentially expose your IP address to its creator. Continue?")
+            : executable
+                ? QString("This file has the extension %1. It may harm your computer. Continue?").arg(extension)
+                : QString("This file has the extension %1. Are you sure you want to open it?").arg(extension);
+        auto* dialog = new NativeMessageDialog(this, {}, message, QMessageBox::Yes | QMessageBox::No,
+                                               QMessageBox::No, executable ? "Run" : "Open", "Cancel");
+        dialog->setObjectName("fileOpenWarningModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        QPointer<NativeCheckBox> remember;
+        if (decision.can_remember) {
+            const bool ip_warning = decision.warning == client_downloads::FileWarning::IpReveal;
+            remember = new NativeCheckBox(executable || ip_warning ? "Don't ask me again" : "Remember for this file type");
+            remember->setObjectName("fileOpenRemember");
+            remember->setFixedWidth(272);
+            dialog->appendContent(remember, 8, 0);
+            auto* hint = new QLabel("You can later edit trusted file types in Settings > Privacy and Security > "
+                                    "File open confirmations.");
+            hint->setObjectName("fileOpenRememberHint");
+            hint->setTextFormat(Qt::PlainText);
+            hint->setWordWrap(true);
+            hint->setFixedWidth(272);
+            hint->setContentsMargins(0, 8, 0, 0);
+            const auto color = native_resolved_color("windowSubTextFg", QColor("#707579"));
+            hint->setStyleSheet(QString("color:%1;font-size:14px;background:transparent;").arg(color.name()));
+            dialog->appendContent(hint, 0, 0);
+            hint->hide();
+            connect(remember, &QCheckBox::toggled, dialog, [dialog, hint](bool checked) {
+                hint->setVisible(checked);
+                dialog->refreshContentGeometry();
+            });
+        }
+        dialog->setConfirmationHandler(
+            [page = QPointer<NativeMessageDialog>(dialog), current, open, remember, type, decision] {
+                if (!page) {
+                    return;
+                }
+                if (!current()) {
+                    page->reject();
+                    return;
+                }
+                if (remember && remember->isChecked()) {
+                    QSettings live;
+                    auto preferences = client_downloads::read_file_open_preferences(live);
+                    if (!client_downloads::remember_file_confirmation(preferences, type, decision)
+                        || !client_downloads::set_file_open_preferences(live, preferences)) {
+                        page->setErrorMessage("The file opening settings could not be saved.");
+                        return;
+                    }
+                }
+                page->accept();
+                open(client_downloads::FileOpenAction::Open);
+            });
+        present_dialog(dialog);
+        return true;
+    }
 
     QString temporary_download_owner() const {
         const auto scope = qstr(store_.account_scope());
@@ -35162,6 +35380,71 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(previous.open(QIODevice::ReadOnly) && previous.readAll() == "existing",
                             "automatic download overwrote an existing file");
                     std::cout << "[ok ] desktop downloaded into the configured folder without overwriting an existing file\n";
+                    downloaded.close();
+                    QString reopened_path;
+                    int opened = 0;
+                    download_open_operation_ = [&](client_downloads::FileOpenAction action, QString path) {
+                        if (action == client_downloads::FileOpenAction::Open) {
+                            reopened_path = std::move(path);
+                            ++opened;
+                        }
+                        return true;
+                    };
+                    const auto click_attachment = [&] {
+                        QMetaObject::invokeMethod(messages_, "attachmentDownloadRequested", Qt::DirectConnection,
+                                                  Q_ARG(QString, qstr(queued.message_id)));
+                    };
+                    click_attachment();
+                    require(wait_for([&] { return opened == 1; })
+                                && QDir::cleanPath(reopened_path) == QDir::cleanPath(downloaded.fileName()),
+                            "the second attachment click did not reopen the downloaded file");
+                    QFile executable(QDir(destination).filePath("confirmation-fixture.exe"));
+                    const QByteArray payload("plain text fixture");
+                    require(executable.open(QIODevice::WriteOnly) && executable.write(payload) == payload.size(),
+                            "could not write the file open confirmation fixture");
+                    executable.close();
+                    require(local_download_index().record(
+                                {download_owner_key(), qstr(store_.selected_conversation_id()), attachment_id_for_message(qstr(queued.message_id))},
+                                executable.fileName()),
+                            "could not index the file open confirmation fixture");
+                    click_attachment();
+                    auto* warning = static_cast<NativeMessageDialog*>(first_top_level("fileOpenWarningModal"));
+                    auto* cancel = warning ? warning->standardButton(QMessageBox::No) : nullptr;
+                    require(cancel && opened == 1, "the executable did not wait for confirmation");
+                    auto* remember = warning->findChild<QCheckBox*>("fileOpenRemember");
+                    require(remember && !remember->isChecked(), "the file warning did not default to asking again");
+                    remember->click();
+                    cancel->click();
+                    require(wait_for([&] { return !first_top_level("fileOpenWarningModal"); }) && opened == 1,
+                            "cancelling the executable warning opened the fixture");
+                    click_attachment();
+                    warning = static_cast<NativeMessageDialog*>(first_top_level("fileOpenWarningModal"));
+                    auto* run = warning ? warning->standardButton(QMessageBox::Yes) : nullptr;
+                    require(run && opened == 1, "the executable warning could not be reopened");
+                    remember = warning->findChild<QCheckBox*>("fileOpenRemember");
+                    require(remember && !remember->isChecked(), "cancelling stored the extension exception");
+                    remember->click();
+                    run->click();
+                    require(wait_for([&] { return opened == 2; })
+                                && QDir::cleanPath(reopened_path) == QDir::cleanPath(executable.fileName()),
+                            "confirming the executable warning did not invoke the file opener");
+                    download_open_operation_ = {};
+                    show_native_privacy_page();
+                    auto* privacy = first_top_level("privacySettingsModal");
+                    auto* extensions = privacy ? privacy->findChild<QPushButton*>("privacyFileConfirmationsRow") : nullptr;
+                    require(extensions && extensions->isVisible(), "Privacy did not show the trusted extension settings");
+                    extensions->click();
+                    auto* settings = first_top_level("fileOpenSettingsModal");
+                    auto* editor = settings ? settings->findChild<QPlainTextEdit*>("fileOpenExtensions") : nullptr;
+                    auto* save = settings ? settings->findChild<QPushButton*>("fileOpenSettingsSave") : nullptr;
+                    require(editor && save && editor->toPlainText() == "exe", "Privacy did not read back the remembered extension");
+                    editor->clear();
+                    save->click();
+                    require(wait_for([&] { return !first_top_level("fileOpenSettingsModal") && !extensions->isVisible(); }),
+                            "removing the extension exception did not hide the Privacy section");
+                    modal_host_->dismissAll();
+                    std::cout << "[ok ] desktop reopened a saved attachment and enforced executable confirmation\n";
+
 
                 }
                 std::cout << (as_file
@@ -45498,6 +45781,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     set_transfer_progress("Save failed", 0);
                     append_line("[error] " + result.error);
                     return;
+                }
+                desktop_ui::platform::postprocess_downloaded_file(result.path);
+                const auto account = download_owner_key();
+                if (!account.isEmpty() && !conversation_id.empty()
+                    && !local_download_index().record(
+                        {account, qstr(conversation_id), attachment_id}, result.path)) {
+                    show_native_toast("The file was saved, but its local download record could not be updated.");
                 }
                 set_transfer_progress("Saved " + str(QFileInfo(result.path).fileName()), 100);
                 statusBar()->showMessage("Attachment saved");

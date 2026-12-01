@@ -78,6 +78,9 @@ target_sources(app_desktop PRIVATE
     app_desktop/settings/account_inactivity_pane.h
     app_desktop/settings/native_download_path_pane.cpp
     app_desktop/settings/native_download_path_pane.h
+    app_desktop/settings/native_file_open_confirmations_pane.cpp
+    app_desktop/settings/native_file_open_confirmations_pane.h
+    app_desktop/platform/local_file_actions.cpp app_desktop/platform/local_file_actions.h
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h
@@ -286,4 +289,8 @@ if(APPLE AND NOT TELEGRAM_LIKE_TARGET_IS_IOS AND NOT TELEGRAM_LIKE_SKIP_MACDEPLO
     else()
         message(STATUS "macdeployqt not found; app_desktop.app will require Qt on the runtime path")
     endif()
+endif()
+
+if(WIN32)
+    target_link_libraries(app_desktop PRIVATE shell32 advapi32)
 endif()
