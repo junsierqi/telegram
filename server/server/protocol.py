@@ -94,6 +94,7 @@ class ErrorCode(StrEnum):
     CALL_PRIVACY_CONFLICT = "call_privacy_conflict"
     FORWARD_PRIVACY_CONFLICT = "forward_privacy_conflict"
     PROFILE_PHOTO_PRIVACY_CONFLICT = "profile_photo_privacy_conflict"
+    PROFILE_PHOTOS_CONFLICT = "profile_photos_conflict"
     PROFILE_BIO_PRIVACY_CONFLICT = "profile_bio_privacy_conflict"
     GROUP_MEMBER_TAG_CONFLICT = "group_member_tag_conflict"
     STORY_ALBUM_CONFLICT = "story_album_conflict"
@@ -235,6 +236,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CALL_PRIVACY_CONFLICT: "Your call privacy settings changed on another device. Reload and try again.",
     ErrorCode.FORWARD_PRIVACY_CONFLICT: "Your forwarded message privacy settings changed on another device. Reload and try again.",
     ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT: "Your profile photo privacy settings changed on another device. Reload and try again.",
+    ErrorCode.PROFILE_PHOTOS_CONFLICT: "Your profile photos changed on another device. Reload and try again.",
     ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT: "Your bio privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_PRIVACY_CONFLICT: "Your voice message privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_MESSAGES_RESTRICTED: "This person limits who can send them voice and video messages.",
@@ -614,6 +616,9 @@ class MessageType(StrEnum):
     CONVERSATION_ARCHIVE_TOGGLE_RESPONSE = "conversation_archive_toggle_response"
     # M101 profile + group avatars
     PROFILE_AVATAR_UPDATE_REQUEST = "profile_avatar_update_request"
+    PROFILE_PHOTOS_GET_REQUEST = "profile_photos_get_request"
+    PROFILE_PHOTO_DELETE_REQUEST = "profile_photo_delete_request"
+    PROFILE_PHOTOS_RESPONSE = "profile_photos_response"
     PROFILE_AVATAR_UPDATE_RESPONSE = "profile_avatar_update_response"
     CONVERSATION_AVATAR_UPDATE_REQUEST = "conversation_avatar_update_request"
     CONVERSATION_AVATAR_UPDATE_RESPONSE = "conversation_avatar_update_response"
@@ -2270,6 +2275,20 @@ class ProfileAvatarUpdateResponsePayload:
 
 
 @dataclass(slots=True)
+class ProfilePhotosRequestPayload:
+    photo_id: str = ""
+    revision: int | None = None
+
+
+@dataclass(slots=True)
+class ProfilePhotosResponsePayload:
+    user_id: str
+    revision: int
+    current_photo_id: str
+    photo_ids: list[str]
+
+
+@dataclass(slots=True)
 class ConversationAvatarUpdateRequestPayload:
     """Set or clear a group/conversation avatar. Only participants may
     update; UNKNOWN_CONVERSATION + CONVERSATION_ACCESS_DENIED enforced."""
@@ -3031,6 +3050,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ProfileAvatarUpdateRequestPayload(
             avatar_attachment_id=payload.get("avatar_attachment_id", ""),
         )
+    if message_type in (MessageType.PROFILE_PHOTOS_GET_REQUEST, MessageType.PROFILE_PHOTO_DELETE_REQUEST):
+        return ProfilePhotosRequestPayload(photo_id=payload.get("photo_id", ""), revision=payload.get("revision"))
     if message_type == MessageType.AVATAR_UPLOAD_REQUEST:
         return AvatarUploadRequestPayload(content_b64=payload["content_b64"], conversation_id=payload.get("conversation_id", ""))
     if message_type == MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST:

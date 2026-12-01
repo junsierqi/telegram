@@ -3414,6 +3414,53 @@ AckResult ControlPlaneClient::update_profile_avatar(const std::string& attachmen
         "profile_avatar_update_response");
 }
 
+static backend::ProfilePhotosResult parse_profile_photos(const std::optional<std::string>& response) {
+    backend::ProfilePhotosResult result;
+    const auto body = parse_domain_response(response, "profile_photos_response", result);
+    if (!body) {
+        return result;
+    }
+    result.user_id = extract_string(*body, "user_id");
+    result.current_photo_id = extract_string(*body, "current_photo_id");
+    const auto* revision = find_member(*body, "revision");
+    const auto* photos = find_member(*body, "photo_ids");
+    if (result.user_id.empty() || !revision || !std::holds_alternative<double>(revision->storage)
+        || !photos || !photos->is_array()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto value = std::get<double>(revision->storage);
+    if (!(value >= 0 && value <= 9007199254740991.0) || value != std::floor(value)) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.revision = static_cast<long long>(value);
+    for (const auto& photo : *photos->as_array()) {
+        const auto* id = std::get_if<std::string>(&photo.storage);
+        if (!id || id->empty() || std::find(result.photo_ids.begin(), result.photo_ids.end(), *id) != result.photo_ids.end()) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.photo_ids.push_back(*id);
+    }
+    if (result.current_photo_id.empty() != result.photo_ids.empty()
+        || (!result.photo_ids.empty() && result.photo_ids.front() != result.current_photo_id)) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.ok = true;
+    return result;
+}
+
+backend::ProfilePhotosResult ControlPlaneClient::profile_photos() {
+    return parse_profile_photos(send_and_wait("profile_photos_get_request", "{}"));
+}
+
+backend::ProfilePhotosResult ControlPlaneClient::delete_profile_photo(const std::string& photo_id, long long revision) {
+    const auto payload = "{\"photo_id\":" + quote(photo_id) + ",\"revision\":" + std::to_string(revision) + "}";
+    return parse_profile_photos(send_and_wait("profile_photo_delete_request", payload));
+}
+
 AckResult ControlPlaneClient::update_conversation_avatar(const std::string& conversation_id,
                                                          const std::string& attachment_id) {
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)

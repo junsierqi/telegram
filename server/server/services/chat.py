@@ -1405,7 +1405,10 @@ class ChatService:
                 if photo.conversation_id:
                     self._require_participant(photo.conversation_id, requester_user_id)
                 elif self.profile_photo_for(photo.user_id or "", requester_user_id) != attachment_id:
-                    if photo.user_id != requester_user_id or self._public_profile_photo(requester_user_id) != attachment_id:
+                    own = photo.user_id == requester_user_id
+                    history = self._state.users[requester_user_id].profile_photos if own else []
+                    if not own or (self._public_profile_photo(requester_user_id) != attachment_id
+                                   and attachment_id not in history):
                         raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
                 return AttachmentFetchResponsePayload(
                     attachment_id=attachment_id, conversation_id=photo.conversation_id or "", uploader_user_id=photo.user_id or "",
@@ -1518,23 +1521,89 @@ class ChatService:
             return None
         return self._state.avatar_blobs.pop(photo_id)
 
+    def profile_photos(self, actor: str) -> dict:
+        with self._membership_lock:
+            return self._profile_photos_snapshot(actor)
+
+    def _profile_photos_snapshot(self, actor: str) -> dict:
+        user = self._state.users[actor]
+        photos = list(dict.fromkeys(
+            ([user.avatar_attachment_id] if user.avatar_attachment_id else []) + user.profile_photos
+        ))
+        return {
+            "user_id": actor,
+            "revision": user.profile_photo_revision,
+            "current_photo_id": user.avatar_attachment_id,
+            "photo_ids": photos,
+        }
+
+    def _save_profile_photo_choice(self, actor: str, attachment_id: str) -> str:
+        user = self._state.users[actor]
+        previous = user.avatar_attachment_id
+        if previous == attachment_id:
+            return previous
+        previous_history = user.profile_photos
+        previous_revision = user.profile_photo_revision
+        history = list(dict.fromkeys(([previous] if previous else []) + previous_history))
+        removed = {}
+        if attachment_id:
+            user.profile_photos = [attachment_id] + [photo for photo in history if photo != attachment_id]
+        else:
+            user.profile_photos = []
+            for photo_id in history:
+                photo = self._remove_bound_avatar(photo_id, actor, None)
+                if photo is not None:
+                    removed[photo_id] = photo
+        user.avatar_attachment_id = attachment_id
+        user.profile_photo_revision += 1
+        try:
+            self._state.save_runtime_state()
+        except Exception:
+            user.avatar_attachment_id = previous
+            user.profile_photos = previous_history
+            user.profile_photo_revision = previous_revision
+            self._state.avatar_blobs.update(removed)
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the profile photo. Try again.") from None
+        return attachment_id
+
     def update_profile_avatar(self, actor: str, attachment_id: str) -> str:
         with self._membership_lock:
-            self._require_avatar_attachment(attachment_id, actor)
+            photo = self._state.avatar_blobs.get(attachment_id) if isinstance(attachment_id, str) else None
+            if photo is not None:
+                if photo.user_id != actor or photo.conversation_id is not None:
+                    raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
+            else:
+                self._require_avatar_attachment(attachment_id, actor)
+            return self._save_profile_photo_choice(actor, attachment_id)
+
+    def delete_profile_photo(self, actor: str, photo_id: str, revision: int) -> dict:
+        with self._membership_lock:
             user = self._state.users[actor]
+            if type(revision) is not int or not isinstance(photo_id, str) or not photo_id:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            if revision != user.profile_photo_revision:
+                raise ServiceError(ErrorCode.PROFILE_PHOTOS_CONFLICT)
+            photos = self._profile_photos_snapshot(actor)["photo_ids"]
+            if photo_id not in photos:
+                raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
             previous = user.avatar_attachment_id
-            if previous == attachment_id:
-                return previous
-            old_blob = self._remove_bound_avatar(previous, actor, None)
-            user.avatar_attachment_id = attachment_id
+            previous_history = user.profile_photos
+            previous_revision = user.profile_photo_revision
+            user.profile_photos = [photo for photo in photos if photo != photo_id]
+            if previous == photo_id:
+                user.avatar_attachment_id = next(iter(user.profile_photos), "")
+            removed = self._remove_bound_avatar(photo_id, actor, None)
+            user.profile_photo_revision += 1
             try:
                 self._state.save_runtime_state()
             except Exception:
                 user.avatar_attachment_id = previous
-                if old_blob is not None:
-                    self._state.avatar_blobs[previous] = old_blob
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the profile photo. Try again.") from None
-            return attachment_id
+                user.profile_photos = previous_history
+                user.profile_photo_revision = previous_revision
+                if removed is not None:
+                    self._state.avatar_blobs[photo_id] = removed
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not delete the profile photo. Try again.") from None
+            return self._profile_photos_snapshot(actor)
 
     def update_conversation_avatar(self, conversation_id: str, actor: str,
                                    attachment_id: str) -> tuple[ConversationDescriptor, bool]:
@@ -1594,6 +1663,15 @@ class ChatService:
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             target = conversation if conversation is not None else self._state.users[actor]
             previous = target.avatar_attachment_id
+            if not conversation_id:
+                replacement = "photo_" + secrets.token_hex(16) if content_b64 else ""
+                if replacement:
+                    self._state.avatar_blobs[replacement] = AvatarBlobRecord(replacement, actor, None, content_b64)
+                try:
+                    return self._save_profile_photo_choice(actor, replacement), None
+                except Exception:
+                    self._state.avatar_blobs.pop(replacement, None)
+                    raise
             replacement = "photo_" + secrets.token_hex(16) if content_b64 else ""
             if replacement == previous:
                 return previous, None

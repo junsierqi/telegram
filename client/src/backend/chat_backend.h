@@ -378,6 +378,16 @@ public:
     virtual AckResult set_conversation_pinned(const std::string& conversation_id, bool pinned) = 0;
     virtual AckResult set_conversation_archived(const std::string& conversation_id, bool archived) = 0;
     virtual AckResult update_profile_avatar(const std::string& attachment_id) = 0;
+    virtual ProfilePhotosResult profile_photos() {
+        ProfilePhotosResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ProfilePhotosResult delete_profile_photo(const std::string&, long long) {
+        ProfilePhotosResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual AckResult update_conversation_avatar(const std::string& conversation_id, const std::string& attachment_id) = 0;
     virtual AvatarUploadResult upload_avatar(const std::string&, const std::string&) {
         return {{false, "unsupported", "Uploading photos is unavailable."}, {}};

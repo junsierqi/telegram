@@ -94,6 +94,38 @@ void catch_up(Client& client, chat::ChatStore& store) {
     store.apply_incremental_sync(delta);
 }
 
+void verify_profile_photos(Client& alice, Client& bob) {
+    constexpr unsigned char pixels[] = {
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x55, 0x58, 0x0b,
+        0x00, 0x01, 0x30, 0x00, 0xe3, 0xef, 0x08, 0x14, 0x12, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const std::string image(reinterpret_cast<const char*>(pixels), sizeof(pixels));
+    const auto first = alice.api->upload_avatar({}, image);
+    const auto second = alice.api->upload_avatar({}, image);
+    require(first.ok && second.ok && first.attachment_id != second.attachment_id, "Avatar upload failed");
+    const auto photos = alice.api->profile_photos();
+    require(photos.ok && photos.user_id == "u_alice"
+                && photos.photo_ids == std::vector<std::string>{second.attachment_id, first.attachment_id},
+            "C++ provider lost the actual ordered photo history");
+    require(alice.api->fetch_attachment(first.attachment_id).content == image,
+            "C++ provider cannot read its previous photo");
+    require(!bob.api->fetch_attachment(first.attachment_id).ok, "Previous photo leaked to another account");
+    require(alice.api->update_profile_avatar(first.attachment_id).ok, "Restoring a previous photo failed");
+    require(alice.api->delete_profile_photo(first.attachment_id, photos.revision).error_code == "profile_photos_conflict",
+            "C++ provider lost the photo revision conflict");
+    const auto restored = alice.api->profile_photos();
+    const auto deleted = alice.api->delete_profile_photo(first.attachment_id, restored.revision);
+    require(deleted.ok && deleted.current_photo_id == second.attachment_id
+                && deleted.photo_ids == std::vector<std::string>{second.attachment_id},
+            "Deleting the current photo did not restore the next one");
+    require(alice.api->update_profile_avatar({}).ok && alice.api->profile_photos().photo_ids.empty(),
+            "Clearing the profile left stale history");
+}
+
 void recover(Client& client, chat::ChatStore& store, const std::filesystem::path& cache,
              unsigned short port, const std::string& original, const std::string& offline) {
     store.set_selected_read_active(false);
@@ -147,6 +179,7 @@ int main(int argc, char** argv) {
         chat::ChatStore a, b;
         initialize(alice, a, port_number(argv[1]), "alice");
         initialize(bob, b, port_number(argv[1]), "bob");
+        verify_profile_photos(alice, bob);
         const auto alice_policy = alice.api->account_inactivity_get();
         const auto bob_policy = bob.api->account_inactivity_get();
         require(alice_policy.ok && alice_policy.snapshot && !alice_policy.snapshot->configured

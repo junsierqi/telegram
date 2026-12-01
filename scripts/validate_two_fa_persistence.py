@@ -153,7 +153,7 @@ class RecordingCursor:
         if 'FROM users' in self.query:
             assert 'two_fa_secret' in self.query, 'PG adapter did not select enrollment field'
             return [('u_fixture', 'fixture', 'fixture-hash', 'Fixture', self.fixture_secret,
-                     'fixture-avatar', 'fixture@example.test', '', '')]
+                     'fixture-avatar', 'fixture@example.test', '', '', '[]', 0)]
         return []
 
     def fetchone(self):

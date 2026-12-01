@@ -149,6 +149,8 @@ from .protocol import (
     ConversationArchiveToggleRequestPayload,
     ConversationArchiveToggleResponsePayload,
     ProfileAvatarUpdateRequestPayload,
+    ProfilePhotosRequestPayload,
+    ProfilePhotosResponsePayload,
     ProfileAvatarUpdateResponsePayload,
     ConversationAvatarUpdateRequestPayload,
     ConversationAvatarUpdateResponsePayload,
@@ -766,6 +768,25 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.PROFILE_PHOTOS_GET_REQUEST, MessageType.PROFILE_PHOTO_DELETE_REQUEST):
+            try:
+                assert isinstance(payload, ProfilePhotosRequestPayload)
+                if message_type == MessageType.PROFILE_PHOTO_DELETE_REQUEST:
+                    previous = self._profile_photo_viewers(session.user_id)
+                    result = self.chat_service.delete_profile_photo(session.user_id, payload.photo_id, payload.revision)
+                    self._notify_profile_photo_change(session.user_id, previous | self._profile_photo_viewers(session.user_id))
+                else:
+                    result = self.chat_service.profile_photos(session.user_id)
+                return make_response(
+                    MessageType.PROFILE_PHOTOS_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    payload=ProfilePhotosResponsePayload(**result),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.PROFILE_AVATAR_UPDATE_REQUEST:

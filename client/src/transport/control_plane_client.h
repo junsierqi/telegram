@@ -343,6 +343,8 @@ public:
     [[nodiscard]] AckResult set_conversation_archived(const std::string& conversation_id,
                                                       bool archived);
     [[nodiscard]] AckResult update_profile_avatar(const std::string& attachment_id);
+    [[nodiscard]] backend::ProfilePhotosResult profile_photos() override;
+    [[nodiscard]] backend::ProfilePhotosResult delete_profile_photo(const std::string& photo_id, long long revision) override;
     [[nodiscard]] AckResult update_conversation_avatar(const std::string& conversation_id,
                                                        const std::string& attachment_id);
     [[nodiscard]] backend::AvatarUploadResult upload_avatar(const std::string& conversation_id, const std::string& png_bytes) override;

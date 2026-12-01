@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 27
+POSTGRES_SCHEMA_VERSION = 28
 
 
 class PostgresStateRepository:
@@ -63,6 +63,8 @@ class PostgresStateRepository:
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS email TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT NOT NULL DEFAULT ''")
                 cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_username TEXT")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_photos TEXT NOT NULL DEFAULT '[]'")
+                cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS profile_photo_revision BIGINT NOT NULL DEFAULT 0")
                 cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email) WHERE email <> ''")
                 cur.execute(
                     """
@@ -464,11 +466,11 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM conversations")
                 cur.executemany(
                     """
-                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     """,
                     [
-                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""), u.get("email", ""), u.get("bio", ""), u.get("profile_username"))
+                        (u["user_id"], u["username"], u["password_hash"], u["display_name"], u.get("two_fa_secret", ""), u.get("avatar_attachment_id", ""), u.get("email", ""), u.get("bio", ""), u.get("profile_username"), json.dumps(u.get("profile_photos", [])), u.get("profile_photo_revision", 0))
                         for u in payload.get("users", [])
                     ],
                 )
@@ -644,7 +646,7 @@ class PostgresStateRepository:
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username FROM users")
+                cur.execute("SELECT user_id, username, password_hash, display_name, two_fa_secret, avatar_attachment_id, email, bio, profile_username, profile_photos, profile_photo_revision FROM users")
                 users = [
                     {
                         "user_id": row[0],
@@ -656,6 +658,8 @@ class PostgresStateRepository:
                         "email": row[6],
                         "bio": row[7],
                         "profile_username": row[8],
+                        "profile_photos": json.loads(row[9]),
+                        "profile_photo_revision": row[10],
                     }
                     for row in cur.fetchall()
                 ]

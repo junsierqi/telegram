@@ -62,7 +62,8 @@ def verify(**storage):
         bob.request(MessageType.UNBLOCK_USER_REQUEST, {"target_user_id": alice.actor})
         replacement = alice.request(upload, {"content_b64": AVATAR_FIXTURE})["payload"]["avatar_attachment_id"]
         assert replacement != photo
-        error(bob, fetch, {"attachment_id": photo}, "unknown_attachment")
+        error(bob, fetch, {"attachment_id": photo}, "attachment_access_denied")
+        assert alice.request(fetch, {"attachment_id": photo})["payload"]["content_b64"] == AVATAR_FIXTURE
         assert bob.request(fetch, {"attachment_id": replacement})["payload"]["content_b64"] == AVATAR_FIXTURE
 
     app = ServerApplication(**storage)

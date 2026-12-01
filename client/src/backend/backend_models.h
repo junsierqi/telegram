@@ -611,6 +611,13 @@ struct AvatarUploadResult : AckResult {
     std::string attachment_id;
 };
 
+struct ProfilePhotosResult : AckResult {
+    std::string user_id;
+    long long revision = 0;
+    std::string current_photo_id;
+    std::vector<std::string> photo_ids;
+};
+
 struct ProfileUsernameCheckResult : AckResult {
     std::string username;
 };
