@@ -11,6 +11,8 @@ from threading import RLock
 from .crypto import hash_password
 from .repositories import PostgresStateRepository
 
+TOMBSTONE_USER_ID = "u_deleted"
+
 
 class _ClosingConnection(sqlite3.Connection):
     def __exit__(self, exc_type, exc_value, traceback) -> bool:

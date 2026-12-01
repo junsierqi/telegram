@@ -25,11 +25,10 @@ from typing import Callable, Optional
 
 from ..crypto import verify_password
 from ..protocol import ErrorCode, ServiceError
-from ..state import InMemoryState
+from ..state import InMemoryState, TOMBSTONE_USER_ID
 from .two_fa import TwoFAService, verify_totp
 
 
-TOMBSTONE_USER_ID = "u_deleted"
 TOMBSTONE_DISPLAY = "Deleted Account"
 _DELETION_FIELDS = (
     "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
@@ -203,17 +202,25 @@ class AccountLifecycleService:
         # the deleted account just shows up as "Deleted Account").
         messages_tombstoned = 0
         for conv in state.conversations.values():
-            conv.join_requests.pop(user_id, None)
+            changed = conv.join_requests.pop(user_id, None) is not None
+            if conv.roles.pop(user_id, None) is not None:
+                changed = True
+            if conv.read_markers.pop(user_id, None) is not None:
+                changed = True
             # Replace participant references too — the deleted user shouldn't
             # remain in the participant list.
             if user_id in conv.participant_user_ids:
-                conv.participant_user_ids = [
-                    p for p in conv.participant_user_ids if p != user_id
-                ]
+                remaining = [peer for peer in conv.participant_user_ids if peer != user_id]
+                if conv.effective_peer_kind == "user" and remaining and TOMBSTONE_USER_ID not in remaining:
+                    remaining.append(TOMBSTONE_USER_ID)
+                    conv.title = TOMBSTONE_DISPLAY
+                conv.participant_user_ids = remaining
+                changed = True
             tags = conv.group_policy.get("member_tags", {})
             if user_id in tags:
                 conv.group_policy = {**conv.group_policy, "tag_revision": conv.group_policy["tag_revision"] + 1,
                     "member_tags": {peer: tag for peer, tag in tags.items() if peer != user_id}}
+                changed = True
             for msg in conv.messages:
                 if msg.get("sender_user_id") == user_id:
                     msg["sender_user_id"] = TOMBSTONE_USER_ID
@@ -221,6 +228,12 @@ class AccountLifecycleService:
                     msg["deleted"] = True
                     msg.pop("attachment_id", None)
                     messages_tombstoned += 1
+                    changed = True
+            if changed:
+                # Membership and message tombstones commit together. Older
+                # viewers need a fresh authoritative snapshot of this chat.
+                conv.change_seq += 1
+                conv.changes.clear()
 
         orphaned_media = []
         visible_attachments = {

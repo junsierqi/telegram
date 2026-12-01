@@ -45,7 +45,7 @@ from ..protocol import (
 )
 from ..state import (
     AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
-    InMemoryState, InviteLinkRecord, JoinRequestRecord,
+    InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
 )
 from .attachment_store import AttachmentBlobStore
 from .archive import ArchiveService
@@ -2774,6 +2774,8 @@ class ChatService:
         if conversation.effective_peer_kind == "channel" or len(conversation.participant_user_ids) != 2:
             return conversation
         recipient = next((peer for peer in conversation.participant_user_ids if peer != user_id), "")
+        if conversation.effective_peer_kind == "user" and recipient == TOMBSTONE_USER_ID:
+            raise ServiceError(ErrorCode.UNKNOWN_USER, "This account was deleted.")
         if any(entry.target_user_id == user_id for entry in self._state.blocked_users.get(recipient, ())):
             raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
         return conversation
@@ -2987,6 +2989,8 @@ class ChatService:
     def _changes_after(
         self, conversation: ConversationRecord, version: int
     ) -> list[dict[str, object]] | None:
+        if not conversation.changes and version < conversation.change_seq:
+            return None
         if conversation.changes:
             oldest_version = int(conversation.changes[0].get("version", 0))
             if version < oldest_version - 1:

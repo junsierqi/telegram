@@ -28512,18 +28512,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_header_peer_menus();
         const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
         const auto wait=[](auto ready) { QElapsedTimer timer; timer.start(); while(!ready() && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(10,&loop,&QEventLoop::quit); loop.exec(); } return ready(); };
-        const auto oldProvider=client_; const auto oldPeer=store_.selected_conversation_id(); const auto oldField=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
+        const auto oldProvider=client_; const auto oldStore=store_; const auto oldField=conversation_->text(); const auto oldDraft=composer_snapshot(); const auto oldDrafts=composer_drafts_; const auto oldBefore=composer_before_edit_; const auto oldDraftPeer=composer_draft_peer_;
         const auto oldCalls=preview_calls_; const auto oldOwner=preview_calls_owner_; const auto oldGeneration=preview_calls_generation_; const auto oldNames=sender_names_;
-        const auto restore=qScopeGuard([this,oldProvider,oldPeer,oldField,oldDraft,oldDrafts,oldBefore,oldDraftPeer,oldCalls,oldOwner,oldGeneration,oldNames] {
+        const auto restore=qScopeGuard([this,oldProvider,oldStore,oldField,oldDraft,oldDrafts,oldBefore,oldDraftPeer,oldCalls,oldOwner,oldGeneration,oldNames] {
             modal_host_->dismissAll(); if(native_call_window_) native_call_window_->close();
             client_=oldProvider;
-            store_.set_selected_conversation(oldPeer); conversation_->setText(oldField); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer;
+            store_=oldStore; conversation_->setText(oldField); render_store(); apply_composer_snapshot(oldDraft); composer_drafts_=oldDrafts; composer_before_edit_=oldBefore; composer_draft_peer_=oldDraftPeer;
             preview_calls_=oldCalls; preview_calls_owner_=oldOwner; preview_calls_generation_=oldGeneration; sender_names_=oldNames;
         });
         const auto button=[](QWidget* owner,const QString& text)->QPushButton* { for(auto* action:owner->findChildren<QPushButton*>()) if(action->text()==text) return action; return nullptr; };
         const auto capture=[this](QWidget* widget,const QString& name) { if(!args_.smoke_save_dir.empty()) widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+"-runtime.png")); };
         const auto mouse=[](QWidget* widget,QPoint point,QEvent::Type type,Qt::MouseButtons held) { QMouseEvent event(type,QPointF(point),QPointF(widget->mapToGlobal(point)),Qt::LeftButton,held,Qt::NoModifier); QApplication::sendEvent(widget,&event); };
         const auto click=[&](QWidget* widget,QPoint point) { mouse(widget,point,QEvent::MouseButtonPress,Qt::LeftButton); mouse(widget,point,QEvent::MouseButtonRelease,Qt::NoButton); };
+        if (client_ && !client_->user_id().empty()) store_.set_current_user(client_->user_id());
+        store_.apply_sync(gui_smoke_reference_sync());
         preview_calls_owner_.reset(); prepare_preview_call_history(); const auto fixtures=preview_calls_;
         const int previousNav=settings_nav_->currentRow(),previousStack=details_stack_->currentIndex();
         show_account_drawer(); require(wait([this] { return account_drawer_ && account_drawer_->isVisible(); }),"Calls drawer missing");
@@ -36807,6 +36809,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 store_.set_current_user(account->user_id());
                 active_cache_file_ = str(cache_path);
                 logged_in_ = true;
+                const auto history = account->open_direct_conversation("u_bob");
+                require(history.ok && !history.conversation.conversation_id.empty(),
+                        "could not open the disposable account's chat");
+                require(account->send_message(history.conversation.conversation_id, "Content that must be withdrawn").ok,
+                        "could not create the disposable account's message");
                 const auto open_delete = [&] {
                     advanced_delete_->click();
                     auto* page = dynamic_cast<NativeMessageDialog*>(first_top_level("accountDeleteConfirmation"));
@@ -36836,6 +36843,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(probe && probe->connect(args_.host, args_.port), "could not check the deleted account");
                 const auto denied = probe->login("desktop_delete_fixture", "desktop_delete_secret", "desktop-delete-probe");
                 require(!denied.ok && denied.error_code == "invalid_credentials", "the service still authenticated a deleted account");
+                require(probe->login("bob", "bob_pw", "desktop-deleted-peer-viewer").ok,
+                        "could not sign in as the surviving participant");
+                client_ = probe;
+                ++session_generation_;
+                logged_in_ = true;
+                store_.set_account_scope("desktop-workflow/deleted-peer");
+                store_.set_current_user(probe->user_id());
+                const auto surviving = probe->conversation_sync();
+                require(surviving.ok, "could not reload the surviving participant's history");
+                store_.apply_sync(surviving);
+                store_.set_selected_conversation(history.conversation.conversation_id);
+                render_store();
+                require(selected_peer_read_only() && composer_wrap_->isHidden()
+                        && chat_header_title_->text() == "Deleted Account",
+                        "the surviving participant's desktop did not show the deleted account as read-only");
                 std::cout << "[ok ] desktop account deletion confirmed, rejected invalid credentials, and signed out after service success\n";
             }
             std::cout << "desktop ui workflow smoke ok\n";
@@ -39929,6 +39951,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool selected_peer_read_only() const {
         const auto* peer=store_.selected_conversation();
         if(!peer || !client_) return false;
+        if (peer->peer_kind == "user" && peer_user_id_for(*peer) == QStringLiteral("u_deleted")) return true;
         if (peer->peer_kind == "channel" && !desktop_ui::is_preview_backend(*client_)) {
             const auto role = peer->roles.find(store_.current_user_id());
             return role == peer->roles.end() || (role->second != "owner" && role->second != "admin");

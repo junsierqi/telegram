@@ -289,8 +289,20 @@ def check_delete_write_failure(**storage):
             assert deleting.result(5)["type"] == "error"
             assert sending.result(5)["type"] == "message_deliver"
 
+        before_delete = bob.request(MessageType.CONVERSATION_SYNC, {})["payload"]["conversations"]
+        previous = next(conversation for conversation in before_delete if conversation["conversation_id"] == peer)
         accepted = alice.request(delete, {"password": "alice_pw"})
         assert accepted["type"] == "account_delete_response", accepted["type"]
+        sync = bob.request(MessageType.CONVERSATION_SYNC, {
+            "cursors": {peer: previous["messages"][-1]["message_id"]},
+            "versions": {peer: previous["version"]},
+        })["payload"]
+        changed, = [row for row in sync["conversations"] if row["conversation_id"] == peer]
+        assert changed["full_snapshot"] and changed["version"] > previous["version"]
+        assert any(message.get("deleted") and message["sender_user_id"] == "u_deleted" for message in changed["messages"])
+        assert changed["title"] == "Deleted Account" and set(changed["participant_user_ids"]) == {"u_bob", "u_deleted"}
+        denied = bob.request(send, {"conversation_id": peer, "text": "cannot send to a deleted account"})
+        assert denied["type"] == "error" and denied["payload"]["code"] == "unknown_user"
         restored = ServerApplication(**storage)
         assert "u_alice" not in restored.state.users and "u_bob" in restored.state.users
         saved = restored.state.conversations[peer].messages

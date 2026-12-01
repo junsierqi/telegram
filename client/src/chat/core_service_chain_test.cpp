@@ -218,6 +218,15 @@ int main(int argc, char** argv) {
                 && !wire::parse_session_end_event(ended, other_device.api->session_id(), "u_alice"),
                 "The shared parser accepted a session end event for another session or user");
         require(other_device.api->conversation_sync().error_code == "invalid_session", "The revoked backend could still sync");
+        require(alice.api->account_delete("alice_pw", "").ok, "The test account could not be deleted");
+        catch_up(bob, restored_b);
+        const auto& deleted = message(restored_b, original);
+        require(deleted.deleted && deleted.text.empty() && deleted.sender_user_id == "u_deleted",
+                "An incremental catch-up left the deleted account's message visible");
+        require(conversation(restored_b).title == "Deleted Account" && conversation(restored_b).participant_user_ids.size() == 2,
+                "The deleted private chat lost its read-only peer identity");
+        require(bob.api->send_message(peer, "cannot send").error_code == "unknown_user",
+                "A deleted private chat still accepted new messages");
         std::cout << "complete" << std::endl;
         return 0;
     } catch (const std::exception& error) {
