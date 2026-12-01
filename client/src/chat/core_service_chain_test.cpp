@@ -80,6 +80,10 @@ void initialize(Client& client, chat::ChatStore& store, unsigned short port, con
     store.set_selected_read_active(false);
     const auto sync = client.api->conversation_sync();
     require(sync.ok && sync.full_snapshot, "Initial real snapshot failed");
+    for (const auto& room : sync.conversations) {
+        require(room.unread_count && *room.unread_count >= 0,
+                "Real service sync omitted its authoritative unread total");
+    }
     store.apply_sync(sync);
     store.set_selected_conversation(peer);
 }

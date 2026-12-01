@@ -43,6 +43,8 @@ python scripts/audit_service_persistence.py --output artifacts/service-data-cove
 
 ## 契约中已观察到的单位与边界
 
+会话同步携带服务端按当前账号计算的未读总数，统计覆盖整个会话，并排除本人消息、定时消息、已删除和对当前账号隐藏的消息。读标记按消息的存储顺序确定位置。共享 C++ 客户端在完整与增量同步时采用该值，旧接口缺少该字段时保留兼容处理。桌面状态和托盘应读取同一会话状态。
+
 | 字段 | 当前语义 | 后续约束 |
 | --- | --- | --- |
 | session/user/device/conversation/message/attachment ID | 不透明字符串，各提供器拥有自己的命名空间 | 客户端不得从前缀猜权限；账号作用域包含提供器/服务端及用户 |
