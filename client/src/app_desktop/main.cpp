@@ -37459,7 +37459,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     boot_args.user.clear();
                     boot_args.password.clear();
                     boot_args.cache_file.clear();
-                    boot_args.cache_file_set = true;
                     DesktopWindow boot(boot_args);
                     require(boot.local_desktop_locked_ && boot.local_lock_page_ && boot.centralWidget()->isHidden(),
                             "a fresh desktop window exposed the shell before unlocking");
