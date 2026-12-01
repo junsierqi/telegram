@@ -512,3 +512,6 @@ add_executable(document_media_test media/document_media_test.cpp)
 target_link_libraries(document_media_test PRIVATE client_core)
 add_executable(sticker_document_test media/sticker_document_test.cpp)
 target_link_libraries(sticker_document_test PRIVATE client_core)
+
+add_executable(message_send_options_test chat/message_send_options_test.cpp)
+target_link_libraries(message_send_options_test PRIVATE client_core)

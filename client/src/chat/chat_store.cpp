@@ -54,15 +54,6 @@ std::size_t extract_size(const JsonObject& object, std::string_view key) {
     return 0;
 }
 
-std::size_t extract_payload_size(const std::string& envelope, std::string_view key) {
-    JsonParser parser(envelope);
-    JsonValue root;
-    if (!parser.parse(root) || !root.is_object()) return 0;
-    const auto* payload = find_member(*root.as_object(), "payload");
-    if (!payload || !payload->is_object()) return 0;
-    return extract_size(*payload->as_object(), key);
-}
-
 std::optional<backend::GroupMemberTagSnapshot> read_group_member_tags(const JsonObject& fields) {
     const auto* tags = find_member(fields, "group_member_tags");
     if (!tags || !tags->is_object()) return std::nullopt;
@@ -606,18 +597,19 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
     const std::string conversation_id = extract_payload_string(envelope_json, "conversation_id");
     if (conversation_id.empty()) return;
 
-    std::optional<backend::ChecklistSnapshot> checklist;
-    if (type == "checklist_updated" || type == "message_deliver") {
+    if (type == "checklist_updated") {
         JsonValue root;
         if (JsonParser(envelope_json).parse(root) && root.is_object()) {
             const auto* payload = find_member(*root.as_object(), "payload");
-            if (payload && payload->is_object()) checklist = transport::read_checklist(*payload->as_object());
+            if (payload && payload->is_object()) {
+                const auto& fields = *payload->as_object();
+                if (auto checklist = transport::read_checklist(fields)) {
+                    apply_checklist_snapshot(conversation_id, string_or_empty(fields, "message_id"),
+                                             std::move(*checklist));
+                }
+            }
         }
-        if (type == "checklist_updated") {
-            if (checklist) apply_checklist_snapshot(conversation_id, extract_payload_string(envelope_json, "message_id"),
-                std::move(*checklist));
-            return;
-        }
+        return;
     }
     if (type == "poll_updated") {
         JsonValue root;
@@ -645,27 +637,37 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
     }
 
     if (type == "message_deliver") {
+        JsonValue root;
+        if (!JsonParser(envelope_json).parse(root) || !root.is_object()) {
+            return;
+        }
+        const auto* payload = find_member(*root.as_object(), "payload");
+        const auto* fields = payload ? payload->as_object() : nullptr;
+        if (!fields) {
+            return;
+        }
         Message message;
         message.conversation_id = conversation_id;
-        message.message_id = extract_payload_string(envelope_json, "message_id");
-        message.sender_user_id = extract_payload_string(envelope_json, "sender_user_id");
-        message.text = extract_payload_string(envelope_json, "text");
+        message.message_id = string_or_empty(*fields, "message_id");
+        message.sender_user_id = string_or_empty(*fields, "sender_user_id");
+        message.text = string_or_empty(*fields, "text");
         message.contact_card = transport::read_envelope_contact_card(envelope_json);
         message.formatting = transport::read_envelope_text_formatting(envelope_json);
-        message.checklist = std::move(checklist);
-        message.created_at_ms = extract_payload_number(envelope_json, "created_at_ms");
+        message.checklist = transport::read_checklist(*fields);
+        message.created_at_ms = extract_number(*fields, "created_at_ms");
         message.delivery_state = "sent";
-        message.attachment_id = extract_payload_string(envelope_json, "attachment_id");
-        message.filename = extract_payload_string(envelope_json, "filename");
-        message.mime_type = extract_payload_string(envelope_json, "mime_type");
-        message.document_media = transport::read_envelope_document_media(envelope_json);
-        message.size_bytes = static_cast<long long>(extract_payload_size(envelope_json, "size_bytes"));
-        message.reply_to_message_id = extract_payload_string(envelope_json, "reply_to_message_id");
-        message.story_reply_to_id = extract_payload_string(envelope_json, "story_reply_to_id");
-        message.forwarded_from_conversation_id = extract_payload_string(envelope_json, "forwarded_from_conversation_id");
-        message.forwarded_from_message_id = extract_payload_string(envelope_json, "forwarded_from_message_id");
-        message.forwarded_from_sender_user_id = extract_payload_string(envelope_json, "forwarded_from_sender_user_id");
-        message.forwarded_from_name = extract_payload_string(envelope_json, "forwarded_from_name");
+        message.attachment_id = string_or_empty(*fields, "attachment_id");
+        message.filename = string_or_empty(*fields, "filename");
+        message.mime_type = string_or_empty(*fields, "mime_type");
+        message.document_media = transport::read_document_media(*fields);
+        message.size_bytes = static_cast<long long>(extract_size(*fields, "size_bytes"));
+        message.silent = extract_bool(*fields, "silent");
+        message.reply_to_message_id = string_or_empty(*fields, "reply_to_message_id");
+        message.story_reply_to_id = string_or_empty(*fields, "story_reply_to_id");
+        message.forwarded_from_conversation_id = string_or_empty(*fields, "forwarded_from_conversation_id");
+        message.forwarded_from_message_id = string_or_empty(*fields, "forwarded_from_message_id");
+        message.forwarded_from_sender_user_id = string_or_empty(*fields, "forwarded_from_sender_user_id");
+        message.forwarded_from_name = string_or_empty(*fields, "forwarded_from_name");
         const bool unread = message.sender_user_id != current_user_id_
                          && (conversation_id != selected_conversation_id_ || !selected_read_active_);
         upsert_message(std::move(message), unread);

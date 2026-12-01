@@ -157,12 +157,17 @@ int main(int argc, char** argv) {
         const telegram_like::client::media::DocumentMedia animation{
             telegram_like::client::media::DocumentMediaKind::Animation, 64, 48, 1000, std::nullopt};
         const std::string animation_bytes = "opaque upload fixture for document attributes";
-        const auto typed_attachment = alice.api->send_attachment_with_document_media(
-            peer, "Animation caption", "animation.mp4", "video/mp4", animation_bytes, animation);
-        require(typed_attachment.ok && typed_attachment.document_media == animation,
+        const backend::MessageSendOptions attachment_options{sent.message_id, true, 0};
+        const auto typed_attachment = alice.api->send_attachment_with_options(
+            peer, "Animation caption", "animation.mp4", "video/mp4", animation_bytes,
+            attachment_options, animation);
+        require(typed_attachment.ok && typed_attachment.document_media == animation
+                    && typed_attachment.silent && typed_attachment.reply_to_message_id == sent.message_id,
                 "Typed upload did not return canonical attributes");
         bob.await_message(b, typed_attachment.message_id);
-        require(message(b, typed_attachment.message_id).document_media == animation,
+        require(message(b, typed_attachment.message_id).document_media == animation
+                    && message(b, typed_attachment.message_id).silent
+                    && message(b, typed_attachment.message_id).reply_to_message_id == sent.message_id,
                 "Typed upload push lost attributes");
         backend::PollSettings settings;
         settings.photo_b64 =

@@ -16,6 +16,7 @@ struct BackendCapabilities {
     bool broadcast_channels {false};
     bool remote_control {false};
     bool document_media_upload {false};
+    bool attachment_send_options {false};
 };
 
 class ChatBackend {
@@ -131,6 +132,31 @@ public:
         const std::string&, const media::DocumentMedia& attributes,
         ChunkedUploadProgressCallback = {}, std::size_t = 256 * 1024) {
         return document_media_error(attributes);
+    }
+    // Optional provider-neutral contract. Legacy providers never silently drop options.
+    virtual MessageResult send_attachment_with_options(
+        const std::string& peer, const std::string& caption, const std::string& filename,
+        const std::string& mime, const std::string& content, const MessageSendOptions& options,
+        std::optional<media::DocumentMedia> attributes = std::nullopt) {
+        if (!options.is_default()) {
+            return send_attachment_chunked_with_options(peer, caption, filename, mime, content,
+                                                        options, std::move(attributes));
+        }
+        return attributes
+            ? send_attachment_with_document_media(peer, caption, filename, mime, content, *attributes)
+            : send_attachment(peer, caption, filename, mime, content);
+    }
+    virtual MessageResult send_attachment_chunked_with_options(
+        const std::string& peer, const std::string& caption, const std::string& filename,
+        const std::string& mime, const std::string& content, const MessageSendOptions& options,
+        std::optional<media::DocumentMedia> attributes = std::nullopt,
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) {
+        if (!valid_message_send_options(options)
+            || (!options.is_default() && !capabilities().attachment_send_options)) {
+            return send_options_error(options);
+        }
+        return send_configured_attachment(peer, caption, filename, mime, content, options, {},
+                                          std::move(progress), chunk_size, attributes ? &*attributes : nullptr);
     }
     virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
@@ -444,6 +470,14 @@ public:
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;
 private:
+    static MessageResult send_options_error(const MessageSendOptions& options) {
+        MessageResult result;
+        const bool valid = valid_message_send_options(options);
+        result.error_code = valid ? "attachment_send_options_unavailable" : "invalid_send_options";
+        result.error_message = valid ? "Media send options are unavailable for this provider."
+                                     : "Invalid media send options.";
+        return result;
+    }
     static MessageResult document_media_error(const media::DocumentMedia& attributes) {
         MessageResult result;
         const bool valid = media::valid_document_media(attributes);

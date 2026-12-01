@@ -48,6 +48,7 @@ public:
             .broadcast_channels = true,
             .remote_control = true,
             .document_media_upload = true,
+            .attachment_send_options = true,
         };
     }
 
