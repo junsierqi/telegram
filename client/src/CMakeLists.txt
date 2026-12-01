@@ -26,6 +26,9 @@ target_link_libraries(core_service_chain_test PRIVATE client_core)
 add_executable(chat_store_core_test chat/chat_store_test.cpp)
 target_link_libraries(chat_store_core_test PRIVATE client_core)
 
+add_executable(account_inactivity_test privacy/account_inactivity_test.cpp)
+target_link_libraries(account_inactivity_test PRIVATE client_core)
+
 add_executable(export_options_test exports/export_options_test.cpp)
 target_link_libraries(export_options_test PRIVATE client_core)
 

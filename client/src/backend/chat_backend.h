@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
+#include "privacy/account_inactivity.h"
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -17,6 +18,7 @@ struct BackendCapabilities {
     bool remote_control {false};
     bool document_media_upload {false};
     bool attachment_send_options {false};
+    bool account_inactivity {false};
 };
 
 class ChatBackend {
@@ -285,6 +287,12 @@ public:
     virtual TwoFaSetupResult two_fa_begin_enable() = 0;
     virtual AckResult two_fa_confirm_enable(const std::string& code) = 0;
     virtual AckResult two_fa_disable(const std::string& code) = 0;
+    virtual privacy::AccountInactivityResult account_inactivity_get() {
+        return privacy::account_inactivity_unavailable();
+    }
+    virtual privacy::AccountInactivityResult account_inactivity_update(const privacy::AccountInactivitySnapshot&, int) {
+        return privacy::account_inactivity_unavailable();
+    }
     virtual AccountExportResult account_export() = 0;
     virtual AccountArchiveIndex account_archive_index(const std::string&, bool, const std::vector<std::string>&) {
         AccountArchiveIndex result;
