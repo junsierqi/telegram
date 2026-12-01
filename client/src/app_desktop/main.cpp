@@ -15437,7 +15437,270 @@ protected:
         changes->start();viewer->select(viewer->currentIndex());viewer->show();viewer->raise();viewer->activateWindow();viewer->setFocus();
     }
 
+    void save_project_profile_image(const QImage& image, QWidget* parent, const std::function<bool()>& current,
+        telegram_like::client::downloads::SaveIntent intent) {
+        if (image.isNull() || !current()) {
+            return;
+        }
+        namespace policy = telegram_like::client::downloads;
+        const auto page = QPointer<QWidget>(parent);
+        QSettings settings;
+        const auto preferences = policy::read_preferences(settings);
+        const bool picker = intent == policy::SaveIntent::SaveAs || preferences.ask_path;
+        const auto path = picker ? QFileDialog::getSaveFileName(parent, "Save As...", "photo.png",
+            "PNG image (*.png);;JPEG image (*.jpg)") : QString();
+        if (!page || !current() || (picker && path.isEmpty())) {
+            return;
+        }
+        const auto extension = picker ? QFileInfo(path).suffix().toLower() : QStringLiteral("png");
+        const auto format = extension == "jpg" || extension == "jpeg" ? QByteArray("JPEG") : QByteArray("PNG");
+        QByteArray bytes;
+        QBuffer buffer(&bytes);
+        if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, format.constData())) {
+            show_native_toast("Could not save this image.", page);
+            return;
+        }
+        if (!current()) {
+            return;
+        }
+        const auto result = picker ? policy::write_selected(path, bytes)
+            : policy::write_download(download_directory(preferences), "photo.png", bytes);
+        if (!result.ok()) {
+            show_native_toast("Could not save this image.", page);
+        } else {
+            desktop_ui::platform::postprocess_downloaded_file(result.path);
+            const auto identity = QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+            const auto key = policy::LocalDownloadKey{download_owner_key(), qstr(store_.current_user_id()),
+                identity, policy::LocalDownloadOrigin::GeneratedFile};
+            const auto details = policy::LocalDownloadDetails{{}, QFileInfo(result.path).fileName(),
+                format == "JPEG" ? "image/jpeg" : "image/png", QDateTime::currentMSecsSinceEpoch()};
+            if (!local_download_index().record(key, result.path, details)) {
+                show_native_toast("The image was saved, but its local download record could not be updated.", page);
+            }
+            statusBar()->showMessage("Image saved");
+        }
+    }
+
+    template <typename Call, typename Complete>
+    void run_project_photo_task(QWidget* widget, std::function<bool()> valid, Call call, Complete complete) {
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto page = QPointer<QWidget>(widget);
+        const auto provider = client_;
+        std::thread([owner, page, provider, valid, call=std::move(call), complete=std::move(complete)] {
+            auto result = call(*provider);
+            QMetaObject::invokeMethod(qApp, [owner, page, valid, complete, result=std::move(result)] {
+                if (!owner || !page || !page->isVisible() || !valid()) {
+                    return;
+                }
+                complete(result);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    std::vector<NativePhotoViewerItem> project_own_photo_items(const backend::ProfilePhotosResult& photos) {
+        std::vector<NativePhotoViewerItem> items;
+        for (const auto& id : photos.photo_ids) {
+            items.push_back({qstr(id), {}, "Profile photo", display_name_->text(), {}, {}, {}, true, true,
+                qstr(photos.user_id), NativePhotoContext::Profile});
+        }
+        return items;
+    }
+
+    void show_project_own_photo_gallery(const backend::ProfilePhotosResult& photos, std::function<bool()> valid) {
+        if (!valid() || photos.user_id != store_.current_user_id() || photos.photo_ids.empty()) {
+            return;
+        }
+        auto* viewer = new NativePhotoViewer(project_own_photo_items(photos), 0, this);
+        viewer->setObjectName("ownProfilePhotoViewer");
+        viewer->setProperty("projectOwnPhotoRevision", QVariant::fromValue<qlonglong>(photos.revision));
+        const auto guarded = QPointer<NativePhotoViewer>(viewer);
+        const auto current = [guarded, valid] {
+            return guarded && !guarded->closed() && valid() && guarded->currentItem();
+        };
+        const auto snapshot = std::make_shared<backend::ProfilePhotosResult>(photos);
+        const auto busy = std::make_shared<bool>(false);
+        viewer->contextValid = valid;
+        viewer->setProfileCollection(static_cast<int>(photos.photo_ids.size()), 0);
+        viewer->requestImage = [this, guarded, current](int) {
+            if (!current()) {
+                return;
+            }
+            const auto id = str(guarded->currentItem()->id);
+            run_project_photo_task(guarded, current, [id](auto& api) { return api.fetch_attachment(id); },
+                [guarded, id](const auto& result) {
+                    const auto image = decode_project_avatar(result);
+                    if (image.isNull()) {
+                        guarded->setError(qstr(id), "Photo could not be loaded. Choose Retry to try again.");
+                    } else {
+                        guarded->setImage(qstr(id), image);
+                    }
+                });
+        };
+        viewer->copyRequested = [guarded, current](int) {
+            if (current() && !guarded->currentImage().isNull()) {
+                QApplication::clipboard()->setImage(guarded->currentImage());
+            }
+        };
+        viewer->profileRequested = [guarded, current](int) {
+            if (current()) {
+                guarded->close();
+            }
+        };
+        const auto save = [this, guarded, current](telegram_like::client::downloads::SaveIntent intent) {
+            if (!current() || guarded->currentImage().isNull()) {
+                return;
+            }
+            const auto id = guarded->currentItem()->id;
+            const auto image = guarded->currentImage();
+            const auto selected = [guarded, current, id, key=image.cacheKey()] {
+                return current() && guarded->currentItem()->id == id && guarded->currentImage().cacheKey() == key;
+            };
+            save_project_profile_image(image, guarded, selected, intent);
+        };
+        viewer->saveRequested = [save](int) { save(telegram_like::client::downloads::SaveIntent::SaveAs); };
+        viewer->downloadRequested = [save](int) { save(telegram_like::client::downloads::SaveIntent::Download); };
+        const auto apply = [this, guarded, current, snapshot](const backend::ProfilePhotosResult& result, const QImage& image) {
+            if (!current() || result.user_id != store_.current_user_id()) {
+                return;
+            }
+            *snapshot = result;
+            guarded->setProperty("projectOwnPhotoRevision", QVariant::fromValue<qlonglong>(result.revision));
+            ++project_profile_photo_revision_;
+            own_photo_preview_ = {image, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
+            refresh_own_photo_preview();
+            if (result.photo_ids.empty()) {
+                guarded->close();
+            } else {
+                guarded->updateProfileCollection(project_own_photo_items(result), static_cast<int>(result.photo_ids.size()), 0);
+            }
+        };
+        const auto remove = [this, guarded, current, valid, snapshot, busy](int) {
+            if (!current() || *busy) {
+                return;
+            }
+            const auto id = str(guarded->currentItem()->id);
+            const auto revision = snapshot->revision;
+            guarded->close();
+            auto* dialog = new NativeMessageDialog(this, {}, "Do you want to delete this photo?",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Delete", "Cancel");
+            dialog->setObjectName("ownPhotoDeleteModal");
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            dialog->setConfirmationHandler([this, page=QPointer<NativeMessageDialog>(dialog), valid,
+                id, revision, busy] {
+                if (!page || !page->isVisible() || !valid() || *busy) {
+                    return;
+                }
+                *busy = true;
+                run_project_photo_task(page, valid, [id, revision](auto& api) {
+                    const auto result = api.delete_profile_photo(id, revision);
+                    QImage image;
+                    if (result.ok && !result.current_photo_id.empty()) {
+                        image = decode_project_avatar(api.fetch_attachment(result.current_photo_id));
+                    }
+                    return std::pair{result, image};
+                }, [this, page, busy](const auto& result) {
+                    *busy = false;
+                    if (!result.first.ok) {
+                        page->setErrorMessage(result.first.error_message.empty() ? "Could not delete the photo. Reopen the gallery and try again." : qstr(result.first.error_message));
+                        return;
+                    }
+                    ++project_profile_photo_revision_;
+                    own_photo_preview_ = {result.second, client_, session_generation_, store_.current_user_id(), store_.account_scope()};
+                    refresh_own_photo_preview();
+                    page->accept();
+                });
+            });
+            present_dialog(dialog);
+        };
+        viewer->deleteRequested = remove;
+        viewer->moreRequested = [this, guarded, current, snapshot, busy, apply, remove](QPoint point) {
+            if (!current()) {
+                return;
+            }
+            const auto id = guarded->currentItem()->id;
+            const auto selected = [guarded, current, id] { return current() && guarded->currentItem()->id == id; };
+            QMenu menu(this);
+            menu.setObjectName("ownPhotoContextMenu");
+            configure_native_viewer_menu(&menu);
+            connect(guarded.data(), &QObject::destroyed, &menu, &QMenu::close);
+            const bool loaded = !guarded->currentImage().isNull();
+            if (loaded) {
+                add_native_icon_menu_action(&menu, "Copy", "copy", [guarded, selected] {
+                    if (selected()) {
+                        guarded->copyRequested(guarded->currentIndex());
+                    }
+                });
+            }
+            add_native_icon_menu_action(&menu, "Delete", "delete", [guarded, selected, remove] {
+                if (selected()) {
+                    remove(guarded->currentIndex());
+                }
+            })->setEnabled(!*busy);
+            add_native_icon_menu_action(&menu, "Save As...", "menu_download", [guarded, selected] {
+                if (selected()) {
+                    guarded->saveRequested(guarded->currentIndex());
+                }
+            })->setEnabled(loaded);
+            if (!loaded) {
+                add_native_icon_menu_action(&menu, "Retry", "menu_download", [guarded, selected] {
+                    if (selected()) {
+                        guarded->select(guarded->currentIndex());
+                    }
+                });
+            }
+            if (str(id) != snapshot->current_photo_id) {
+                add_native_icon_menu_action(&menu, "Set as Main", "profile", [this, guarded, selected, current, id, busy, apply] {
+                    if (!selected() || *busy) {
+                        return;
+                    }
+                    *busy = true;
+                    run_project_photo_task(guarded, current, [id](auto& api) {
+                        backend::ProfilePhotosResult result;
+                        const auto saved = api.update_profile_avatar(str(id));
+                        if (!saved.ok) {
+                            static_cast<backend::AckResult&>(result) = saved;
+                        } else {
+                            result = api.profile_photos();
+                        }
+                        QImage image;
+                        if (result.ok) {
+                            image = decode_project_avatar(api.fetch_attachment(result.current_photo_id));
+                        }
+                        return std::pair{result, image};
+                    }, [this, guarded, busy, apply](const auto& result) {
+                        *busy = false;
+                        if (!result.first.ok) {
+                            show_native_toast("Could not change the profile photo. Try again.", guarded);
+                        } else {
+                            apply(result.first, result.second);
+                        }
+                    });
+                })->setEnabled(!*busy);
+            }
+            menu.exec(point);
+        };
+        viewer->show();
+        viewer->select(0);
+        viewer->raise();
+        viewer->activateWindow();
+        viewer->setFocus();
+    }
+
     void open_own_photo(std::function<bool()> valid) {
+        if (uses_project_backend()) {
+            if (!valid()) {
+                return;
+            }
+            run_project_photo_task(this, valid, [](auto& api) { return api.profile_photos(); },
+                [this, valid](const auto& result) {
+                    if (!result.ok) {
+                        show_native_toast("Could not load profile photos. Try again.");
+                    } else {
+                        show_project_own_photo_gallery(result, valid);
+                    }
+                });
+            return;
+        }
         if(!valid()||!own_photo_can_open())return;
         if(own_local_photo_image().isNull()&&client_){
             const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,store_.current_user_id(),store_.account_scope());
@@ -35238,6 +35501,101 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(portrait.ok && !portrait.avatar_attachment_id.empty() && portrait.avatar_attachment_id!=photoId,
                         "the profile upload did not persist a distinct portrait");
                 std::cout << "[ok ] desktop cropped, saved and rendered real channel and account avatars\n";
+                chooseAvatar(accountProfile->findChild<QToolButton*>("profileModalPhotoAction"), QColor("#b46b35"));
+                require(wait_for([&] {
+                    return accountPhoto->property("projectAvatarLoadedAttachment").toString() != qstr(portrait.avatar_attachment_id)
+                        && !accountPhoto->property("projectAvatarLoadedAttachment").toString().isEmpty();
+                }), "second profile portrait was not saved");
+                const auto photo_history = client_->profile_photos();
+                require(photo_history.ok && photo_history.photo_ids.size() >= 2, "real profile photo history is missing");
+                const auto newer_photo = photo_history.current_photo_id;
+                auto* portrait_action = accountProfile->findChild<QToolButton*>("profileModalPhotoAction");
+                portrait_action->click();
+                require(wait_for([&] { return findChild<QWidget*>("ownProfilePhotoViewer") != nullptr; }), "real photo gallery did not open");
+                auto* portrait_viewer = dynamic_cast<NativePhotoViewer*>(findChild<QWidget*>("ownProfilePhotoViewer"));
+                require(portrait_viewer && wait_for([&] { return !portrait_viewer->currentImage().isNull(); }), "current gallery photo did not load");
+                const auto older_at = std::find(photo_history.photo_ids.begin(), photo_history.photo_ids.end(), portrait.avatar_attachment_id);
+                require(older_at != photo_history.photo_ids.end(), "previous portrait was not retained");
+                portrait_viewer->select(static_cast<int>(older_at - photo_history.photo_ids.begin()));
+                require(wait_for([&] { return !portrait_viewer->currentImage().isNull(); }), "previous gallery photo did not load");
+                {
+                    QTemporaryDir downloads;
+                    require(downloads.isValid(), "profile photo download directory is unavailable");
+                    QSettings settings;
+                    const auto preferences = client_downloads::read_preferences(settings);
+                    const auto restore_preferences = qScopeGuard([&] {
+                        client_downloads::set_ask_path(settings, preferences.ask_path);
+                        client_downloads::set_directory(settings, preferences.directory, preferences.custom_directory);
+                    });
+                    client_downloads::set_ask_path(settings, false);
+                    client_downloads::set_directory(settings, client_downloads::DirectoryMode::Custom, downloads.path());
+                    portrait_viewer->downloadRequested(portrait_viewer->currentIndex());
+                    const auto path = downloads.filePath("photo.png");
+                    require(QFileInfo::exists(path) && QImage(path) == portrait_viewer->currentImage(),
+                            "profile gallery did not download the selected original image to the configured directory");
+                    const auto& records = local_download_index().records();
+                    require(std::any_of(records.begin(), records.end(), [&](const auto& record) {
+                        return record.path == path && record.key.account == download_owner_key()
+                            && record.key.peer == qstr(store_.current_user_id())
+                            && record.key.origin == client_downloads::LocalDownloadOrigin::GeneratedFile;
+                    }), "profile image download was not indexed under its account");
+                }
+                if (!args_.smoke_save_dir.empty()) {
+                    require(portrait_viewer->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-photo-history.png")),
+                            "profile photo gallery render was not saved");
+                }
+                bool main_selected = false;
+                QTimer::singleShot(0, this, [&main_selected] {
+                    if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                        for (auto* action : menu->actions()) {
+                            if (action->text() == "Set as Main") {
+                                menu->close();
+                                action->trigger();
+                                main_selected = true;
+                                return;
+                            }
+                        }
+                        menu->close();
+                    }
+                });
+                portrait_viewer->moreRequested(portrait_viewer->mapToGlobal(QPoint(300, 200)));
+                require(main_selected && wait_for([&] {
+                    return client_->profile_photos().current_photo_id == portrait.avatar_attachment_id
+                        && portrait_viewer->property("projectOwnPhotoRevision").toLongLong() > photo_history.revision;
+                }), "gallery did not restore the selected previous photo");
+                require(wait_for([&] { return !portrait_viewer->currentImage().isNull(); }), "restored photo was not rendered");
+                portrait_viewer->close();
+                for (const bool confirm_delete : {false, true}) {
+                    portrait_action->click();
+                    require(wait_for([&] {
+                        const auto* viewer = findChild<QWidget*>("ownProfilePhotoViewer");
+                        return viewer && viewer->isVisible();
+                    }), "photo gallery did not reopen for deletion");
+                    auto* deleting_viewer = dynamic_cast<NativePhotoViewer*>(findChild<QWidget*>("ownProfilePhotoViewer"));
+                    const auto latest = client_->profile_photos();
+                    const auto selected = std::find(latest.photo_ids.begin(), latest.photo_ids.end(), newer_photo);
+                    require(selected != latest.photo_ids.end(), "photo disappeared before deletion confirmation");
+                    deleting_viewer->select(static_cast<int>(selected - latest.photo_ids.begin()));
+                    require(wait_for([&] { return !deleting_viewer->currentImage().isNull(); }), "delete target did not load");
+                    deleting_viewer->deleteRequested(deleting_viewer->currentIndex());
+                    require(wait_for([&] { return first_top_level("ownPhotoDeleteModal") != nullptr; }),
+                            "profile photo deletion confirmation did not open");
+                    auto* confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("ownPhotoDeleteModal"));
+                    auto* choice = confirm ? confirm->standardButton(confirm_delete ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                    require(choice, "profile photo deletion omitted its confirmation");
+                    if (!confirm_delete && !args_.smoke_save_dir.empty()) {
+                        require(confirm->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-photo-delete.png")),
+                                "profile photo confirmation render was not saved");
+                    }
+                    choice->click();
+                    require(wait_for([&] {
+                        const auto state = client_->profile_photos();
+                        return state.ok && (std::find(state.photo_ids.begin(), state.photo_ids.end(), newer_photo) == state.photo_ids.end()) == confirm_delete
+                            && first_top_level("ownPhotoDeleteModal") == nullptr;
+                    }), "profile photo delete or cancellation changed the wrong history");
+                }
+                std::cout << "[ok ] My Profile browsed, restored and deleted real photo history with cancellation\n";
+
                 QToolButton* pencil = nullptr;
                 for (auto* button : accountProfile->findChildren<QToolButton*>()) {
                     if (button->accessibleName()=="Edit profile") pencil=button;

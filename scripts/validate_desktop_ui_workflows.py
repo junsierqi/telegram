@@ -10,6 +10,7 @@ from base64 import b64decode
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -33,6 +34,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--require-native-audio", action="store_true")
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--evidence-dir", type=Path, help="Retain profile gallery render evidence")
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     parser.add_argument("--app-timeout", type=int, default=120, help="Timeout for the combined desktop workflow process")
@@ -190,6 +192,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
             qt_versions = {"compiled": qt_match.group(1), "runtime": qt_match.group(2)} if qt_match else None
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
+            if args.evidence_dir:
+                args.evidence_dir.mkdir(parents=True, exist_ok=True)
+                for name in ("profile-photo-history.png", "profile-photo-delete.png"):
+                    source = Path(tmp) / name
+                    if source.is_file():
+                        shutil.copy2(source, args.evidence_dir / name)
             if not qt_verified:
                 print(f"[FAIL] expected compiled/loaded Qt {args.expected_qt_version}, observed {qt_versions}")
             if (result.returncode or not qt_verified or "desktop ui workflow smoke ok" not in result.stdout
@@ -203,6 +211,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop approved a channel invitation and joined a private channel by code" in result.stdout
             assert "desktop transferred channel ownership and revoked the former owner's edit action" in result.stdout
             assert "desktop cropped, saved and rendered real channel and account avatars" in result.stdout
+            assert "My Profile browsed, restored and deleted real photo history with cancellation" in result.stdout
+            for name in ("profile-photo-history.png", "profile-photo-delete.png"):
+                rendered = (Path(tmp) / name).read_bytes()
+                assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
+                assert int.from_bytes(rendered[16:20], "big") > 0, name
+                assert int.from_bytes(rendered[20:24], "big") > 0, name
             assert "desktop saved the real account bio and name from the profile editor" in result.stdout
             assert "desktop added a contact and sent a message in a new private chat" in result.stdout
             assert "desktop opened and sent to real Saved Messages" in result.stdout
@@ -614,7 +628,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 92 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 93 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
