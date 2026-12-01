@@ -12912,6 +12912,24 @@ private:
             }
             return;
         }
+        if (type == "personal_channel_changed") {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            if (payload.value("user_id").toString() == qstr(store_.current_user_id())) {
+                for (auto* page : findChildren<QDialog*>()) {
+                    if (auto* reload = page->findChild<QAction*>("projectPersonalChannelReload")) {
+                        reload->trigger();
+                    }
+                }
+            }
+            return;
+        }
+        if (type == "peer_personal_channel_changed") {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            if (const auto* peer = right_info_peer(); peer && payload.value("user_id").toString() == peer_user_id_for(*peer)) {
+                refresh_project_peer_profile_sections();
+            }
+            return;
+        }
         if (type == "peer_profile_photo_changed" || type == "peer_profile_bio_changed"
             || type == "peer_emoji_status_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
@@ -15907,7 +15925,7 @@ protected:
         const auto username=args_.gui_smoke?QString("xirmir"):account_username();
         const auto bio=preview ? QSettings().value("preview/account_bio/"+qstr(actor)).toString() : page->property("projectProfileBio").toString();
         const auto birthday=own_birthday_value();
-        const auto channel=preview?QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object():QJsonObject();
+        const auto channel=preview?QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object():page->property("projectPersonalChannel").value<QJsonObject>();
         int total=20;
         const auto row=[&](const QString& object,int left=23,int right=20){QWidget* result=object=="birthday"?static_cast<QWidget*>(new NativeProfileBirthdayRow(fields)):new QWidget(fields);result->setObjectName("profileModalRow");result->setProperty("profileField",object);auto* layout=new QVBoxLayout(result);layout->setContentsMargins(left,9,right,7);layout->setSpacing(2);body->addWidget(result);return result;};
         const auto subtext=[](QWidget* parent,const QString& text){auto* result=new QLabel(text,parent);result->setTextFormat(Qt::PlainText);result->setObjectName("profileSecondary");result->setFixedHeight(19);qobject_cast<QVBoxLayout*>(parent->layout())->addWidget(result);};
@@ -15920,10 +15938,10 @@ protected:
         };
         if(!channel.isEmpty()&&!channel.value("id").toString().isEmpty()){
             auto* item=row("personalChannel",79);item->setObjectName("profilePersonalChannel");item->setFixedHeight(56);total+=56;
-            auto* label=new QLabel(item);label->setObjectName("profilePersonalChannelLink");label->setProperty("nativeProfileLinkTarget","channel");label->setProperty("nativeProfileLinkText",channel.value("title").toString());label->setTextFormat(Qt::RichText);label->setText(channel.value("title").toString().toHtmlEscaped());label->setOpenExternalLinks(false);label->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard|Qt::TextSelectableByMouse);label->setFixedHeight(19);qobject_cast<QVBoxLayout*>(item->layout())->addWidget(label);subtext(item,"Personal channel");
+            auto* label=new QLabel(item);label->setObjectName("profilePersonalChannelLink");label->setProperty("nativeProfileLinkTarget","channel");label->setProperty("nativeProfileLinkText",channel.value("title").toString());label->setTextFormat(Qt::RichText);label->setText(QString("<a href=\"channel\" style=\"text-decoration:none;color:%1;\">%2</a>").arg(QString::fromLatin1(desktop_ui::design::native_settings_colors().active_text),channel.value("title").toString().toHtmlEscaped()));label->setFocusPolicy(Qt::StrongFocus);label->setOpenExternalLinks(false);label->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard|Qt::TextSelectableByMouse);label->setFixedHeight(19);qobject_cast<QVBoxLayout*>(item->layout())->addWidget(label);subtext(item,"Personal channel");
             auto* icon=new QLabel(item);icon->setGeometry(25,12,40,40);icon->setPixmap(line_icon("channel",40,native_settings_muted_ink()).pixmap(40,40));
             QObject::connect(label,&QLabel::linkActivated,page,[this,valid,id=str(channel.value("id").toString())]{if(!valid()||!loaded_info_conversation(id))return;modal_host_->dismissAll();open_info_loaded_peer(id);});
-            item->setContextMenuPolicy(Qt::CustomContextMenu);QObject::connect(item,&QWidget::customContextMenuRequested,page,[this,item=QPointer<QWidget>(item),valid,key=personal_channel_key(),owner=QPointer<QDialog>(page)](QPoint point){if(!valid()||!item)return;auto* menu=new QMenu(this);menu->setObjectName("profilePersonalChannelContextMenu");configure_telegram_menu(menu);menu->addAction(line_icon("delete",24,native_settings_muted_ink()),"Remove",menu,[this,valid,key,owner]{if(!valid())return;QSettings().remove(key);QTimer::singleShot(0,owner,[this,owner]{if(owner)refresh_self_profile_details(owner);});});menu->exec(item->mapToGlobal(point));menu->deleteLater();});
+            item->setContextMenuPolicy(Qt::CustomContextMenu);QObject::connect(item,&QWidget::customContextMenuRequested,page,[this,item=QPointer<QWidget>(item),valid,key=personal_channel_key(),owner=QPointer<QDialog>(page)](QPoint point){if(!valid()||!item)return;auto* menu=new QMenu(this);menu->setObjectName("profilePersonalChannelContextMenu");configure_telegram_menu(menu);menu->addAction(line_icon("delete",24,native_settings_muted_ink()),"Remove",menu,[this,valid,key,owner]{if(!valid())return;if(uses_project_backend()){remove_project_personal_channel(owner);return;}QSettings().remove(key);QTimer::singleShot(0,owner,[this,owner]{if(owner)refresh_self_profile_details(owner);});});menu->exec(item->mapToGlobal(point));menu->deleteLater();});
         }
         QString phone=preview?QString("+1 302 276 8530"):QString();if(phone.isEmpty()&&username.isEmpty()&&bio.isEmpty())phone="Hidden";
         if(!phone.isEmpty()){
@@ -16500,6 +16518,7 @@ protected:
             });
         }
         if (uses_project_backend()) {
+            bind_project_personal_channel_page(dlg);
             const auto revision = project_profile_photo_revision_;
             const auto bioRevision = project_profile_bio_revision_;
             run_project_invite_task(dlg, [actor](auto& backend) {
@@ -18117,9 +18136,271 @@ protected:
         auto* sizing=new QTimer(dialog); sizing->setSingleShot(true); QObject::connect(sizing,&QTimer::timeout,dialog,[dialog,body] { dialog->resize(320,48+body->sizeHint().height()+54); }); about->setHeightChangedCallback([sizing] { sizing->start(0); }); present_dialog(dialog); root->setGeometry(dialog->rect()); body->setGeometry(content->rect()); field->setFocus();
     }
 
+    static QJsonObject personal_channel_value(const backend::PersonalChannelResult& result) {
+        if (!result.channel) {
+            return {};
+        }
+        const auto& channel = *result.channel;
+        return {{"id", qstr(channel.conversation_id)}, {"title", qstr(channel.title)},
+            {"username", qstr(channel.username)}, {"subscriberCount", channel.subscriber_count},
+            {"messageId", qstr(channel.latest_message_id)}, {"messageText", qstr(channel.latest_message_text)},
+            {"messageAtMs", static_cast<double>(channel.latest_message_at_ms)}};
+    }
+
+    void remember_project_personal_channel(const backend::PersonalChannelResult& result) {
+        if (!result.ok || result.user_id != store_.current_user_id()) {
+            return;
+        }
+        const auto value = personal_channel_value(result);
+        for (auto* page : findChildren<QDialog*>()) {
+            if (page->property("projectPersonalChannelAccount").toString() != qstr(store_.current_user_id())
+                || page->property("projectPersonalChannelScope").toString() != qstr(store_.account_scope())
+                || page->property("projectPersonalChannelGeneration").toULongLong() != session_generation_
+                || page->property("projectPersonalChannelProvider").toULongLong() != quintptr(client_.get())
+                || page->property("projectPersonalChannelClosed").toBool()
+                || page->property("projectPersonalChannelRevision").toLongLong() > result.revision) {
+                continue;
+            }
+            page->setProperty("projectPersonalChannel", QVariant::fromValue(value));
+            page->setProperty("projectPersonalChannelRevision", QVariant::fromValue<qlonglong>(result.revision));
+            if (page->objectName() == "profileModal" && self_profile_owner_current(page)) {
+                refresh_self_profile_details(page);
+            }
+            if (auto* row = dynamic_cast<NativeSettingsRow*>(page->findChild<QPushButton*>("accountInformationChannel"))) {
+                row->setValue(result.channel ? qstr(result.channel->title) : "Add");
+            }
+        }
+    }
+
+    void bind_project_personal_channel_page(QDialog* dialog) {
+        if (!uses_project_backend() || dialog->findChild<QAction*>("projectPersonalChannelReload")) {
+            return;
+        }
+        const auto page = QPointer<QDialog>(dialog);
+        page->setProperty("projectPersonalChannelAccount", qstr(store_.current_user_id()));
+        page->setProperty("projectPersonalChannelScope", qstr(store_.account_scope()));
+        page->setProperty("projectPersonalChannelGeneration", QVariant::fromValue<qulonglong>(session_generation_));
+        page->setProperty("projectPersonalChannelProvider", QVariant::fromValue<qulonglong>(quintptr(client_.get())));
+        connect(page.data(), &QDialog::finished, page.data(), [page] {
+            if (page) {
+                page->setProperty("projectPersonalChannelClosed", true);
+            }
+        });
+        auto* reload = new QAction(page);
+        reload->setObjectName("projectPersonalChannelReload");
+        connect(reload, &QAction::triggered, page, [this, page] {
+            if (!page || page->property("projectPersonalChannelClosed").toBool()
+                || page->property("projectPersonalChannelLoading").toBool() || !uses_project_backend()
+                || page->property("projectPersonalChannelAccount").toString() != qstr(store_.current_user_id())
+                || page->property("projectPersonalChannelScope").toString() != qstr(store_.account_scope())
+                || page->property("projectPersonalChannelGeneration").toULongLong() != session_generation_
+                || page->property("projectPersonalChannelProvider").toULongLong() != quintptr(client_.get())) {
+                return;
+            }
+            page->setProperty("projectPersonalChannelLoading", true);
+            run_project_invite_task(page, [](auto& api) { return api.personal_channel(); },
+                [this, page](const auto& result) {
+                    page->setProperty("projectPersonalChannelLoading", false);
+                    if (!page->property("projectPersonalChannelClosed").toBool()) {
+                        remember_project_personal_channel(result);
+                    }
+                }, false);
+        });
+        reload->trigger();
+    }
+
+    void remove_project_personal_channel(QDialog* dialog) {
+        if (!dialog || !dialog->isVisible() || !uses_project_backend()
+            || dialog->property("projectPersonalChannelBusy").toBool()
+            || dialog->property("projectPersonalChannelAccount").toString() != qstr(store_.current_user_id())
+            || dialog->property("projectPersonalChannelScope").toString() != qstr(store_.account_scope())
+            || dialog->property("projectPersonalChannelGeneration").toULongLong() != session_generation_
+            || dialog->property("projectPersonalChannelProvider").toULongLong() != quintptr(client_.get())) {
+            return;
+        }
+        const auto page = QPointer<QDialog>(dialog);
+        const auto revision = page->property("projectPersonalChannelRevision").toLongLong();
+        page->setProperty("projectPersonalChannelBusy", true);
+        run_project_invite_task(page, [revision](auto& api) { return api.update_personal_channel({}, revision); },
+            [this, page](const auto& result) {
+                page->setProperty("projectPersonalChannelBusy", false);
+                if (!result.ok) {
+                    show_native_toast(result.error_message.empty() ? "Could not remove the personal channel." : qstr(result.error_message), page);
+                    if (auto* reload = page->findChild<QAction*>("projectPersonalChannelReload")) {
+                        reload->trigger();
+                    }
+                    return;
+                }
+                remember_project_personal_channel(result);
+            });
+    }
+
+    void show_project_personal_channel_dialog() {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("personalChannelModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->resize(364, 594);
+        const auto page = QPointer<QDialog>(dialog);
+        const auto state = std::make_shared<backend::PersonalChannelResult>();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto valid = [this, page, provider, generation, actor, scope] {
+            return page && page->isVisible() && !shutting_down_ && client_ == provider
+                && session_generation_ == generation && store_.current_user_id() == actor
+                && store_.account_scope() == scope;
+        };
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* title = new NativeSettingsTitle("Personal channel");
+        title->setFixedHeight(48);
+        title->setContentsMargins(24, 0, 24, 0);
+        root->addWidget(title);
+        auto* list = new NativeConversationList();
+        list->setObjectName("personalChannelList");
+        list->setPeerListStyle(true);
+        list->setItemDelegate(new ContactsDelegate(list));
+        list->setMouseTracking(true);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->hide();
+        root->addWidget(list, 1);
+        auto* empty = new QWidget();
+        auto* empty_layout = new QVBoxLayout(empty);
+        empty_layout->setContentsMargins(22, 22, 22, 22);
+        auto* status = new QLabel("Loading...");
+        status->setObjectName("personalChannelStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setAlignment(Qt::AlignCenter);
+        empty_layout->addWidget(status);
+        auto* start = new NativeBoxButton("Start a Channel");
+        start->setObjectName("personalChannelStart");
+        start->hide();
+        empty_layout->addWidget(start);
+        auto* retry = new NativeBoxButton("Retry");
+        retry->setObjectName("personalChannelRetry");
+        retry->hide();
+        empty_layout->addStretch();
+        root->addWidget(empty, 1);
+        auto* error = new QLabel();
+        error->setObjectName("personalChannelError");
+        error->setTextFormat(Qt::PlainText);
+        error->setWordWrap(true);
+        error->setContentsMargins(22, 0, 22, 0);
+        error->hide();
+        root->addWidget(error);
+        root->addWidget(retry, 0, Qt::AlignHCenter);
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(6, 10, 10, 10);
+        auto* remove = new NativeBoxButton("Remove");
+        remove->setObjectName("personalChannelRemove");
+        remove->setFixedHeight(34);
+        remove->hide();
+        actions->addWidget(remove);
+        actions->addStretch();
+        auto* done = new NativeBoxButton("Done");
+        done->setFixedHeight(34);
+        actions->addWidget(done);
+        root->addLayout(actions);
+        const auto load = [this, page, valid, state, list, empty, status, start, retry, error, remove] {
+            if (!valid() || page->property("personalChannelBusy").toBool()) {
+                return;
+            }
+            page->setProperty("personalChannelBusy", true);
+            list->setEnabled(false);
+            error->hide();
+            retry->hide();
+            run_project_invite_task(page, [](auto& api) { return api.personal_channel(); },
+                [this, page, state, list, empty, status, start, retry, remove](const auto& result) {
+                    page->setProperty("personalChannelBusy", false);
+                    if (!result.ok || result.user_id != store_.current_user_id()) {
+                        empty->show();
+                        list->hide();
+                        status->setText("Could not load your public channels.");
+                        start->hide();
+                        retry->show();
+                        return;
+                    }
+                    *state = result;
+                    list->clear();
+                    for (const auto& channel : result.choices) {
+                        const auto count = QString::number(channel.subscriber_count)
+                            + (channel.subscriber_count == 1 ? " subscriber" : " subscribers");
+                        auto* item = new QListWidgetItem(
+                            QIcon(avatar_pixmap_for(channel.conversation_id, qstr(channel.title), 42)),
+                            qstr(channel.title) + "\n" + count, list);
+                        item->setData(Qt::UserRole, qstr(channel.conversation_id));
+                        item->setData(Qt::UserRole + 1, qstr(channel.username));
+                        item->setSizeHint(QSize(0, 56));
+                    }
+                    list->setEnabled(true);
+                    list->setVisible(!result.choices.empty());
+                    empty->setVisible(result.choices.empty());
+                    status->setText("You don't have any public channels yet.");
+                    start->setVisible(result.choices.empty());
+                    remove->setVisible(result.channel.has_value());
+                    remember_project_personal_channel(result);
+                });
+        };
+        const auto choose = [this, page, valid, state, list, error, retry, remove](const std::string& id) {
+            if (!valid() || !state->ok || page->property("personalChannelBusy").toBool()) {
+                return;
+            }
+            page->setProperty("personalChannelBusy", true);
+            list->setEnabled(false);
+            remove->setEnabled(false);
+            error->hide();
+            run_project_invite_task(page, [id, revision=state->revision](auto& api) {
+                return api.update_personal_channel(id, revision);
+            }, [this, page, list, error, retry, remove](const auto& result) {
+                page->setProperty("personalChannelBusy", false);
+                list->setEnabled(true);
+                remove->setEnabled(true);
+                if (!result.ok) {
+                    error->setText(result.error_message.empty() ? "Could not save your personal channel. Try again." : qstr(result.error_message));
+                    error->show();
+                    retry->show();
+                    return;
+                }
+                remember_project_personal_channel(result);
+                page->accept();
+            });
+        };
+        connect(list, &QListWidget::itemClicked, page, [choose](QListWidgetItem* item) {
+            if (item) {
+                choose(str(item->data(Qt::UserRole).toString()));
+            }
+        });
+        connect(list, &QListWidget::itemActivated, page, [choose](QListWidgetItem* item) {
+            if (item) {
+                choose(str(item->data(Qt::UserRole).toString()));
+            }
+        });
+        connect(remove, &QPushButton::clicked, page, [choose] { choose({}); });
+        connect(retry, &QPushButton::clicked, page, load);
+        connect(done, &QPushButton::clicked, dialog, &QDialog::reject);
+        connect(start, &QPushButton::clicked, page, [this, page, valid] {
+            if (!valid()) {
+                return;
+            }
+            page->reject();
+            show_conversation_create_dialog(true);
+        });
+        dialog->setAccessibleDescription("Choose a public channel managed by this account. Done closes without changing the selection.");
+        present_dialog(dialog);
+        load();
+    }
+
     QString personal_channel_key() const { return "preview/account_personal_channel/"+qstr(store_.current_user_id()); }
 
     void show_personal_channel_dialog() {
+        if (uses_project_backend()) {
+            show_project_personal_channel_dialog();
+            return;
+        }
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_); const auto key=personal_channel_key();
         auto* dialog=new QDialog(this); dialog->setObjectName("personalChannelModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* title=new NativeSettingsTitle("Personal channel"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -18322,7 +18603,13 @@ protected:
         auto* username=row(preview && account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
         QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider(preview ? "Username lets people contact you on Telegram without needing your phone number." : "A public username lets people find you without your email address.")); sheet.body->addSpacing(6);
-        const auto channelValue=[this,preview] { const auto value=preview ? QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object() : QJsonObject(); return value.isEmpty() ? (preview ? QString("Add") : QString()) : value.value("title").toString(); };
+        const auto channelValue=[this,preview,page=QPointer<QDialog>(sheet.dialog)] {
+            const auto value = preview
+                ? QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object()
+                : page->property("projectPersonalChannel").value<QJsonObject>();
+            return value.isEmpty() ? (preview || uses_project_backend() ? QString("Add") : QString())
+                : value.value("title").toString();
+        };
         auto* channel=row("Personal channel",channelValue(),"channel","accountInformationChannel"); QObject::connect(channel,&QPushButton::clicked,sheet.dialog,[this,channel=QPointer<NativeSettingsRow>(channel),page=QPointer<QDialog>(sheet.dialog),channelValue,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_personal_channel_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("personalChannelModal"))) QObject::connect(form,&QDialog::finished,page,[this,channel,channelValue,owner,generation] { if(channel && owner==client_ && generation==session_generation_) channel->setValue(channelValue()); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
         auto* colorRow=new desktop_ui::NativePeerColorRow(line_icon("settings_account_colors",24,native_settings_body_ink())); colorRow->setProperty("nativeSettingsIcon","settings_account_colors"); colorRow->setSample(display,account_name_color(),account_profile_color()); sheet.body->addWidget(colorRow);
@@ -18336,6 +18623,7 @@ protected:
         sheet.body->addSpacing(6); auto* addAccount=row("Add Account",{},"add","accountInformationAddAccount"); QObject::connect(addAccount,&QPushButton::clicked,sheet.dialog,[this] { show_login_dialog(); });
         sheet.body->addStretch(); sheet.dialog->setAccessibleDescription("Edit account information, profile photo and contact details."); present_dialog(sheet.dialog);
         request_project_birthday();
+        bind_project_personal_channel_page(sheet.dialog);
     }
 
     static QString native_history_ttl_label(int seconds) {
@@ -35658,6 +35946,115 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(displayedBio && displayedBio->toPlainText()==expectedBio, "My Profile did not refresh the saved bio");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop saved the real account bio and name from the profile editor\n";
+                show_profile_reference_dialog();
+                auto* personal_profile = qobject_cast<QDialog*>(first_top_level("profileModal"));
+                require(personal_profile, "My Profile did not reopen for the personal channel");
+                show_account_information_dialog();
+                auto* personal_editor = qobject_cast<QDialog*>(first_top_level("accountInformationModal"));
+                auto* personal_row = personal_editor
+                    ? dynamic_cast<NativeSettingsRow*>(personal_editor->findChild<QPushButton*>("accountInformationChannel")) : nullptr;
+                require(personal_row && wait_for([&] {
+                    return !personal_editor->property("projectPersonalChannelLoading").toBool() && personal_row->value() == "Add";
+                }), "account editor did not load the real empty personal channel");
+                const auto open_personal = [&] {
+                    personal_row->click();
+                    auto* page = qobject_cast<QDialog*>(first_top_level("personalChannelModal"));
+                    auto* list = page ? dynamic_cast<NativeConversationList*>(page->findChild<QListWidget*>("personalChannelList")) : nullptr;
+                    require(page && list && wait_for([&] { return list->isEnabled() && list->count() > 0; }),
+                            "personal channel picker did not load real managed public channels");
+                    return std::pair{page, list};
+                };
+                const auto click_personal = [&](NativeConversationList* list) {
+                    QListWidgetItem* target = nullptr;
+                    for (int index = 0; index < list->count(); ++index) {
+                        if (list->item(index)->data(Qt::UserRole).toString() == qstr(ownedId)) {
+                            target = list->item(index);
+                        }
+                    }
+                    require(target, "eligible managed channel was absent from the real picker");
+                    list->scrollToItem(target);
+                    qApp->processEvents();
+                    const QPointF point = list->peerRowRect(target).center();
+                    QMouseEvent down(QEvent::MouseButtonPress, point, QPointF(list->viewport()->mapToGlobal(point.toPoint())),
+                        Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QApplication::sendEvent(list->viewport(), &down);
+                    QMouseEvent up(QEvent::MouseButtonRelease, point, QPointF(list->viewport()->mapToGlobal(point.toPoint())),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(list->viewport(), &up);
+                };
+                {
+                    const auto [page, list] = open_personal();
+                    const auto saved_store = store_;
+                    store_.set_account_scope(saved_store.account_scope() + "/stale-personal-channel");
+                    click_personal(list);
+                    require(!client_->personal_channel().channel, "an old-account personal channel picker changed server state");
+                    store_ = saved_store;
+                    QPushButton* done = nullptr;
+                    for (auto* button : page->findChildren<QPushButton*>()) {
+                        if (button->text() == "Done") {
+                            done = button;
+                        }
+                    }
+                    require(done, "personal channel picker omitted Done");
+                    done->click();
+                    require(!client_->personal_channel().channel, "Done unexpectedly assigned a personal channel");
+                }
+                {
+                    const auto [page, list] = open_personal();
+                    if (!args_.smoke_save_dir.empty()) {
+                        require(page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("personal-channel-picker.png")),
+                                "real personal channel picker render was not saved");
+                    }
+                    click_personal(list);
+                    require(wait_for([&] {
+                        const auto saved = client_->personal_channel();
+                        return saved.ok && saved.channel && saved.channel->conversation_id == ownedId
+                            && personal_row->value() == qstr(saved.channel->title) && first_top_level("personalChannelModal") == nullptr;
+                    }), "personal channel selection did not save and refresh the account row");
+                }
+                const auto published_personal = other->peer_profile_details("conv_alice_bob");
+                require(published_personal.ok && published_personal.personal_channel
+                            && published_personal.personal_channel->conversation_id == ownedId,
+                        "another account did not receive the selected personal channel");
+                modal_host_->dismissTop();
+                require(wait_for([&] { return personal_profile->isVisible()
+                    && personal_profile->findChild<QLabel*>("profilePersonalChannelLink") != nullptr; }),
+                    "My Profile did not render the selected real personal channel");
+                if (!args_.smoke_save_dir.empty()) {
+                    require(personal_profile->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-personal-channel.png")),
+                            "real personal channel profile render was not saved");
+                }
+                auto* personal_link = personal_profile->findChild<QLabel*>("profilePersonalChannelLink");
+                const auto selected_before_link = store_.selected_conversation_id();
+                const QPointF link_point(10, personal_link->height() / 2.0);
+                QMouseEvent link_down(QEvent::MouseButtonPress, link_point,
+                    QPointF(personal_link->mapToGlobal(link_point.toPoint())), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(personal_link, &link_down);
+                QMouseEvent link_up(QEvent::MouseButtonRelease, link_point,
+                    QPointF(personal_link->mapToGlobal(link_point.toPoint())), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                QApplication::sendEvent(personal_link, &link_up);
+                require(wait_for([&] { return right_info_peer_id() == ownedId; })
+                            && store_.selected_conversation_id() == selected_before_link,
+                        "the real personal channel link did not open its profile without changing the selected chat");
+                set_details_panel_visible(false);
+                show_account_information_dialog();
+                personal_editor = qobject_cast<QDialog*>(first_top_level("accountInformationModal"));
+                personal_row = personal_editor
+                    ? dynamic_cast<NativeSettingsRow*>(personal_editor->findChild<QPushButton*>("accountInformationChannel")) : nullptr;
+                require(personal_row, "account information did not reopen for personal channel removal");
+                const auto [remove_page, remove_list] = open_personal();
+                auto* remove_personal = remove_page->findChild<QPushButton*>("personalChannelRemove");
+                require(remove_personal && remove_personal->isVisible(), "saved personal channel omitted Remove");
+                remove_personal->click();
+                require(wait_for([&] {
+                    const auto saved = client_->personal_channel();
+                    return saved.ok && !saved.channel && personal_row->value() == "Add"
+                        && first_top_level("personalChannelModal") == nullptr;
+                }), "personal channel removal did not persist and reset the account row");
+                require(!other->peer_profile_details("conv_alice_bob").personal_channel,
+                        "removed personal channel remained published to another account");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] desktop selected, published, opened and removed the real personal channel with account guards\n";
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();

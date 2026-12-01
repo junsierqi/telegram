@@ -1538,8 +1538,10 @@ class ChatService:
 
     def _personal_channel_descriptor(self, channel: ConversationRecord, actor: str) -> PersonalChannelDescriptor:
         hidden = self.hidden_message_ids(channel.conversation_id, actor)
+        now_ms = self._now_ms()
         latest = next((message for message in reversed(channel.messages)
                        if not message.get("deleted") and not message.get("scheduled")
+                       and (not message.get("expires_at_ms") or message["expires_at_ms"] > now_ms)
                        and message.get("message_id") not in hidden), {})
         return PersonalChannelDescriptor(
             conversation_id=channel.conversation_id,

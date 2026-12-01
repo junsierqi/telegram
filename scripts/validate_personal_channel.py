@@ -56,6 +56,11 @@ def verify(**storage: str) -> None:
         expected = alice.request(get, {})["payload"]
         assert expected["channel"]["latest_message_id"] == post["payload"]["message_id"]
         assert expected["channel"]["latest_message_text"] == "Personal channel post"
+        stored_post = next(message for message in app.state.conversations[public].messages
+                           if message["message_id"] == post["payload"]["message_id"])
+        with patch.dict(stored_post, {"expires_at_ms": int(app.clock() * 1000) - 1}):
+            expired = app.chat_service.personal_channel(alice.actor)
+            assert expired.channel is not None and not expired.channel.latest_message_id
         published = bob.request(MessageType.PEER_PROFILE_DETAILS_REQUEST, {
             "conversation_id": "conv_alice_bob",
         })["payload"]["personal_channel"]
