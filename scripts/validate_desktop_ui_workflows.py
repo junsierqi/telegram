@@ -335,8 +335,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # Each account privacy exception picker loads the contact directory once.
-            assert contact_calls == ["u_alice"] * 17, f"Unexpected contact list requests, including Close: {contact_calls}"
+            # Privacy pickers each load Alice's directory once. The final
+            # post-deletion sign-in opens Bob's session and loads it once.
+            assert contact_calls == ["u_alice"] * 17 + ["u_bob"], (
+                f"Unexpected contact list requests: {contact_calls}"
+            )
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"
