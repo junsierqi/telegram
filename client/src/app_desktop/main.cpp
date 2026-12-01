@@ -16171,9 +16171,20 @@ protected:
             });
         }
         auto* archive=new NativeSettingsRow("Story Archive",{},line_icon("story_archive",32,native_settings_body_ink()));archive->setObjectName("profileStoryArchive");archive->setProperty("nativeSettingsIcon","story_archive");archive->setProperty("nativeSettingsIconTone","body");archive->setFixedHeight(38);archive->setProperty("nativeSettingsTextFontSize",13);archive->setProperty("nativeSettingsValueFontSize",14);archive->setProperty("nativeSettingsValueTextTop",10);archive->setProperty("nativeSettingsTextLeft",79);archive->setProperty("nativeSettingsTextTop",10);archive->setProperty("nativeSettingsRightPadding",8);archive->setProperty("nativeSettingsValueRightPadding",23);archive->setProperty("nativeSettingsIconSize",32);archive->setProperty("nativeSettingsIconLeft",20);archive->setTrailingChevron(false);archive->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");archive->hide();contentLayout->addWidget(archive);
-        QObject::connect(archive,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid]{if(page&&valid())show_own_story_archive(page);});
+        QObject::connect(archive,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid]{if (page && valid()) {
+            if (uses_project_backend()) {
+                show_project_story_collection({}, false, "archive");
+            } else {
+                show_own_story_archive(page);
+            }
+        }});
         auto* recent=new NativeSettingsRow("Recent Stories",{},line_icon("story_recent",32,native_settings_body_ink()));recent->setObjectName("profileStoryRecent");recent->setProperty("nativeSettingsIcon","story_recent");recent->setProperty("nativeSettingsIconTone","body");recent->setFixedHeight(38);recent->setProperty("nativeSettingsTextFontSize",13);recent->setProperty("nativeSettingsTextLeft",79);recent->setProperty("nativeSettingsTextTop",10);recent->setProperty("nativeSettingsIconSize",32);recent->setProperty("nativeSettingsIconLeft",20);recent->setTrailingChevron(false);recent->setStyleSheet("QPushButton {background:transparent;border:none;padding:0;min-height:0;}");recent->hide();contentLayout->addWidget(recent);auto* strip=new desktop_ui::NativeStoryRecentThumbnails(recent);strip->setObjectName("profileStoryRecentThumbnails");
-        QObject::connect(recent,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid,provider,actor,scope]{if(!page||!valid())return;const auto value=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!value||!value->current||value->current->ids.empty())return;const auto& current=*value->current;open_own_story_viewer(page,qstr(current.first_unread_id.empty()?current.ids.front():current.first_unread_id),OwnStoryCollection::Recent);});
+        QObject::connect(recent,&QPushButton::clicked,dlg,[this,page=QPointer<QDialog>(dlg),valid,provider,actor,scope]{if(!page||!valid())return;
+            if (uses_project_backend()) {
+                show_project_story_collection({}, false, "active");
+                return;
+            }
+            const auto value=desktop_ui::preview_own_stories_empty_metadata(*provider,actor,scope);if(!value||!value->current||value->current->ids.empty())return;const auto& current=*value->current;open_own_story_viewer(page,qstr(current.first_unread_id.empty()?current.ids.front():current.first_unread_id),OwnStoryCollection::Recent);});
         setup_own_story_albums(dlg,contentLayout);
         auto* stories=new QWidget();stories->setObjectName("profileModalStories");stories->setFixedHeight(77);contentLayout->addWidget(stories);
         auto* storiesLayout=new QVBoxLayout(stories);storiesLayout->setContentsMargins(12,24,12,0);storiesLayout->setSpacing(0);
@@ -16209,6 +16220,22 @@ protected:
         QObject::connect(qApp,&QGuiApplication::applicationStateChanged,clock,[clock](Qt::ApplicationState state){if(state==Qt::ApplicationActive)clock->poll();});
         new desktop_ui::NativeProfileHeader(scroll,{hero,avatar,name,online,hero->findChild<QWidget*>("profileModalBack"),edit,close},[scroll](int top){scroll->setOverlayTopSkip(top);},dlg);
         present_dialog(dlg);
+        if (uses_project_backend()) {
+            archive->hide();
+            recent->hide();
+            run_project_invite_task(dlg, [actor](auto& api) {
+                return std::pair{api.list_stories(actor, "archive"), api.list_stories(actor, "active")};
+            }, [archive = QPointer<NativeSettingsRow>(archive), recent = QPointer<NativeSettingsRow>(recent)](const auto& result) {
+                if (archive) {
+                    archive->setVisible(result.first.ok && !result.first.stories.empty());
+                    archive->setToolTip(result.first.ok ? QString() : qstr(result.first.error_message));
+                }
+                if (recent) {
+                    recent->setVisible(result.second.ok && !result.second.stories.empty());
+                    recent->setToolTip(result.second.ok ? QString() : qstr(result.second.error_message));
+                }
+            });
+        }
         if (uses_project_backend()) {
             const auto revision = project_profile_photo_revision_;
             const auto bioRevision = project_profile_bio_revision_;
@@ -25328,7 +25355,7 @@ protected:
         (*reload)();
     }
 
-    void show_project_story_collection(std::string owner = {}, bool profile_first = false) {
+    void show_project_story_collection(std::string owner = {}, bool profile_first = false, std::string initial_section = {}) {
         if (!uses_project_backend() || store_.current_user_id().empty()) return;
         const auto sheet = native_settings_sheet("Stories", "projectStoryCollection", 560);
         const auto page = QPointer<QDialog>(sheet.dialog);
@@ -25358,6 +25385,12 @@ protected:
             filter->addItem("Contacts", "feed");
         }
         if (profile_first) filter->setCurrentIndex(filter->findData("profile"));
+        if (!initial_section.empty()) {
+            const auto index = filter->findData(qstr(initial_section));
+            if (index >= 0) {
+                filter->setCurrentIndex(index);
+            }
+        }
         auto* post = new NativeBoxButton("Post Story");
         post->setObjectName("newProjectStory");
         layout->addWidget(filter, 1);
@@ -37421,6 +37454,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "the reference did not return to the authorized story viewer");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop sent a private rich story reply and reopened the original story from the chat\n";
+                show_profile_reference_dialog();
+                auto* own_profile = first_top_level("profileModal");
+                auto* recent_stories = own_profile ? own_profile->findChild<QPushButton*>("profileStoryRecent") : nullptr;
+                require(recent_stories && wait_for([&] { return recent_stories->isVisible(); }),
+                        "My Profile did not expose the real account's recent stories");
+                recent_stories->click();
+                auto* recent_collection = first_top_level("projectStoryCollection");
+                auto* recent_filter = recent_collection ? recent_collection->findChild<QComboBox*>("projectStoryFilter") : nullptr;
+                require(recent_filter && recent_filter->currentData().toString() == "active",
+                        "My Profile recent stories did not route to the live service collection");
+                modal_host_->dismissAll();
+                std::cout << "[ok ] My Profile opened recent stories from the real account service\n";
+
                 set_details_panel_visible(false);
                 show_project_story_collection();
                 auto* video_collection = first_top_level("projectStoryCollection");

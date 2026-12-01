@@ -318,6 +318,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert exported_story["file"] in (stories_archive / "index.html").read_text(encoding="utf-8")
             assert "desktop published and played a durable video story and exported the original file" in result.stdout
             assert "desktop sent a private rich story reply and reopened the original story from the chat" in result.stdout
+            assert "My Profile opened recent stories from the real account service" in result.stdout
             assert "desktop created, reordered and deleted a Story album without changing story visibility" in result.stdout
             story_video_manifest, = list((Path(tmp) / "story-video-exports").rglob("result.json"))
             exported_video, = [item for item in json.loads(story_video_manifest.read_text(encoding="utf-8"))["stories"]
