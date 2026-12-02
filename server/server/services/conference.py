@@ -1,7 +1,7 @@
 """Authenticated conference membership and revocable, durable call invitations.
 
-This control plane does not advertise media availability. A participant must
-also negotiate the conference media transport before presenting a live call.
+Relay configuration alone does not establish media readiness. A participant
+must negotiate the conference media transport before presenting a live call.
 """
 from __future__ import annotations
 
@@ -20,15 +20,19 @@ from .people_privacy import PeoplePrivacy
 
 
 MAX_CONFERENCE_PARTICIPANTS = 16
-MAX_OWNED_CONFERENCES = 32
+MAX_ACTIVE_CONFERENCES_PER_OWNER = 32
+MEMBERSHIP_TTL_MS = 45_000
 
 
 class ConferenceService:
     def __init__(self, state: InMemoryState, *, clock: Callable[[], float] = time.time,
-                 relay_endpoint: str = ""):
+                 relay_endpoint: str = "",
+                 membership_clock: Callable[[], float] = time.monotonic):
         self._state = state
         self._clock = clock
         self._relay_endpoint = relay_endpoint
+        self._membership_clock = membership_clock
+        self._expired_members: dict[str, set[str]] = {}
         self._privacy = PeoplePrivacy(
             state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy",
         )
@@ -46,10 +50,8 @@ class ConferenceService:
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose valid call participants.")
         for user_id in invited_user_ids:
             self._require_invitable(actor_user_id, user_id)
-        owned = sum(record.owner_user_id == actor_user_id and not record.ended
-                    for record in self._state.conferences.values())
-        if owned >= MAX_OWNED_CONFERENCES:
-            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE, "End an existing conference first.")
+        if join_creator:
+            self._require_room_capacity(actor_user_id)
         token = token_urlsafe(32)
         record = ConferenceRecord(
             conference_id=f"conference_{uuid4().hex}", owner_user_id=actor_user_id,
@@ -67,7 +69,7 @@ class ConferenceService:
                 actor_user_id: ConferenceMember(
                     actor_user_id, session.device_id, session_id, self._now_ms(),
                 ),
-            })
+            }, member_deadlines_ms={actor_user_id: self._deadline_ms()})
         return {**self._view(record), "link_token": token}
 
     def join(self, actor_user_id: str, session_id: str, conference_id: str,
@@ -96,15 +98,24 @@ class ConferenceService:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED, "Leave the call on your other device first.")
         if current is None and len(room.members) >= MAX_CONFERENCE_PARTICIPANTS:
             raise ServiceError(ErrorCode.CALL_NOT_ACTIVE, "This call is full.")
+        if not room.members:
+            self._require_room_capacity(record.owner_user_id)
         if current is None:
             room.members[actor_user_id] = ConferenceMember(
                 actor_user_id, session.device_id, session_id, self._now_ms(),
             )
+        room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
+        self._state.conference_rooms[conference_id] = room
         return self._view(record)
 
-    def get(self, actor_user_id: str, conference_id: str) -> dict:
+    def get(self, actor_user_id: str, conference_id: str, *, session_id: str = "") -> dict:
         record = self._lookup(conference_id)
         self._require_visible(record, actor_user_id)
+        room = self._room(record)
+        member = room.members.get(actor_user_id)
+        if member is not None and member.session_id == session_id:
+            self._session(actor_user_id, session_id)
+            room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
         return self._view(record)
 
     def leave(self, actor_user_id: str, session_id: str, conference_id: str) -> dict:
@@ -116,6 +127,7 @@ class ConferenceService:
             if member.session_id != session_id:
                 raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
             room.members.pop(actor_user_id)
+            room.member_deadlines_ms.pop(actor_user_id, None)
         return self._view(record)
 
     def control(self, actor_user_id: str, conference_id: str, revision: int,
@@ -161,6 +173,7 @@ class ConferenceService:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if not self._relay_endpoint:
             raise ServiceError(ErrorCode.CALL_MEDIA_UNAVAILABLE)
+        room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
         peers = []
         for peer in sorted(room.members.values(), key=lambda peer: peer.user_id):
             if peer.user_id == actor_user_id:
@@ -208,19 +221,53 @@ class ConferenceService:
     def _room(self, record: ConferenceRecord) -> ConferenceRoom:
         if record.ended:
             return ConferenceRoom()
-        room = self._state.conference_rooms.setdefault(record.conference_id, ConferenceRoom())
+        room = self._state.conference_rooms.get(record.conference_id)
+        if room is None:
+            return ConferenceRoom()
+        now_ms = int(self._membership_clock() * 1000)
         for user_id, member in list(room.members.items()):
             session = self._state.sessions.get(member.session_id)
             if (session is None or session.user_id != user_id
-                    or session.device_id != member.device_id):
+                    or session.device_id != member.device_id
+                    or room.member_deadlines_ms.get(user_id, 0) <= now_ms):
                 room.members.pop(user_id)
+                room.member_deadlines_ms.pop(user_id, None)
+                self._expired_members.setdefault(record.conference_id, set()).add(user_id)
         for pair, route_id in list(room.routes.items()):
             route = self._state.conference_media_routes.get(route_id)
             if (route is None or room.members.get(pair[0]) != route.first
                     or room.members.get(pair[1]) != route.second):
                 room.routes.pop(pair)
                 self._state.conference_media_routes.pop(route_id, None)
+        if not room.members:
+            self._state.conference_rooms.pop(record.conference_id, None)
         return room
+
+    def expire_members(self) -> list[tuple[dict, set[str]]]:
+        for conference_id in list(self._state.conference_rooms):
+            record = self._state.conferences.get(conference_id)
+            if record is not None:
+                self._room(record)
+        changes: list[tuple[dict, set[str]]] = []
+        expired, self._expired_members = self._expired_members, {}
+        for conference_id, users in expired.items():
+            record = self._state.conferences.get(conference_id)
+            if record is not None and not record.ended:
+                changes.append((self._view(record), users))
+        return changes
+
+    def _require_room_capacity(self, owner_user_id: str) -> None:
+        active = 0
+        for conference_id in list(self._state.conference_rooms):
+            record = self._state.conferences.get(conference_id)
+            if (record is not None and record.owner_user_id == owner_user_id
+                    and self._room(record).members):
+                active += 1
+        if active >= MAX_ACTIVE_CONFERENCES_PER_OWNER:
+            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE, "End an existing conference first.")
+
+    def _deadline_ms(self) -> int:
+        return int(self._membership_clock() * 1000) + MEMBERSHIP_TTL_MS
 
     def _require_visible(self, record: ConferenceRecord, user_id: str) -> None:
         if (user_id != record.owner_user_id and user_id not in record.invited_user_ids
@@ -262,7 +309,8 @@ class ConferenceService:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def conference_media_grant(state: InMemoryState, route_id: str, side: str) -> tuple[str, str] | None:
+def conference_media_grant(state: InMemoryState, route_id: str, side: str,
+                           *, now_ms: int | None = None) -> tuple[str, str] | None:
     """Called under calls_lock for every registration and forwarded datagram."""
     route = state.conference_media_routes.get(route_id)
     if route is None or side not in ("a", "b"):
@@ -271,10 +319,13 @@ def conference_media_grant(state: InMemoryState, route_id: str, side: str) -> tu
     room = state.conference_rooms.get(route.conference_id)
     if record is None or record.ended or room is None:
         return None
+    if now_ms is None:
+        now_ms = int(time.monotonic() * 1000)
     for member in (route.first, route.second):
         session = state.sessions.get(member.session_id)
         if (room.members.get(member.user_id) != member or session is None
-                or session.user_id != member.user_id or session.device_id != member.device_id):
+                or session.user_id != member.user_id or session.device_id != member.device_id
+                or room.member_deadlines_ms.get(member.user_id, 0) <= now_ms):
             return None
     if side == "a":
         return f"call-media-{route_id}-b", route.first_registration

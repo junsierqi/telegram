@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import time
 from pathlib import Path
+from typing import Callable
 
 from .server.app import create_app
 from .server.control_plane import serve_tcp
@@ -34,7 +36,7 @@ def _build_session_authorizer(state: InMemoryState):
     return authorize
 
 
-def _build_call_media_grant(state: InMemoryState):
+def _build_call_media_grant(state: InMemoryState, *, membership_clock: Callable[[], float] = time.monotonic):
     def grant(sender: str) -> tuple[str, str] | None:
         if not sender.startswith(CALL_MEDIA_PREFIX):
             return None
@@ -43,7 +45,7 @@ def _build_call_media_grant(state: InMemoryState):
             return None
         with state.calls_lock:
             if call_id.startswith("conference_"):
-                return conference_media_grant(state, call_id, side)
+                return conference_media_grant(state, call_id, side, now_ms=int(membership_clock() * 1000))
             call = state.calls.get(call_id)
             if call is None or call.state != "accepted" or not call_sessions_active(state, call):
                 return None

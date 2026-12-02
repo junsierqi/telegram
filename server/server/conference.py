@@ -26,6 +26,7 @@ class ConferenceMember:
 class ConferenceRoom:
     members: dict[str, ConferenceMember] = field(default_factory=dict)
     routes: dict[tuple[str, str], str] = field(default_factory=dict)
+    member_deadlines_ms: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

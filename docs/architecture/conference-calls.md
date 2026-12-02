@@ -60,6 +60,21 @@ connection.
 
 ## Media negotiation
 
+Live conference membership has a 45-second monotonic lease. Only an authenticated
+roster read, join or media negotiation from the exact joined session renews it.
+Another login on the same device cannot keep an abandoned call alive. UDP
+registration and forwarded packets do not renew the lease. Both directions lose
+relay authorization at expiry, even before maintenance removes the member and
+its pair keys. Maintenance sends the remaining roster to participants and
+invitees. Joining again negotiates fresh pair keys and registration tokens.
+These deadlines and routes are never persisted. Empty roster reads do not
+allocate live rooms; the owner limit applies to 32 simultaneously active rooms,
+so creating durable idle invitation links does not consume that capacity.
+
+`scripts/validate_conference_membership.py` drives these cases through real TCP
+and encrypted UDP using a controlled monotonic clock, including same-device
+alternate logins, expiry before cleanup, rejoin, capacity recovery and restart.
+
 One-to-one call records also bind the exact inviting and accepting login
 sessions. Device IDs alone are insufficient: another session can legitimately
 use the same device ID. Media authorization checks both bound session records

@@ -244,6 +244,7 @@ class ServerApplication:
         password_reset_sender: Callable[[str, str], None] | None = None,
         email_update_sender: Callable[[str, str], None] | None = None,
         call_relay_endpoint: str = "",
+        call_membership_clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.state = InMemoryState(
             state_file=state_file,
@@ -299,6 +300,7 @@ class ServerApplication:
         self.call_session_service = CallSessionService(self.state, clock=self.clock, default_relay=call_relay_endpoint)
         self.conference_service = ConferenceService(
             self.state, clock=self.clock, relay_endpoint=call_relay_endpoint,
+            membership_clock=call_membership_clock,
         )
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
@@ -3214,7 +3216,7 @@ class ServerApplication:
                             session.user_id, session_id, payload.conference_id, payload.link_token,
                         )
                     elif message_type == MessageType.CONFERENCE_GET_REQUEST:
-                        result = service.get(session.user_id, payload.conference_id)
+                        result = service.get(session.user_id, payload.conference_id, session_id=session_id)
                     elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
                         result = service.rendezvous(
                             session.user_id, session_id, payload.conference_id,
@@ -4106,6 +4108,15 @@ class ServerApplication:
         with self.call_session_service.signaling_lock:
             for payload in self.call_session_service.expire_ringing():
                 self._notify_call_state(payload, "", payload.caller_user_id)
+            for state, previous_users in self.conference_service.expire_members():
+                users = previous_users | set(state["invited_user_ids"])
+                users.add(state["owner_user_id"])
+                users.update(member["user_id"] for member in state["participants"])
+                self._fanout_to_users(
+                    user_ids=sorted(users), origin_session_id="",
+                    actor_user_id=state["owner_user_id"], message_type=MessageType.CONFERENCE_STATE,
+                    payload=state, correlation_id=f"push_conference_expired_{state['conference_id']}",
+                )
 
     def _notify_call_state(self, payload: CallStatePayload, session_id: str, actor_user_id: str) -> None:
         devices = self.call_session_service.notification_devices(payload.call_id)
