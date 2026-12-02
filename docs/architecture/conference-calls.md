@@ -504,3 +504,18 @@ The synthetic native media test switches devices while muted and verifies real
 incoming encrypted PCM through the unchanged relay connection before returning
 to default devices. Physical device switching, unplug/replug behavior and the
 conference's own device-selection menu still require separate acceptance.
+
+
+## Shared desktop device enumeration
+
+`app_desktop/platform/media_devices` owns desktop Qt device enumeration and the
+recently disconnected device model. `chat_desktop_media_devices` is a separate
+static QtCore target with an optional Qt Multimedia implementation. The existing
+`desktop_widgets.h` includes its public header to retain source compatibility;
+settings and conference controls can share the model without linking the full
+widget collection. This platform module is separate from the Qt-free `client_core`.
+
+`media_devices_test` uses only preview devices. It verifies disconnect/reconnect,
+retained device identity, Unavailable state, category isolation and notifications
+without constructing a physical device monitor. Existing desktop preference and
+conference workflows provide the integration regression after extraction.
