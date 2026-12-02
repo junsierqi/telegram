@@ -73,6 +73,18 @@ def drop_first_conference_decline_reply(
     return _drop_first_reply(server, matches, "invitation_id")
 
 
+def drop_first_conference_media_state_reply(server: Any, *, title: str, sequence: int = 1) -> list[str]:
+    def matches(envelope):
+        payload = envelope.get("payload", {})
+        return (envelope.get("type") == "conference_state"
+                and not envelope.get("correlation_id", "").startswith("push_")
+                and envelope.get("actor_user_id") == "u_alice" and payload.get("title") == title
+                and any(member["user_id"] == "u_alice" and member.get("media_sequence") == sequence
+                        and member.get("muted") is True for member in payload.get("participants", ())))
+
+    return _drop_first_reply(server, matches, "conference_id")
+
+
 def defer_first_conference_reply(server: Any, *, title: str, delay_seconds: float = 1.5) -> list[str]:
     """Delay one real join ACK while allowing later pushes and requests through."""
     deferred: list[str] = []

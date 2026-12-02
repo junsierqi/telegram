@@ -651,6 +651,57 @@ void verify_conference_replacement(unsigned short port, bool fail_leave) {
     std::cout << "[ok] checked conference departure, private status recovery and revoked-link view restoration\n";
 }
 
+void verify_conference_media_state(unsigned short port) {
+    Client alice, bob, mirror;
+    for (auto* client : {&alice, &bob, &mirror}) {
+        require(client->api->connect("127.0.0.1", port), "Media state client could not connect");
+    }
+    require(alice.api->login("alice", "alice_pw", "media-state-alice").ok &&
+                bob.api->login("bob", "bob_pw", "shared-media-device").ok &&
+                mirror.api->login("bob", "bob_pw", "shared-media-device").ok,
+            "Media state client could not log in");
+    const auto room = alice.api->create_conference("Typed media state", {"u_bob"});
+    require(room.ok && room.media_state_supported && room.participants.size() == 1 &&
+                !room.participants.front().media_state_known,
+            "The typed initial media state fabricated a published preference");
+    require(bob.api->join_conference(room.conference_id, {}).ok, "The second media participant could not join");
+    alice.api->set_timeout_ms(300);
+    const auto lost = alice.api->update_conference_media_state(room.conference_id, 1, true, false);
+    alice.api->set_timeout_ms(5000);
+    require(!lost.ok && lost.error_code == "transport_error", "The committed media reply was not dropped");
+    const auto readback = bob.api->get_conference(room.conference_id);
+    const auto own = std::find_if(readback.participants.begin(), readback.participants.end(), [](const auto& member) {
+        return member.user_id == "u_alice";
+    });
+    require(readback.ok && own != readback.participants.end() && own->media_state_known && own->media_sequence == 1 &&
+                own->muted && !own->camera_enabled,
+            "A lost media reply lost its committed remote state");
+    require(alice.api->update_conference_media_state(room.conference_id, 1, true, false).ok,
+            "An exact media replay was not idempotent");
+    require(!alice.api->update_conference_media_state(room.conference_id, 1, false, true).ok,
+            "Conflicting media replay overwrote the current state");
+    require(alice.api->update_conference_media_state(room.conference_id, 2, false, true).ok,
+            "A newer typed camera state could not save");
+    require(alice.api->get_conference(room.conference_id).error_code == "bad_response",
+            "The typed parser accepted a malformed media boolean");
+    const auto legacy = alice.api->get_conference(room.conference_id);
+    require(legacy.ok && !legacy.media_state_supported &&
+                std::none_of(legacy.participants.begin(), legacy.participants.end(),
+                             [](const auto& participant) {
+                                 return participant.media_state_known;
+                             }),
+            "A legacy response fabricated supported media state");
+    require(alice.api->get_conference(room.conference_id).media_state_supported,
+            "The client did not recover after rejecting a malformed state");
+    require(mirror.api->update_conference_media_state(room.conference_id, 2, true, true).error_code ==
+                "call_participant_denied",
+            "A shared device ID bypassed exact-session media permissions");
+    require(alice.api->end_conference(room.conference_id, room.revision).ok,
+            "The typed media state fixture could not end");
+    std::cout
+        << "[ok] typed ordered media state, committed reply loss, malformed response and exact-session permissions\n";
+}
+
 void verify_conference_session_membership(unsigned short port) {
     Client alice, bob, mirror;
     require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
@@ -818,6 +869,10 @@ int main(int argc, char** argv) {
         if (argc == 3 && (std::string(argv[1]) == "--conference-replacement"
                 || std::string(argv[1]) == "--conference-replacement-failure")) {
             verify_conference_replacement(port_number(argv[2]), std::string(argv[1]) == "--conference-replacement-failure");
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--conference-media-state") {
+            verify_conference_media_state(port_number(argv[2]));
             return 0;
         }
         if (argc == 3 && std::string(argv[1]) == "--conference-session-membership") {

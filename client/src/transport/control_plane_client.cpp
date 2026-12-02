@@ -4218,6 +4218,14 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
         result.membership_known = true;
         result.member_here = *value;
     }
+    if (const auto* capability = find_member(*payload, "media_state_supported")) {
+        const auto* supported = std::get_if<bool>(&capability->storage);
+        if (!supported) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.media_state_supported = *supported;
+    }
     std::set<std::string> invited_users;
     std::set<std::string> joined_users;
     for (const auto& value : *invited->as_array()) {
@@ -4257,6 +4265,26 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
             extract_string(*row, "user_id"), extract_string(*row, "device_id"),
             extract_number(*row, "joined_at_ms"),
         };
+        if (result.media_state_supported) {
+            const auto* known = find_member(*row, "media_state_known");
+            const auto* muted = find_member(*row, "muted");
+            const auto* camera = find_member(*row, "camera_enabled");
+            if (!known || !std::holds_alternative<bool>(known->storage)
+                || !muted || !std::holds_alternative<bool>(muted->storage)
+                || !camera || !std::holds_alternative<bool>(camera->storage)
+                || !valid_integer(*row, "media_sequence", 0)) {
+                result.error_code = "bad_response";
+                return result;
+            }
+            member.media_state_known = extract_bool(*row, "media_state_known");
+            member.media_sequence = extract_number(*row, "media_sequence");
+            member.muted = extract_bool(*row, "muted");
+            member.camera_enabled = extract_bool(*row, "camera_enabled");
+            if (member.media_state_known != (member.media_sequence > 0)) {
+                result.error_code = "bad_response";
+                return result;
+            }
+        }
         if (member.user_id.empty() || member.device_id.empty() || !joined_users.insert(member.user_id).second) {
             result.error_code = "bad_response";
             return result;
@@ -4602,6 +4630,31 @@ backend::AckResult ControlPlaneClient::release_conference_membership(
     const auto result = parse_conference_response(send_and_wait("conference_leave_request",
         "{\"conference_id\":" + quote(conference_id) + "}"));
     return {result.ok, result.error_code, result.error_message};
+}
+
+backend::ConferenceResult ControlPlaneClient::update_conference_media_state(const std::string& conference_id,
+                                                                            long long media_sequence, bool muted,
+                                                                            bool camera_enabled) {
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait(
+        "conference_media_state_request", "{\"conference_id\":" + quote(conference_id) +
+                                              ",\"media_sequence\":" + std::to_string(media_sequence) +
+                                              ",\"muted\":" + (muted ? "true" : "false") +
+                                              ",\"camera_enabled\":" + (camera_enabled ? "true" : "false") + "}"));
+    if (result.ok) {
+        const auto member =
+            std::find_if(result.participants.begin(), result.participants.end(), [this](const auto& participant) {
+                return participant.user_id == user_id_;
+            });
+        if (result.conference_id != conference_id || !result.media_state_supported || !result.membership_known ||
+            !result.member_here || member == result.participants.end() || !member->media_state_known ||
+            member->media_sequence != media_sequence || member->muted != muted ||
+            member->camera_enabled != camera_enabled) {
+            result.ok = false;
+            result.error_code = "bad_response";
+        }
+    }
+    return result;
 }
 
 backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(

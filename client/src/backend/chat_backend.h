@@ -588,6 +588,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceResult update_conference_media_state(const std::string&, long long, bool, bool) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceMediaResult conference_media_rendezvous(const std::string&, bool = false) {
         ConferenceMediaResult result;
         result.error_code = "unsupported_provider";

@@ -152,6 +152,7 @@ jobs:
           ./build-linux/client/src/core/audio/noise_suppressor_test
           ./build-linux/client/src/pcm_audio_test
           ./build-linux/client/src/conference_link_test
+          python scripts/validate_conference_media_state.py --binary build-linux/client/src/core_service_chain_test
 
       - name: Run download policy and history tests
         run: |
@@ -213,6 +214,7 @@ jobs:
           ./build-macos/client/src/core/audio/noise_suppressor_test
           ./build-macos/client/src/pcm_audio_test
           ./build-macos/client/src/conference_link_test
+          python scripts/validate_conference_media_state.py
 
       - name: Confirm .app bundles materialised
         run: |
@@ -290,6 +292,7 @@ jobs:
           python scripts\validate_call_membership.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_call_replacement.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_conference_session_membership.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
+          python scripts\validate_conference_media_state.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_conference_replacement.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_conference_invitation_replacement.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_incoming_calls.py --binary build\client\src\Release\core_service_chain_test.exe --qt-binary build\client\src\Release\call_control_test.exe || exit /b 1

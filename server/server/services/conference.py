@@ -103,6 +103,29 @@ class ConferenceService:
         self.invitations.joined(actor_user_id, session_id, conference_id)
         return self._view(record)
 
+    def update_media_state(self, actor_user_id: str, session_id: str, conference_id: str,
+                          media_sequence: int, muted: bool, camera_enabled: bool) -> dict:
+        self._session(actor_user_id, session_id)
+        if (type(media_sequence) is not int or not 1 <= media_sequence <= (1 << 53) - 1
+                or type(muted) is not bool or type(camera_enabled) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a valid call media state.")
+        record = self._lookup(conference_id)
+        if record.ended:
+            raise ServiceError(ErrorCode.CALL_ALREADY_TERMINAL)
+        room = self._room(record)
+        member = room.members.get(actor_user_id)
+        if member is None or member.session_id != session_id:
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if (media_sequence < member.media_sequence
+                or (media_sequence == member.media_sequence
+                    and (muted != member.muted or camera_enabled != member.camera_enabled))):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Refresh your call media state and try again.")
+        member.media_sequence = media_sequence
+        member.muted = muted
+        member.camera_enabled = camera_enabled
+        room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
+        return self._view(record)
+
     def preview(self, actor_user_id: str, conference_id: str, link_token: str) -> dict:
         record = self._lookup(conference_id)
         room = self._require_join_access(record, actor_user_id, link_token)
@@ -352,9 +375,13 @@ class ConferenceService:
             "ended": record.ended, "link_available": bool(record.link_hash),
             "media_available": bool(self._relay_endpoint) and not record.ended,
             "pending_invited_user_ids": self.invitations.pending_users(record.conference_id),
+            "media_state_supported": True,
             "participants": [
                 {"user_id": member.user_id, "device_id": member.device_id,
-                 "joined_at_ms": member.joined_at_ms}
+                 "joined_at_ms": member.joined_at_ms,
+                 "media_state_known": member.media_sequence > 0,
+                 "media_sequence": member.media_sequence,
+                 "muted": member.muted, "camera_enabled": member.camera_enabled}
                 for member in sorted(room.members.values(), key=lambda member: member.user_id)
             ],
         }

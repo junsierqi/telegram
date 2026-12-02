@@ -1159,6 +1159,10 @@ struct ConferenceParticipant {
     std::string user_id;
     std::string device_id;
     long long joined_at_ms = 0;
+    bool media_state_known = false;
+    long long media_sequence = 0;
+    bool muted = false;
+    bool camera_enabled = false;
 };
 
 struct ConferencePreviewParticipant {
@@ -1225,6 +1229,7 @@ struct ConferenceResult {
     std::string error_message;
     bool member_here = false;
     bool membership_known = false;
+    bool media_state_supported = false;
 };
 
 struct ConferenceMediaPeer {

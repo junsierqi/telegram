@@ -15,9 +15,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.validate_connection_resume import Peer, local_server
 from server.main import _build_call_media_grant
+from scripts.call_transport_fixture import drop_first_conference_media_state_reply
 from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.media_plane import serve_udp_in_thread
-from server.server.protocol import MessageType
+from server.server.protocol import MessageType, ErrorCode, ServiceError
 from server.server.relay_peer import RelayPeerSession
 
 
@@ -35,6 +37,14 @@ def verify(binary: Path | None = None, native_binary: Path | None = None) -> Non
             )
             relay.call_grant = _build_call_media_grant(app.state)
             with ExitStack() as cleanup:
+                initialize = ThreadedControlPlaneServer.__init__
+                owned_servers = []
+
+                def capture_server(server, *args, **kwargs):
+                    initialize(server, *args, **kwargs)
+                    owned_servers.append(server)
+
+                cleanup.enter_context(patch.object(ThreadedControlPlaneServer, "__init__", capture_server))
                 endpoint = cleanup.enter_context(local_server(app))
                 if binary is not None:
                     subprocess.run(
@@ -42,7 +52,24 @@ def verify(binary: Path | None = None, native_binary: Path | None = None) -> Non
                         check=True, timeout=30,
                     )
                 if native_binary is not None:
-                    subprocess.run([str(native_binary.resolve()), str(endpoint[1])], check=True, timeout=40)
+                    update_media_state = app.conference_service.update_media_state
+                    failed_media_updates = []
+
+                    def fail_first_media_update(actor, session_id, conference_id, sequence, muted, camera):
+                        record = app.state.conferences.get(conference_id)
+                        if (actor == "u_alice" and muted and not failed_media_updates
+                                and record and record.title == "Window integration"):
+                            failed_media_updates.append(conference_id)
+                            raise ServiceError(ErrorCode.UNKNOWN, "Could not update your microphone status. Try again.")
+                        return update_media_state(actor, session_id, conference_id, sequence, muted, camera)
+
+                    app.conference_service.update_media_state = fail_first_media_update
+                    # Attach to the already owned TCP server before the native clients connect.
+                    server = owned_servers[0]
+                    dropped = drop_first_conference_media_state_reply(server, title="Window integration", sequence=2)
+                    subprocess.run([str(native_binary.resolve()), str(endpoint[1])], check=True, timeout=60)
+                    assert len(failed_media_updates) == 1 and dropped == failed_media_updates
+                    app.conference_service.update_media_state = update_media_state
                 peers = [cleanup.enter_context(Peer(endpoint)) for _ in range(3)]
                 alice, bob, guest = peers
                 for peer, user in zip(peers, ("alice", "bob", "conference_guest")):

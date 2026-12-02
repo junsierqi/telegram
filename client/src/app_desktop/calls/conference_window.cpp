@@ -138,10 +138,27 @@ struct ConferenceWindow::State {
             auto* label = plain_label(display, row);
             label->setStyleSheet("font-size:14px;font-weight:600;");
             labels->addWidget(label);
+            const auto member =
+                std::find_if(snapshot.participants.begin(), snapshot.participants.end(), [&](const auto& participant) {
+                    return participant.user_id == user_id;
+                });
+            const bool remote_muted =
+                member != snapshot.participants.end() && member->media_state_known && member->muted;
+            row->setObjectName("conferenceParticipant");
+            row->setProperty("conferenceParticipantId", text(user_id));
+            row->setProperty("conferenceMediaStateKnown",
+                             member != snapshot.participants.end() && member->media_state_known);
+            row->setProperty("conferenceParticipantMuted", remote_muted);
+            row->setProperty("conferenceParticipantCamera", member != snapshot.participants.end() &&
+                                                                member->media_state_known && member->camera_enabled);
             const auto status = !joined.contains(user_id) ? QStringLiteral("Invited")
-                : user_id == options.actor_user_id ? (muted ? QStringLiteral("Muted") : QStringLiteral("Listening"))
-                : connected.contains(user_id) ? QStringLiteral("Listening") : QStringLiteral("Connecting...");
+                                : user_id == options.actor_user_id
+                                    ? (muted ? QStringLiteral("Muted") : QStringLiteral("Listening"))
+                                : remote_muted                ? QStringLiteral("Muted")
+                                : connected.contains(user_id) ? QStringLiteral("Listening")
+                                                              : QStringLiteral("Connecting...");
             auto* state = plain_label(status, row);
+            state->setObjectName("conferenceParticipantStatus");
             state->setStyleSheet(QStringLiteral("font-size:12px;color:%1;").arg(options.muted.name()));
             row_status[user_id] = state;
             labels->addWidget(state);
@@ -460,6 +477,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
             state_->media->set_muted(checked);
         }
         state_->render_roster();
+        refresh();
     });
     connect(video, &QToolButton::toggled, this, [this, video](bool checked) {
         state_->camera_enabled = checked;
@@ -469,6 +487,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         if (state_->media) {
             state_->media->set_camera(checked, preferred_device("media/camera_device"));
         }
+        refresh();
     });
     connect(invite, &QToolButton::clicked, this, [this] {
         if (state_->valid()) {
@@ -668,21 +687,28 @@ void ConferenceWindow::refresh() {
     const auto local_membership_id = state.local_membership_id;
     const auto session = state.session_id;
     const auto generation = state.request_generation;
+    const bool muted = state.muted;
+    const bool camera_enabled = state.camera_enabled;
     const QPointer guard(this);
-    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session, generation] {
+    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session,
+                 generation, muted, camera_enabled] {
         std::lock_guard lock(*request_lock);
         if (!active->load() || provider->session_id() != session || provider->user_id() != actor) {
             return;
         }
         auto snapshot = provider->get_conference(id);
         backend::ConferenceMediaResult routes;
+        QString media_state_error;
         if (!snapshot.ok && snapshot.error_code == "call_participant_denied" && !token.empty()) {
             snapshot = provider->join_conference(id, token);
         }
         if (snapshot.ok && !snapshot.ended) {
-            const auto joined = snapshot.membership_known ? snapshot.member_here
-                : std::any_of(snapshot.participants.begin(), snapshot.participants.end(),
-                    [&](const auto& member) { return member.user_id == actor; });
+            const auto joined =
+                snapshot.membership_known
+                    ? snapshot.member_here
+                    : std::any_of(snapshot.participants.begin(), snapshot.participants.end(), [&](const auto& member) {
+                          return member.user_id == actor;
+                      });
             if (!joined || (!local_membership_id->load() && !snapshot.local_membership_id)) {
                 snapshot = provider->join_conference(id, token);
             }
@@ -693,54 +719,80 @@ void ConferenceWindow::refresh() {
                         static_cast<void>(provider->release_conference_membership(id, previous));
                     }
                 }
+                if (snapshot.media_state_supported) {
+                    const auto member = std::find_if(snapshot.participants.begin(), snapshot.participants.end(),
+                                                     [&](const auto& participant) {
+                                                         return participant.user_id == actor;
+                                                     });
+                    if (member != snapshot.participants.end() &&
+                        (!member->media_state_known || member->muted != muted ||
+                         member->camera_enabled != camera_enabled)) {
+                        const auto updated = provider->update_conference_media_state(id, member->media_sequence + 1,
+                                                                                     muted, camera_enabled);
+                        if (updated.ok) {
+                            snapshot = updated;
+                        } else {
+                            media_state_error =
+                                QStringLiteral("Could not update your microphone and camera status. Retrying...");
+                        }
+                    }
+                }
                 routes = provider->conference_media_rendezvous(id, restart);
             }
         }
-        QMetaObject::invokeMethod(qApp, [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation] {
-            if (!guard || !guard->state_->valid() || guard->state_->replacement_pending
-                    || guard->state_->request_generation != generation) {
-                return;
-            }
-            auto& state = *guard->state_;
-            state.pending = false;
-            if (snapshot.ok && snapshot.ended) {
-                state.ended = true;
-                guard->close();
-                return;
-            }
-            if (snapshot.ok) {
-                if (snapshot.revision < state.snapshot.revision) {
-                    state.refresh_again = true;
-                } else {
-                    if (snapshot.revision > state.snapshot.revision) {
-                        state.invitation_token.clear();
-                    }
-                    state.snapshot = snapshot;
+        QMetaObject::invokeMethod(
+            qApp,
+            [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation,
+             media_state_error = std::move(media_state_error)] {
+                if (!guard || !guard->state_->valid() || guard->state_->replacement_pending ||
+                    guard->state_->request_generation != generation) {
+                    return;
                 }
-                if (routes.ok) {
-                    state.restart_media = false;
-                }
-                state.apply_media(routes);
-                state.render_roster();
-            } else {
-                state.show_error(text(snapshot.error_message.empty() ? snapshot.error_code : snapshot.error_message));
-                if (snapshot.error_code == "call_participant_denied" || snapshot.error_code == "unknown_call"
-                        || snapshot.error_code == "call_already_terminal" || snapshot.error_code == "invalid_session") {
+                auto& state = *guard->state_;
+                state.pending = false;
+                if (snapshot.ok && snapshot.ended) {
                     state.ended = true;
                     guard->close();
                     return;
                 }
-            }
-            if (state.end_requested) {
-                state.end_requested = false;
-                state.end->click();
-                return;
-            }
-            if (state.refresh_again) {
-                state.refresh_again = false;
-                QTimer::singleShot(0, guard, &ConferenceWindow::refresh);
-            }
-        }, Qt::QueuedConnection);
+                if (snapshot.ok) {
+                    if (snapshot.revision < state.snapshot.revision) {
+                        state.refresh_again = true;
+                    } else {
+                        if (snapshot.revision > state.snapshot.revision) {
+                            state.invitation_token.clear();
+                        }
+                        state.snapshot = snapshot;
+                    }
+                    if (routes.ok) {
+                        state.restart_media = false;
+                    }
+                    state.apply_media(routes);
+                    state.render_roster();
+                    if (!media_state_error.isEmpty()) {
+                        state.show_error(media_state_error);
+                    }
+                } else {
+                    state.show_error(
+                        text(snapshot.error_message.empty() ? snapshot.error_code : snapshot.error_message));
+                    if (snapshot.error_code == "call_participant_denied" || snapshot.error_code == "unknown_call" ||
+                        snapshot.error_code == "call_already_terminal" || snapshot.error_code == "invalid_session") {
+                        state.ended = true;
+                        guard->close();
+                        return;
+                    }
+                }
+                if (state.end_requested) {
+                    state.end_requested = false;
+                    state.end->click();
+                    return;
+                }
+                if (state.refresh_again) {
+                    state.refresh_again = false;
+                    QTimer::singleShot(0, guard, &ConferenceWindow::refresh);
+                }
+            },
+            Qt::QueuedConnection);
     }).detach();
 }
 

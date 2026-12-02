@@ -714,6 +714,7 @@ class MessageType(StrEnum):
     CONFERENCE_JOIN_REQUEST = "conference_join_request"
     CONFERENCE_GET_REQUEST = "conference_get_request"
     CONFERENCE_MEMBERSHIP_REQUEST = "conference_membership_request"
+    CONFERENCE_MEDIA_STATE_REQUEST = "conference_media_state_request"
     CONFERENCE_MEMBERSHIP = "conference_membership"
     CONFERENCE_PREVIEW_REQUEST = "conference_preview_request"
     CONFERENCE_PREVIEW = "conference_preview"
@@ -984,6 +985,9 @@ class ConferenceRequestPayload:
     invitation_id: str = ""
     reason: str = "declined"
     video_user_ids: list[str] = field(default_factory=list)
+    media_sequence: int | None = None
+    muted: bool | None = None
+    camera_enabled: bool | None = None
 
 
 @dataclass(slots=True)
@@ -3111,6 +3115,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CONFERENCE_JOIN_REQUEST,
         MessageType.CONFERENCE_GET_REQUEST,
         MessageType.CONFERENCE_MEMBERSHIP_REQUEST,
+        MessageType.CONFERENCE_MEDIA_STATE_REQUEST,
         MessageType.CONFERENCE_PREVIEW_REQUEST,
         MessageType.CONFERENCE_INVITATIONS_REQUEST,
         MessageType.CONFERENCE_INVITATION_GET_REQUEST,
@@ -3130,6 +3135,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             restart_media=payload.get("restart_media", False),
             invitation_id=payload.get("invitation_id", ""), reason=payload.get("reason", "declined"),
             video_user_ids=payload.get("video_user_ids", []),
+            media_sequence=payload.get("media_sequence"),
+            muted=payload.get("muted"), camera_enabled=payload.get("camera_enabled"),
         )
     if message_type == MessageType.CALL_INVITE_REQUEST:
         return CallInviteRequestPayload(

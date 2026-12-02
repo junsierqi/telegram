@@ -3240,6 +3240,7 @@ class ServerApplication:
             MessageType.CONFERENCE_JOIN_REQUEST,
             MessageType.CONFERENCE_GET_REQUEST,
             MessageType.CONFERENCE_MEMBERSHIP_REQUEST,
+            MessageType.CONFERENCE_MEDIA_STATE_REQUEST,
             MessageType.CONFERENCE_PREVIEW_REQUEST,
             MessageType.CONFERENCE_LEAVE_REQUEST,
             MessageType.CONFERENCE_END_REQUEST,
@@ -3268,6 +3269,11 @@ class ServerApplication:
                         )
                     elif message_type == MessageType.CONFERENCE_GET_REQUEST:
                         result = service.get(session.user_id, payload.conference_id, session_id=session_id)
+                    elif message_type == MessageType.CONFERENCE_MEDIA_STATE_REQUEST:
+                        result = service.update_media_state(
+                            session.user_id, session_id, payload.conference_id,
+                            payload.media_sequence, payload.muted, payload.camera_enabled,
+                        )
                     elif message_type == MessageType.CONFERENCE_PREVIEW_REQUEST:
                         result = service.preview(session.user_id, payload.conference_id, payload.link_token)
                     elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:

@@ -20,6 +20,7 @@ Wallet remains stage four.
 | `conference_create_request` | Create a titled call with selected invitees; join the creator's current session |
 | `conference_join_request` | Join as an invitee, owner, or holder of the invitation secret |
 | `conference_get_request` | Read the visible roster and durable invitation state |
+| `conference_media_state_request` | Publish the current joined session's ordered microphone/camera preferences |
 | `conference_preview_request` | Read a bounded invitation summary without joining |
 | `conference_invitations_request` | Recover pending incoming invitations after login or reconnect |
 | `conference_invitation_get_request` | Read a caller/callee-visible invitation state |
@@ -642,3 +643,43 @@ in that integration suite. These checks do not establish physical microphone,
 voice intelligibility, echo cancellation or subjective audio quality. Push to talk,
 source-complete Settings layout and the other outstanding conference workflows
 remain separate work; this node does not mark the whole page accepted.
+
+
+## Ordered session-owned microphone and camera state
+
+`conference_media_state_request` accepts `conference_id`, `media_sequence`,
+`muted` and `camera_enabled`. The sequence must be an integer from 1 through
+2^53 - 1; both preferences must be actual booleans. Only the exact authenticated
+session currently joined for the actor may update them. Another login sharing
+the same account and device ID cannot change that participant's media state.
+Older sequences and conflicting values at the same sequence are rejected. An
+exact replay is idempotent. These self-reported device preferences are not an
+administrator mute permission and do not claim to detect physical capture.
+
+The additive `media_state_supported` capability distinguishes the new service
+from an older provider. Each participant includes `media_state_known`,
+`media_sequence`, `muted` and `camera_enabled`. A fresh membership has unknown
+state and sequence zero. Rejoining creates fresh state; updates do not rotate
+pair routes/keys or modify the durable invitation revision. Live media state
+belongs to the ephemeral, leased membership and is deliberately absent after
+service restart. Durable conference metadata remains under Python persistence.
+
+The Qt-free core validates the capability, field types, sequence range and
+known-state consistency. Update acknowledgments must describe the requested
+conference, the current login's membership and exactly the requested preferences.
+Missing capability remains supported as a legacy response with unknown flags.
+The desktop closes the local audio send gate immediately, then publishes through
+its existing serialized, account-scoped refresh worker. Rapid changes queue a
+fresh read/publish; the next update uses the service's current sequence. Failed
+publication is visible and retries on refresh. A committed update with a lost
+reply is reconciled by reading the service rather than assuming success. Remote
+roster rows display the service-backed mute state.
+
+Real TCP checks cover SQLite and JSON persistence, session permissions, invalid
+values, stale/conflicting sequences, idempotent replay, unchanged routes/keys,
+rejoining and active-membership restart cleanup. Typed C++ integration also drops
+a committed reply and injects malformed and legacy responses. Native window tests
+exercise the actual controls, remote roster, immediate muted send gate, failed
+publication and lost-reply recovery while continuing encrypted audio/video.
+Physical device quality and the remaining full-page conference layout still need
+separate acceptance.

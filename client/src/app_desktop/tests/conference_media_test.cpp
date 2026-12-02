@@ -645,6 +645,35 @@ int main(int argc, char** argv) {
                 "The conference Settings control was clipped outside the window");
         auto* device_mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
         device_mute->click();
+        require(!first_media->send_audio_frame(audio_frame(9000)),
+                "Publishing mute state delayed the local microphone send gate");
+        auto* media_state_error = windows[0]->findChild<QLabel*>("conferenceError");
+        wait_until([&] { return media_state_error->isVisible() && media_state_error->text().contains("Could not update"); },
+                   "A failed service update concealed its unsynchronized microphone state");
+        require(device_mute->isChecked() && !first_media->send_audio_frame(audio_frame(9000)),
+                "A failed state update restored unmuted audio");
+        windows[0]->refresh();
+        const auto remote_row = [&]() -> QWidget* {
+            for (auto* row : windows[1]->findChildren<QWidget*>("conferenceParticipant")) {
+                if (row->property("conferenceParticipantId").toString().toStdString() == users[0]) {
+                    return row;
+                }
+            }
+            return nullptr;
+        };
+        wait_until([&] {
+            windows[1]->refresh();
+            const auto* row = remote_row();
+            return row && row->property("conferenceMediaStateKnown").toBool()
+                && row->property("conferenceParticipantMuted").toBool()
+                && row->findChild<QLabel*>("conferenceParticipantStatus")->text() == "Muted";
+        }, "The other participant did not render the service-backed muted state");
+        wait_until([&] { return !media_state_error->isVisible(); },
+                   "The call did not reconcile its committed media state after losing the reply", 12000);
+        const auto remote_state_evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_REMOTE_STATE_EVIDENCE");
+        if (!remote_state_evidence.isEmpty()) {
+            require(windows[1]->grab().save(remote_state_evidence), "The remote muted roster did not render");
+        }
         settings_button->click();
         QCoreApplication::processEvents();
         const QPointer settings_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
@@ -729,6 +758,13 @@ int main(int argc, char** argv) {
         std::cout << "[ok] actual conference Settings applied device selection without losing mute or encrypted audio\n";
 
         windows[0]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        wait_until([&] {
+            windows[1]->refresh();
+            const auto* row = remote_row();
+            return row && row->property("conferenceParticipantCamera").toBool()
+                && !row->property("conferenceParticipantMuted").toBool();
+        }, "The remote roster did not receive the live camera and unmute preferences");
+        std::cout << "[ok] actual desktop mute and camera controls published ordered state to a remote roster\n";
         require(windows[0]->findChild<QAbstractButton*>("conferenceCamera")->accessibleName() == "Stop Video",
                 "The active camera control kept a stale accessible action");
         windows[1]->findChild<QAbstractButton*>("conferenceCamera")->click();

@@ -452,6 +452,8 @@ public:
     [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceMembershipResult get_conference_membership(
         const std::string& conference_id) override;
+    [[nodiscard]] backend::ConferenceResult update_conference_media_state(
+        const std::string& conference_id, long long media_sequence, bool muted, bool camera_enabled) override;
     [[nodiscard]] backend::ConferenceMediaResult conference_media_rendezvous(
         const std::string& conference_id, bool restart_media = false) override;
     [[nodiscard]] backend::ConferenceResult leave_conference(const std::string& conference_id) override;

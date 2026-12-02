@@ -20,6 +20,9 @@ class ConferenceMember:
     device_id: str
     session_id: str
     joined_at_ms: int
+    media_sequence: int = 0
+    muted: bool = False
+    camera_enabled: bool = False
 
 
 @dataclass(slots=True)
