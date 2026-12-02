@@ -974,8 +974,9 @@ class ConferenceRequestPayload:
 
 @dataclass(slots=True)
 class CallActionRequestPayload:
-    """Accept / decline / end / rendezvous all carry just a call_id."""
+    """Call actions; decline additionally accepts an optional busy reason."""
     call_id: str
+    reason: str = "declined"
 
 
 @dataclass(slots=True)
@@ -3122,7 +3123,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CALL_END_REQUEST,
         MessageType.CALL_RENDEZVOUS_REQUEST,
     ):
-        return CallActionRequestPayload(call_id=payload["call_id"])
+        return CallActionRequestPayload(call_id=payload["call_id"], reason=payload.get("reason", "declined"))
     if message_type == MessageType.REMOTE_INPUT_EVENT:
         return RemoteInputEventRequestPayload(
             remote_session_id=payload["remote_session_id"],

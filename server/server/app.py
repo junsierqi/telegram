@@ -3356,9 +3356,10 @@ class ServerApplication:
                         MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
                         MessageType.CALL_END_REQUEST: self.call_session_service.end,
                     }[message_type]
-                    state_payload = operation(
-                        payload.call_id, session.user_id, session.device_id, session_id=session_id,
-                    )
+                    options = {"session_id": session_id}
+                    if message_type == MessageType.CALL_DECLINE_REQUEST:
+                        options["reason"] = payload.reason
+                    state_payload = operation(payload.call_id, session.user_id, session.device_id, **options)
                     self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,

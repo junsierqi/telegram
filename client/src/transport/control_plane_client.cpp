@@ -3960,7 +3960,11 @@ CallStateResult ControlPlaneClient::call_accept(const std::string& call_id) {
 }
 
 CallStateResult ControlPlaneClient::call_decline(const std::string& call_id) {
-    const std::string payload = "{\"call_id\":" + quote(call_id) + "}";
+    return call_decline_with_reason(call_id, "declined");
+}
+
+CallStateResult ControlPlaneClient::call_decline_with_reason(const std::string& call_id, const std::string& reason) {
+    const std::string payload = "{\"call_id\":" + quote(call_id) + ",\"reason\":" + quote(reason) + "}";
     auto response = send_and_wait("call_decline_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
     return parse_call_state_event(*response);

@@ -385,6 +385,41 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_call_busy(unsigned short port) {
+    Client alice, bob;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
+            "Busy call fixture could not connect");
+    require(alice.api->login("alice", "alice_pw", "busy-alice").ok
+                && bob.api->login("bob", "bob_pw", "busy-bob").ok,
+            "Busy call fixture could not authenticate");
+    const auto call = alice.api->call_invite("u_bob", {}, "audio");
+    require(call.ok, "The busy call fixture could not ring");
+    require(bob.api->call_decline_with_reason(call.call_id, "invalid").error_code == "invalid_input_payload",
+            "An unknown decline reason was accepted");
+    const auto declined = bob.api->call_decline_with_reason(call.call_id, "busy");
+    require(declined.ok && declined.state == "declined" && declined.detail == "busy_by_callee",
+            "The busy result lost its terminal state or reason");
+    bool notified = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (!notified) {
+        std::unique_lock lock(alice.mutex);
+        require(alice.ready.wait_until(lock, deadline, [&] { return !alice.events.empty(); }),
+                "The caller did not receive busy signaling");
+        auto event = std::move(alice.events.front());
+        alice.events.pop_front();
+        lock.unlock();
+        if (event.first == "call_state") {
+            const auto state = telegram_like::client::transport::parse_call_state_event(event.second);
+            notified = state.ok && state.call_id == call.call_id
+                && state.state == "declined" && state.detail == "busy_by_callee";
+        }
+    }
+    const auto history = alice.api->list_call_history({}, 20);
+    require(history.ok && history.entries.size() == 1 && history.entries.front().outcome == "declined",
+            "Busy signaling did not retain compatible call history");
+    std::cout << "[ok] typed busy signaling and compatible durable decline history\n";
+}
+
 void verify_conference_invitations(unsigned short port) {
     Client alice, bob, mirror;
     for (auto* client : {&alice, &bob, &mirror}) {
@@ -482,6 +517,10 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--call-busy") {
+            verify_call_busy(port_number(argv[2]));
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--conference-invitations") {
             verify_conference_invitations(port_number(argv[2]));
             return 0;

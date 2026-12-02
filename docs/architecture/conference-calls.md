@@ -61,6 +61,16 @@ decline buttons, checks busy rejection, and compares the resulting service recor
 The participant avatar/count pill from the pinned incoming conference panel and
 its complete pixel comparison remain open visual acceptance work.
 
+The normal outgoing phone-call action activates an existing conference instead
+of opening a second call panel, following `calls_instance.cpp::startOutgoingCall`
+and `activateCurrentCall`. Incoming phone calls while another panel/conference
+is active use `call_decline_request` with `reason: "busy"`; omitting the field
+preserves ordinary decline. Both produce durable `declined` history, while the
+live notification distinguishes `busy_by_callee` from `declined_by_callee`.
+This does not implement the separate group/channel leave confirmation or private
+conference migration flow. Incoming public names are fallbacks and preserve
+known local contact display names.
+
 The owner and selected invitees can read and join by conference ID. An uninvited
 account needs the secret to join; once it leaves it cannot read the roster. A
 link does not bypass block lists. Selecting invitees also respects their saved

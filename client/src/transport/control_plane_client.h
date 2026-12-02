@@ -416,6 +416,8 @@ public:
                                               const std::string& kind);
     [[nodiscard]] CallStateResult call_accept(const std::string& call_id);
     [[nodiscard]] CallStateResult call_decline(const std::string& call_id);
+    [[nodiscard]] CallStateResult call_decline_with_reason(
+        const std::string& call_id, const std::string& reason) override;
     [[nodiscard]] CallStateResult call_end(const std::string& call_id);
     [[nodiscard]] backend::CallRendezvousResult call_media_rendezvous(const std::string& call_id) override;
     [[nodiscard]] backend::CallHistoryResult list_call_history(const std::string& before, int limit) override;

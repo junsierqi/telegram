@@ -11465,7 +11465,10 @@ private:
                 }).detach();
                 return;
             }
-            sender_names_.insert(qstr(invitation.caller_user_id), qstr(invitation.caller_name));
+            const auto caller = qstr(invitation.caller_user_id);
+            if (sender_names_.value(caller).trimmed().isEmpty()) {
+                sender_names_.insert(caller, qstr(invitation.caller_name));
+            }
             show_call_window(true, qstr(invitation.invitation_id), qstr(invitation.caller_user_id),
                              invitation.video, invitation.conference_id);
             return;
@@ -11531,6 +11534,20 @@ private:
         const bool callee = event.callee_user_id == current;
         if (!caller && !callee) return;
         if (event.state == "ringing") {
+            const bool another_call = native_call_window_ && native_call_window_->isVisible()
+                && native_call_session_ && native_call_session_->id != event.call_id;
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            const bool conference_active = first_top_level("conferenceWindow") != nullptr;
+#else
+            const bool conference_active = false;
+#endif
+            if (callee && !local_desktop_locked_ && (another_call || conference_active)) {
+                const auto provider = client_;
+                std::thread([provider, id = event.call_id] {
+                    static_cast<void>(provider->call_decline_with_reason(id, "busy"));
+                }).detach();
+                return;
+            }
             if (!local_desktop_locked_ && callee && !native_call_window_
                 && (event.callee_device_id.empty() || event.callee_device_id == current_device_id_)) {
                 show_call_window(true, qstr(event.call_id), qstr(event.caller_user_id), event.kind == "video");
@@ -11555,7 +11572,8 @@ private:
             return;
         }
         const QString notice = event.state == "accepted" ? QString("Answered on another device.")
-            : event.state == "declined" ? QString("Call declined.")
+            : event.state == "declined" ? (event.detail == "busy_by_callee"
+                ? QString("Line busy.") : QString("Call declined."))
             : event.state == "missed" ? (call->incoming ? QString("Missed call.") : QString("No answer."))
             : (event.state == "canceled" || event.state == "ended") ? QString("Call ended.") : QString();
         if (notice.isEmpty()) return;
@@ -11566,6 +11584,16 @@ private:
 
     void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},
                           bool video=false, const std::string& conference_id={}) {
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        if (!incoming) {
+            if (auto* existing = first_top_level("conferenceWindow")) {
+                existing->showNormal();
+                existing->raise();
+                existing->activateWindow();
+                return;
+            }
+        }
+#endif
         if(native_call_window_) { native_call_window_->showNormal(); native_call_window_->raise(); native_call_window_->activateWindow(); return; }
         const auto* selected=store_.selected_conversation();
         const bool group=explicit_peer.isEmpty() && selected && (is_group_detail_kind(detail_peer_kind_for(*selected,{})) || selected->peer_kind=="channel");
@@ -37966,7 +37994,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 render_store();
                 std::cout << "[ok ] Calls opened a received invitation from its chat text and joined only after consent\n";
                 desktop_ui::verify_incoming_conference_workflow(
-                    remote, store_.current_user_id(), qstr(args_.smoke_save_dir));
+                    remote, store_.current_user_id(), qstr(args_.smoke_save_dir), header_call_);
 #endif
 
             }

@@ -472,6 +472,14 @@ public:
     virtual CallStateResult call_invite(const std::string& callee_user_id, const std::string& callee_device_id, const std::string& kind) = 0;
     virtual CallStateResult call_accept(const std::string& call_id) = 0;
     virtual CallStateResult call_decline(const std::string& call_id) = 0;
+    virtual CallStateResult call_decline_with_reason(const std::string& call_id, const std::string& reason) {
+        if (reason == "declined") {
+            return call_decline(call_id);
+        }
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual CallStateResult call_end(const std::string& call_id) = 0;
     virtual CallRendezvousResult call_media_rendezvous(const std::string&) {
         CallRendezvousResult result;

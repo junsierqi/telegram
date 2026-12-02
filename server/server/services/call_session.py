@@ -149,15 +149,17 @@ class CallSessionService:
         return self._to_state_payload(record, detail="accepted")
 
     def decline(self, call_id: str, actor_user_id: str, device_id: str,
-                *, session_id: str = "") -> CallStatePayload:
+                *, session_id: str = "", reason: str = "declined") -> CallStatePayload:
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if reason not in ("declined", "busy"):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if (record.state != _RINGING or self._ring_expired(record, self._now_ms())
                 or not call_sessions_active(self._state, record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         self._finish(record, _DECLINED)
-        return self._to_state_payload(record, detail="declined_by_callee")
+        return self._to_state_payload(record, detail=f"{reason}_by_callee")
 
     def end(self, call_id: str, actor_user_id: str, device_id: str,
             *, session_id: str = "") -> CallStatePayload:

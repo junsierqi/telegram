@@ -487,11 +487,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             conference_cancel = "Calls closed a pending creation without opening a late call dialog" in result.stdout
             conference_receive = "Calls opened a received invitation from its chat text and joined only after consent" in result.stdout
             conference_incoming = "Calls answered and declined incoming conferences and rejected a busy invitation" in result.stdout
+            call_admission = "Calls kept one active panel and returned real busy signaling across call types" in result.stdout
             if conference_links and conference_create:
                 conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
                 assert conference_retry and conference_cancel
                 assert conference_receive
                 assert conference_incoming
+                assert call_admission
                 received_render = (Path(tmp) / "real-received-call-link.png").read_bytes()
                 assert received_render.startswith(b"\x89PNG\r\n\x1a\n")
                 if env["QT_QPA_PLATFORM"] == "offscreen":
@@ -634,8 +636,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         from_search, = [record for record in restored.conversations.values()
                         if set(record.participant_user_ids) == {"u_alice", searched["user_id"]} and record.peer_kind == "user"]
         assert from_search.messages[-1]["text"] == "Desktop message from public search"
-        assert len(restored.call_history) == 2
-        assert all(record.hidden_for_user_ids == ["u_alice"] for record in restored.call_history.values())
+        busy_history = [record for record in restored.call_history.values()
+                        if record.hidden_for_user_ids != ["u_alice"]]
+        assert len(busy_history) == int(call_admission)
+        for record in busy_history:
+            assert record.caller_user_id == "u_bob" and record.callee_user_id == "u_alice"
+            assert record.outcome == "declined" and not record.hidden_for_user_ids
+        previous_history = [record for record in restored.call_history.values() if record not in busy_history]
+        assert len(previous_history) == 2
+        assert all(record.hidden_for_user_ids == ["u_alice"] for record in previous_history)
         folder, = restored.account_settings["u_alice"]["chat_folders"]
         assert folder["name"] == "Shared Pals" and folder["included_conversation_ids"] == ["conv_alice_bob"]
         assert restored.account_settings["u_alice"]["unarchive_policy"] == "any_unmuted"
@@ -811,7 +820,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

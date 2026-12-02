@@ -9,6 +9,7 @@
 #include <QThread>
 
 #include <iostream>
+#include <algorithm>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -44,7 +45,8 @@ void wait_until(Condition condition, const char* message) {
 } // namespace
 
 void verify_incoming_conference_workflow(
-        const std::shared_ptr<backend::ChatBackend>& peer, const std::string& actor, const QString& evidence_dir) {
+        const std::shared_ptr<backend::ChatBackend>& peer, const std::string& actor,
+        const QString& evidence_dir, QAbstractButton* call_action) {
     const auto incoming = peer->create_conference_with_options("Incoming conference fixture", {actor}, {actor});
     require(incoming.ok && incoming.participants.size() == 1, "The peer could not ring its conference");
     wait_until([] { return visible_window("nativeCallWindow"); }, "The incoming conference panel did not open");
@@ -66,6 +68,24 @@ void verify_incoming_conference_workflow(
     require(joined_camera && joined_camera->isChecked(), "Answering lost the selected video intent");
     require(peer->get_conference(incoming.conference_id).participants.size() == 2,
             "Answering did not join the real conference");
+    const QPointer active(visible_window("conferenceWindow"));
+    require(call_action && call_action->isEnabled() && call_action->isVisible(),
+            "The normal chat call action is not available for this workflow");
+    call_action->click();
+    QCoreApplication::processEvents();
+    require(active && active->isVisible() && !visible_window("nativeCallWindow"),
+            "Dialing from the chat header opened another call during a conference");
+    const auto busy_phone = peer->call_invite(actor, {}, "audio");
+    require(busy_phone.ok, "The incoming one-to-one busy fixture could not ring");
+    wait_until([&] {
+        const auto history = peer->list_call_history({}, 20);
+        return history.ok && std::any_of(history.entries.begin(), history.entries.end(), [&](const auto& entry) {
+            return entry.call_id == busy_phone.call_id && entry.outcome == "declined";
+        });
+    }, "The desktop did not reject a phone call while already in a conference");
+    require(active && active->isVisible() && !visible_window("nativeCallWindow"),
+            "The busy phone call replaced the existing conference");
+    std::cout << "[ok ] Calls kept one active panel and returned real busy signaling across call types\n";
 
     const auto busy = peer->create_conference("Busy conference fixture", {actor});
     require(busy.ok && !busy.pending_invited_user_ids.empty(), "The busy fixture did not ring");
