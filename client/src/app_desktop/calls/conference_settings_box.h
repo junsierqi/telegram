@@ -9,8 +9,11 @@ class QWidget;
 
 namespace telegram_like::client::app_desktop {
 
+class NativeGlobalShortcut;
+
 struct ConferenceSettingsOptions {
     NativeMediaDevices* devices = nullptr;
+    NativeGlobalShortcut* shortcuts = nullptr;
     std::function<bool()> account_valid;
     std::function<QString()> apply_preferences;
     std::function<float()> input_level;

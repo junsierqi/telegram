@@ -418,6 +418,10 @@ bool NativeConferenceMedia::update_peers(const backend::ConferenceMediaResult& r
 }
 
 void NativeConferenceMedia::set_muted(bool muted) {
+    if (state_->muted != muted && state_->capture) {
+        // Do not send device-buffered audio captured before an unmute transition.
+        state_->measure_input(state_->capture->readAll());
+    }
     state_->muted = muted;
     state_->capture_buffer.clear();
     for (auto& [user_id, peer] : state_->peers) {

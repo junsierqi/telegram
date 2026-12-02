@@ -1,4 +1,6 @@
 #include "app_desktop/calls/conference_window.h"
+#include "app_desktop/platform/global_shortcut.h"
+#include "calls/push_to_talk.h"
 
 #include "app_desktop/native_conference_media.h"
 #include "app_desktop/desktop_icon_mask.h"
@@ -18,6 +20,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSignalBlocker>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -186,7 +189,55 @@ struct ConferenceWindow::State {
         }
     }
 
+    void apply_effective_mute() {
+        const bool next = push_to_talk.muted();
+        if (muted == next) {
+            return;
+        }
+        muted = next;
+        if (auto* button = owner->findChild<QToolButton*>("conferenceMute")) {
+            const QSignalBlocker blocker(button);
+            button->setChecked(muted);
+            button->setText(muted ? "Unmute" : "Mute");
+            button->setAccessibleName(button->text());
+            button->setToolTip(button->text());
+        }
+        if (media) {
+            media->set_muted(muted);
+        }
+        render_roster();
+        owner->refresh();
+    }
+
+    bool apply_shortcut_preferences() {
+        if (!shortcuts) {
+            return true;
+        }
+        const QSettings settings;
+        const bool enabled = settings.value("media/group_call_push_to_talk", false).toBool();
+        const QPointer guard(owner);
+        if (!shortcuts->set_shortcut(settings.value("media/group_call_push_to_talk_shortcut").toByteArray()) ||
+            !guard || !shortcuts->set_enabled(enabled)) {
+            if (guard) {
+                push_to_talk.set_enabled(false);
+                apply_effective_mute();
+                show_error(
+                    QStringLiteral("Could not enable the global shortcut. Record a new shortcut and try again."));
+            }
+            return false;
+        }
+        if (!guard) {
+            return false;
+        }
+        push_to_talk.set_enabled(enabled);
+        apply_effective_mute();
+        return true;
+    }
+
     bool apply_device_preferences() {
+        if (!apply_shortcut_preferences()) {
+            return false;
+        }
         if (!media) {
             return true;
         }
@@ -334,6 +385,9 @@ struct ConferenceWindow::State {
     std::shared_ptr<std::atomic_bool> active = std::make_shared<std::atomic_bool>(true);
     std::shared_ptr<std::atomic<std::uint64_t>> local_membership_id
         = std::make_shared<std::atomic<std::uint64_t>>(0);
+    telegram_like::client::calls::PushToTalkState push_to_talk;
+    NativeGlobalShortcut* shortcuts = nullptr;
+    QTimer shortcut_timer;
     NativeConferenceMedia* media = nullptr;
     QLabel* title = nullptr;
     QLabel* subtitle = nullptr;
@@ -352,6 +406,43 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     : QMainWindow(parent, Qt::Window), state_(std::make_unique<State>(this, std::move(options))) {
     auto& state = *state_;
     state.device_model = new NativeMediaDevices(state.options.synthetic_media, this);
+    state.shortcuts = new NativeGlobalShortcut(state.options.synthetic_global_shortcuts, this);
+    state.shortcuts->setObjectName("conferenceGlobalShortcut");
+    state.shortcuts->pressed_changed = [guard = QPointer(this)](bool pressed) {
+        if (!guard || !guard->state_->valid()) {
+            return;
+        }
+        auto& state = *guard->state_;
+        if (state.shortcuts->recording()) {
+            state.push_to_talk.cancel();
+        } else {
+            const auto delay = QSettings().value("media/group_call_push_to_talk_delay_ms", 0).toInt();
+            state.push_to_talk.set_pressed(pressed, telegram_like::client::calls::PushToTalkState::Clock::now(),
+                                           std::chrono::milliseconds(delay));
+        }
+        state.apply_effective_mute();
+    };
+    state.shortcuts->recording_changed = [guard = QPointer(this)](bool recording) {
+        if (guard && recording) {
+            guard->state_->push_to_talk.cancel();
+            guard->state_->apply_effective_mute();
+        }
+    };
+    state.shortcut_timer.setInterval(10);
+    connect(&state.shortcut_timer, &QTimer::timeout, this, [this] {
+        if (!state_->valid()) {
+            state_->push_to_talk.cancel();
+            if (state_->media) {
+                state_->media->set_muted(true);
+            }
+            close();
+            return;
+        }
+        state_->shortcuts->poll_release();
+        state_->push_to_talk.advance(telegram_like::client::calls::PushToTalkState::Clock::now());
+        state_->apply_effective_mute();
+    });
+    state.shortcut_timer.start();
     setObjectName("conferenceWindow");
     setAttribute(Qt::WA_DeleteOnClose);
     resize(380, 520);
@@ -359,15 +450,15 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     auto* body = new QWidget(this);
     body->setObjectName("conferenceBody");
     setCentralWidget(body);
-    body->setStyleSheet(QStringLiteral(
-        "QWidget#conferenceBody{background:%1;color:%2;}"
-        "QLabel{color:%2;background:transparent;}"
-        "QListWidget{background:%1;border:0;color:%2;}"
-        "QPushButton{background:%3;color:%2;border:0;border-radius:20px;padding:8px;}"
-        "QPushButton:checked{background:#4db8ff;}"
-        "QToolButton{background:%3;color:%2;border:0;border-radius:20px;padding:4px;}"
-        "QToolButton:checked{background:#4db8ff;}"
-    ).arg(state.options.background.name(), state.options.text.name(), state.options.button_background.name()));
+    body->setStyleSheet(
+        QStringLiteral("QWidget#conferenceBody{background:%1;color:%2;}"
+                       "QLabel{color:%2;background:transparent;}"
+                       "QListWidget{background:%1;border:0;color:%2;}"
+                       "QPushButton{background:%3;color:%2;border:0;border-radius:20px;padding:8px;}"
+                       "QPushButton:checked{background:#4db8ff;}"
+                       "QToolButton{background:%3;color:%2;border:0;border-radius:20px;padding:4px;}"
+                       "QToolButton:checked{background:#4db8ff;}")
+            .arg(state.options.background.name(), state.options.text.name(), state.options.button_background.name()));
     auto* root = new QVBoxLayout(body);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
@@ -437,6 +528,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         }
         ConferenceSettingsOptions options;
         options.devices = state.device_model;
+        options.shortcuts = state.shortcuts;
         const QPointer guard(this);
         options.account_valid = [guard] {
             return guard && guard->isVisible() && guard->state_->valid() && !guard->state_->replacement_pending;
@@ -445,15 +537,17 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
             static_cast<void>(state.media->take_input_level());
         }
         options.input_level = [guard] {
-            return guard && guard->state_->valid() && guard->state_->media
-                ? guard->state_->media->take_input_level() : 0.f;
+            return guard && guard->state_->valid() && guard->state_->media ? guard->state_->media->take_input_level()
+                                                                           : 0.f;
         };
         options.apply_preferences = [guard] {
             if (!guard || !guard->state_->valid() || guard->state_->replacement_pending) {
                 return QStringLiteral("The current call is no longer active.");
             }
-            return guard->state_->apply_device_preferences() ? QString()
-                : QStringLiteral("Could not activate the selected audio device. Check your microphone and speaker.");
+            return guard->state_->apply_device_preferences()
+                       ? QString()
+                       : QStringLiteral(
+                             "Could not activate the selected audio device. Check your microphone and speaker.");
         };
         state.settings_dialog = create_conference_settings_box(this, std::move(options));
         if (state.settings_dialog) {
@@ -468,16 +562,9 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     leave->setStyleSheet(QStringLiteral("background:%1;").arg(state.options.leave_background.name()));
     mute->setCheckable(true);
     video->setCheckable(true);
-    connect(mute, &QToolButton::toggled, this, [this, mute](bool checked) {
-        state_->muted = checked;
-        mute->setText(checked ? "Unmute" : "Mute");
-        mute->setAccessibleName(mute->text());
-        mute->setToolTip(mute->text());
-        if (state_->media) {
-            state_->media->set_muted(checked);
-        }
-        state_->render_roster();
-        refresh();
+    connect(mute, &QToolButton::toggled, this, [this](bool checked) {
+        state_->push_to_talk.set_muted(checked);
+        state_->apply_effective_mute();
     });
     connect(video, &QToolButton::toggled, this, [this, video](bool checked) {
         state_->camera_enabled = checked;
@@ -526,21 +613,24 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
                 return;
             }
             const auto result = provider->end_conference(snapshot.conference_id, snapshot.revision);
-            QMetaObject::invokeMethod(qApp, [guard, result] {
-                if (!guard || !guard->state_->valid()) {
-                    return;
-                }
-                auto& state = *guard->state_;
-                state.pending = false;
-                state.ending = false;
-                if (result.ok && result.ended) {
-                    state.ended = true;
-                    guard->close();
-                } else {
-                    state.show_error(text(result.error_message.empty() ? result.error_code : result.error_message));
-                    guard->refresh();
-                }
-            }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                qApp,
+                [guard, result] {
+                    if (!guard || !guard->state_->valid()) {
+                        return;
+                    }
+                    auto& state = *guard->state_;
+                    state.pending = false;
+                    state.ending = false;
+                    if (result.ok && result.ended) {
+                        state.ended = true;
+                        guard->close();
+                    } else {
+                        state.show_error(text(result.error_message.empty() ? result.error_code : result.error_message));
+                        guard->refresh();
+                    }
+                },
+                Qt::QueuedConnection);
         }).detach();
     });
     state.poll.setInterval(1000);

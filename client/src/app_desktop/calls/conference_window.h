@@ -27,6 +27,7 @@ struct ConferenceWindowOptions {
     QColor button_background{"#3a424d"};
     QColor leave_background{"#dc5353"};
     bool synthetic_media = false;
+    bool synthetic_global_shortcuts = false;
     std::function<void()> prepare_media_capture;
     using CallReplacementOperation = std::function<backend::AckResult()>;
     std::function<CallReplacementOperation()> prepare_call_replacement;

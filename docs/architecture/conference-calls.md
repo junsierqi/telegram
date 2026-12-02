@@ -548,8 +548,8 @@ selected name. Original 1x/2x/3x settings masks are copied byte-for-byte from th
 pinned reference; their provenance and hashes are under `assets/application/conference`.
 
 This closes the audio selection path, not the complete Settings box. The microphone
-level meter and noise suppression are implemented below. Conditional global
-push-to-talk controls remain open. Join-muted administration applies
+level meter, noise suppression and Windows global push-to-talk controls are
+implemented below. Join-muted administration applies
 to a non-conference group call and must come from group/channel call permissions,
 not a fabricated private-call option. Conditional call messages require a separate
 capability/state audit before adding a toggle. Full-page layout remains unaccepted.
@@ -683,3 +683,76 @@ exercise the actual controls, remote roster, immediate muted send gate, failed
 publication and lost-reply recovery while continuing encrypted audio/video.
 Physical device quality and the remaining full-page conference layout still need
 separate acceptance.
+
+
+## Conference push to talk
+
+The Qt-free `calls::PushToTalkState` preserves manual microphone intent separately
+from a temporary held shortcut. Releasing a shortcut restores mute after the chosen
+delay; a renewed press cancels the old release deadline. Manual mute, disabling the
+feature and recording a new combination cancel temporary transmission. A held key
+cannot override a later manual mute. The source's delay range is 0-2000 ms in
+10 ms steps; the core clamps invalid persisted delays to that range.
+
+`app_desktop/platform/global_shortcut` is a separate desktop QtCore adapter.
+Windows keyboard/mouse hooks run on a dedicated message-loop thread and always
+pass input along the hook chain. Multiple monitors share that worker. Global key
+state never enters `client_core`, the service or a network payload. Only a chosen
+combination is saved locally, with a platform-tagged format; no input transcript
+is retained. Keyboard extended-key identity distinguishes, for example, ordinary
+Enter from numeric-keypad Enter. The adapter supports the pinned source's four-key
+recording limit and right/middle/extended mouse buttons. Recording waits for the
+chosen held keys to be released, or completes at the four-key limit. Preview input
+is an explicit fixture API rejected by production monitors.
+
+Queued watcher events reconcile against the current held combination, so a press
+released while the UI was busy cannot later open the microphone. A delayed,
+release-only asynchronous key-state check handles missing key-up events for the
+standard keyboard/mouse keys. It never synthesizes a press. The low-level callback
+itself does not query asynchronous key state; see Microsoft's
+[hook callback documentation](https://learn.microsoft.com/en-us/windows/win32/winmsg/lowlevelkeyboardproc)
+and [key-state API documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getasynckeystate).
+
+Conference Settings uses the pinned **Push-to-Talk Shortcut**, **Edit Keyboard
+Shortcut** and **Stop Recording** labels. It saves the local
+`media/group_call_push_to_talk`, `media/group_call_push_to_talk_shortcut` and
+`media/group_call_push_to_talk_delay_ms` preferences, then applies them immediately.
+Recording blocks Qt's default keyboard handling while still allowing Stop Recording
+with the mouse. Closing or destroying the page stops recording; stale account
+callbacks cannot save a new shortcut. Failed saves/activation remain visible.
+
+The conference uses the shared state machine to operate the existing audio send
+gate and publishes effective mute through the previous section's session-owned
+media-state API. No new Python endpoint is required. Unmute discards device-buffered
+audio from before that transition. Source capability gating keeps the control out
+of frontends without a supported shortcut adapter.
+
+Portable tests cover press/release, bounded delay, renewed presses and manual mute
+priority. Desktop adapter tests cover combinations, recording, mouse keys, extended
+keys, stale queued input, invalid serialization and callback destruction. Settings
+checks cover persistence, displayed units, cancellation, Escape handling and
+account expiry. Native integration records the actual page's shortcut, transmits
+real encrypted microphone PCM only while allowed, checks delayed remute and manual
+mute priority, then continues ordinary camera/audio checks. Local Windows hook
+initialization/sharing/shutdown is tested without injecting OS input. Actual
+physical shortcut/secure-desktop and device-quality matrices remain external
+acceptance; these checks do not establish complete conference-page visual parity.
+
+
+## Remaining message-controls audit
+
+The pinned `calls_group_settings.cpp` and `data_group_call.cpp` distinguish
+conference messages from group/channel administration. For a private conference,
+the server's messages-enabled capability permits the row, but closing Settings
+changes the local `Data::GroupCall` display preference. It does not invoke the
+group/channel `phone.toggleGroupCallSettings` administration RPC. Group/channel
+controls additionally require the corresponding management permission.
+
+`main_app_config.cpp` defaults ordinary call-message length to 128 and lifetime
+to 10 seconds. `calls_group_messages.cpp` uses a pending local message ID/random ID,
+then accepts an actual send result and expires acknowledged ordinary messages.
+Private-conference sends use the encrypted-message path; this must be considered
+when implementing our provider's delivery rather than labeling a plain local
+preview as an implemented equivalent. These message controls/delivery and group/
+channel voice-call administration remain open. This audit records source facts;
+it does not mark their UI, encryption, service or persistence work complete.

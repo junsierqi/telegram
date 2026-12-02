@@ -1,4 +1,5 @@
 #include "app_desktop/calls/conference_device_picker.h"
+#include "app_desktop/platform/global_shortcut.h"
 #include "app_desktop/calls/conference_settings_box.h"
 
 #include <QApplication>
@@ -10,11 +11,14 @@
 #include <QThread>
 #include <QFontDatabase>
 #include <QFont>
+#include <QFile>
 #include <QLabel>
+#include <QKeyEvent>
 #include <QPointer>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSettings>
+#include <QSlider>
 #include <QTemporaryDir>
 
 #include <iostream>
@@ -230,6 +234,69 @@ int main(int argc, char** argv) {
         discard_closed();
         require(!settings_box && changes == 7 && settings.value("media/group_call_noise_suppression").toBool(),
                 "An expired conference Settings page changed noise suppression");
+        valid = true;
+        desktop::NativeGlobalShortcut shortcuts(true);
+        settings_options.shortcuts = &shortcuts;
+        const QPointer talk_box(desktop::create_conference_settings_box(nullptr, settings_options));
+        talk_box->show();
+        auto* talk = talk_box->findChild<QCheckBox*>("conferencePushToTalk");
+        auto* controls = talk_box->findChild<QWidget*>("conferencePushToTalkControls");
+        require(talk && !talk->isChecked() && !controls->isVisible(), "Disabled push-to-talk controls were expanded");
+        talk->click();
+        require(controls->isVisible() && settings.value("media/group_call_push_to_talk").toBool(),
+                "Enabling push to talk did not save or reveal its controls");
+        auto* record = talk_box->findChild<QPushButton*>("conferenceRecordShortcut");
+        record->click();
+        shortcuts.feed_preview_key(0xa2, true);
+        shortcuts.feed_preview_key('K', true);
+        shortcuts.feed_preview_key('K', false);
+        shortcuts.feed_preview_key(0xa2, false);
+        const auto saved_shortcut = settings.value("media/group_call_push_to_talk_shortcut").toByteArray();
+        require(!saved_shortcut.isEmpty() && shortcuts.shortcut() == saved_shortcut && !shortcuts.recording(),
+                "The actual shortcut row did not save and apply the recorded combination");
+        talk_box->findChild<QSlider*>("conferenceShortcutDelay")->setValue(125);
+        require(settings.value("media/group_call_push_to_talk_delay_ms").toInt() == 1250 &&
+                    talk_box->findChild<QLabel*>("conferenceShortcutDelayLabel")->text().contains("1.25 s"),
+                "The release-delay slider did not preserve its units and persisted value");
+        record->click();
+        QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(talk_box, &escape);
+        require(talk_box && talk_box->isVisible() && shortcuts.recording(),
+                "Qt handled Escape while the global shortcut recorder owned keyboard input");
+        record->click();
+        require(!shortcuts.recording() &&
+                    settings.value("media/group_call_push_to_talk_shortcut").toByteArray() == saved_shortcut,
+                "Stopping recording changed the saved shortcut");
+        record->click();
+        valid = false;
+        shortcuts.feed_preview_key('Q', true);
+        shortcuts.feed_preview_key('Q', false);
+        discard_closed();
+        require(!talk_box && !shortcuts.recording() &&
+                    settings.value("media/group_call_push_to_talk_shortcut").toByteArray() == saved_shortcut,
+                "An expired recording page saved a shortcut or retained capture");
+        valid = true;
+        auto* discarded_recording = desktop::create_conference_settings_box(nullptr, settings_options);
+        discarded_recording->findChild<QPushButton*>("conferenceRecordShortcut")->click();
+        require(shortcuts.recording(), "The discarded recording fixture did not start");
+        delete discarded_recording;
+        require(!shortcuts.recording(), "Destroying the Settings page retained its global recording session");
+        QFile blocked_root(directory.filePath("blocked-settings-root"));
+        require(blocked_root.open(QIODevice::WriteOnly), "The failed-save fixture could not prepare its file");
+        blocked_root.write("occupied");
+        blocked_root.close();
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, blocked_root.fileName());
+        auto* failed_save = desktop::create_conference_settings_box(nullptr, settings_options);
+        failed_save->show();
+        auto* failed_toggle = failed_save->findChild<QCheckBox*>("conferencePushToTalk");
+        const auto changes_before_failure = changes;
+        require(!failed_toggle->isChecked(), "The failed-save fixture did not start with default preferences");
+        failed_toggle->click();
+        require(!failed_toggle->isChecked() && changes == changes_before_failure &&
+                    failed_save->findChild<QLabel*>("conferenceSettingsError")->isVisible(),
+                "A failed settings write applied or falsely displayed enabled push to talk");
+        delete failed_save;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, directory.path());
         std::cout << "[ok] call device inheritance, persistence, hotplug, stale-account rejection and unchanged close\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

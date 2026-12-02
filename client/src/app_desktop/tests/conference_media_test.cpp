@@ -1,4 +1,5 @@
 #include "app_desktop/native_conference_media.h"
+#include "app_desktop/platform/global_shortcut.h"
 #include "app_desktop/calls/conference_window.h"
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
@@ -15,6 +16,7 @@
 #include <QRadioButton>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSlider>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QEvent>
@@ -617,6 +619,7 @@ int main(int argc, char** argv) {
             options.provider = clients[index];
             options.actor_user_id = users[index];
             options.synthetic_media = true;
+            options.synthetic_global_shortcuts = true;
             options.account_valid = [] { return true; };
             windows[index] = new desktop::ConferenceWindow(std::move(options));
             require(windows[index]->open_conference(clients[index]->get_conference(window_call.conference_id)),
@@ -757,6 +760,104 @@ int main(int argc, char** argv) {
                 "A local device selection replaced the conference's encrypted peer route");
         std::cout << "[ok] actual conference Settings applied device selection without losing mute or encrypted audio\n";
 
+        {
+            settings_button->click();
+            const QPointer talk_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
+            auto* talk_enabled = talk_box->findChild<QCheckBox*>("conferencePushToTalk");
+            auto* recorder = talk_box->findChild<QPushButton*>("conferenceRecordShortcut");
+            auto* shortcut_source = dynamic_cast<desktop::NativeGlobalShortcut*>(
+                windows[0]->findChild<QObject*>("conferenceGlobalShortcut"));
+            require(talk_enabled && recorder && shortcut_source && !talk_enabled->isChecked(),
+                    "The actual conference has no default-disabled push-to-talk settings");
+            talk_enabled->click();
+            recorder->click();
+            require(shortcut_source->recording(), "The actual shortcut recorder did not start");
+            shortcut_source->feed_preview_key(0xa2, true);
+            shortcut_source->feed_preview_key(0x20, true);
+            shortcut_source->feed_preview_key(0x20, false);
+            shortcut_source->feed_preview_key(0xa2, false);
+            require(!shortcut_source->recording() && !shortcut_source->shortcut().isEmpty() &&
+                        !talk_box->findChild<QLabel*>("conferenceShortcutValue")->text().isEmpty(),
+                    "The actual recorder did not save and display the chosen chord");
+            auto* delay = talk_box->findChild<QSlider*>("conferenceShortcutDelay");
+            require(delay && delay->maximum() == 200, "The source's release-delay range is missing");
+            delay->setValue(20);
+            require(QSettings().value("media/group_call_push_to_talk_delay_ms").toInt() == 200,
+                    "The chosen release delay was not persisted");
+            const auto talk_evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_PUSH_TO_TALK_EVIDENCE");
+            wait_until(
+                [&] {
+                    const auto rendered = talk_enabled->grab().toImage();
+                    const auto ratio = talk_enabled->devicePixelRatioF();
+                    const int x = talk_enabled->width() - 58 + 8;
+                    return rendered.pixelColor(qRound(x * ratio), qRound(talk_enabled->height() / 2 * ratio)) ==
+                           QColor("#4db8ff");
+                },
+                "The enabled push-to-talk switch did not finish rendering its active state");
+            if (!talk_evidence.isEmpty()) {
+                require(talk_box->grab().save(talk_evidence), "Push-to-talk Settings did not render");
+            }
+            talk_box->findChild<QDialogButtonBox*>()->buttons().front()->click();
+            wait_until(
+                [&] {
+                    return !talk_box;
+                },
+                "The push-to-talk Settings page did not close");
+            device_mute->click();
+            require(device_mute->isChecked() && !first_media->send_capture_frame(audio_frame(12222)),
+                    "The muted microphone sent audio before its shortcut");
+            QByteArray talk_audio;
+            second_media->audio_received = [&](const std::string&, const QByteArray& pcm) {
+                talk_audio = pcm;
+            };
+            const auto clear_talk_audio = qScopeGuard([guard = QPointer(second_media)] {
+                if (guard) {
+                    guard->audio_received = {};
+                }
+            });
+            shortcut_source->feed_preview_key(0xa2, true);
+            shortcut_source->feed_preview_key(0x20, true);
+            require(!device_mute->isChecked() && first_media->send_capture_frame(audio_frame(12222)),
+                    "Holding the chosen shortcut did not open the actual send gate");
+            wait_until(
+                [&] {
+                    return talk_audio == audio_frame(12222);
+                },
+                "The held shortcut did not deliver real encrypted microphone audio");
+            QElapsedTimer release_timer;
+            release_timer.start();
+            shortcut_source->feed_preview_key(0x20, false);
+            require(!device_mute->isChecked(), "The microphone ignored its configured release delay");
+            wait_until(
+                [&] {
+                    return device_mute->isChecked();
+                },
+                "Releasing the shortcut left the microphone open");
+            require(release_timer.elapsed() >= 180 && !first_media->send_capture_frame(audio_frame(12222)),
+                    "The release delay ended early or left microphone transmission enabled");
+            shortcut_source->feed_preview_key(0x20, true);
+            require(!device_mute->isChecked(), "The shortcut could not resume after its delay");
+            device_mute->click();
+            shortcut_source->feed_preview_key(0x20, true);
+            require(device_mute->isChecked() && !first_media->send_capture_frame(audio_frame(12222)),
+                    "A held shortcut overrode explicit manual mute");
+            shortcut_source->feed_preview_key(0x20, false);
+            shortcut_source->feed_preview_key(0xa2, false);
+            settings_button->click();
+            const QPointer disable_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
+            disable_box->findChild<QCheckBox*>("conferencePushToTalk")->click();
+            disable_box->findChild<QDialogButtonBox*>()->buttons().front()->click();
+            wait_until(
+                [&] {
+                    return !disable_box;
+                },
+                "The shortcut disable page did not close");
+            require(device_mute->isChecked(), "Disabling the shortcut discarded manual mute intent");
+            device_mute->click();
+            std::cout
+                << "[ok] actual push-to-talk recording, encrypted audio, release delay and manual mute priority\n";
+        }
+
         windows[0]->findChild<QAbstractButton*>("conferenceCamera")->click();
         wait_until([&] {
             windows[1]->refresh();
@@ -806,6 +907,7 @@ int main(int argc, char** argv) {
         cancellation_options.provider = clients[0];
         cancellation_options.actor_user_id = users[0];
         cancellation_options.synthetic_media = true;
+        cancellation_options.synthetic_global_shortcuts = true;
         QPointer cancelled_window = new desktop::ConferenceWindow(cancellation_options);
         require(cancelled_window->open_conference(cancelled_call), "Cancellation fixture could not open");
         cancelled_window->deleteLater();
