@@ -15,6 +15,7 @@ struct CallHistoryWorkflowActions {
     std::shared_ptr<backend::ChatBackend> provider;
     QString output;
     std::function<QDialog*()> open;
+    std::function<std::string()> current_call;
     std::function<void()> invalidate;
     std::function<void()> restore;
 };

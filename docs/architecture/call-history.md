@@ -136,3 +136,16 @@ receipt evidence directories. The owned PostgreSQL run also passed Windows C++
 to Python/PostgreSQL receipt replay and concurrent snapshot rollback. Standalone
 GCC and no-Qt MSVC verified the portable pending-request cache. These results do
 not close the existing intermittent Business Hours issues documented separately.
+
+
+## Calls-list voice redial
+
+The right-hand Calls-history action now starts voice, matching pinned
+`BoxController::rowRightActionClicked`. A video row retains its video icon as
+historical information. Chat call-card video redial remains a separate pending
+implementation; this change does not make the default universal to all call UI.
+The owned desktop fixture clicks a video row's actual right-hand hit target,
+checks the live service's `audio` ringing state and unchecked camera, hangs up,
+and verifies the new audio result after SQLite reload. Both the actual working
+tree and complete indexed candidate passed this case and 130/130 overall desktop
+workflows. Logs and screenshots use `artifacts/calls-redial-*`.

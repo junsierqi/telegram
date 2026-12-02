@@ -106,13 +106,16 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
         assert len(attempts) == 3, "Save failure/lost-reply recovery changed the deletion request count"
         assert drops and drops[0].is_set(), "The owned committed deletion reply was not dropped"
         assert request_ids[0] and len(set(request_ids)) == 1, "An uncertain deletion changed its request identifier"
-        assert len(list_history("u_alice", "", 100).entries) == 20
+        assert len(list_history("u_alice", "", 100).entries) == 21
         assert len(list_history("u_bob", "", 100).entries) == 100
+        redial, = app.state.calls.values()
+        assert redial.kind == "audio" and redial.state == "canceled"
+        assert app.state.call_history[redial.call_id].kind == "audio"
     restored = ServerApplication(**storage)
-    assert len(restored.call_session_service.list_history("u_alice", "", 100).entries) == 20
+    assert len(restored.call_session_service.list_history("u_alice", "", 100).entries) == 21
     bob = restored.call_session_service.list_history("u_bob", "", 100)
     assert len(bob.entries) == 100 and bob.next_before
-    assert len(restored.call_session_service.list_history("u_bob", bob.next_before, 100).entries) == 30
+    assert len(restored.call_session_service.list_history("u_bob", bob.next_before, 100).entries) == 31
     print("[ok] actual Calls grouping/paging, cancel, account guard, failed save/lost-reply recovery and durable private deletion")
 
 

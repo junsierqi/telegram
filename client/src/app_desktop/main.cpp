@@ -11381,7 +11381,7 @@ private:
             if(!page || !valid() || !item) return;
             const auto entry = findEntry(item->data(Qt::UserRole).toString());
             if (!entry) return;
-            if(action) { if(!sender_names_.contains(entry->peer)) sender_names_[entry->peer]=entry->name; page->accept(); show_call_window(false,{},entry->peer,entry->video); }
+            if(action) { if(!sender_names_.contains(entry->peer)) sender_names_[entry->peer]=entry->name; page->accept(); show_call_window(false,{},entry->peer,false); }
             else open_call_history_peer(*entry);
         };
         list->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -37143,6 +37143,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             desktop_ui::CallHistoryWorkflowActions actions;
             actions.provider = client_;
             actions.output = qstr(args_.smoke_save_dir);
+            actions.current_call = [this] {
+                return native_call_session_ ? native_call_session_->id : std::string();
+            };
             actions.open = [this] {
                 show_calls_dialog();
                 return qobject_cast<QDialog*>(first_top_level("callsModal"));

@@ -9,6 +9,8 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QThread>
@@ -128,7 +130,49 @@ void verify_call_history_workflow(const CallHistoryWorkflowActions& actions) {
             "Retry did not delete every call in the grouped row");
     const auto remaining = actions.provider->list_call_history({}, 100);
     require(remaining.ok && remaining.entries.size() == 20, "The grouped deletion was not reflected by the service");
-    page->reject();
+    // Redial uses voice even when the selected history row describes video.
+    QListWidgetItem* video_row = nullptr;
+    for (int index = 0; index < list->count(); ++index) {
+        if (list->item(index)->data(Qt::UserRole + 11).toBool()) {
+            video_row = list->item(index);
+            break;
+        }
+    }
+    require(video_row, "The redial fixture has no video history row");
+    list->scrollToItem(video_row);
+    qApp->processEvents();
+    const auto point = QPoint(list->viewport()->width() - 36, list->visualItemRect(video_row).center().y());
+    const auto global = list->viewport()->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, point, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(list->viewport(), &press);
+    QApplication::sendEvent(list->viewport(), &release);
+    require(actions.current_call && wait_for([&] { return !actions.current_call().empty(); }),
+            "The Calls redial button did not create a real call");
+    const auto call_id = actions.current_call();
+    const auto call = actions.provider->get_call(call_id);
+    require(call.ok && call.kind == "audio" && call.state == "ringing",
+            "Calls redial reused the previous video mode instead of voice");
+    QPointer<QWidget> window;
+    for (auto* widget : QApplication::allWidgets()) {
+        if (widget->objectName() == "nativeCallWindow" && widget->isVisible()) {
+            window = widget;
+            break;
+        }
+    }
+    auto* camera = window ? window->findChild<QPushButton*>("callCamera") : nullptr;
+    auto* hangup = window ? window->findChild<QPushButton*>("callHangup") : nullptr;
+    require(camera && !camera->isChecked() && hangup, "Voice redial opened with an active video control");
+    if (!actions.output.isEmpty()) {
+        window->grab().save(QDir(actions.output).filePath("calls-video-history-voice-redial.png"));
+    }
+    hangup->click();
+    require(wait_for([&] {
+        const auto ended = actions.provider->get_call(call_id);
+        return (!window || !window->isVisible()) && ended.ok && ended.state == "canceled";
+    }), "Redial hangup did not finish the real ringing call");
+    require(actions.provider->list_call_history({}, 100).entries.size() == 21,
+            "Voice redial did not persist a new call history result");
 }
 
 } // namespace telegram_like::client::app_desktop
