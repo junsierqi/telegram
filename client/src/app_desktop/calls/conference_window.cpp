@@ -245,6 +245,8 @@ struct ConferenceWindow::State {
     bool camera_enabled = false;
     std::shared_ptr<std::mutex> request_lock = std::make_shared<std::mutex>();
     std::shared_ptr<std::atomic_bool> active = std::make_shared<std::atomic_bool>(true);
+    std::shared_ptr<std::atomic<std::uint64_t>> local_membership_id
+        = std::make_shared<std::atomic<std::uint64_t>>(0);
     NativeConferenceMedia* media = nullptr;
     QLabel* title = nullptr;
     QLabel* subtitle = nullptr;
@@ -418,8 +420,23 @@ const std::string& ConferenceWindow::conference_id() const {
 }
 
 void ConferenceWindow::update_invitation(const backend::ConferenceResult& invitation) {
-    if (state_->valid() && invitation.ok && invitation.conference_id == state_->snapshot.conference_id
-            && invitation.revision >= state_->snapshot.revision && !invitation.link_token.empty()) {
+    if (!state_->valid() || !invitation.ok || invitation.conference_id != state_->snapshot.conference_id) {
+        return;
+    }
+    if (invitation.local_membership_id) {
+        const auto previous = state_->local_membership_id->exchange(invitation.local_membership_id);
+        if (previous && previous != invitation.local_membership_id) {
+            const auto provider = state_->options.provider;
+            const auto id = invitation.conference_id;
+            const auto session = state_->session_id;
+            std::thread([provider, id, session, previous] {
+                if (provider->session_id() == session) {
+                    static_cast<void>(provider->release_conference_membership(id, previous));
+                }
+            }).detach();
+        }
+    }
+    if (invitation.revision >= state_->snapshot.revision && !invitation.link_token.empty()) {
         state_->snapshot.revision = invitation.revision;
         state_->invitation_token = invitation.link_token;
     }
@@ -431,6 +448,7 @@ bool ConferenceWindow::open_conference(backend::ConferenceResult initial, std::s
         return false;
     }
     state_->snapshot = std::move(initial);
+    state_->local_membership_id->store(state_->snapshot.local_membership_id);
     state_->invitation_token = std::move(invitation_token);
     state_->render_roster();
     findChild<QToolButton*>("conferenceInvite")->setEnabled(bool(invite_requested));
@@ -461,10 +479,12 @@ void ConferenceWindow::refresh() {
     const auto restart = state.restart_media;
     const auto request_lock = state.request_lock;
     const auto active = state.active;
+    const auto local_membership_id = state.local_membership_id;
+    const auto session = state.session_id;
     const QPointer guard(this);
-    std::thread([provider, actor, id, token, restart, guard, request_lock, active] {
+    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session] {
         std::lock_guard lock(*request_lock);
-        if (!active->load()) {
+        if (!active->load() || provider->session_id() != session || provider->user_id() != actor) {
             return;
         }
         auto snapshot = provider->get_conference(id);
@@ -475,10 +495,16 @@ void ConferenceWindow::refresh() {
         if (snapshot.ok && !snapshot.ended) {
             const auto joined = std::any_of(snapshot.participants.begin(), snapshot.participants.end(),
                 [&](const auto& member) { return member.user_id == actor; });
-            if (!joined) {
+            if (!joined || (!local_membership_id->load() && !snapshot.local_membership_id)) {
                 snapshot = provider->join_conference(id, token);
             }
             if (snapshot.ok) {
+                if (snapshot.local_membership_id) {
+                    const auto previous = local_membership_id->exchange(snapshot.local_membership_id);
+                    if (previous && previous != snapshot.local_membership_id) {
+                        static_cast<void>(provider->release_conference_membership(id, previous));
+                    }
+                }
                 routes = provider->conference_media_rendezvous(id, restart);
             }
         }
@@ -538,13 +564,17 @@ void ConferenceWindow::closeEvent(QCloseEvent* event) {
         delete state.media;
         state.media = nullptr;
         const auto provider = state.options.provider;
-        if (!state.ended && provider && !state.snapshot.conference_id.empty()
+        if (provider && !state.snapshot.conference_id.empty()
                 && provider->session_id() == state.session_id && provider->user_id() == state.options.actor_user_id) {
             const auto id = state.snapshot.conference_id;
             const auto request_lock = state.request_lock;
-            std::thread([provider, id, request_lock] {
+            const auto local_membership_id = state.local_membership_id;
+            const auto session = state.session_id;
+            std::thread([provider, id, request_lock, local_membership_id, session] {
                 std::lock_guard lock(*request_lock);
-                static_cast<void>(provider->leave_conference(id));
+                if (provider->session_id() == session) {
+                    static_cast<void>(provider->release_conference_membership(id, local_membership_id->exchange(0)));
+                }
             }).detach();
         }
     }

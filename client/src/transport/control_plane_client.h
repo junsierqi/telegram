@@ -19,9 +19,11 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <utility>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace telegram_like::client::transport {
@@ -423,6 +425,8 @@ public:
     [[nodiscard]] backend::ConferenceResult create_conference_link(const std::string& title) override;
     [[nodiscard]] backend::ConferencePreview preview_conference(
         const std::string& conference_id, const std::string& link_token) override;
+    [[nodiscard]] backend::AckResult release_conference_membership(
+        const std::string& conference_id, std::uint64_t local_membership_id) override;
     [[nodiscard]] backend::ConferenceResult rotate_conference_link(
         const std::string& conference_id, long long revision) override;
     [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
@@ -459,6 +463,8 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    void bind_authenticated_session(const std::string& session_id, const std::string& user_id);
+    void claim_conference_membership(backend::ConferenceResult& result);
     [[nodiscard]] privacy::AccountInactivityResult request_account_inactivity(const std::string& payload);
     MessageResult upload_attachment(
         const std::string& conversation_id, const std::string& caption, const std::string& filename,
@@ -486,6 +492,13 @@ private:
                                                            const std::string& payload_body);
 
     net::TcpLineClient tcp_;
+    struct LocalConferenceMembership {
+        std::string session_id;
+        std::set<std::uint64_t> claims;
+    };
+    std::mutex conference_membership_mutex_;
+    std::unordered_map<std::string, LocalConferenceMembership> conference_memberships_;
+    std::uint64_t next_conference_membership_id_ = 0;
     std::string session_id_;
     std::string user_id_;
     std::atomic<int> correlation_counter_ {0};

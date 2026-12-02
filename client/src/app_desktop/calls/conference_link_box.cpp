@@ -216,7 +216,12 @@ void ConferenceLinkBox::join_call() {
             if (!guard || !guard->state_->valid()) {
                 if (result.ok && provider->user_id() == actor && provider->session_id() == session) {
                     const auto id = result.conference_id;
-                    std::thread([provider, id] { static_cast<void>(provider->leave_conference(id)); }).detach();
+                    const auto membership = result.local_membership_id;
+                    std::thread([provider, id, actor, session, membership] {
+                        if (provider->user_id() == actor && provider->session_id() == session) {
+                            static_cast<void>(provider->release_conference_membership(id, membership));
+                        }
+                    }).detach();
                 }
                 return;
             }

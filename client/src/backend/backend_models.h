@@ -1172,6 +1172,8 @@ struct ConferenceResult {
     bool link_available = false;
     bool media_available = false;
     std::string link_token;
+    // Local view ownership only; never serialized or read from the service.
+    std::uint64_t local_membership_id = 0;
     std::string error_code;
     std::string error_message;
 };

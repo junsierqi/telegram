@@ -333,6 +333,24 @@ void verify_conference_media_contract(unsigned short port) {
             "The portable core lost the invitation summary");
     require(alice.api->get_conference(conference.conference_id).participants.size() == 1,
             "Reading the invitation summary joined the guest");
+    const auto ownership_call = alice.api->create_conference_link("Core membership ownership");
+    const auto first_claim = guest.api->join_conference(ownership_call.conference_id, ownership_call.link_token);
+    const auto second_claim = guest.api->join_conference(ownership_call.conference_id, ownership_call.link_token);
+    require(first_claim.ok && second_claim.ok && first_claim.local_membership_id
+                && second_claim.local_membership_id != first_claim.local_membership_id,
+            "Separate views did not receive distinct local membership claims");
+    guest.api->disconnect();
+    require(guest.api->connect("127.0.0.1", port), "The membership owner could not reconnect");
+    require(guest.api->release_conference_membership(ownership_call.conference_id, first_claim.local_membership_id).ok
+                && guest.api->release_conference_membership(ownership_call.conference_id, first_claim.local_membership_id).ok,
+            "Releasing an obsolete local claim was not idempotent");
+    require(alice.api->get_conference(ownership_call.conference_id).participants.size() == 1,
+            "Releasing one local claim removed the retained view");
+    require(guest.api->release_conference_membership(ownership_call.conference_id, second_claim.local_membership_id).ok
+                && alice.api->get_conference(ownership_call.conference_id).participants.empty(),
+            "Releasing the final local claim did not leave the service");
+    require(alice.api->end_conference(ownership_call.conference_id, ownership_call.revision).ok,
+            "The membership ownership fixture did not end");
     require(bob.api->conference_media_rendezvous(conference.conference_id).error_code == "call_participant_denied",
             "An unjoined invitee obtained media credentials");
     require(bob.api->join_conference(conference.conference_id, {}).ok

@@ -21,9 +21,12 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 
@@ -59,6 +62,49 @@ QByteArray audio_frame(int sample) {
     }
     return frame;
 }
+
+class DelayedJoinClient final : public transport::ControlPlaneClient {
+public:
+    backend::ConferenceResult join_conference(const std::string& id, const std::string& token) override {
+        auto result = ControlPlaneClient::join_conference(id, token);
+        if (result.ok && joins_.fetch_add(1) == 0) {
+            first_join_received.store(true);
+            std::unique_lock lock(mutex_);
+            delay_timed_out.store(!wakeup_.wait_for(lock, std::chrono::seconds(5), [this] { return released_; }));
+        }
+        return result;
+    }
+
+    backend::ConferenceResult leave_conference(const std::string& id) override {
+        auto result = ControlPlaneClient::leave_conference(id);
+        cleanup_finished.store(true);
+        return result;
+    }
+
+    backend::AckResult release_conference_membership(const std::string& id, std::uint64_t membership) override {
+        auto result = ControlPlaneClient::release_conference_membership(id, membership);
+        cleanup_finished.store(true);
+        return result;
+    }
+
+    void release_first_join() {
+        {
+            std::lock_guard lock(mutex_);
+            released_ = true;
+        }
+        wakeup_.notify_all();
+    }
+
+    std::atomic<bool> first_join_received = false;
+    std::atomic<bool> cleanup_finished = false;
+    std::atomic<bool> delay_timed_out = false;
+
+private:
+    std::atomic<int> joins_ = 0;
+    std::mutex mutex_;
+    std::condition_variable wakeup_;
+    bool released_ = false;
+};
 } // namespace
 
 int main(int argc, char** argv) {
@@ -161,6 +207,73 @@ int main(int argc, char** argv) {
         require(clients[0]->end_conference(cancelled_confirmation_call.conference_id,
                     cancelled_confirmation_call.revision).ok, "The canceled confirmation fixture did not end");
         std::cout << "[ok] invitation preview, explicit consent and canceled join cleanup\n";
+        const auto overlapping_call = clients[0]->create_conference_link("Overlapping confirmations");
+        require(overlapping_call.ok, "The overlapping confirmation fixture did not create");
+        auto delayed_client = std::make_shared<DelayedJoinClient>();
+        delayed_client->set_timeout_ms(5000);
+        require(delayed_client->connect("127.0.0.1", static_cast<unsigned short>(port)),
+                "Overlapping confirmation client could not connect");
+        require(delayed_client->login("conference_guest", "conference_guest_pw", "delayed-confirmation").ok,
+                "Overlapping confirmation client could not authenticate");
+        auto overlapping_options = confirmation_options;
+        overlapping_options.provider = delayed_client;
+        QPointer previous_confirmation = new desktop::ConferenceJoinBox(overlapping_options,
+            {overlapping_call.conference_id, overlapping_call.link_token});
+        previous_confirmation->show();
+        auto* previous_submit = previous_confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+        wait_until([&] { return previous_submit->isEnabled(); }, "The previous confirmation did not load");
+        previous_submit->click();
+        wait_until([&] { return delayed_client->first_join_received.load(); },
+                   "The previous confirmation did not reach the service");
+        previous_confirmation->reject();
+        wait_until([&] { return !previous_confirmation; }, "The previous confirmation did not close");
+        QPointer replacement_confirmation = new desktop::ConferenceJoinBox(overlapping_options,
+            {overlapping_call.conference_id, overlapping_call.link_token});
+        backend::ConferenceResult replacement_membership;
+        replacement_confirmation->joined = [&](backend::ConferenceResult result, std::string) {
+            replacement_membership = std::move(result);
+        };
+        replacement_confirmation->show();
+        auto* replacement_submit = replacement_confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+        wait_until([&] { return replacement_submit->isEnabled(); }, "The replacement confirmation did not load");
+        replacement_submit->click();
+        wait_until([&] { return replacement_membership.ok && !replacement_confirmation; },
+                   "The replacement confirmation did not join");
+        require(!delayed_client->delay_timed_out.load(), "The owned join delay expired before replacement");
+        delayed_client->release_first_join();
+        wait_until([&] { return delayed_client->cleanup_finished.load(); },
+                   "The previous confirmation did not finish its cleanup");
+        require(clients[0]->get_conference(overlapping_call.conference_id).participants.size() == 1,
+                "A canceled old confirmation removed a newer accepted membership");
+        require(delayed_client->leave_conference(overlapping_call.conference_id).ok,
+                "The replacement membership could not leave");
+        require(clients[0]->end_conference(overlapping_call.conference_id, overlapping_call.revision).ok,
+                "The overlapping confirmation fixture did not end");
+        std::cout << "[ok] superseded confirmation cleanup preserved the newer accepted membership\n";
+        const auto retained_call = clients[0]->create_conference_link("Retained membership");
+        const auto retained_membership = delayed_client->join_conference(
+            retained_call.conference_id, retained_call.link_token);
+        require(retained_membership.ok && retained_membership.local_membership_id,
+                "The retained membership did not receive local ownership");
+        delayed_client->cleanup_finished.store(false);
+        QPointer redundant_confirmation = new desktop::ConferenceJoinBox(overlapping_options,
+            {retained_call.conference_id, retained_call.link_token});
+        redundant_confirmation->show();
+        auto* redundant_submit = redundant_confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+        wait_until([&] { return redundant_submit->isEnabled(); }, "The redundant confirmation did not load");
+        redundant_submit->click();
+        redundant_confirmation->reject();
+        wait_until([&] { return !redundant_confirmation && delayed_client->cleanup_finished.load(); },
+                   "The redundant confirmation did not release its own claim");
+        require(clients[0]->get_conference(retained_call.conference_id).participants.size() == 1,
+                "Canceling a redundant join removed the already accepted membership");
+        require(delayed_client->release_conference_membership(retained_call.conference_id,
+                    retained_membership.local_membership_id).ok,
+                "The retained view could not release its final membership");
+        require(clients[0]->get_conference(retained_call.conference_id).participants.empty(),
+                "Releasing the last local claim retained a participant");
+        require(clients[0]->end_conference(retained_call.conference_id, retained_call.revision).ok,
+                "The retained membership fixture did not end");
         const auto conference = clients[0]->create_conference("Native media fixture", {users[1]});
         require(conference.ok && conference.media_available, "Native conference creation failed");
         require(clients[1]->join_conference(conference.conference_id, {}).ok

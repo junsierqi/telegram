@@ -518,6 +518,9 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual AckResult release_conference_membership(const std::string&, std::uint64_t) {
+        return {false, "unsupported_provider", {}};
+    }
     virtual ConferenceResult end_conference(const std::string&, long long) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";

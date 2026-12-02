@@ -90,6 +90,32 @@ closing. This is functional coverage, not whole-page pixel-parity acceptance.
 
 ## Media negotiation
 
+The Qt-free control client also tracks local membership ownership. Successful
+create/join operations return a unique `local_membership_id` generated in C++;
+it is never a protocol field, server credential or persisted value. A caller
+transfers that claim to its active view and releases it with
+`release_conference_membership`. Separate joins from one login keep separate
+claims. Releasing an obsolete claim is idempotent; only the last claim sends an
+actual leave request. Explicit `leave_conference` remains a force-leave operation.
+TCP reconnect preserves claims for the same credential. Binding a different
+authenticated session clears them, while server session/membership checks remain
+the authority for access and media delivery.
+
+Confirmation/link dialogs release only their own late join results. The call
+window transfers ownership when a new result replaces an older view, and shares
+the pending request's claim with its final cleanup through an atomic value and
+request mutex. This prevents a closed old confirmation from removing a newer
+accepted membership, and prevents cancellation of a redundant join from removing
+an already active view. A failed network leave releases local ownership; the
+server's lease still expires abandoned membership.
+
+The native regression deliberately delays the first real join response, closes
+that box, accepts another confirmation and then releases the old response. The
+previous implementation removed the newer member in this case. The test also
+covers the opposite order, with an existing active claim retained when a redundant
+confirmation is canceled. The portable core test checks distinct claims,
+duplicate release, TCP reconnect and the final real leave.
+
 Live conference membership has a 45-second monotonic lease. Only an authenticated
 roster read, join or media negotiation from the exact joined session renews it.
 Another login on the same device cannot keep an abandoned call alive. UDP

@@ -282,9 +282,10 @@ void ConferenceJoinBox::join_call() {
         QMetaObject::invokeMethod(qApp, [guard, result, provider, actor, session, invitation] {
             if (!guard || !guard->state_->valid()) {
                 if (result.ok) {
-                    std::thread([provider, actor, session, id = result.conference_id] {
+                    std::thread([provider, actor, session, id = result.conference_id,
+                                 membership = result.local_membership_id] {
                         if (provider->user_id() == actor && provider->session_id() == session) {
-                            static_cast<void>(provider->leave_conference(id));
+                            static_cast<void>(provider->release_conference_membership(id, membership));
                         }
                     }).detach();
                 }

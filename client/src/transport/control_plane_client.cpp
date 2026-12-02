@@ -508,8 +508,7 @@ LoginResult ControlPlaneClient::login_with_two_factor(const std::string& usernam
     result.user_id = extract_string(*payload_obj, "user_id");
     result.display_name = extract_string(*payload_obj, "display_name");
     result.device_id = extract_string(*payload_obj, "device_id");
-    session_id_ = result.session_id;
-    user_id_ = result.user_id;
+    bind_authenticated_session(result.session_id, result.user_id);
     return result;
 }
 
@@ -594,8 +593,7 @@ RegisterResult ControlPlaneClient::register_email(const std::string& email,
     result.user_id = extract_string(*payload_obj, "user_id");
     result.display_name = extract_string(*payload_obj, "display_name");
     result.device_id = extract_string(*payload_obj, "device_id");
-    session_id_ = result.session_id;
-    user_id_ = result.user_id;
+    bind_authenticated_session(result.session_id, result.user_id);
     return result;
 }
 
@@ -2288,8 +2286,7 @@ LoginResult ControlPlaneClient::phone_otp_verify_with_two_factor(const std::stri
     result.user_id = extract_string(*payload_obj, "user_id");
     result.display_name = extract_string(*payload_obj, "display_name");
     result.device_id = extract_string(*payload_obj, "device_id");
-    session_id_ = result.session_id;
-    user_id_ = result.user_id;
+    bind_authenticated_session(result.session_id, result.user_id);
     return result;
 }
 
@@ -4099,8 +4096,11 @@ backend::ConferenceResult parse_conference_state_event(const std::string& envelo
 
 backend::ConferenceResult ControlPlaneClient::create_conference(
         const std::string& title, const std::vector<std::string>& invited_user_ids) {
-    return parse_conference_response(send_and_wait("conference_create_request",
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait("conference_create_request",
         "{\"title\":" + quote(title) + ",\"invited_user_ids\":" + quote_string_array(invited_user_ids) + "}"));
+    claim_conference_membership(result);
+    return result;
 }
 
 backend::ConferencePreview ControlPlaneClient::preview_conference(
@@ -4162,8 +4162,42 @@ backend::ConferencePreview ControlPlaneClient::preview_conference(
 
 backend::ConferenceResult ControlPlaneClient::join_conference(
         const std::string& conference_id, const std::string& link_token) {
-    return parse_conference_response(send_and_wait("conference_join_request",
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait("conference_join_request",
         "{\"conference_id\":" + quote(conference_id) + ",\"link_token\":" + quote(link_token) + "}"));
+    claim_conference_membership(result);
+    return result;
+}
+
+void ControlPlaneClient::bind_authenticated_session(const std::string& session_id, const std::string& user_id) {
+    std::lock_guard lock(conference_membership_mutex_);
+    if (session_id != session_id_ || user_id != user_id_) {
+        conference_memberships_.clear();
+    }
+    session_id_ = session_id;
+    user_id_ = user_id;
+}
+
+void ControlPlaneClient::claim_conference_membership(backend::ConferenceResult& result) {
+    if (!result.ok || result.ended) {
+        return;
+    }
+    if (std::none_of(result.participants.begin(), result.participants.end(),
+            [this](const auto& member) { return member.user_id == user_id_; })) {
+        result.ok = false;
+        result.error_code = "bad_response";
+        return;
+    }
+    auto& membership = conference_memberships_[result.conference_id];
+    if (membership.session_id != session_id_) {
+        membership = {session_id_, {}};
+    }
+    ++next_conference_membership_id_;
+    if (!next_conference_membership_id_) {
+        ++next_conference_membership_id_;
+    }
+    result.local_membership_id = next_conference_membership_id_;
+    membership.claims.insert(result.local_membership_id);
 }
 
 backend::ConferenceResult ControlPlaneClient::create_conference_link(const std::string& title) {
@@ -4178,13 +4212,38 @@ backend::ConferenceResult ControlPlaneClient::rotate_conference_link(
 }
 
 backend::ConferenceResult ControlPlaneClient::get_conference(const std::string& conference_id) {
-    return parse_conference_response(send_and_wait("conference_get_request",
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait("conference_get_request",
         "{\"conference_id\":" + quote(conference_id) + "}"));
+    if ((result.ok && result.ended) || result.error_code == "unknown_call"
+            || result.error_code == "invalid_session") {
+        conference_memberships_.erase(conference_id);
+    }
+    return result;
 }
 
 backend::ConferenceResult ControlPlaneClient::leave_conference(const std::string& conference_id) {
+    std::lock_guard lock(conference_membership_mutex_);
+    conference_memberships_.erase(conference_id);
     return parse_conference_response(send_and_wait("conference_leave_request",
         "{\"conference_id\":" + quote(conference_id) + "}"));
+}
+
+backend::AckResult ControlPlaneClient::release_conference_membership(
+        const std::string& conference_id, std::uint64_t local_membership_id) {
+    std::lock_guard lock(conference_membership_mutex_);
+    const auto found = conference_memberships_.find(conference_id);
+    if (found == conference_memberships_.end() || found->second.session_id != session_id_
+            || !found->second.claims.erase(local_membership_id)) {
+        return {true, {}, {}};
+    }
+    if (!found->second.claims.empty()) {
+        return {true, {}, {}};
+    }
+    conference_memberships_.erase(found);
+    const auto result = parse_conference_response(send_and_wait("conference_leave_request",
+        "{\"conference_id\":" + quote(conference_id) + "}"));
+    return {result.ok, result.error_code, result.error_message};
 }
 
 backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(
@@ -4248,8 +4307,13 @@ backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(
 }
 
 backend::ConferenceResult ControlPlaneClient::end_conference(const std::string& conference_id, long long revision) {
-    return parse_conference_response(send_and_wait("conference_end_request",
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait("conference_end_request",
         "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));
+    if (result.ok || result.error_code == "call_already_terminal" || result.error_code == "unknown_call") {
+        conference_memberships_.erase(conference_id);
+    }
+    return result;
 }
 
 backend::ConferenceResult ControlPlaneClient::revoke_conference_link(

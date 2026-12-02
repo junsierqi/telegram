@@ -10783,6 +10783,28 @@ private:
         return options;
     }
 
+    std::function<void(backend::ConferenceResult, std::string)> conference_join_handler() {
+        const auto options = conference_window_options();
+        const auto provider = options.provider;
+        const auto valid = options.account_valid;
+        const auto actor = options.actor_user_id;
+        const auto session = provider ? provider->session_id() : std::string();
+        const QPointer guard(this);
+        return [guard, provider, valid, actor, session](auto result, auto token) {
+            if (valid()) {
+                result.link_token = std::move(token);
+                guard->open_native_conference(std::move(result));
+            } else if (provider && result.ok) {
+                std::thread([provider, actor, session, id = result.conference_id,
+                             membership = result.local_membership_id] {
+                    if (provider->user_id() == actor && provider->session_id() == session) {
+                        static_cast<void>(provider->release_conference_membership(id, membership));
+                    }
+                }).detach();
+            }
+        };
+    }
+
     void show_conference_invitation(const QString& url) {
         const auto invitation = telegram_like::client::calls::parse_conference_invitation(str(url));
         if (!invitation || !client_) {
@@ -10805,15 +10827,8 @@ private:
         options.text = native_settings_body_ink();
         options.muted = native_settings_muted_ink();
         options.button_background = QColor(desktop_ui::design::native_settings_colors().divider);
-        const auto valid = options.account_valid;
-        const QPointer guard(this);
         auto* box = new desktop_ui::ConferenceJoinBox(std::move(options), *invitation, this);
-        box->joined = [guard, valid](auto result, const auto& token) {
-            if (valid()) {
-                result.link_token = token;
-                guard->open_native_conference(std::move(result));
-            }
-        };
+        box->joined = conference_join_handler();
         present_dialog(box);
     }
 
@@ -10835,12 +10850,7 @@ private:
                 session->update_invitation(invitation);
             }
         };
-        box->joined = [guard, valid](auto invitation, const auto& token) {
-            if (valid()) {
-                invitation.link_token = token;
-                guard->open_native_conference(std::move(invitation));
-            }
-        };
+        box->joined = conference_join_handler();
         present_dialog(box);
     }
 
@@ -10851,7 +10861,13 @@ private:
             } else if (client_) {
                 const auto provider = client_;
                 const auto id = result.conference_id;
-                std::thread([provider, id] { static_cast<void>(provider->leave_conference(id)); }).detach();
+                const auto membership = result.local_membership_id;
+                const auto session = provider->session_id();
+                std::thread([provider, id, membership, session] {
+                    if (provider->session_id() == session) {
+                        static_cast<void>(provider->release_conference_membership(id, membership));
+                    }
+                }).detach();
                 QMessageBox::information(this, "Call", "Leave the current call before joining another.");
             }
             existing->show();
@@ -10885,6 +10901,15 @@ private:
         window->setWindowIcon(native_application_icon());
         if (!window->open_conference(result, result.link_token)) {
             delete window;
+            if (provider) {
+                const auto session = provider->session_id();
+                std::thread([provider, result, session] {
+                    if (provider->session_id() == session) {
+                        static_cast<void>(provider->release_conference_membership(
+                            result.conference_id, result.local_membership_id));
+                    }
+                }).detach();
+            }
         }
     }
 
@@ -10942,7 +10967,8 @@ private:
                             if (provider->session_id() == session_id) {
                                 const auto ended = provider->end_conference(result.conference_id, result.revision);
                                 if (!ended.ok && provider->session_id() == session_id) {
-                                    provider->leave_conference(result.conference_id);
+                                    static_cast<void>(provider->release_conference_membership(
+                                        result.conference_id, result.local_membership_id));
                                 }
                             }
                         }).detach();

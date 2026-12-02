@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import ExitStack
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import subprocess
@@ -192,7 +193,7 @@ def verify(binary: Path | None = None, native_binary: Path | None = None) -> Non
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--binary", type=Path, default=os.environ.get("TELEGRAM_CORE_SERVICE_CHAIN_BINARY"))
     parser.add_argument("--native-binary", type=Path)
     arguments = parser.parse_args()
     verify(arguments.binary, arguments.native_binary)
