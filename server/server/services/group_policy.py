@@ -27,7 +27,14 @@ GROUP_SLOW_MODE_INTERVALS = (0, 10, 30, 60, 300, 900, 3600)
 GROUP_MEDIA_PERMISSIONS_VERSION = 2
 
 
-def attachment_permission(filename: str, mime_type: str) -> GroupPermission:
+def attachment_permission(
+    filename: str, mime_type: str, document_media: dict | None = None,
+) -> GroupPermission:
+    kind = document_media.get("kind") if isinstance(document_media, dict) else None
+    if kind == "file":
+        return GroupPermission.FILE
+    if kind in ("animation", "sticker"):
+        return GroupPermission.GIF
     name = filename.lower()
     mime = mime_type.split(";", 1)[0].strip().lower()
     if mime in ("image/gif", "application/x-tgsticker", "application/x-telegram-sticker"):

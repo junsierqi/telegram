@@ -266,7 +266,9 @@ class ChatService:
                 or not message.get("attachment_id")):
             return
         filename, mime, _ = self._attachment_meta(message)
-        if attachment_permission(filename, mime) in (GroupPermission.VOICE, GroupPermission.VIDEO_NOTE):
+        if attachment_permission(filename, mime, message.get("document_media")) in (
+            GroupPermission.VOICE, GroupPermission.VIDEO_NOTE,
+        ):
             sender = message["sender_user_id"]
             recipient = next(user for user in conversation.participant_user_ids if user != sender)
             self._voice_privacy.require_delivery(recipient, sender)
@@ -283,12 +285,7 @@ class ChatService:
             required |= GroupPermission.PHOTO
         if message.get("attachment_id"):
             filename, mime, _ = self._attachment_meta(message)
-            required |= attachment_permission(filename, mime)
-            media_kind = (message.get("document_media") or {}).get("kind")
-            if media_kind in ("animation", "sticker"):
-                required |= GroupPermission.GIF
-            elif media_kind == "file":
-                required |= GroupPermission.FILE
+            required |= attachment_permission(filename, mime, message.get("document_media"))
         if not required:
             required = GroupPermission.TEXT
         policy = self._group_policy(conversation)

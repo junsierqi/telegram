@@ -28,3 +28,17 @@ Real C++/Python tests cover category queries before process shutdown and file
 classification after service restart. The desktop sticker workflow also checks
 that a sent sticker is absent from shared photos/videos. Input validation tests
 check that unsupported animation MIME types fail before transport.
+
+Send permissions follow the same normalized document priority. An explicit file
+requires the file right; a sticker or animation requires the own service's GIF
+right, which currently covers both stickers and GIFs. The attachment's MIME type
+does not add an unrelated photo or video right. Poll photos retain their separate
+photo permission checks. Direct-message voice privacy likewise does not treat an
+explicit file named `voice-message.wav` as a voice recording.
+
+The corresponding source rule is `DocumentData::requiredSendRight()` in
+[`data_document.cpp` at the pinned source](https://github.com/telegramdesktop/tdesktop/blob/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/SourceFiles/data/data_document.cpp#L1165).
+Real TCP checks cover allowed/denied typed uploads, forwarding, failed-write
+cleanup, scheduled delivery revalidation, voice privacy and SQLite/JSON restart.
+Legacy voice and round-video classification still uses the existing filename
+convention; normalized attributes for those categories remain open work.

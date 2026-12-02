@@ -145,7 +145,9 @@ def check_group_video_notes(**storage):
 
         error(bob, complete, prepare_typed_clip(target, "animation"), "group_send_forbidden")
         error(bob, complete, prepare_typed_clip(target, "file"), "group_send_forbidden")
-        error(bob, complete, prepare_typed_clip(denied, "file"), "group_send_forbidden")
+        file_only = bob.request(complete, prepare_typed_clip(denied, "file"))
+        assert file_only["type"] == "message_deliver"
+        assert file_only["payload"]["document_media"]["kind"] == "file"
         updated = alice.request(policy, {**target, "allowed": int(GroupPermission.VIDEO | GroupPermission.FILE),
                                          "slowmode_seconds": 0, "revision": saved["revision"]})["payload"]
         as_file = bob.request(complete, prepare_typed_clip(target, "file"))
