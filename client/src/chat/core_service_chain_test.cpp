@@ -385,6 +385,75 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_call_request_recovery(unsigned short port) {
+    Client alice, bob;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
+            "Lost-reply clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "recovery-alice").ok
+                && bob.api->login("bob", "bob_pw", "recovery-bob").ok,
+            "Lost-reply clients could not authenticate");
+    alice.api->set_timeout_ms(300);
+    const backend::CallOptions options{.request_id = "committed-without-reply"};
+    const auto missing = alice.api->call_invite_with_options("u_bob", "recovery-bob", "audio", options);
+    require(!missing.ok && missing.error_code == "transport_error", "The fixture did not drop the creation reply");
+    alice.api->set_timeout_ms(5000);
+    const auto recovered = alice.api->get_call_request(options.request_id);
+    require(recovered.ok && recovered.state == "ringing" && recovered.owned_here,
+            "A committed call could not be recovered after its reply was lost");
+    const auto pending = bob.api->pending_calls();
+    require(pending.ok && pending.calls.size() == 1 && pending.calls.front().call_id == recovered.call_id,
+            "Lost-reply recovery duplicated or lost the incoming call");
+    require(alice.api->call_end(recovered.call_id).ok, "The recovered call could not end");
+    std::cout << "[ok] committed phone call recovered after a real TCP reply was dropped\n";
+}
+
+void verify_incoming_calls(unsigned short port) {
+    Client alice, bob, mirror, caller_mirror;
+    for (auto* client : {&alice, &bob, &mirror, &caller_mirror}) {
+        require(client->api->connect("127.0.0.1", port), "Incoming call client could not connect");
+    }
+    require(alice.api->login("alice", "alice_pw", "incoming-core-alice").ok
+                && caller_mirror.api->login("alice", "alice_pw", "incoming-core-alice").ok
+                && bob.api->login("bob", "bob_pw", "incoming-core-bob").ok
+                && mirror.api->login("bob", "bob_pw", "incoming-core-bob").ok,
+            "Incoming call clients could not authenticate");
+    const backend::CallOptions options{.request_id = "core-incoming-intent"};
+    const auto call = alice.api->call_invite_with_options("u_bob", "incoming-core-bob", "audio", options);
+    require(call.ok && call.session_ownership_known && call.owned_here && call.request_id == options.request_id,
+            "Typed call creation lost its request or session identity");
+    const auto replay = alice.api->call_invite_with_options("u_bob", "incoming-core-bob", "audio", options);
+    require(replay.ok && replay.call_id == call.call_id, "Repeating a creation made another phone call");
+    const auto request = alice.api->get_call_request(options.request_id);
+    require(request.ok && request.call_id == call.call_id && request.owned_here,
+            "The creator could not recover a committed call request");
+    require(caller_mirror.api->get_call_request(options.request_id).error_code == "unknown_call",
+            "Another login recovered a private caller request");
+    const auto pending = bob.api->pending_calls();
+    require(pending.ok && pending.calls.size() == 1 && !pending.has_more
+                && pending.calls.front().call_id == call.call_id && !pending.calls.front().owned_here
+                && pending.calls.front().caller_display_name == "Alice" && pending.calls.front().request_id.empty(),
+            "Typed incoming recovery lost metadata or exposed the caller's request identity");
+    const auto accepted = bob.api->call_accept(call.call_id);
+    require(accepted.ok && accepted.owned_here && accepted.request_id.empty(),
+            "The accepting session lost ownership or received the private request id");
+    const auto elsewhere = mirror.api->get_call(call.call_id);
+    const auto caller_elsewhere = caller_mirror.api->get_call(call.call_id);
+    require(elsewhere.ok && elsewhere.session_ownership_known && !elsewhere.owned_here
+                && caller_elsewhere.ok && !caller_elsewhere.owned_here && caller_elsewhere.request_id.empty(),
+            "Logins sharing a device ID were mistaken for the participating sessions");
+    require(bob.api->pending_calls().calls.empty(), "An accepted call remained in the incoming queue");
+    require(alice.api->call_end(call.call_id).ok, "The recovered call could not end");
+    const auto terminal = alice.api->call_invite_with_options("u_bob", "incoming-core-bob", "audio", options);
+    require(terminal.ok && terminal.call_id == call.call_id && terminal.state == "ended",
+            "Repeating a finished request revived the call");
+    const auto separate = caller_mirror.api->call_invite_with_options("u_bob", "incoming-core-bob", "audio", options);
+    require(separate.ok && separate.call_id != call.call_id, "Different login sessions shared a creation key");
+    require(alice.api->call_end(separate.call_id).error_code == "call_participant_denied",
+            "A login sharing the device ID ended another login's call");
+    require(caller_mirror.api->call_end(separate.call_id).ok, "The separate caller could not end its call");
+    std::cout << "[ok] typed incoming recovery, exact-login ownership and private idempotent requests\n";
+}
+
 void verify_call_membership(unsigned short port) {
     Client alice, bob, mirror;
     for (auto* client : {&alice, &bob, &mirror}) {
@@ -547,6 +616,14 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--call-request-recovery") {
+            verify_call_request_recovery(port_number(argv[2]));
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--incoming-calls") {
+            verify_incoming_calls(port_number(argv[2]));
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--call-membership") {
             verify_call_membership(port_number(argv[2]));
             return 0;

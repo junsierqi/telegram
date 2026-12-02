@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from contextlib import ExitStack, nullcontext
 import os
 from pathlib import Path
@@ -48,12 +49,16 @@ def verify(*, expire_account: bool = False, **storage) -> None:
         bob.login("bob")
         login_device(mirror, "bob", "account-call-viewer")
 
+        request_ids = {}
+
         def invite(sender, recipient, *, targeted=False):
-            payload = {"callee_user_id": recipient.actor}
+            request_id = "account-cleanup-" + str(len(request_ids))
+            payload = {"callee_user_id": recipient.actor, "request_id": request_id}
             if targeted:
                 payload["callee_device_id"] = app.state.sessions[recipient.credential].device_id
             result = sender.request(MessageType.CALL_INVITE_REQUEST, payload)
             assert result["type"] == "call_state", result
+            request_ids[result["payload"]["call_id"]] = (sender.actor, request_id)
             return {"call_id": result["payload"]["call_id"]}
 
         completed = invite(alice, bob, targeted=True)
@@ -148,6 +153,13 @@ def verify(*, expire_account: bool = False, **storage) -> None:
         def terminal_states(peer):
             events = [event["payload"] for event in peer.pending if event["type"] == "call_state"]
             assert all(event["detail"] == "participant_account_removed" for event in events)
+            for event in events:
+                caller, request_id = request_ids[event["call_id"]]
+                owns = peer is bob and event["call_id"] != ringing_out["call_id"]
+                assert event["owned_here"] == owns
+                assert event["request_id"] == (request_id if owns and caller == bob.actor else "")
+                assert all(credential not in json.dumps(event)
+                           for credential in (alice.credential, bob.credential, mirror.credential))
             assert len(events) == len({event["call_id"] for event in events})
             return {event["call_id"]: event["state"] for event in events}
 

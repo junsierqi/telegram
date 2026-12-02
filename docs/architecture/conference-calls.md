@@ -344,3 +344,43 @@ duration, missed/active/invitation states. `history_view_call.cpp` resolves that
 conference when its timeline card is activated. Real conference invitation/call
 messages therefore still need a dedicated service/core/timeline mapping; plain
 shared invitation URLs do not replace these call-action messages.
+
+
+## Ordinary phone-call recovery
+
+`call_pending_request` returns at most 32 ringing calls eligible for the current
+user/device, with an explicit `has_more` flag. `call_get_request` reads a known
+participant's state. These operations never accept a call or renew its lease.
+Public display names support callers outside the local contact list. `owned_here`
+is computed for the exact caller/accepting session; another login on the same
+device does not own the call. Session credentials and media keys are omitted.
+
+An optional caller-generated `request_id` deduplicates creation within the exact
+login session. Reusing it with different options is rejected. Only that caller
+session receives the ID and can resolve it through `call_request_get_request`.
+The desktop queries a committed request after a lost reply and reconciles later
+ACKs with observed state. It does not automatically issue another invite. The
+in-memory request map is removed with its call or revoked session; service restart
+does not restore active calls or their request IDs.
+
+`IncomingCallController` combines push events with bounded pending/status polling.
+Accepted and terminal states suppress delayed ringing snapshots. The controller
+and membership timer form the QtCore-only static `chat_desktop_call_control`
+target; the platform call window remains in the desktop UI. The shared static
+`client_core` still has no Qt dependency. Closing a panel marks it closed before
+deferred widget deletion, so an asynchronous result cannot start media afterward.
+
+`scripts/validate_incoming_calls.py` covers JSON/SQLite, exact-login ownership,
+private request IDs, bounded recovery, and duplicate creation. Its C++ mode drops
+one real creation reply on an owned TCP server and recovers the existing call.
+Its QtCore mode checks pending recovery and a delayed ringing snapshot arriving
+after another login accepts. Desktop regression additionally exercises another
+login with the same device ID, a lost outgoing reply, real connected media and
+the resulting durable call-history records. These checks do not establish full
+call-panel pixel parity, conference migration or group/channel-call completion.
+
+Media initialization uses the call's logical lifetime, including a hidden panel
+awaiting a remote answer. Window visibility cannot veto an accepted call's route
+response; closing, replacing the call, or switching accounts still does. The
+actual desktop test hides the panel before acceptance, connects media while
+hidden, restores it, and verifies encrypted audio/video and lease renewal.

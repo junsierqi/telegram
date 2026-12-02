@@ -3919,14 +3919,11 @@ RemoteRendezvousResult ControlPlaneClient::remote_rendezvous_request(
     return result;
 }
 
-CallStateResult parse_call_state_event(const std::string& response) {
+namespace {
+
+CallStateResult parse_call_state_payload(const JsonObject& body) {
     CallStateResult result;
-    auto payload_obj = parse_payload(response);
-    const std::string type = extract_type(response);
-    if (type != "call_state" || !payload_obj) {
-        capture_error(result, payload_obj ? &*payload_obj : nullptr, "bad_response");
-        return result;
-    }
+    const auto* payload_obj = &body;
     result.ok = true;
     result.call_id = extract_string(*payload_obj, "call_id");
     result.state = extract_string(*payload_obj, "state");
@@ -3946,6 +3943,111 @@ CallStateResult parse_call_state_event(const std::string& response) {
         }
         result.lease_timeout_ms = static_cast<int>(*number);
     }
+    if (const auto* participant = find_member(body, "owned_here")) {
+        const auto* value = std::get_if<bool>(&participant->storage);
+        if (!value) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.session_ownership_known = true;
+        result.owned_here = *value;
+    }
+    for (const auto* name : {"caller_display_name", "callee_display_name"}) {
+        if (const auto* value = find_member(body, name)) {
+            if (!value->is_string() || value->as_string()->size() > 1024) {
+                result.ok = false;
+                result.error_code = "bad_response";
+                return result;
+            }
+        }
+    }
+    result.caller_display_name = extract_string(body, "caller_display_name");
+    result.callee_display_name = extract_string(body, "callee_display_name");
+    if (const auto* request = find_member(body, "request_id")) {
+        if (!request->is_string() || request->as_string()->size() > 128) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.request_id = *request->as_string();
+    }
+    return result;
+}
+
+} // namespace
+
+CallStateResult parse_call_state_event(const std::string& response) {
+    const auto payload = parse_payload(response);
+    if (extract_type(response) != "call_state" || !payload) {
+        CallStateResult result;
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    return parse_call_state_payload(*payload);
+}
+
+CallStateResult ControlPlaneClient::get_call(const std::string& id) {
+    const auto response = send_and_wait("call_get_request", "{\"call_id\":" + quote(id) + "}");
+    if (!response) {
+        CallStateResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    auto result = parse_call_state_event(*response);
+    if (result.ok && result.call_id != id) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+backend::PendingCallsResult ControlPlaneClient::pending_calls() {
+    backend::PendingCallsResult result;
+    const auto body = parse_domain_response(send_and_wait("call_pending_request", "{}"), "call_pending", result);
+    if (!body) {
+        return result;
+    }
+    result.error_code = "bad_response";
+    const auto* calls = find_member(*body, "calls");
+    const auto* more = find_member(*body, "has_more");
+    const auto* has_more = more ? std::get_if<bool>(&more->storage) : nullptr;
+    if (!calls || !calls->is_array() || calls->as_array()->size() > 32 || !has_more) {
+        return result;
+    }
+    std::set<std::string> ids;
+    for (const auto& value : *calls->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) {
+            return result;
+        }
+        auto call = parse_call_state_payload(*row);
+        if (!call.ok || call.call_id.empty() || call.caller_user_id.empty()
+                || call.callee_user_id != user_id_ || call.state != "ringing"
+                || (call.kind != "audio" && call.kind != "video") || !ids.insert(call.call_id).second) {
+            return result;
+        }
+        result.calls.push_back(std::move(call));
+    }
+    result.has_more = *has_more;
+    result.error_code.clear();
+    result.ok = true;
+    return result;
+}
+
+CallStateResult ControlPlaneClient::get_call_request(const std::string& request_id) {
+    const auto response = send_and_wait("call_request_get_request", "{\"request_id\":" + quote(request_id) + "}");
+    if (!response) {
+        CallStateResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
+    auto result = parse_call_state_event(*response);
+    if (result.ok && (result.request_id != request_id || result.caller_user_id != user_id_
+            || (result.session_ownership_known && !result.owned_here))) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
     return result;
 }
 
@@ -3963,7 +4065,8 @@ CallStateResult ControlPlaneClient::call_invite_with_options(
         "{\"callee_user_id\":" + quote(callee_user_id)
         + ",\"callee_device_id\":" + quote(callee_device_id)
         + ",\"kind\":" + quote(kind)
-        + ",\"lease_supported\":" + (options.membership_lease ? "true}" : "false}");
+        + ",\"lease_supported\":" + (options.membership_lease ? "true" : "false")
+        + ",\"request_id\":" + quote(options.request_id) + "}";
     auto response = send_and_wait("call_invite_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
     return parse_call_state_event(*response);

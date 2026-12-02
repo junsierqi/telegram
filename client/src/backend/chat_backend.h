@@ -473,7 +473,7 @@ public:
     virtual CallStateResult call_accept(const std::string& call_id) = 0;
     virtual CallStateResult call_invite_with_options(const std::string& user, const std::string& device,
                                                    const std::string& kind, const CallOptions& options) {
-        if (!options.membership_lease) {
+        if (!options.membership_lease && options.request_id.empty()) {
             return call_invite(user, device, kind);
         }
         CallStateResult result;
@@ -490,6 +490,21 @@ public:
     }
     virtual CallStateResult call_heartbeat(const std::string&) {
         CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual CallStateResult get_call(const std::string&) {
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual CallStateResult get_call_request(const std::string&) {
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual PendingCallsResult pending_calls() {
+        PendingCallsResult result;
         result.error_code = "unsupported_provider";
         return result;
     }

@@ -30,6 +30,7 @@ from ..protocol import (
     CallHistoryResponsePayload,
     CallRendezvousInfoPayload,
     CallStatePayload,
+    PendingCallsPayload,
     ErrorCode,
     ServiceError,
 )
@@ -48,6 +49,7 @@ _ACTIVE = frozenset({_RINGING, _ACCEPTED})
 
 _SUPPORTED_KINDS = frozenset({"audio", "video"})
 CALL_MEMBERSHIP_TTL_MS = 45_000
+MAX_PENDING_CALLS = 32
 
 
 def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
@@ -93,6 +95,11 @@ class CallSessionService:
         self._clock = clock
         self._ring_timeout_ms = ring_timeout_ms
         self._membership_clock = membership_clock
+        self._pending_by_user: dict[str, set[str]] = {}
+        self._requests: dict[tuple[str, str], tuple[str, tuple[str, str, str, bool]]] = {}
+        for record in state.calls.values():
+            if record.state == _RINGING:
+                self._pending_by_user.setdefault(record.callee_user_id, set()).add(record.call_id)
         self.privacy = PeoplePrivacy(state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy")
 
     def describe(self) -> str:
@@ -110,9 +117,12 @@ class CallSessionService:
         kind: str,
         caller_session_id: str = "",
         lease_supported: bool = False,
+        request_id: str = "",
     ) -> CallStatePayload:
         if type(lease_supported) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        self._validate_request_id(request_id)
+        caller_session_id = self._require_session(caller_user_id, caller_device_id, caller_session_id)
         if not isinstance(kind, str) or kind not in _SUPPORTED_KINDS:
             raise ServiceError(ErrorCode.CALL_INVALID_KIND)
         if not isinstance(callee_user_id, str) or not isinstance(callee_device_id, str):
@@ -124,6 +134,19 @@ class CallSessionService:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         if callee_user_id == caller_user_id or (callee_device_id and device_owner != callee_user_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        request_key = (caller_session_id, request_id)
+        fingerprint = (callee_user_id, callee_device_id, kind, lease_supported)
+        existing = self._requests.get(request_key) if request_id else None
+        if existing is not None:
+            existing_id, previous = existing
+            record = self._state.calls.get(existing_id)
+            if record is not None:
+                if previous != fingerprint:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Use a new request id for a different call.")
+                result = self.get(record.call_id, caller_user_id, caller_device_id, session_id=caller_session_id)
+                result.detail = "request_replayed"
+                return result
+            self._requests.pop(request_key, None)
         if any(entry.target_user_id == caller_user_id for entry in self._state.blocked_users.get(callee_user_id, ())):
             raise ServiceError(ErrorCode.BLOCKED_BY_RECIPIENT)
         if not self.privacy.shares(callee_user_id, caller_user_id):
@@ -144,9 +167,13 @@ class CallSessionService:
             caller_session_id=self._require_session(caller_user_id, caller_device_id, caller_session_id),
             caller_lease_enabled=lease_supported,
             caller_deadline_ms=self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS if lease_supported else 0,
+            request_id=request_id,
         )
         self._state.calls[call_id] = record
-        return self._to_state_payload(record, detail="ringing")
+        self._pending_by_user.setdefault(record.callee_user_id, set()).add(record.call_id)
+        if request_id:
+            self._requests[request_key] = (record.call_id, fingerprint)
+        return self._to_state_payload(record, detail="ringing", session_id=record.caller_session_id)
 
     def accept(self, call_id: str, actor_user_id: str, device_id: str,
                *, session_id: str = "", lease_supported: bool = False) -> CallStatePayload:
@@ -168,12 +195,13 @@ class CallSessionService:
         record.accepted_at_ms = accepted_at_ms
         record.callee_lease_enabled = lease_supported
         record.callee_deadline_ms = self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS if lease_supported else 0
-        return self._to_state_payload(record, detail="accepted")
+        self._remove_pending(record)
+        return self._to_state_payload(record, detail="accepted", session_id=accepted_session_id)
 
     def heartbeat(self, call_id: str, actor_user_id: str, device_id: str,
                   *, session_id: str) -> CallStatePayload:
         record = self._lookup(call_id)
-        self._require_session(actor_user_id, device_id, session_id)
+        self._require_exact_session(actor_user_id, device_id, session_id)
         if not self._matches_device(record, actor_user_id, device_id, session_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state not in _ACTIVE or not self._active(record):
@@ -184,7 +212,75 @@ class CallSessionService:
         elif record.state == _ACCEPTED:
             record.callee_lease_enabled = True
             record.callee_deadline_ms = self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS
-        return self._to_state_payload(record, detail="heartbeat")
+        return self._to_state_payload(record, detail="heartbeat", session_id=session_id)
+
+    def get(self, call_id: str, actor_user_id: str, device_id: str,
+            *, session_id: str) -> CallStatePayload:
+        self._require_exact_session(actor_user_id, device_id, session_id)
+        record = self._lookup(call_id)
+        if actor_user_id not in (record.caller_user_id, record.callee_user_id):
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if record.state in _ACTIVE and (not self._active(record)
+                or (record.state == _RINGING and self._ring_expired(record, self._now_ms()))):
+            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
+        return self._to_state_payload(record, detail=record.state, session_id=session_id)
+
+    def pending(self, actor_user_id: str, device_id: str, *, session_id: str) -> PendingCallsPayload:
+        self._require_exact_session(actor_user_id, device_id, session_id)
+        records = []
+        ids = self._pending_by_user.get(actor_user_id, set())
+        for call_id in list(ids):
+            record = self._state.calls.get(call_id)
+            if record is None or record.state != _RINGING or record.callee_user_id != actor_user_id:
+                ids.discard(call_id)
+                continue
+            if (record.callee_device_id and record.callee_device_id != device_id
+                    or not self._active(record) or self._ring_expired(record, self._now_ms())):
+                continue
+            records.append(record)
+        if not ids:
+            self._pending_by_user.pop(actor_user_id, None)
+        records.sort(key=lambda record: (record.started_at_ms, record.call_id))
+        return PendingCallsPayload([
+            self._to_state_payload(record, detail="ringing", session_id=session_id)
+            for record in records[:MAX_PENDING_CALLS]
+        ], len(records) > MAX_PENDING_CALLS)
+
+    def owned_here(self, call_id: str, session_id: str) -> bool:
+        record = self._state.calls.get(call_id)
+        return bool(record and session_id and session_id in (record.caller_session_id, record.callee_session_id))
+
+    def request_id_for_session(self, call_id: str, session_id: str) -> str:
+        record = self._state.calls.get(call_id)
+        return record.request_id if record and record.caller_session_id == session_id else ""
+
+    @staticmethod
+    def _validate_request_id(request_id: str) -> None:
+        if (not isinstance(request_id, str) or len(request_id) > 128
+                or any(not (character.isascii() and (character.isalnum() or character in "_-"))
+                       for character in request_id)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+
+    def get_request(self, request_id: str, actor_user_id: str, device_id: str,
+                    *, session_id: str) -> CallStatePayload:
+        self._require_exact_session(actor_user_id, device_id, session_id)
+        self._validate_request_id(request_id)
+        existing = self._requests.get((session_id, request_id)) if request_id else None
+        if existing is None:
+            raise ServiceError(ErrorCode.UNKNOWN_CALL)
+        return self.get(existing[0], actor_user_id, device_id, session_id=session_id)
+
+    def _remove_pending(self, record: CallRecord) -> None:
+        ids = self._pending_by_user.get(record.callee_user_id)
+        if ids is not None:
+            ids.discard(record.call_id)
+            if not ids:
+                self._pending_by_user.pop(record.callee_user_id, None)
+
+    def _require_exact_session(self, user_id: str, device_id: str, session_id: str) -> str:
+        if not isinstance(session_id, str) or not session_id:
+            raise ServiceError(ErrorCode.INVALID_SESSION)
+        return self._require_session(user_id, device_id, session_id)
 
     def _membership_now_ms(self) -> int:
         return int(self._membership_clock() * 1000)
@@ -203,7 +299,7 @@ class CallSessionService:
                 or not self._active(record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         self._finish(record, _DECLINED)
-        return self._to_state_payload(record, detail=f"{reason}_by_callee")
+        return self._to_state_payload(record, detail=f"{reason}_by_callee", session_id=session_id)
 
     def end(self, call_id: str, actor_user_id: str, device_id: str,
             *, session_id: str = "") -> CallStatePayload:
@@ -224,7 +320,7 @@ class CallSessionService:
             self._finish(record, _ENDED)
             role = "caller" if actor_user_id == record.caller_user_id else "callee"
             detail = f"ended_by_{role}"
-        return self._to_state_payload(record, detail=detail)
+        return self._to_state_payload(record, detail=detail, session_id=session_id)
 
     def rendezvous(self, call_id: str, actor_user_id: str, device_id: str,
                    *, session_id: str = "") -> CallRendezvousInfoPayload:
@@ -295,6 +391,13 @@ class CallSessionService:
                     # periodic sweep will retry without sending a false event.
                     continue
                 expired.append(self._to_state_payload(record, detail="ring_timeout"))
+        for user_id, ids in list(self._pending_by_user.items()):
+            ids.intersection_update(self._state.calls)
+            if not ids:
+                self._pending_by_user.pop(user_id, None)
+        for key, (call_id, _) in list(self._requests.items()):
+            if call_id not in self._state.calls or key[0] not in self._state.sessions:
+                self._requests.pop(key, None)
         return expired
 
     def delete_history(self, user_id: str, call_id: str, delete_all: bool,
@@ -345,6 +448,7 @@ class CallSessionService:
         record.state = outcome
         record.finished_at_ms = history.ended_at_ms
         record.relay_key_b64 = ""
+        self._remove_pending(record)
 
     def _now_ms(self) -> int:
         return int(self._clock() * 1000)
@@ -395,13 +499,14 @@ class CallSessionService:
         return session_id
 
     def _lookup(self, call_id: str) -> CallRecord:
-        record = self._state.calls.get(call_id)
+        record = self._state.calls.get(call_id) if isinstance(call_id, str) else None
         if record is None:
             raise ServiceError(ErrorCode.UNKNOWN_CALL)
         return record
 
-    @staticmethod
-    def _to_state_payload(record: CallRecord, *, detail: str) -> CallStatePayload:
+    def _to_state_payload(self, record: CallRecord, *, detail: str, session_id: str = "") -> CallStatePayload:
+        caller = self._state.users.get(record.caller_user_id)
+        callee = self._state.users.get(record.callee_user_id)
         return CallStatePayload(
             call_id=record.call_id,
             caller_user_id=record.caller_user_id,
@@ -413,4 +518,8 @@ class CallSessionService:
             detail=detail,
             lease_timeout_ms=CALL_MEMBERSHIP_TTL_MS
             if record.caller_lease_enabled or record.callee_lease_enabled else 0,
+            owned_here=self.owned_here(record.call_id, session_id),
+            caller_display_name=caller.public_display_name if caller else "",
+            callee_display_name=callee.public_display_name if callee else "",
+            request_id=self.request_id_for_session(record.call_id, session_id),
         )

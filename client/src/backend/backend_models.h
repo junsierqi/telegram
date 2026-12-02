@@ -1095,6 +1095,7 @@ struct RemoteRendezvousCandidate {
 // DECLINE/END dispatch arms (server replies with CALL_STATE either way).
 struct CallOptions {
     bool membership_lease = false;
+    std::string request_id;
 };
 
 struct CallStateResult {
@@ -1110,6 +1111,16 @@ struct CallStateResult {
     std::string callee_user_id;
     std::string callee_device_id;
     int lease_timeout_ms = 0;
+    bool owned_here = false;
+    bool session_ownership_known = false;
+    std::string caller_display_name;
+    std::string callee_display_name;
+    std::string request_id;
+};
+
+struct PendingCallsResult : AckResult {
+    std::vector<CallStateResult> calls;
+    bool has_more = false;
 };
 
 struct CallRendezvousResult {

@@ -421,6 +421,9 @@ public:
     [[nodiscard]] CallStateResult call_accept_with_options(
         const std::string& id, const backend::CallOptions& options) override;
     [[nodiscard]] CallStateResult call_heartbeat(const std::string& id) override;
+    [[nodiscard]] CallStateResult get_call(const std::string& id) override;
+    [[nodiscard]] CallStateResult get_call_request(const std::string& request_id) override;
+    [[nodiscard]] backend::PendingCallsResult pending_calls() override;
     [[nodiscard]] CallStateResult call_decline(const std::string& call_id);
     [[nodiscard]] CallStateResult call_decline_with_reason(
         const std::string& call_id, const std::string& reason) override;

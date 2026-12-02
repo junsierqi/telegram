@@ -202,6 +202,7 @@ class CallRecord:
     callee_lease_enabled: bool = False
     caller_deadline_ms: int = 0
     callee_deadline_ms: int = 0
+    request_id: str = ""
 
 
 @dataclass(slots=True)

@@ -28,6 +28,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer
 from scripts.validate_sticker_library import DOCUMENT, upload_sticker
 from scripts.validation_media import upload_document
+from scripts.call_transport_fixture import drop_first_call_reply
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.main import _build_call_media_grant
@@ -237,6 +238,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.chat_service.shared_media_page = delayed_media
     app.contacts_service.list = delayed_contacts
     server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
+    dropped_call_replies = drop_first_call_reply(server)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
@@ -540,8 +542,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert native_passcode, "Windows did not complete the local passcode workflow"
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
+            hidden_call_connected = "desktop connected call media while its panel was hidden before remote acceptance" in result.stdout
+            call_login_ownership = "desktop closed a call answered by another login sharing its device ID" in result.stdout
+            assert call_login_ownership
+            assert len(dropped_call_replies) == 1
+            recovered_call = app.state.calls[dropped_call_replies[0]]
+            assert recovered_call.request_id and recovered_call.state == "ended"
+            assert sum(record.request_id == recovered_call.request_id for record in app.state.calls.values()) == 1
+            print("[ok ] desktop recovered a committed outgoing call after its TCP reply was lost")
             if args.require_native_audio:
-                assert call_membership and call_heartbeats
+                assert call_membership and call_heartbeats and hidden_call_connected
                 assert any(actor == "u_alice" and app.state.calls[call_id].caller_session_id == session_id
                            for call_id, actor, session_id in call_heartbeats)
                 assert native_audio, "Windows desktop audio support was required for this run"
@@ -656,7 +666,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert record.caller_user_id == "u_bob" and record.callee_user_id == "u_alice"
             assert record.outcome == "declined" and not record.hidden_for_user_ids
         previous_history = [record for record in restored.call_history.values() if record not in busy_history]
-        assert len(previous_history) == 2
+        assert len(previous_history) == 3
         assert all(record.hidden_for_user_ids == ["u_alice"] for record in previous_history)
         folder, = restored.account_settings["u_alice"]["chat_folders"]
         assert folder["name"] == "Shared Pals" and folder["included_conversation_ids"] == ["conv_alice_bob"]
@@ -833,7 +843,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + 1
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

@@ -347,6 +347,7 @@ class AccountLifecycleService:
                 callee_device_id=call.callee_device_id, kind=call.kind,
                 state="ended" if call.state == "accepted" else "canceled",
                 detail="participant_account_removed",
+                request_id=call.request_id,
             )
             devices = {
                 call.caller_user_id: call.caller_device_id,
@@ -365,6 +366,11 @@ class AccountLifecycleService:
     @staticmethod
     def _remove_account(state: InMemoryState, user_id: str) -> tuple[dict, list[str]]:
         terminated_calls, call_history_changes = AccountLifecycleService._call_removal_notifications(state, user_id)
+        call_owner_sessions = {
+            call.call_id: {session for session in (call.caller_session_id, call.callee_session_id) if session}
+            for call in state.calls.values()
+            if user_id in (call.caller_user_id, call.callee_user_id) and call.state in ("ringing", "accepted")
+        }
         canceled_conference_invitations = []
         for invitation_id, invitation in list(state.conference_invitations.items()):
             if user_id in (invitation.caller_user_id, invitation.callee_user_id):
@@ -577,6 +583,7 @@ class AccountLifecycleService:
             "contacts_removed": contacts_removed,
             "affected_conversations": affected_conversations,
             "terminated_calls": terminated_calls,
+            "call_owner_sessions": call_owner_sessions,
             "call_history_changes": call_history_changes,
             "canceled_conference_invitations": canceled_conference_invitations,
         }, orphaned_media

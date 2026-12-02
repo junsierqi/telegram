@@ -27,6 +27,7 @@ from .protocol import (
     CallInviteRequestPayload,
     CallStatePayload,
     ConferenceRequestPayload,
+    CallRequestGetPayload,
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
     EmojiStatusSetRequestPayload,
@@ -3317,6 +3318,29 @@ class ServerApplication:
                     actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type in (MessageType.CALL_PENDING_REQUEST, MessageType.CALL_REQUEST_GET_REQUEST):
+            try:
+                with self.state.calls_lock:
+                    self.expire_ringing_calls()
+                    if message_type == MessageType.CALL_PENDING_REQUEST:
+                        result = self.call_session_service.pending(session.user_id, session.device_id, session_id=session_id)
+                        response_type = MessageType.CALL_PENDING
+                    else:
+                        assert isinstance(payload, CallRequestGetPayload)
+                        result = self.call_session_service.get_request(
+                            payload.request_id, session.user_id, session.device_id, session_id=session_id,
+                        )
+                        response_type = MessageType.CALL_STATE
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.CALL_INVITE_REQUEST:
             try:
                 assert isinstance(payload, CallInviteRequestPayload)
@@ -3329,8 +3353,10 @@ class ServerApplication:
                         kind=payload.kind,
                         caller_session_id=session_id,
                         lease_supported=payload.lease_supported,
+                        request_id=payload.request_id,
                     )
-                    self._notify_call_state(state_payload, session_id, session.user_id)
+                    if state_payload.detail != "request_replayed":
+                        self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
                     correlation_id=correlation_id,
@@ -3351,6 +3377,7 @@ class ServerApplication:
             MessageType.CALL_DECLINE_REQUEST,
             MessageType.CALL_END_REQUEST,
             MessageType.CALL_HEARTBEAT_REQUEST,
+            MessageType.CALL_GET_REQUEST,
         ):
             try:
                 assert isinstance(payload, CallActionRequestPayload)
@@ -3361,6 +3388,7 @@ class ServerApplication:
                         MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
                         MessageType.CALL_END_REQUEST: self.call_session_service.end,
                         MessageType.CALL_HEARTBEAT_REQUEST: self.call_session_service.heartbeat,
+                        MessageType.CALL_GET_REQUEST: self.call_session_service.get,
                     }[message_type]
                     options = {"session_id": session_id}
                     if message_type == MessageType.CALL_DECLINE_REQUEST:
@@ -3368,7 +3396,7 @@ class ServerApplication:
                     elif message_type == MessageType.CALL_ACCEPT_REQUEST:
                         options["lease_supported"] = payload.lease_supported
                     state_payload = operation(payload.call_id, session.user_id, session.device_id, **options)
-                    if message_type != MessageType.CALL_HEARTBEAT_REQUEST:
+                    if message_type not in (MessageType.CALL_HEARTBEAT_REQUEST, MessageType.CALL_GET_REQUEST):
                         self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
@@ -4095,6 +4123,7 @@ class ServerApplication:
             self._fanout_to_users(
                 user_ids=users, origin_session_id="", actor_user_id=actor,
                 message_type=MessageType.CALL_STATE, payload=payload, devices=devices,
+                call_owner_sessions=summary.get("call_owner_sessions", {}).get(payload.call_id, set()),
                 correlation_id=f"push_account_removed_{payload.call_id}",
             )
         for user_id, removed in summary.get("call_history_changes", {}).items():
@@ -4243,6 +4272,7 @@ class ServerApplication:
         payload: Any,
         correlation_id: str,
         devices: dict[str, str] | None = None,
+        call_owner_sessions: set[str] | None = None,
     ) -> list[str]:
         """Push an envelope to every session of the given users except origin.
 
@@ -4286,6 +4316,19 @@ class ServerApplication:
                             user_payload["invitation_id"], session.session_id,
                         ),
                     }
+                elif message_type == MessageType.CALL_STATE and isinstance(user_payload, CallStatePayload):
+                    session_payload = replace(
+                        user_payload, owned_here=(session.session_id in call_owner_sessions
+                            if call_owner_sessions is not None else self.call_session_service.owned_here(
+                                user_payload.call_id, session.session_id,
+                            )),
+                        request_id=(user_payload.request_id
+                            if call_owner_sessions is not None and user_id == user_payload.caller_user_id
+                                and session.session_id in call_owner_sessions
+                            else self.call_session_service.request_id_for_session(
+                                user_payload.call_id, session.session_id,
+                            )),
+                    )
                 envelope = make_response(
                     message_type,
                     correlation_id=correlation_id,

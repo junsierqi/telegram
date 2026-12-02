@@ -698,6 +698,10 @@ class MessageType(StrEnum):
     CALL_ACCEPT_REQUEST = "call_accept_request"
     CALL_DECLINE_REQUEST = "call_decline_request"
     CALL_HEARTBEAT_REQUEST = "call_heartbeat_request"
+    CALL_GET_REQUEST = "call_get_request"
+    CALL_REQUEST_GET_REQUEST = "call_request_get_request"
+    CALL_PENDING_REQUEST = "call_pending_request"
+    CALL_PENDING = "call_pending"
     CALL_END_REQUEST = "call_end_request"
     CALL_RENDEZVOUS_REQUEST = "call_rendezvous_request"
     CALL_HISTORY_LIST_REQUEST = "call_history_list_request"
@@ -958,6 +962,12 @@ class CallInviteRequestPayload:
     callee_device_id: str
     kind: str  # "audio" | "video"
     lease_supported: bool = False
+    request_id: str = ""
+
+
+@dataclass(slots=True)
+class CallRequestGetPayload:
+    request_id: str
 
 
 @dataclass(slots=True)
@@ -993,6 +1003,16 @@ class CallStatePayload:
     state: str  # "ringing" | "accepted" | "declined" | "ended" | "canceled"
     detail: str = ""
     lease_timeout_ms: int = 0
+    owned_here: bool = False
+    caller_display_name: str = ""
+    callee_display_name: str = ""
+    request_id: str = ""
+
+
+@dataclass(slots=True)
+class PendingCallsPayload:
+    calls: list[CallStatePayload]
+    has_more: bool = False
 
 
 @dataclass(slots=True)
@@ -3114,6 +3134,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             callee_device_id=payload.get("callee_device_id", ""),
             kind=payload.get("kind", "audio"),
             lease_supported=payload.get("lease_supported", False),
+            request_id=payload.get("request_id", ""),
         )
     if message_type == MessageType.CALL_HISTORY_LIST_REQUEST:
         return CallHistoryListRequestPayload(before=payload.get("before", ""), limit=payload.get("limit", 50))
@@ -3122,11 +3143,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             call_id=payload.get("call_id", ""), delete_all=payload.get("delete_all", False),
             for_everyone=payload.get("for_everyone", False),
         )
+    if message_type == MessageType.CALL_PENDING_REQUEST:
+        return {}
+    if message_type == MessageType.CALL_REQUEST_GET_REQUEST:
+        return CallRequestGetPayload(request_id=payload.get("request_id", ""))
     if message_type in (
         MessageType.CALL_ACCEPT_REQUEST,
         MessageType.CALL_DECLINE_REQUEST,
         MessageType.CALL_END_REQUEST,
         MessageType.CALL_HEARTBEAT_REQUEST,
+        MessageType.CALL_GET_REQUEST,
         MessageType.CALL_RENDEZVOUS_REQUEST,
     ):
         return CallActionRequestPayload(
