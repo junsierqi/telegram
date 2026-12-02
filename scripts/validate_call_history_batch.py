@@ -107,7 +107,7 @@ def verify_typed_batch(binary: Path, **storage) -> None:
     def incomplete_once(message, **options):
         if (message.get("type") == "call_history_delete_request"
                 and message.get("payload", {}).get("call_ids")):
-            attempts.append(True)
+            attempts.append(message["payload"].get("request_id", ""))
             if len(attempts) == 1:
                 return make_response(
                     MessageType.CALL_HISTORY_CHANGED,
@@ -122,7 +122,7 @@ def verify_typed_batch(binary: Path, **storage) -> None:
         result = subprocess.run([str(binary.resolve()), "--call-history-batch", str(address[1])],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
         assert result.returncode == 0, "The typed batch/partial-ACK fixture failed"
-        assert len(attempts) == 2
+        assert len(attempts) == 2 and attempts[0] and attempts[0] == attempts[1]
         assert len(app.call_session_service.list_history("u_alice", "", 100).entries) == 1
         assert len(app.call_session_service.list_history("u_bob", "", 100).entries) == 3
     restored = ServerApplication(**storage)

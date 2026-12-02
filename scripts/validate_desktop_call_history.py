@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.validate_connection_resume import local_server
+from scripts.call_history_transport_fixture import drop_first_call_history_reply
+from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.app import ServerApplication
 from server.server.state import CallHistoryRecord
 
@@ -46,13 +48,19 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
         pages.append((before, limit))
         return list_history(user_id, before, limit)
 
-    def interrupted_delete(user_id, call_ids, for_everyone):
+    request_ids = []
+
+    def interrupted_delete(user_id, call_ids, for_everyone, *, request_id=""):
         assert user_id == "u_alice" and call_ids == grouped and not for_everyone
         attempts.append(list(call_ids))
+        request_ids.append(request_id)
         if len(attempts) == 1:
             with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned grouped deletion failure")):
-                return delete_batch(user_id, call_ids, for_everyone)
-        return delete_batch(user_id, call_ids, for_everyone)
+                return delete_batch(user_id, call_ids, for_everyone, request_id=request_id)
+        if len(attempts) == 3:
+            with patch.object(app.state, "save_runtime_state", side_effect=OSError("receipt replay must not write")):
+                return delete_batch(user_id, call_ids, for_everyone, request_id=request_id)
+        return delete_batch(user_id, call_ids, for_everyone, request_id=request_id)
 
     app.call_session_service.list_history = observed_history
     app.call_session_service.delete_history_batch = interrupted_delete
@@ -74,7 +82,14 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
         env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
         env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
     evidence.mkdir(parents=True, exist_ok=True)
-    with local_server(app) as address:
+    initialize = ThreadedControlPlaneServer.__init__
+    drops = []
+
+    def owned_server(server, *args, **options):
+        initialize(server, *args, **options)
+        drops.append(drop_first_call_history_reply(server))
+
+    with patch.object(ThreadedControlPlaneServer, "__init__", owned_server), local_server(app) as address:
         result = subprocess.run([
             str(binary.resolve()), "--ui-call-history-smoke", "--host", address[0],
             "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
@@ -88,7 +103,9 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
             print(re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>", result.stdout))
         assert result.returncode == 0, "The actual Calls workflow failed"
         assert [limit for _, limit in pages[:3]] == [100, 20, 20], "Calls requested different source page sizes"
-        assert len(attempts) == 2, "Cancellation/account guard/retry changed the deletion request count"
+        assert len(attempts) == 3, "Save failure/lost-reply recovery changed the deletion request count"
+        assert drops and drops[0].is_set(), "The owned committed deletion reply was not dropped"
+        assert request_ids[0] and len(set(request_ids)) == 1, "An uncertain deletion changed its request identifier"
         assert len(list_history("u_alice", "", 100).entries) == 20
         assert len(list_history("u_bob", "", 100).entries) == 100
     restored = ServerApplication(**storage)
@@ -96,7 +113,7 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
     bob = restored.call_session_service.list_history("u_bob", "", 100)
     assert len(bob.entries) == 100 and bob.next_before
     assert len(restored.call_session_service.list_history("u_bob", bob.next_before, 100).entries) == 30
-    print("[ok] actual Calls grouping/paging, cancel, account guard, failed save/retry and durable private deletion")
+    print("[ok] actual Calls grouping/paging, cancel, account guard, failed save/lost-reply recovery and durable private deletion")
 
 
 if __name__ == "__main__":

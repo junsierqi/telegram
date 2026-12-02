@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <optional>
 #include <set>
 #include <utility>
@@ -27,6 +28,8 @@
 #include <vector>
 
 namespace telegram_like::client::transport {
+
+class MutationRequestCache;
 
 [[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
 [[nodiscard]] backend::ConferenceResult parse_conference_state_event(const std::string& envelope);
@@ -518,6 +521,7 @@ private:
                                                            const std::string& payload_body);
 
     net::TcpLineClient tcp_;
+    std::unique_ptr<MutationRequestCache> history_delete_requests_;
     struct LocalConferenceMembership {
         std::string session_id;
         std::set<std::uint64_t> claims;

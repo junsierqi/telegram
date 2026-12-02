@@ -3173,12 +3173,16 @@ class ServerApplication:
                             session_id=session_id, actor_user_id=session.user_id, payload=result,
                         ).to_dict()
                     assert isinstance(payload, CallHistoryDeleteRequestPayload)
+                    self.call_session_service._validate_request_id(payload.request_id)
+                    if payload.request_id and payload.call_ids is None:
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a batch for this request id.")
                     if payload.call_ids is not None:
                         if (not isinstance(payload.call_id, str) or payload.call_id
                                 or type(payload.delete_all) is not bool or payload.delete_all):
                             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose which calls to delete.")
                         changes = self.call_session_service.delete_history_batch(
                             session.user_id, payload.call_ids, payload.for_everyone,
+                            **({"request_id": payload.request_id} if payload.request_id else {}),
                         )
                     else:
                         changes = self.call_session_service.delete_history(
@@ -3193,7 +3197,8 @@ class ServerApplication:
                             )
                     return make_response(
                         MessageType.CALL_HISTORY_CHANGED, correlation_id=correlation_id, session_id=session_id,
-                        actor_user_id=session.user_id, payload=CallHistoryChangedPayload(changes[session.user_id]),
+                        actor_user_id=session.user_id,
+                        payload=CallHistoryChangedPayload(changes[session.user_id], request_id=payload.request_id),
                     ).to_dict()
             except ServiceError as exc:
                 return self._error_response(

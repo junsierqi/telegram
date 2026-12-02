@@ -118,6 +118,12 @@ void verify_call_history_workflow(const CallHistoryWorkflowActions& actions) {
         box->window()->grab().save(QDir(actions.output).filePath("calls-grouped-delete-retry.png"));
     }
     remove->click();
+    require(wait_for([remove] { return remove->isEnabled(); }) && box->isVisible(),
+            "A lost deletion reply closed the confirmation before recovery");
+    const auto committed = actions.provider->list_call_history({}, 100);
+    require(committed.ok && committed.entries.size() == 20,
+            "The lost-reply fixture did not commit the full deletion");
+    remove->click();
     require(wait_for([list] { return !confirmation() && list->count() == 20; }),
             "Retry did not delete every call in the grouped row");
     const auto remaining = actions.provider->list_call_history({}, 100);

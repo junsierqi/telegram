@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -309,6 +311,7 @@ class InMemoryState:
         pg_dsn: str | None = None,
         seed_defaults: bool = True,
     ) -> None:
+        self._persistence_lock = RLock()
         self._state_file = Path(state_file).resolve() if state_file else None
         self._db_file = Path(db_file).resolve() if db_file else None
         self._pg_repository = PostgresStateRepository(pg_dsn) if pg_dsn else None
@@ -408,7 +411,19 @@ class InMemoryState:
     def db_file(self) -> Path | None:
         return self._db_file
 
+    @contextmanager
+    def persistence_guard(self) -> Iterator[None]:
+        # The caller restores its mutation on failure before releasing this
+        # guard. Other whole-state snapshots cannot publish the staged values.
+        # Acquire domain locks before this guard; saving must not enter services.
+        with self._persistence_lock:
+            yield
+
     def save_runtime_state(self) -> None:
+        with self._persistence_lock:
+            self._save_runtime_state_locked()
+
+    def _save_runtime_state_locked(self) -> None:
         if self._pg_repository is not None:
             self._pg_repository.save(self._runtime_payload())
             return

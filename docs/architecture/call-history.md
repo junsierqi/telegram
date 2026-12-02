@@ -34,8 +34,8 @@ points retain their original method signatures and behavior.
 The provider's `delete_call_history_entries` verifies that the acknowledgement
 contains exactly the selected identifiers. Unsupported providers return the
 existing unsupported-provider result. A group exceeding the bounded batch size
-fails visibly rather than being partially deleted. Retry of a lost delete reply
-is not made idempotent by this protocol extension; do not claim that acceptance.
+fails visibly rather than being partially deleted. Batch requests now support account-owned durable receipts for uncertain replies;
+the details and bounded replay window are described below.
 
 ## Verification and remaining work
 
@@ -67,3 +67,72 @@ The shared grouping header passed standalone GCC and the no-Qt MSVC targets.
 Screenshots under `artifacts/call-history-*-final-evidence` show the count and
 visible failed-save retry. These results do not close the separately documented
 intermittent Business Hours issues or establish complete Calls-page parity.
+
+## Uncertain replies and deletion receipts
+
+The shared provider keeps a bounded `MutationRequestCache` of account/selection
+keys and random operation identifiers. Uncertain transport, storage or malformed
+responses retain the identifier for retry. Confirmed completion releases it; a
+late completion cannot erase a newer operation. Existing public delete method
+signatures stay unchanged. The cache is Qt-free and keeps at most 256 pending
+operations and 16 MiB of encoded keys/identifiers per provider instance.
+
+The service's optional `request_id` binds a deletion to the authenticated account
+and a SHA-256 fingerprint of its canonical selected IDs and Delete for everyone
+flag. Matching replay confirms the previous selection even after records have
+been removed. Reusing the identifier for a different selection fails. Receipts
+are stored in the account's private service metadata in the same save as deletion;
+account removal removes that metadata. Receipts contain hashes and timestamps,
+not a copy of the deleted call contents. The replay window is seven days, with
+4096 live receipts per account. Expired entries are pruned on a subsequent commit;
+capacity exhaustion fails before mutation. This does not give legacy providers
+that ignore the optional field durable replay semantics.
+
+`InMemoryState.persistence_guard()` lets a caller hold snapshot serialization
+across mutation, save and rollback. The caller owns rollback. Call-history
+completion and deletion now use it; ordinary full-state saves also take the same
+lock. A controlled two-thread fixture reproduced a concurrent snapshot persisting
+an uncommitted deletion before this guard, then verified that the snapshot waits
+for rollback. This is not a claim that every other service mutation has been
+audited for the same guard contract.
+
+The desktop fixture first fails a save, then discards a committed successful
+reply, then retries the same selection. The confirmation stays open until the
+receipt is confirmed, and the retry does not perform another save. Separate
+fixtures cover account ownership, fingerprint conflicts, JSON/SQLite reload,
+actual process restart, expiry, capacity and concurrent snapshot isolation.
+
+
+### Call-action message requirements still open
+
+Pinned source `bf4f714036f21c750d535dab199c811b3f9bfdd4` provides the following
+implementation constraints, rather than a generic text-message substitute:
+
+- `calls/calls_box_controller.cpp`: row navigation targets the newest call-message
+  ID. The context action targets the selected row's message. Clearing history
+  uses DeletePhoneCallHistory and removes the returned chat-message IDs as well.
+- `data/data_media_types.cpp`, `MediaCall::Text`: the visible label depends on
+  direction, voice/video and missed/busy/finished state. `allowsForward()` is
+  false. `history/history_item.cpp`, `canPin()`, rejects call media.
+- `history/view/media/history_view_call.cpp`: the card uses the message date and
+  call duration; missed/busy calls have no duration. Its private-peer activation
+  preserves the card's video flag. This differs from the Calls-list right action,
+  which invokes `startOutgoingCall(user, {})` and starts voice.
+
+Our service must create a trusted structured call event with a stable conversation
+and message ID as part of call completion. Own/shared history deletion, ordinary
+chat-message deletion, sync, account removal, export and restart must agree about
+visibility. Shared-core DTOs and cache serialization must preserve the event;
+frontends must render its state and navigate to the exact message. User-provided
+message text must not be accepted as a trusted call event. These are pending
+implementation and integration requirements, not completed acceptance items.
+
+
+Receipt verification passed on the actual working tree and the complete indexed
+candidate: the dedicated desktop lost-reply workflow, shared-core recovery,
+legacy and batch contracts, and 130/130 overall desktop workflows for each.
+Artifacts use `receipt-{worktree,candidate}-final-*.log` and the corresponding
+receipt evidence directories. The owned PostgreSQL run also passed Windows C++
+to Python/PostgreSQL receipt replay and concurrent snapshot rollback. Standalone
+GCC and no-Qt MSVC verified the portable pending-request cache. These results do
+not close the existing intermittent Business Hours issues documented separately.

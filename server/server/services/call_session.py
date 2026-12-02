@@ -35,6 +35,7 @@ from ..protocol import (
     ServiceError,
 )
 from ..state import CallHistoryRecord, CallRecord, InMemoryState
+from .call_history_receipts import CallHistoryReceipts
 from .people_privacy import PeoplePrivacy
 
 
@@ -99,6 +100,7 @@ class CallSessionService:
                  clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000,
                  membership_clock: Callable[[], float] = time.monotonic) -> None:
         self._state = state
+        self._history_receipts = CallHistoryReceipts(state)
         self.signaling_lock = state.calls_lock
         self._default_relay = default_relay
         self._clock = clock
@@ -411,15 +413,19 @@ class CallSessionService:
 
     def delete_history(self, user_id: str, call_id: str, delete_all: bool,
                        for_everyone: bool) -> dict[str, list[str]]:
-        return self._delete_history_selection(user_id, call_id, delete_all, for_everyone)
+        with self.signaling_lock:
+            return self._delete_history_selection(user_id, call_id, delete_all, for_everyone)
 
     def delete_history_batch(self, user_id: str, call_ids: list[str],
-                             for_everyone: bool) -> dict[str, list[str]]:
-        return self._delete_history_selection(user_id, "", False, for_everyone, call_ids)
+                             for_everyone: bool, *, request_id: str = "") -> dict[str, list[str]]:
+        with self.signaling_lock, self._state.account_settings_lock:
+            return self._delete_history_selection(user_id, "", False, for_everyone, call_ids, request_id)
 
     def _delete_history_selection(self, user_id: str, call_id: str, delete_all: bool,
                                   for_everyone: bool,
-                                  call_ids: list[str] | None = None) -> dict[str, list[str]]:
+                                  call_ids: list[str] | None = None,
+                                  request_id: str = "") -> dict[str, list[str]]:
+        self._validate_request_id(request_id)
         selected = [] if call_ids is None else call_ids
         if (not isinstance(call_id, str) or type(delete_all) is not bool or type(for_everyone) is not bool
                 or not isinstance(selected, list) or len(selected) > 10_000
@@ -427,6 +433,13 @@ class CallSessionService:
                 or len(set(selected)) != len(selected)
                 or sum((bool(call_id), delete_all, bool(selected))) != 1):
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose which calls to delete.")
+        fingerprint = ""
+        if request_id:
+            if not selected:
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a batch for this request id.")
+            fingerprint = self._history_receipts.fingerprint(selected, for_everyone)
+            if self._history_receipts.replayed(user_id, request_id, fingerprint, self._now_ms()):
+                return {user_id: list(selected)}
         if delete_all:
             records = [record for record in self._state.call_history.values() if self._history_visible(record, user_id)]
         else:
@@ -437,25 +450,32 @@ class CallSessionService:
                 if record is None or not self._history_visible(record, user_id):
                     raise ServiceError(ErrorCode.UNKNOWN_CALL)
                 records.append(record)
-        changes: dict[str, list[str]] = {user_id: []}
-        for record in records:
-            participants = [record.caller_user_id, record.callee_user_id]
-            for participant in participants if for_everyone else [user_id]:
-                if participant not in record.hidden_for_user_ids:
-                    changes.setdefault(participant, []).append(record.call_id)
-            hidden = list(dict.fromkeys(record.hidden_for_user_ids + (participants if for_everyone else [user_id])))
-            if len(hidden) == len(participants):
-                self._state.call_history.pop(record.call_id, None)
-            else:
-                self._state.call_history[record.call_id] = replace(record, hidden_for_user_ids=hidden)
-        if records:
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                for record in records:
-                    self._state.call_history[record.call_id] = record
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not delete call history. Try again.") from None
-        return changes
+        receipt = (self._history_receipts.prepare(user_id, request_id, fingerprint, self._now_ms())
+                   if request_id else None)
+        with self._state.persistence_guard():
+            changes: dict[str, list[str]] = {user_id: []}
+            for record in records:
+                participants = [record.caller_user_id, record.callee_user_id]
+                for participant in participants if for_everyone else [user_id]:
+                    if participant not in record.hidden_for_user_ids:
+                        changes.setdefault(participant, []).append(record.call_id)
+                hidden = list(dict.fromkeys(record.hidden_for_user_ids + (participants if for_everyone else [user_id])))
+                if len(hidden) == len(participants):
+                    self._state.call_history.pop(record.call_id, None)
+                else:
+                    self._state.call_history[record.call_id] = replace(record, hidden_for_user_ids=hidden)
+            if records:
+                if receipt:
+                    self._history_receipts.apply(user_id, receipt)
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    for record in records:
+                        self._state.call_history[record.call_id] = record
+                    if receipt:
+                        self._history_receipts.rollback(user_id, receipt)
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not delete call history. Try again.") from None
+            return changes
 
     def _finish(self, record: CallRecord, outcome: str) -> None:
         history = CallHistoryRecord(
@@ -464,12 +484,13 @@ class CallSessionService:
             accepted_at_ms=record.accepted_at_ms,
             ended_at_ms=max(record.started_at_ms, record.accepted_at_ms, self._now_ms()),
         )
-        self._state.call_history[record.call_id] = history
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            self._state.call_history.pop(record.call_id, None)
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
+        with self._state.persistence_guard():
+            self._state.call_history[record.call_id] = history
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.call_history.pop(record.call_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
         record.state = outcome
         record.finished_at_ms = history.ended_at_ms
         record.relay_key_b64 = ""

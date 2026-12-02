@@ -1,4 +1,5 @@
 #include "transport/control_plane_client.h"
+#include "transport/mutation_request_cache.h"
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
 #include "transport/contact_card_codec.h"
@@ -375,7 +376,9 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
 
 }  // namespace
 
-ControlPlaneClient::ControlPlaneClient() = default;
+ControlPlaneClient::ControlPlaneClient()
+    : history_delete_requests_(std::make_unique<MutationRequestCache>()) {
+}
 
 ControlPlaneClient::~ControlPlaneClient() {
     disconnect();
@@ -4772,18 +4775,32 @@ AckResult ControlPlaneClient::delete_call_history(const std::string& call_id, bo
 
 AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std::string>& call_ids,
                                                           bool for_everyone) {
-    const std::set<std::string> expected(call_ids.begin(), call_ids.end());
-    if (call_ids.empty() || call_ids.size() > 10'000 || expected.size() != call_ids.size()
+    if (call_ids.empty() || call_ids.size() > 10'000
         || std::any_of(call_ids.begin(), call_ids.end(), [](const auto& id) {
                return id.empty() || id.size() > 128;
            })) {
         return {false, "invalid_registration_payload", "Choose valid call history entries."};
     }
+    const std::set<std::string> expected(call_ids.begin(), call_ids.end());
+    if (expected.size() != call_ids.size()) {
+        return {false, "invalid_registration_payload", "Choose unique call history entries."};
+    }
+    const std::vector<std::string> canonical(expected.begin(), expected.end());
+    const auto key = quote(user_id_) + ":call_history_delete:" + quote_string_array(canonical)
+        + (for_everyone ? ":everyone" : ":account");
+    const auto request_id = history_delete_requests_->acquire(key);
+    if (!request_id) {
+        return {false, "rate_limited", "Could not start another pending deletion. Try again later."};
+    }
     const auto response = send_and_wait("call_history_delete_request",
-        "{\"call_ids\":" + quote_string_array(call_ids)
+        "{\"call_ids\":" + quote_string_array(call_ids) + ",\"request_id\":" + quote(*request_id)
         + ",\"for_everyone\":" + (for_everyone ? "true}" : "false}"));
     auto result = parse_ack_response(response, "call_history_changed");
     if (!result.ok) {
+        if (result.error_code == "unknown_call" || result.error_code == "invalid_input_payload"
+            || result.error_code == "invalid_registration_payload" || result.error_code == "conversation_permission_denied") {
+            history_delete_requests_->complete(key, *request_id);
+        }
         return result;
     }
     const auto body = response ? parse_payload(*response) : std::nullopt;
@@ -4800,6 +4817,11 @@ AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std:
     if (actual != expected) {
         return {false, "bad_response", "The server did not confirm the complete selection."};
     }
+    const auto* echoed = find_member(*body, "request_id");
+    if (echoed && (!echoed->is_string() || *echoed->as_string() != *request_id)) {
+        return {false, "bad_response", "The server confirmed a different deletion request."};
+    }
+    history_delete_requests_->complete(key, *request_id);
     return result;
 }
 
