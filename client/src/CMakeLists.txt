@@ -26,6 +26,9 @@ target_link_libraries(core_service_chain_test PRIVATE client_core)
 add_executable(pcm_audio_test media/pcm_audio_test.cpp)
 target_link_libraries(pcm_audio_test PRIVATE client_core)
 
+add_executable(conference_link_test calls/conference_link_test.cpp)
+target_link_libraries(conference_link_test PRIVATE client_core)
+
 add_executable(chat_store_core_test chat/chat_store_test.cpp)
 target_link_libraries(chat_store_core_test PRIVATE client_core)
 

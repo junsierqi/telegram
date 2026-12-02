@@ -24,15 +24,15 @@ def verify(binary: Path | None = None, native_binary: Path | None = None) -> Non
     with TemporaryDirectory(prefix="conference-media-") as directory:
         thread, relay = serve_udp_in_thread("127.0.0.1", 0)
         host, port = relay.server_address
-        app = ServerApplication(
-            db_file=str(Path(directory) / "calls.sqlite"), call_relay_endpoint=f"{host}:{port}",
-        )
-        app.auth_service.register(
-            username="conference_guest", password="conference_guest_pw",
-            display_name="Conference Guest", device_id="conference-guest-bootstrap",
-        )
-        relay.call_grant = _build_call_media_grant(app.state)
         try:
+            app = ServerApplication(
+                db_file=str(Path(directory) / "calls.sqlite"), call_relay_endpoint=f"{host}:{port}",
+            )
+            app.auth_service.register(
+                username="conference_guest", password="conference_guest_pw",
+                display_name="Conference Guest", device_id="conference-guest-bootstrap",
+            )
+            relay.call_grant = _build_call_media_grant(app.state)
             with ExitStack() as cleanup:
                 endpoint = cleanup.enter_context(local_server(app))
                 if binary is not None:
@@ -100,6 +100,43 @@ def verify(binary: Path | None = None, native_binary: Path | None = None) -> Non
                 request(alice, "revoke_link", **target, revision=1)
                 sessions[alice.actor, bob.actor].send(b"existing participant after link revocation")
                 assert sessions[bob.actor, alice.actor].wait_for(1) == [b"existing participant after link revocation"]
+                prior_route = routes[alice.actor][bob.actor]
+                renewed = request(alice, "rendezvous", **target, restart_media=True)["peers"]
+                fresh = {route["peer_user_id"]: route for route in renewed}
+                assert fresh[bob.actor]["relay_key_b64"] != prior_route["relay_key_b64"]
+                assert fresh[bob.actor]["route_id"] != prior_route["route_id"]
+                assert fresh[bob.actor]["relay_registration"] != prior_route["relay_registration"]
+                bob_refresh = {
+                    route["peer_user_id"]: route for route in request(bob, "rendezvous", **target)["peers"]
+                }
+                assert bob_refresh[guest.actor] == routes[bob.actor][guest.actor]
+                assert bob_refresh[alice.actor]["relay_key_b64"] == fresh[bob.actor]["relay_key_b64"]
+                sessions[alice.actor, bob.actor].send(b"must not pass from replaced socket")
+                try:
+                    sessions[bob.actor, alice.actor].wait_for(1, timeout=0.2)
+                except TimeoutError:
+                    pass
+                else:
+                    raise AssertionError("An old registration survived media reconnect")
+                for user_id, route in fresh.items():
+                    sessions[alice.actor, user_id].close()
+                    sessions[alice.actor, user_id] = media_peer(route)
+                    peer = next(peer for peer in peers if peer.actor == user_id)
+                    refreshed = {
+                        route["peer_user_id"]: route for route in request(peer, "rendezvous", **target)["peers"]
+                    }
+                    sessions[user_id, alice.actor].close()
+                    sessions[user_id, alice.actor] = media_peer(refreshed[alice.actor])
+                    routes[user_id] = refreshed
+                routes[alice.actor] = fresh
+                request(bob, "get", **target)
+                notifications = [event["payload"] for event in bob.pending
+                                 if event["type"] == "conference_state"]
+                assert notifications and all("peers" not in event for event in notifications)
+                assert all(route["relay_key_b64"] not in json.dumps(notifications)
+                           for route in fresh.values())
+                sessions[alice.actor, bob.actor].send(b"reconnected socket")
+                assert sessions[bob.actor, alice.actor].wait_for(1) == [b"reconnected socket"]
                 old_guest_route = routes[guest.actor][alice.actor]
                 request(guest, "leave", **target)
                 grant = _build_call_media_grant(app.state)

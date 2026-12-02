@@ -419,9 +419,12 @@ public:
         const std::string& title, const std::vector<std::string>& invited_user_ids) override;
     [[nodiscard]] backend::ConferenceResult join_conference(
         const std::string& conference_id, const std::string& link_token) override;
+    [[nodiscard]] backend::ConferenceResult create_conference_link(const std::string& title) override;
+    [[nodiscard]] backend::ConferenceResult rotate_conference_link(
+        const std::string& conference_id, long long revision) override;
     [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceMediaResult conference_media_rendezvous(
-        const std::string& conference_id) override;
+        const std::string& conference_id, bool restart_media = false) override;
     [[nodiscard]] backend::ConferenceResult leave_conference(const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceResult end_conference(
         const std::string& conference_id, long long revision) override;

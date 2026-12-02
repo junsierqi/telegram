@@ -12,7 +12,14 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         target_link_libraries(chat_desktop_call_audio PRIVATE Qt6::Network Qt6::Multimedia bcrypt)
         set_property(SOURCE app_desktop/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS TELEGRAM_NATIVE_CALL_AUDIO)
         target_link_libraries(app_desktop PRIVATE chat_desktop_call_audio)
+        add_library(chat_desktop_conference STATIC
+            app_desktop/calls/conference_window.cpp
+            app_desktop/calls/conference_window.h
+        )
+        target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
+        target_link_libraries(app_desktop PRIVATE chat_desktop_conference)
         add_executable(conference_media_test app_desktop/tests/conference_media_test.cpp)
         target_link_libraries(conference_media_test PRIVATE client_core chat_desktop_call_audio Qt6::Network Qt6::Multimedia)
+        target_link_libraries(conference_media_test PRIVATE chat_desktop_conference)
     endif()
 endif()

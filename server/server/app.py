@@ -3193,6 +3193,7 @@ class ServerApplication:
             MessageType.CONFERENCE_LEAVE_REQUEST,
             MessageType.CONFERENCE_END_REQUEST,
             MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+            MessageType.CONFERENCE_ROTATE_LINK_REQUEST,
             MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
         ):
             try:
@@ -3206,6 +3207,7 @@ class ServerApplication:
                     if message_type == MessageType.CONFERENCE_CREATE_REQUEST:
                         result = service.create(
                             session.user_id, session_id, payload.title, payload.invited_user_ids,
+                            join_creator=payload.join_creator,
                         )
                     elif message_type == MessageType.CONFERENCE_JOIN_REQUEST:
                         result = service.join(
@@ -3214,23 +3216,32 @@ class ServerApplication:
                     elif message_type == MessageType.CONFERENCE_GET_REQUEST:
                         result = service.get(session.user_id, payload.conference_id)
                     elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
-                        result = service.rendezvous(session.user_id, session_id, payload.conference_id)
+                        result = service.rendezvous(
+                            session.user_id, session_id, payload.conference_id,
+                            restart_media=payload.restart_media,
+                        )
                     elif message_type == MessageType.CONFERENCE_LEAVE_REQUEST:
                         result = service.leave(session.user_id, session_id, payload.conference_id)
                     else:
                         result = service.control(
                             session.user_id, payload.conference_id, payload.revision,
                             end=message_type == MessageType.CONFERENCE_END_REQUEST,
+                            rotate_link=message_type == MessageType.CONFERENCE_ROTATE_LINK_REQUEST,
                         )
-                    if message_type not in (
-                        MessageType.CONFERENCE_GET_REQUEST, MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
-                    ):
+                    notify = message_type != MessageType.CONFERENCE_GET_REQUEST and (
+                        message_type != MessageType.CONFERENCE_RENDEZVOUS_REQUEST or payload.restart_media
+                    )
+                    if notify:
                         # The invitation secret is returned only to its creator,
                         # never broadcast to invitees or other logged-in devices.
-                        public_state = {key: value for key, value in result.items() if key != "link_token"}
-                        users = previous_users | set(result["invited_user_ids"])
-                        users.add(result["owner_user_id"])
-                        users.update(member["user_id"] for member in result["participants"])
+                        public_state = (
+                            service.get(session.user_id, payload.conference_id)
+                            if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST
+                            else {key: value for key, value in result.items() if key != "link_token"}
+                        )
+                        users = previous_users | set(public_state["invited_user_ids"])
+                        users.add(public_state["owner_user_id"])
+                        users.update(member["user_id"] for member in public_state["participants"])
                         self._fanout_to_users(
                             user_ids=sorted(users), origin_session_id=session_id,
                             actor_user_id=session.user_id, message_type=MessageType.CONFERENCE_STATE,

@@ -48,6 +48,7 @@ def verify(**storage) -> None:
         denied(alice, "create", "unknown_user", **{**create, "invited_user_ids": ["missing"]})
         for title in (False, "x" * 129, "control\n"):
             denied(alice, "create", "invalid_registration_payload", **{**create, "title": title})
+        denied(alice, "create", "invalid_registration_payload", **create, join_creator="false")
         with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned create failure")):
             denied(alice, "create", "unknown", **create)
         assert not app.state.conferences and not app.state.conference_rooms
@@ -101,7 +102,16 @@ def verify(**storage) -> None:
             denied(alice, "end", "unknown", **target, revision=2)
         assert len(request(alice, "get", **target)["participants"]) == 2
         # Keep a second usable link to verify restart independently of revocation.
-        active = request(alice, "create", title="Restart call", invited_user_ids=[])
+        active = request(alice, "create", title="Restart call", invited_user_ids=[], join_creator=False)
+        assert active["participants"] == []
+        active_target = {"conference_id": active["conference_id"]}
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned rotation failure")):
+            denied(alice, "rotate_link", "unknown", **active_target, revision=1)
+        rotated = request(alice, "rotate_link", **active_target, revision=1)
+        assert rotated["revision"] == 2 and rotated["link_token"] != active["link_token"]
+        denied(guest, "join", "call_participant_denied", **active_target, link_token=active["link_token"])
+        denied(bob, "rotate_link", "call_participant_denied", **active_target, revision=2)
+        active = rotated
         alice.request(MessageType.BLOCK_USER_REQUEST, {"target_user_id": guest.actor})
         denied(guest, "join", "blocked_by_recipient", conference_id=active["conference_id"],
                link_token=active["link_token"])

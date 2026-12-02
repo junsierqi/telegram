@@ -1,9 +1,10 @@
 # Conference calls
 
-The desktop New Call dialog currently supports real one-to-one calls. Its
-multiple-contact and Create Call Link actions remain unavailable until the
-conference media transport and desktop call session are connected. Wallet is
-unrelated and remains stage four.
+The desktop New Call dialog supports real one-to-one calls. The Windows desktop
+now routes multiple-contact or empty selections to a real conference window;
+single-contact selections keep the one-to-one flow. Create Call Link and the
+incoming conference invitation flow still need their desktop integration.
+Wallet remains stage four.
 
 ## Control plane
 
@@ -18,6 +19,7 @@ unrelated and remains stage four.
 | `conference_get_request` | Read the visible roster and durable invitation state |
 | `conference_leave_request` | Leave from the session that joined |
 | `conference_revoke_link_request` | Owner revokes the link using the current durable revision |
+| `conference_rotate_link_request` | Owner replaces the invitation secret while keeping current participants |
 | `conference_end_request` | Owner ends the call using the current durable revision |
 
 Responses and notifications use `conference_state`. Creation returns a random
@@ -32,6 +34,15 @@ call privacy. Capacity is 16 live participants and 32 unfinished calls per owner
 Each account joins on one exact authenticated session. Another device must wait
 for that session to leave or be revoked. Repeated joins from the same session
 preserve the original join time. Revocation removes stale live membership.
+
+Creating with `join_creator=false` prepares an invitation without joining the
+creator. `create_conference_link` exposes this through the portable provider.
+This matches the separate link-creation path in the pinned 7.4.4
+`calls_group_common.cpp::MakeConferenceCall`. Link rotation matches its reset
+invitation behavior; the old secret stops admitting new participants and existing
+participants remain joined. Failed rotation restores the previous secret/revision.
+`calls/conference_link.h` formats and strictly parses the existing application
+scheme, `telegram-like://call/<conference_id>?token=<secret>`, without Qt.
 
 Invitation metadata, link revocation, ending and revisions survive JSON, SQLite
 and PostgreSQL restarts. PostgreSQL schema version is 32. Live session membership
@@ -61,6 +72,15 @@ challenge and encrypted relay framing used by one-to-one calls. The relay checks
 both sessions and memberships on each datagram and only forwards to the paired
 recipient. A departed participant loses its routes; revoking an invitation link
 keeps existing participants connected. Ending and account deletion clear routes.
+
+`restart_media=true` rebuilds the requester's pair routes with new identities,
+keys and registration credentials, then pushes a secret-free roster notification
+to peers so they renegotiate. Changing only the UDP registration would retain
+old replay/ordering counters at the other endpoint and discard the restarted
+stream. A regression reproduced that failure; the corrected Python and native
+three-peer tests verify new-socket delivery in both directions. Pairs that do not
+involve the reconnecting participant remain unchanged. Native queued callbacks
+also carry a per-transport epoch to reject callbacks from replaced transports.
 
 ## Validation
 
@@ -103,3 +123,13 @@ and window lifetimes, and validate actual UI-to-service workflows. No conference
 call-window, call-link UI or native page parity acceptance is claimed by the
 media-component milestones. Physical microphone, camera and speaker acceptance
 also remains separate from the synthetic transport test.
+
+`calls/conference_window.cpp` isolates the new window from the desktop entry
+file. It fetches the actual roster and media assignments, checks account/session
+scope, supports mute/video, leaves on close and ends a call as owner. Its test
+opens two real service-backed windows, verifies their roster/registration, uses
+the mute and owner-end buttons, and waits for both windows to close. Pinned
+Open Sans is loaded explicitly for offscreen screenshot evidence. Initial
+380x520 size and 51px heading follow `calls.style`; this does not establish
+whole-page pixel parity. Link sharing, received-invite UI, conference history,
+device selection, screen sharing and final visual acceptance remain open.

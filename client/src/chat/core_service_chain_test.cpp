@@ -373,6 +373,19 @@ int main(int argc, char** argv) {
         chat::ChatStore a, b;
         initialize(alice, a, port_number(argv[1]), "alice");
         initialize(bob, b, port_number(argv[1]), "bob");
+        const auto link_only = alice.api->create_conference_link("Core invitation");
+        require(link_only.ok && link_only.participants.empty() && link_only.link_available,
+                "Creating a call link joined the microphone session");
+        const auto rotated_link = alice.api->rotate_conference_link(link_only.conference_id, link_only.revision);
+        require(rotated_link.ok && rotated_link.link_token != link_only.link_token
+                    && rotated_link.revision == link_only.revision + 1,
+                "The core could not replace a conference invitation");
+        require(bob.api->join_conference(link_only.conference_id, link_only.link_token).error_code
+                    == "call_participant_denied", "The old conference link survived rotation");
+        require(bob.api->join_conference(link_only.conference_id, rotated_link.link_token).ok,
+                "The replacement conference link could not join");
+        require(alice.api->end_conference(link_only.conference_id, rotated_link.revision).ok,
+                "The link-only conference could not end");
         const auto conference = alice.api->create_conference("Core conference", {"u_bob"});
         require(conference.ok && conference.link_available && !conference.media_available
                     && conference.link_token.size() == 43 && conference.participants.size() == 1,

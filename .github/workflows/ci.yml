@@ -146,10 +146,11 @@ jobs:
           cmake --build build-linux --target sticker_playback_lifetime_test
           ./build-linux/client/src/sticker_playback_lifetime_test
 
-      - name: Check portable conference audio mixing
+      - name: Check portable conference audio and links
         run: |
-          cmake --build build-linux --target pcm_audio_test
+          cmake --build build-linux --target pcm_audio_test conference_link_test
           ./build-linux/client/src/pcm_audio_test
+          ./build-linux/client/src/conference_link_test
 
       - name: Run download policy and history tests
         run: |
@@ -205,10 +206,11 @@ jobs:
           cmake --build build-macos --target sticker_playback_lifetime_test
           ./build-macos/client/src/sticker_playback_lifetime_test
 
-      - name: Check portable conference audio mixing
+      - name: Check portable conference audio and links
         run: |
-          cmake --build build-macos --target pcm_audio_test
+          cmake --build build-macos --target pcm_audio_test conference_link_test
           ./build-macos/client/src/pcm_audio_test
+          ./build-macos/client/src/conference_link_test
 
       - name: Confirm .app bundles materialised
         run: |
@@ -273,8 +275,9 @@ jobs:
       - name: Check conference audio and encrypted native media
         shell: cmd
         run: |
-          cmake --build build --config Release --target pcm_audio_test conference_media_test || exit /b 1
+          cmake --build build --config Release --target pcm_audio_test conference_link_test conference_media_test || exit /b 1
           build\client\src\Release\pcm_audio_test.exe || exit /b 1
+          build\client\src\Release\conference_link_test.exe || exit /b 1
           set QT_QPA_PLATFORM=offscreen
           python scripts\validate_conference_media.py --native-binary build\client\src\Release\conference_media_test.exe || exit /b 1
 

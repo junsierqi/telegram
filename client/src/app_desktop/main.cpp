@@ -30,6 +30,7 @@
 #include "app_desktop/desktop_media_playback.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
+#include "app_desktop/calls/conference_window.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
 #include "app_desktop/desktop_media_pip.h"
@@ -10734,6 +10735,62 @@ private:
         refresh_calls_dialog_palette(dialog); dialog->resize(364,root->sizeHint().height()); present_dialog(dialog); refresh_calls_dialog_palette(dialog); cancel->setFocus();
     }
 
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+    void create_native_conference(std::vector<std::string> invitees) {
+        if (auto* existing = first_top_level("conferenceWindow")) {
+            existing->show();
+            existing->raise();
+            return;
+        }
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto generation = session_generation_;
+        const QPointer guard(this);
+        if (!provider) {
+            return;
+        }
+        const auto valid = [guard, provider, actor, scope, generation] {
+            return guard && !guard->shutting_down_ && guard->client_ == provider
+                && guard->store_.current_user_id() == actor && guard->store_.account_scope() == scope
+                && guard->session_generation_ == generation;
+        };
+        std::thread([provider, invitees = std::move(invitees), guard, valid, actor] {
+            const auto result = provider->create_conference({}, invitees);
+            QMetaObject::invokeMethod(qApp, [provider, result, guard, valid, actor] {
+                if (!valid()) {
+                    return;
+                }
+                if (!result.ok) {
+                    QMessageBox::warning(guard, "Call", qstr(result.error_message.empty()
+                        ? result.error_code : result.error_message));
+                    return;
+                }
+                desktop_ui::ConferenceWindowOptions options;
+                options.provider = provider;
+                options.actor_user_id = actor;
+                options.account_valid = valid;
+                options.synthetic_media = guard->args_.ui_preview || guard->args_.gui_smoke
+                    || guard->args_.ui_workflow_smoke;
+                options.display_name = [guard](const std::string& id) {
+                    return guard ? guard->sender_names_.value(qstr(id), qstr(id)) : QString();
+                };
+                options.avatar = [guard](const std::string& id, const QString& name, int size) {
+                    return guard ? guard->avatar_pixmap_for(id, name, size) : QPixmap();
+                };
+                options.icon = [](const QString& key, int size, const QColor& color) {
+                    return desktop_assets::native_icon(key, size, color);
+                };
+                auto* window = new desktop_ui::ConferenceWindow(std::move(options), guard);
+                window->setWindowIcon(native_application_icon());
+                if (!window->open_conference(result, result.link_token)) {
+                    delete window;
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+#endif
+
     void show_new_call_dialog(QPointer<QDialog> history={}) {
         if(auto* existing=qobject_cast<QDialog*>(first_top_level("newCallModal"))) { present_dialog(existing); return; }
         auto* dialog=new QDialog(this); dialog->setObjectName("newCallModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
@@ -10766,7 +10823,25 @@ private:
             if (!picker_valid() || !page || owner != client_ || generation != session_generation_ || !owner) {
                 return;
             }
-            const auto chosen=list->selectedItems(); if(chosen.size()!=1) { unavailable(); return; }
+            const auto chosen = list->selectedItems();
+            if (chosen.size() != 1) {
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                if (!desktop_ui::is_preview_backend(*owner)) {
+                    std::vector<std::string> invitees;
+                    for (const auto* item : chosen) {
+                        invitees.push_back(str(item->data(Qt::UserRole).toString()));
+                    }
+                    page->accept();
+                    if (history) {
+                        history->accept();
+                    }
+                    create_native_conference(std::move(invitees));
+                    return;
+                }
+#endif
+                unavailable();
+                return;
+            }
             const auto peer=chosen.front()->data(Qt::UserRole).toString(); const bool video=chosen.front()->data(Qt::UserRole+11).toBool();
             page->accept(); if(history) history->accept(); QTimer::singleShot(0, this, [this,owner,generation,actor,scope,peer,video] {
                 if (owner == client_ && generation == session_generation_

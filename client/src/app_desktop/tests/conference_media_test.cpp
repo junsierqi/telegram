@@ -1,9 +1,15 @@
 #include "app_desktop/native_conference_media.h"
+#include "app_desktop/calls/conference_window.h"
 #include "media/pcm_audio.h"
 #include "transport/control_plane_client.h"
 
 #include <QElapsedTimer>
-#include <QGuiApplication>
+#include <QApplication>
+#include <QAbstractButton>
+#include <QFontDatabase>
+#include <QListWidget>
+#include <QPointer>
+#include <QPushButton>
 #include <QThread>
 
 #include <array>
@@ -47,17 +53,22 @@ QByteArray audio_frame(int sample) {
 } // namespace
 
 int main(int argc, char** argv) {
-    QGuiApplication application(argc, argv);
+    QApplication application(argc, argv);
+    application.setQuitOnLastWindowClosed(false);
     try {
+        require(QFontDatabase::addApplicationFont(
+                    "client/src/app_desktop/assets/native/fonts/OpenSans-Regular.ttf") >= 0,
+                "Pinned test font could not load");
+        application.setFont(QFont("Open Sans", 10));
         require(argc == 2, "Usage: conference_media_test port");
         bool parsed = false;
         const auto port = QString::fromLocal8Bit(argv[1]).toInt(&parsed);
         require(parsed && port > 0 && port <= 65535, "Invalid fixture port");
-        std::array<std::unique_ptr<transport::ControlPlaneClient>, 3> clients;
+        std::array<std::shared_ptr<transport::ControlPlaneClient>, 3> clients;
         std::array<std::string, 3> users;
         std::array<std::string, 3> names{"alice", "bob", "conference_guest"};
         for (int index = 0; index < 3; ++index) {
-            clients[index] = std::make_unique<transport::ControlPlaneClient>();
+            clients[index] = std::make_shared<transport::ControlPlaneClient>();
             clients[index]->set_timeout_ms(5000);
             require(clients[index]->connect("127.0.0.1", static_cast<unsigned short>(port)), "Connect failed");
             const auto login = clients[index]->login(names[index], names[index] + "_pw", "qt-conference-" + names[index]);
@@ -136,6 +147,29 @@ int main(int argc, char** argv) {
         auto wrong_room = routes[0];
         wrong_room.conference_id = "different-account-room";
         require(!engines[0]->update_peers(wrong_room), "A different conference replaced a live session");
+        const auto renewed = clients[0]->conference_media_rendezvous(conference.conference_id, true);
+        require(renewed.ok && renewed.peers.size() == 2
+                    && renewed.peers.front().route.call_id != routes[0].peers.front().route.call_id
+                    && renewed.peers.front().route.key_b64 != routes[0].peers.front().route.key_b64
+                    && renewed.peers.front().route.registration != routes[0].peers.front().route.registration,
+                "Media reconnect did not restart its pair identities and keys");
+        connected[0].clear();
+        require(engines[0]->update_peers(renewed), "Native media could not replace its UDP sockets");
+        for (int index = 1; index < 3; ++index) {
+            const auto update = clients[index]->conference_media_rendezvous(conference.conference_id);
+            require(update.ok && engines[index]->update_peers(update), "The remote peer could not restart its media stream");
+        }
+        wait_until([&] { return connected[0].size() == 2; }, "Renewed native routes could not register");
+        received[0].clear();
+        received[1].clear();
+        engines[0]->set_muted(false);
+        require(engines[0]->send_audio_frame(audio_frame(7000))
+                    && engines[1]->send_audio_frame(audio_frame(8000)), "Reconnected audio send failed");
+        wait_until([&] {
+            return received[0].contains(users[1]) && received[1].contains(users[0]);
+        }, "Reconnected native routes did not deliver both directions");
+        require(received[0].at(users[1]) == audio_frame(8000)
+                    && received[1].at(users[0]) == audio_frame(7000), "Reconnected PCM changed bytes");
         require(clients[2]->leave_conference(conference.conference_id).ok, "Native leave failed");
         for (int index = 0; index < 2; ++index) {
             const auto update = clients[index]->conference_media_rendezvous(conference.conference_id);
@@ -152,6 +186,36 @@ int main(int argc, char** argv) {
             engine.reset();
         }
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const auto window_call = clients[0]->create_conference("Window integration", {users[1]});
+        require(window_call.ok && clients[1]->join_conference(window_call.conference_id, {}).ok,
+                "Window fixture could not join the real service");
+        std::array<QPointer<desktop::ConferenceWindow>, 2> windows;
+        for (int index = 0; index < 2; ++index) {
+            desktop::ConferenceWindowOptions options;
+            options.provider = clients[index];
+            options.actor_user_id = users[index];
+            options.synthetic_media = true;
+            options.account_valid = [] { return true; };
+            windows[index] = new desktop::ConferenceWindow(std::move(options));
+            require(windows[index]->open_conference(clients[index]->get_conference(window_call.conference_id)),
+                    "The real conference window could not open");
+        }
+        wait_until([&] {
+            return windows[0]->property("conferenceConnectedPeers").toInt() == 1
+                && windows[1]->property("conferenceConnectedPeers").toInt() == 1
+                && windows[0]->findChild<QListWidget*>("conferenceParticipants")->count() == 2;
+        }, "Conference windows did not render and negotiate their real roster", 10000);
+        auto* mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
+        mute->click();
+        require(mute->isChecked() && mute->text() == "Unmute", "Window mute action failed");
+        const auto evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_EVIDENCE");
+        if (!evidence.isEmpty()) {
+            require(windows[0]->grab().save(evidence), "Conference screenshot failed");
+        }
+        windows[0]->findChild<QPushButton*>("conferenceEnd")->click();
+        wait_until([&] { return !windows[0] && !windows[1]; }, "Ended call windows did not close", 10000);
+        require(clients[0]->get_conference(window_call.conference_id).ended,
+                "The window did not end the persisted conference");
         std::cout << "[ok] native three-peer PCM mix/video, mute, roster update and callback destruction\n";
         return 0;
     } catch (const std::exception& error) {

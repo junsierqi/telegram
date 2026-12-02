@@ -711,6 +711,7 @@ class MessageType(StrEnum):
     CONFERENCE_LEAVE_REQUEST = "conference_leave_request"
     CONFERENCE_END_REQUEST = "conference_end_request"
     CONFERENCE_REVOKE_LINK_REQUEST = "conference_revoke_link_request"
+    CONFERENCE_ROTATE_LINK_REQUEST = "conference_rotate_link_request"
     CONFERENCE_RENDEZVOUS_REQUEST = "conference_rendezvous_request"
     CONFERENCE_RENDEZVOUS_INFO = "conference_rendezvous_info"
     CONFERENCE_STATE = "conference_state"
@@ -956,6 +957,8 @@ class ConferenceRequestPayload:
     invited_user_ids: list[str] = field(default_factory=list)
     link_token: str = ""
     revision: int = 0
+    join_creator: bool = True
+    restart_media: bool = False
 
 
 @dataclass(slots=True)
@@ -3072,12 +3075,15 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CONFERENCE_LEAVE_REQUEST,
         MessageType.CONFERENCE_END_REQUEST,
         MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+        MessageType.CONFERENCE_ROTATE_LINK_REQUEST,
         MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
     ):
         return ConferenceRequestPayload(
             conference_id=payload.get("conference_id", ""), title=payload.get("title", ""),
             invited_user_ids=payload.get("invited_user_ids", []),
             link_token=payload.get("link_token", ""), revision=payload.get("revision", 0),
+            join_creator=payload.get("join_creator", True),
+            restart_media=payload.get("restart_media", False),
         )
     if message_type == MessageType.CALL_INVITE_REQUEST:
         return CallInviteRequestPayload(

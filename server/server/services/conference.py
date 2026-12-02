@@ -34,9 +34,9 @@ class ConferenceService:
         )
 
     def create(self, actor_user_id: str, session_id: str, title: str,
-               invited_user_ids: list[str]) -> dict:
+               invited_user_ids: list[str], *, join_creator: bool = True) -> dict:
         session = self._session(actor_user_id, session_id)
-        if (not isinstance(title, str) or len(title) > 128
+        if (type(join_creator) is not bool or not isinstance(title, str) or len(title) > 128
                 or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in title)
                 or not isinstance(invited_user_ids, list)
                 or len(invited_user_ids) >= MAX_CONFERENCE_PARTICIPANTS
@@ -62,11 +62,12 @@ class ConferenceService:
         except Exception:
             self._state.conferences.pop(record.conference_id, None)
             raise ServiceError(ErrorCode.UNKNOWN, "Could not create the call. Try again.") from None
-        self._state.conference_rooms[record.conference_id] = ConferenceRoom(members={
-            actor_user_id: ConferenceMember(
-                actor_user_id, session.device_id, session_id, self._now_ms(),
-            ),
-        })
+        if join_creator:
+            self._state.conference_rooms[record.conference_id] = ConferenceRoom(members={
+                actor_user_id: ConferenceMember(
+                    actor_user_id, session.device_id, session_id, self._now_ms(),
+                ),
+            })
         return {**self._view(record), "link_token": token}
 
     def join(self, actor_user_id: str, session_id: str, conference_id: str,
@@ -118,7 +119,7 @@ class ConferenceService:
         return self._view(record)
 
     def control(self, actor_user_id: str, conference_id: str, revision: int,
-                *, end: bool) -> dict:
+                *, end: bool, rotate_link: bool = False) -> dict:
         record = self._lookup(conference_id)
         if record.owner_user_id != actor_user_id:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
@@ -126,7 +127,11 @@ class ConferenceService:
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Refresh the call and try again.")
         if record.ended:
             raise ServiceError(ErrorCode.CALL_ALREADY_TERMINAL)
-        updated = replace(record, revision=record.revision + 1, link_hash="", ended=end)
+        token = token_urlsafe(32) if rotate_link else ""
+        updated = replace(
+            record, revision=record.revision + 1,
+            link_hash=self._hash_token(token) if token else "", ended=end,
+        )
         self._state.conferences[conference_id] = updated
         try:
             self._state.save_runtime_state()
@@ -139,9 +144,15 @@ class ConferenceService:
                 for route_id in room.routes.values():
                     self._state.conference_media_routes.pop(route_id, None)
             self._state.conference_rooms.pop(conference_id, None)
-        return self._view(updated)
+        result = self._view(updated)
+        if token:
+            result["link_token"] = token
+        return result
 
-    def rendezvous(self, actor_user_id: str, session_id: str, conference_id: str) -> dict:
+    def rendezvous(self, actor_user_id: str, session_id: str, conference_id: str,
+                   *, restart_media: bool = False) -> dict:
+        if type(restart_media) is not bool:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
         self._session(actor_user_id, session_id)
         record = self._lookup(conference_id)
         room = self._room(record)
@@ -157,6 +168,10 @@ class ConferenceService:
             pair = tuple(sorted((actor_user_id, peer.user_id)))
             route_id = room.routes.get(pair)
             route = self._state.conference_media_routes.get(route_id) if route_id else None
+            if route is not None and restart_media:
+                self._state.conference_media_routes.pop(route.route_id)
+                room.routes.pop(pair)
+                route = None
             if route is None:
                 route_id = f"conference_{uuid4().hex}"
                 route = ConferenceMediaRoute(

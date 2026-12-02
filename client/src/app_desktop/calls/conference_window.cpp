@@ -1,0 +1,475 @@
+#include "app_desktop/calls/conference_window.h"
+
+#include "app_desktop/native_conference_media.h"
+
+#include <QCloseEvent>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QGridLayout>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QListWidget>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <thread>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+
+QString text(const std::string& value) {
+    return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+}
+
+QLabel* plain_label(const QString& value, QWidget* parent = nullptr) {
+    auto* label = new QLabel(value, parent);
+    label->setTextFormat(Qt::PlainText);
+    return label;
+}
+
+} // namespace
+
+struct ConferenceWindow::State {
+    State(ConferenceWindow* owner, ConferenceWindowOptions options)
+        : owner(owner), options(std::move(options)) {
+        session_id = this->options.provider ? this->options.provider->session_id() : std::string();
+    }
+
+    bool valid() const {
+        return !closing && options.provider && options.provider->user_id() == options.actor_user_id
+            && options.provider->session_id() == session_id
+            && (!options.account_valid || options.account_valid());
+    }
+
+    QString name(const std::string& user_id) const {
+        if (user_id == options.actor_user_id) {
+            return QStringLiteral("You");
+        }
+        const auto value = options.display_name ? options.display_name(user_id) : QString();
+        return value.isEmpty() ? text(user_id) : value;
+    }
+
+    void show_error(const QString& error) {
+        error_label->setText(error);
+        error_label->setVisible(!error.isEmpty());
+    }
+
+    void render_roster() {
+        title->setText(snapshot.title.empty() ? QStringLiteral("Group Call") : text(snapshot.title));
+        owner->setWindowTitle(title->text());
+        subtitle->setText(QStringLiteral("%1 participants").arg(snapshot.participants.size()));
+        end->setVisible(snapshot.owner_user_id == options.actor_user_id);
+        rows->clear();
+        row_status.clear();
+        std::set<std::string> joined;
+        for (const auto& member : snapshot.participants) {
+            joined.insert(member.user_id);
+        }
+        auto participants = joined;
+        participants.insert(snapshot.invited_user_ids.begin(), snapshot.invited_user_ids.end());
+        for (const auto& user_id : participants) {
+            auto* item = new QListWidgetItem(rows);
+            item->setData(Qt::UserRole, text(user_id));
+            item->setSizeHint(QSize(0, 56));
+            auto* row = new QWidget(rows);
+            auto* layout = new QHBoxLayout(row);
+            layout->setContentsMargins(16, 6, 20, 6);
+            layout->setSpacing(12);
+            auto* avatar = new QLabel(row);
+            avatar->setFixedSize(40, 40);
+            const auto display = name(user_id);
+            auto pixmap = options.avatar ? options.avatar(user_id, display, 40) : QPixmap();
+            if (pixmap.isNull()) {
+                pixmap = QPixmap(40, 40);
+                pixmap.fill(Qt::transparent);
+                QPainter painter(&pixmap);
+                painter.setRenderHint(QPainter::Antialiasing);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(options.button_background);
+                painter.drawEllipse(pixmap.rect());
+                painter.setPen(options.text);
+                painter.drawText(pixmap.rect(), Qt::AlignCenter, display.left(2).toUpper());
+            }
+            avatar->setPixmap(pixmap);
+            layout->addWidget(avatar);
+            auto* labels = new QVBoxLayout();
+            labels->setContentsMargins(0, 0, 0, 0);
+            labels->setSpacing(2);
+            auto* label = plain_label(display, row);
+            label->setStyleSheet("font-size:14px;font-weight:600;");
+            labels->addWidget(label);
+            const auto status = !joined.contains(user_id) ? QStringLiteral("Invited")
+                : user_id == options.actor_user_id ? (muted ? QStringLiteral("Muted") : QStringLiteral("Listening"))
+                : connected.contains(user_id) ? QStringLiteral("Listening") : QStringLiteral("Connecting...");
+            auto* state = plain_label(status, row);
+            state->setStyleSheet(QStringLiteral("font-size:12px;color:%1;").arg(options.muted.name()));
+            row_status[user_id] = state;
+            labels->addWidget(state);
+            layout->addLayout(labels, 1);
+            rows->setItemWidget(item, row);
+        }
+        for (auto iterator = videos.begin(); iterator != videos.end();) {
+            if (!joined.contains(iterator->first)) {
+                delete iterator->second->parentWidget();
+                iterator = videos.erase(iterator);
+            } else {
+                ++iterator;
+            }
+        }
+        video_area->setVisible(!videos.empty());
+    }
+
+    void apply_media(const backend::ConferenceMediaResult& routes) {
+        if (!routes.ok) {
+            show_error(text(routes.error_message.empty() ? routes.error_code : routes.error_message));
+            return;
+        }
+        std::set<std::string> expected;
+        for (const auto& peer : routes.peers) {
+            expected.insert(peer.peer_user_id);
+        }
+        std::erase_if(connected, [&](const auto& user_id) { return !expected.contains(user_id); });
+        if (!media) {
+            media = new NativeConferenceMedia(owner);
+            const QPointer guard(owner);
+            media->peer_status_changed = [guard](std::string user_id, const QString& status) {
+                if (!guard) {
+                    return;
+                }
+                auto& state = *guard->state_;
+                if (status == "Connected") {
+                    state.connected.insert(user_id);
+                } else {
+                    state.connected.erase(user_id);
+                }
+                if (const auto found = state.row_status.find(user_id); found != state.row_status.end()) {
+                    found->second->setText(status == "Connected" ? QStringLiteral("Listening") : status);
+                }
+                guard->setProperty("conferenceConnectedPeers", static_cast<int>(state.connected.size()));
+            };
+            media->device_error = [guard](const QString& error) {
+                if (guard) {
+                    guard->state_->show_error(error);
+                }
+            };
+            media->video_received = [guard](std::string user_id, const QImage& image) {
+                if (!guard) {
+                    return;
+                }
+                auto& state = *guard->state_;
+                const auto found = state.videos.find(user_id);
+                if (image.isNull()) {
+                    if (found != state.videos.end()) {
+                        delete found->second->parentWidget();
+                        state.videos.erase(found);
+                    }
+                } else {
+                    QLabel* tile = found == state.videos.end() ? nullptr : found->second;
+                    if (!tile) {
+                        auto* container = new QWidget();
+                        auto* layout = new QVBoxLayout(container);
+                        layout->setContentsMargins(0, 0, 0, 0);
+                        tile = new QLabel(container);
+                        tile->setObjectName("conferenceVideo");
+                        tile->setProperty("peer", text(user_id));
+                        tile->setAlignment(Qt::AlignCenter);
+                        layout->addWidget(tile);
+                        layout->addWidget(plain_label(state.name(user_id), container));
+                        state.video_grid->addWidget(container, static_cast<int>(state.videos.size()), 0);
+                        state.videos[user_id] = tile;
+                    }
+                    tile->setPixmap(QPixmap::fromImage(image).scaled(320, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                }
+                state.video_area->setVisible(!state.videos.empty());
+            };
+            if (!media->start(routes, {}, {}, options.synthetic_media)) {
+                delete media;
+                media = nullptr;
+                show_error(QStringLiteral("Audio devices are unavailable. Check your microphone and speaker."));
+                return;
+            }
+            media->set_muted(muted);
+            media->set_camera(camera_enabled);
+        } else if (!media->update_peers(routes)) {
+            show_error(QStringLiteral("Could not update the call connection."));
+            return;
+        }
+        show_error({});
+    }
+
+    ConferenceWindow* owner;
+    ConferenceWindowOptions options;
+    std::string session_id;
+    backend::ConferenceResult snapshot;
+    std::string invitation_token;
+    QTimer poll;
+    bool pending = false;
+    bool refresh_again = false;
+    bool restart_media = true;
+    bool closing = false;
+    bool ended = false;
+    bool muted = false;
+    bool camera_enabled = false;
+    NativeConferenceMedia* media = nullptr;
+    QLabel* title = nullptr;
+    QLabel* subtitle = nullptr;
+    QLabel* error_label = nullptr;
+    QListWidget* rows = nullptr;
+    QScrollArea* video_area = nullptr;
+    QGridLayout* video_grid = nullptr;
+    QPushButton* end = nullptr;
+    std::set<std::string> connected;
+    std::map<std::string, QLabel*> row_status;
+    std::map<std::string, QLabel*> videos;
+};
+
+ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* parent)
+    : QMainWindow(parent, Qt::Window), state_(std::make_unique<State>(this, std::move(options))) {
+    auto& state = *state_;
+    setObjectName("conferenceWindow");
+    setAttribute(Qt::WA_DeleteOnClose);
+    resize(380, 520);
+    setMinimumSize(380, 520);
+    auto* body = new QWidget(this);
+    body->setObjectName("conferenceBody");
+    setCentralWidget(body);
+    body->setStyleSheet(QStringLiteral(
+        "QWidget#conferenceBody{background:%1;color:%2;}"
+        "QLabel{color:%2;background:transparent;}"
+        "QListWidget{background:%1;border:0;color:%2;}"
+        "QPushButton{background:%3;color:%2;border:0;border-radius:20px;padding:8px;}"
+        "QPushButton:checked{background:#4db8ff;}"
+        "QToolButton{background:%3;color:%2;border:0;border-radius:20px;padding:4px;}"
+        "QToolButton:checked{background:#4db8ff;}"
+    ).arg(state.options.background.name(), state.options.text.name(), state.options.button_background.name()));
+    auto* root = new QVBoxLayout(body);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+    auto* heading = new QWidget(body);
+    heading->setFixedHeight(51);
+    auto* heading_layout = new QVBoxLayout(heading);
+    heading_layout->setContentsMargins(20, 8, 20, 5);
+    heading_layout->setSpacing(0);
+    state.title = plain_label({}, heading);
+    state.title->setObjectName("conferenceTitle");
+    state.title->setStyleSheet("font-size:14px;font-weight:600;");
+    state.subtitle = plain_label({}, heading);
+    state.subtitle->setStyleSheet(QStringLiteral("font-size:12px;color:%1;").arg(state.options.muted.name()));
+    heading_layout->addWidget(state.title);
+    heading_layout->addWidget(state.subtitle);
+    root->addWidget(heading);
+    state.video_area = new QScrollArea(body);
+    state.video_area->setObjectName("conferenceVideos");
+    state.video_area->setWidgetResizable(true);
+    state.video_area->setFrameShape(QFrame::NoFrame);
+    auto* videos = new QWidget(state.video_area);
+    state.video_grid = new QGridLayout(videos);
+    state.video_area->setWidget(videos);
+    state.video_area->hide();
+    root->addWidget(state.video_area, 1);
+    state.rows = new QListWidget(body);
+    state.rows->setObjectName("conferenceParticipants");
+    state.rows->setSelectionMode(QAbstractItemView::NoSelection);
+    root->addWidget(state.rows, 1);
+    state.error_label = plain_label({}, body);
+    state.error_label->setObjectName("conferenceError");
+    state.error_label->setWordWrap(true);
+    state.error_label->setContentsMargins(16, 6, 16, 6);
+    state.error_label->hide();
+    root->addWidget(state.error_label);
+    auto* controls = new QHBoxLayout();
+    controls->setContentsMargins(16, 12, 16, 12);
+    controls->setSpacing(8);
+    auto button = [&](const QString& label, const QString& name, const QString& icon) {
+        auto* value = new QToolButton(body);
+        value->setText(label);
+        value->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        value->setObjectName(name);
+        value->setAccessibleName(label);
+        value->setFixedSize(76, 68);
+        if (state.options.icon) {
+            value->setIcon(state.options.icon(icon, 32, state.options.text));
+            value->setIconSize(QSize(32, 32));
+        }
+        controls->addWidget(value);
+        return value;
+    };
+    auto* mute = button("Mute", "conferenceMute", "call_record_active");
+    auto* video = button("Video", "conferenceCamera", "call_camera_muted");
+    auto* invite = button("Invite", "conferenceInvite", "call_create_link");
+    auto* leave = button("Leave", "conferenceLeave", "call_discard");
+    leave->setStyleSheet(QStringLiteral("background:%1;").arg(state.options.leave_background.name()));
+    mute->setCheckable(true);
+    video->setCheckable(true);
+    connect(mute, &QToolButton::toggled, this, [this, mute](bool checked) {
+        state_->muted = checked;
+        mute->setText(checked ? "Unmute" : "Mute");
+        if (state_->media) {
+            state_->media->set_muted(checked);
+        }
+        state_->render_roster();
+    });
+    connect(video, &QToolButton::toggled, this, [this, video](bool checked) {
+        state_->camera_enabled = checked;
+        video->setText(checked ? "Stop Video" : "Video");
+        if (state_->media) {
+            state_->media->set_camera(checked);
+        }
+    });
+    connect(invite, &QToolButton::clicked, this, [this] {
+        if (state_->valid()) {
+            const auto callback = invite_requested;
+            if (callback) {
+                callback(state_->snapshot.conference_id, state_->invitation_token, state_->snapshot.revision);
+            }
+        }
+    });
+    connect(leave, &QToolButton::clicked, this, &QWidget::close);
+    root->addLayout(controls);
+    state.end = new QPushButton("End Call for Everyone", body);
+    state.end->setObjectName("conferenceEnd");
+    state.end->setMinimumHeight(34);
+    root->addWidget(state.end);
+    connect(state.end, &QPushButton::clicked, this, [this] {
+        auto& state = *state_;
+        if (!state.valid() || state.pending) {
+            return;
+        }
+        state.pending = true;
+        const auto provider = state.options.provider;
+        const auto snapshot = state.snapshot;
+        const QPointer guard(this);
+        std::thread([provider, snapshot, guard] {
+            const auto result = provider->end_conference(snapshot.conference_id, snapshot.revision);
+            QMetaObject::invokeMethod(qApp, [guard, result] {
+                if (!guard || !guard->state_->valid()) {
+                    return;
+                }
+                auto& state = *guard->state_;
+                state.pending = false;
+                if (result.ok && result.ended) {
+                    state.ended = true;
+                    guard->close();
+                } else {
+                    state.show_error(text(result.error_message.empty() ? result.error_code : result.error_message));
+                    guard->refresh();
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    });
+    state.poll.setInterval(1000);
+    connect(&state.poll, &QTimer::timeout, this, &ConferenceWindow::refresh);
+}
+
+ConferenceWindow::~ConferenceWindow() = default;
+
+const std::string& ConferenceWindow::conference_id() const {
+    return state_->snapshot.conference_id;
+}
+
+bool ConferenceWindow::open_conference(backend::ConferenceResult initial, std::string invitation_token) {
+    if (!state_->valid() || !initial.ok || initial.ended || initial.conference_id.empty()
+            || !state_->snapshot.conference_id.empty()) {
+        return false;
+    }
+    state_->snapshot = std::move(initial);
+    state_->invitation_token = std::move(invitation_token);
+    state_->render_roster();
+    findChild<QToolButton*>("conferenceInvite")->setEnabled(bool(invite_requested));
+    show();
+    state_->poll.start();
+    refresh();
+    return true;
+}
+
+void ConferenceWindow::refresh() {
+    auto& state = *state_;
+    if (!state.valid()) {
+        close();
+        return;
+    }
+    if (state.snapshot.conference_id.empty()) {
+        return;
+    }
+    if (state.pending) {
+        state.refresh_again = true;
+        return;
+    }
+    state.pending = true;
+    const auto provider = state.options.provider;
+    const auto actor = state.options.actor_user_id;
+    const auto id = state.snapshot.conference_id;
+    const auto token = state.invitation_token;
+    const auto restart = state.restart_media;
+    const QPointer guard(this);
+    std::thread([provider, actor, id, token, restart, guard] {
+        auto snapshot = provider->get_conference(id);
+        backend::ConferenceMediaResult routes;
+        if (!snapshot.ok && snapshot.error_code == "call_participant_denied" && !token.empty()) {
+            snapshot = provider->join_conference(id, token);
+        }
+        if (snapshot.ok && !snapshot.ended) {
+            const auto joined = std::any_of(snapshot.participants.begin(), snapshot.participants.end(),
+                [&](const auto& member) { return member.user_id == actor; });
+            if (!joined) {
+                snapshot = provider->join_conference(id, token);
+            }
+            if (snapshot.ok) {
+                routes = provider->conference_media_rendezvous(id, restart);
+            }
+        }
+        QMetaObject::invokeMethod(qApp, [guard, snapshot = std::move(snapshot), routes = std::move(routes)] {
+            if (!guard || !guard->state_->valid()) {
+                return;
+            }
+            auto& state = *guard->state_;
+            state.pending = false;
+            if (snapshot.ok && snapshot.ended) {
+                state.ended = true;
+                guard->close();
+                return;
+            }
+            if (snapshot.ok) {
+                state.snapshot = snapshot;
+                if (routes.ok) {
+                    state.restart_media = false;
+                }
+                state.apply_media(routes);
+                state.render_roster();
+            } else {
+                state.show_error(text(snapshot.error_message.empty() ? snapshot.error_code : snapshot.error_message));
+            }
+            if (state.refresh_again) {
+                state.refresh_again = false;
+                QTimer::singleShot(0, guard, &ConferenceWindow::refresh);
+            }
+        }, Qt::QueuedConnection);
+    }).detach();
+}
+
+void ConferenceWindow::closeEvent(QCloseEvent* event) {
+    auto& state = *state_;
+    if (!state.closing) {
+        state.closing = true;
+        state.poll.stop();
+        delete state.media;
+        state.media = nullptr;
+        const auto provider = state.options.provider;
+        if (!state.ended && provider && !state.snapshot.conference_id.empty()
+                && provider->session_id() == state.session_id && provider->user_id() == state.options.actor_user_id) {
+            const auto id = state.snapshot.conference_id;
+            std::thread([provider, id] { static_cast<void>(provider->leave_conference(id)); }).detach();
+        }
+    }
+    QMainWindow::closeEvent(event);
+}
+
+} // namespace telegram_like::client::app_desktop

@@ -488,12 +488,22 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceResult create_conference_link(const std::string&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult rotate_conference_link(const std::string&, long long) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceResult get_conference(const std::string&) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";
         return result;
     }
-    virtual ConferenceMediaResult conference_media_rendezvous(const std::string&) {
+    virtual ConferenceMediaResult conference_media_rendezvous(const std::string&, bool = false) {
         ConferenceMediaResult result;
         result.error_code = "unsupported_provider";
         return result;

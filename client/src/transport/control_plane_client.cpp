@@ -4105,6 +4105,17 @@ backend::ConferenceResult ControlPlaneClient::join_conference(
         "{\"conference_id\":" + quote(conference_id) + ",\"link_token\":" + quote(link_token) + "}"));
 }
 
+backend::ConferenceResult ControlPlaneClient::create_conference_link(const std::string& title) {
+    return parse_conference_response(send_and_wait("conference_create_request",
+        "{\"title\":" + quote(title) + ",\"join_creator\":false}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::rotate_conference_link(
+        const std::string& conference_id, long long revision) {
+    return parse_conference_response(send_and_wait("conference_rotate_link_request",
+        "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));
+}
+
 backend::ConferenceResult ControlPlaneClient::get_conference(const std::string& conference_id) {
     return parse_conference_response(send_and_wait("conference_get_request",
         "{\"conference_id\":" + quote(conference_id) + "}"));
@@ -4115,10 +4126,12 @@ backend::ConferenceResult ControlPlaneClient::leave_conference(const std::string
         "{\"conference_id\":" + quote(conference_id) + "}"));
 }
 
-backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(const std::string& conference_id) {
+backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(
+        const std::string& conference_id, bool restart_media) {
     backend::ConferenceMediaResult result;
     const auto response = send_and_wait("conference_rendezvous_request",
-        "{\"conference_id\":" + quote(conference_id) + "}");
+        "{\"conference_id\":" + quote(conference_id)
+        + ",\"restart_media\":" + (restart_media ? "true}" : "false}"));
     if (!response) {
         result.error_code = "transport_error";
         return result;

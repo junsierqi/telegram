@@ -60,6 +60,7 @@ struct NativeConferenceMedia::State {
         backend::CallRendezvousResult route;
         std::unique_ptr<NativeCallAudio> transport;
         std::deque<QByteArray> frames;
+        std::uint64_t epoch = 0;
     };
 
     explicit State(NativeConferenceMedia* owner) : owner(owner) {
@@ -69,14 +70,25 @@ struct NativeConferenceMedia::State {
     }
 
     ~State() {
-        playback_timer.stop();
         stop_camera();
+        stop_devices();
+    }
+
+    void stop_devices() {
+        ++device_epoch;
+        playback_timer.stop();
         if (source) {
             source->stop();
         }
         if (sink) {
             sink->stop();
         }
+        source.reset();
+        sink.reset();
+        capture = nullptr;
+        playback = nullptr;
+        capture_buffer.clear();
+        playback_buffer.clear();
     }
 
     void notify_device_error(QString error) {
@@ -119,7 +131,11 @@ struct NativeConferenceMedia::State {
             playback = nullptr;
             return false;
         }
-        QObject::connect(capture, &QIODevice::readyRead, owner, [this] {
+        const auto epoch = ++device_epoch;
+        QObject::connect(capture, &QIODevice::readyRead, owner, [this, epoch] {
+            if (epoch != device_epoch || !capture) {
+                return;
+            }
             const auto input = capture->readAll();
             if (muted) {
                 capture_buffer.clear();
@@ -221,6 +237,8 @@ struct NativeConferenceMedia::State {
     bool synthetic = false;
     bool muted = false;
     bool camera_enabled = false;
+    std::uint64_t device_epoch = 0;
+    std::uint64_t next_peer_epoch = 0;
     QByteArray camera_id;
     std::unique_ptr<QCamera> camera;
     std::unique_ptr<QMediaCaptureSession> camera_session;
@@ -240,7 +258,11 @@ bool NativeConferenceMedia::start(const backend::ConferenceMediaResult& routes, 
         return false;
     }
     state_->synthetic = synthetic;
-    if (!update_peers(routes) || !state_->start_devices(input, output)) {
+    if (!state_->start_devices(input, output)) {
+        return false;
+    }
+    if (!update_peers(routes)) {
+        state_->stop_devices();
         state_->peers.clear();
         state_->conference_id.clear();
         return false;
@@ -272,19 +294,20 @@ bool NativeConferenceMedia::update_peers(const backend::ConferenceMediaResult& r
             continue;
         }
         auto value = std::make_unique<State::Peer>();
+        value->epoch = ++state.next_peer_epoch;
         value->route = peer.route;
         value->transport = std::make_unique<NativeCallAudio>();
         const auto user_id = peer.peer_user_id;
-        const auto route_id = peer.route.call_id;
+        const auto epoch = value->epoch;
         const QPointer guard(this);
-        value->transport->statusChanged = [guard, user_id, route_id](QString status) {
+        value->transport->statusChanged = [guard, user_id, epoch](QString status) {
             if (guard) {
-                QMetaObject::invokeMethod(guard, [guard, user_id, route_id, status = std::move(status)] {
+                QMetaObject::invokeMethod(guard, [guard, user_id, epoch, status = std::move(status)] {
                     if (!guard) {
                         return;
                     }
                     const auto found = guard->state_->peers.find(user_id);
-                    if (found == guard->state_->peers.end() || found->second->route.call_id != route_id) {
+                    if (found == guard->state_->peers.end() || found->second->epoch != epoch) {
                         return;
                     }
                     const auto callback = guard->peer_status_changed;
@@ -294,16 +317,16 @@ bool NativeConferenceMedia::update_peers(const backend::ConferenceMediaResult& r
                 }, Qt::QueuedConnection);
             }
         };
-        value->transport->frameReceived = [guard, user_id, route_id](QByteArray frame) {
+        value->transport->frameReceived = [guard, user_id, epoch](QByteArray frame) {
             if (!guard) {
                 return;
             }
-            QMetaObject::invokeMethod(guard, [guard, user_id, route_id, frame = std::move(frame)] {
+            QMetaObject::invokeMethod(guard, [guard, user_id, epoch, frame = std::move(frame)] {
                 if (!guard) {
                     return;
                 }
                 const auto found = guard->state_->peers.find(user_id);
-                if (found == guard->state_->peers.end() || found->second->route.call_id != route_id) {
+                if (found == guard->state_->peers.end() || found->second->epoch != epoch) {
                     return;
                 }
                 auto& frames = found->second->frames;
@@ -317,14 +340,14 @@ bool NativeConferenceMedia::update_peers(const backend::ConferenceMediaResult& r
                 }
             }, Qt::QueuedConnection);
         };
-        value->transport->videoFrameReceived = [guard, user_id, route_id](QImage frame) {
+        value->transport->videoFrameReceived = [guard, user_id, epoch](QImage frame) {
             if (guard) {
-                QMetaObject::invokeMethod(guard, [guard, user_id, route_id, frame = std::move(frame)] {
+                QMetaObject::invokeMethod(guard, [guard, user_id, epoch, frame = std::move(frame)] {
                     if (!guard) {
                         return;
                     }
                     const auto found = guard->state_->peers.find(user_id);
-                    if (found == guard->state_->peers.end() || found->second->route.call_id != route_id) {
+                    if (found == guard->state_->peers.end() || found->second->epoch != epoch) {
                         return;
                     }
                     const auto callback = guard->video_received;
