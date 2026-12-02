@@ -4115,6 +4115,64 @@ backend::ConferenceResult ControlPlaneClient::leave_conference(const std::string
         "{\"conference_id\":" + quote(conference_id) + "}"));
 }
 
+backend::ConferenceMediaResult ControlPlaneClient::conference_media_rendezvous(const std::string& conference_id) {
+    backend::ConferenceMediaResult result;
+    const auto response = send_and_wait("conference_rendezvous_request",
+        "{\"conference_id\":" + quote(conference_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "conference_rendezvous_info") {
+        if (payload && extract_type(*response) == "error") {
+            result.error_code = extract_string(*payload, "code");
+            result.error_message = extract_string(*payload, "message");
+        } else {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    result.conference_id = extract_string(*payload, "conference_id");
+    const auto* peers = find_member(*payload, "peers");
+    if (result.conference_id != conference_id || !peers || !peers->is_array()
+            || peers->as_array()->size() > 15) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    std::set<std::string> users;
+    std::set<std::string> routes;
+    for (const auto& value : *peers->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        backend::ConferenceMediaPeer peer;
+        peer.peer_user_id = extract_string(*row, "peer_user_id");
+        auto& route = peer.route;
+        route.call_id = extract_string(*row, "route_id");
+        route.endpoint = extract_string(*row, "relay_endpoint");
+        route.key_b64 = extract_string(*row, "relay_key_b64");
+        route.sender_id = extract_string(*row, "relay_sender_id");
+        route.recipient_id = extract_string(*row, "relay_recipient_id");
+        route.registration = extract_string(*row, "relay_registration");
+        const auto prefix = "call-media-" + route.call_id;
+        const bool matched = (route.sender_id == prefix + "-a" && route.recipient_id == prefix + "-b")
+            || (route.sender_id == prefix + "-b" && route.recipient_id == prefix + "-a");
+        if (peer.peer_user_id.empty() || peer.peer_user_id == user_id_ || route.call_id.empty()
+                || route.endpoint.empty() || route.key_b64.size() != 44 || route.registration.size() != 32
+                || !matched || !users.insert(peer.peer_user_id).second || !routes.insert(route.call_id).second) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        route.ok = true;
+        result.peers.push_back(std::move(peer));
+    }
+    result.ok = true;
+    return result;
+}
+
 backend::ConferenceResult ControlPlaneClient::end_conference(const std::string& conference_id, long long revision) {
     return parse_conference_response(send_and_wait("conference_end_request",
         "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));

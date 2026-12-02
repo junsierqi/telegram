@@ -420,6 +420,8 @@ public:
     [[nodiscard]] backend::ConferenceResult join_conference(
         const std::string& conference_id, const std::string& link_token) override;
     [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
+    [[nodiscard]] backend::ConferenceMediaResult conference_media_rendezvous(
+        const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceResult leave_conference(const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceResult end_conference(
         const std::string& conference_id, long long revision) override;

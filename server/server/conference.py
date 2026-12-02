@@ -25,3 +25,15 @@ class ConferenceMember:
 @dataclass(slots=True)
 class ConferenceRoom:
     members: dict[str, ConferenceMember] = field(default_factory=dict)
+    routes: dict[tuple[str, str], str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class ConferenceMediaRoute:
+    route_id: str
+    conference_id: str
+    first: ConferenceMember
+    second: ConferenceMember
+    key_b64: str
+    first_registration: str
+    second_registration: str

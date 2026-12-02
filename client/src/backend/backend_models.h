@@ -1161,6 +1161,19 @@ struct ConferenceResult {
     std::string error_message;
 };
 
+struct ConferenceMediaPeer {
+    std::string peer_user_id;
+    CallRendezvousResult route;
+};
+
+struct ConferenceMediaResult {
+    bool ok = false;
+    std::string conference_id;
+    std::vector<ConferenceMediaPeer> peers;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct ChatFolder {
     std::string id;
     std::string name;

@@ -12,7 +12,8 @@ from secrets import compare_digest, token_urlsafe
 from typing import Callable
 from uuid import uuid4
 
-from ..conference import ConferenceMember, ConferenceRecord, ConferenceRoom
+from ..conference import ConferenceMediaRoute, ConferenceMember, ConferenceRecord, ConferenceRoom
+from ..media_crypto import generate_key_b64
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
 from .people_privacy import PeoplePrivacy
@@ -23,9 +24,11 @@ MAX_OWNED_CONFERENCES = 32
 
 
 class ConferenceService:
-    def __init__(self, state: InMemoryState, *, clock: Callable[[], float] = time.time):
+    def __init__(self, state: InMemoryState, *, clock: Callable[[], float] = time.time,
+                 relay_endpoint: str = ""):
         self._state = state
         self._clock = clock
+        self._relay_endpoint = relay_endpoint
         self._privacy = PeoplePrivacy(
             state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy",
         )
@@ -131,8 +134,47 @@ class ConferenceService:
             self._state.conferences[conference_id] = record
             raise ServiceError(ErrorCode.UNKNOWN, "Could not update the call. Try again.") from None
         if end:
+            room = self._state.conference_rooms.get(conference_id)
+            if room is not None:
+                for route_id in room.routes.values():
+                    self._state.conference_media_routes.pop(route_id, None)
             self._state.conference_rooms.pop(conference_id, None)
         return self._view(updated)
+
+    def rendezvous(self, actor_user_id: str, session_id: str, conference_id: str) -> dict:
+        self._session(actor_user_id, session_id)
+        record = self._lookup(conference_id)
+        room = self._room(record)
+        member = room.members.get(actor_user_id)
+        if member is None or member.session_id != session_id:
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if not self._relay_endpoint:
+            raise ServiceError(ErrorCode.CALL_MEDIA_UNAVAILABLE)
+        peers = []
+        for peer in sorted(room.members.values(), key=lambda peer: peer.user_id):
+            if peer.user_id == actor_user_id:
+                continue
+            pair = tuple(sorted((actor_user_id, peer.user_id)))
+            route_id = room.routes.get(pair)
+            route = self._state.conference_media_routes.get(route_id) if route_id else None
+            if route is None:
+                route_id = f"conference_{uuid4().hex}"
+                route = ConferenceMediaRoute(
+                    route_id, conference_id, room.members[pair[0]], room.members[pair[1]],
+                    generate_key_b64(), token_urlsafe(24), token_urlsafe(24),
+                )
+                self._state.conference_media_routes[route_id] = route
+                room.routes[pair] = route_id
+            first = actor_user_id == route.first.user_id
+            own_side, peer_side = ("a", "b") if first else ("b", "a")
+            peers.append({
+                "peer_user_id": peer.user_id, "route_id": route.route_id,
+                "relay_endpoint": self._relay_endpoint, "relay_key_b64": route.key_b64,
+                "relay_sender_id": f"call-media-{route.route_id}-{own_side}",
+                "relay_recipient_id": f"call-media-{route.route_id}-{peer_side}",
+                "relay_registration": route.first_registration if first else route.second_registration,
+            })
+        return {"conference_id": conference_id, "peers": peers}
 
     def _lookup(self, conference_id: str) -> ConferenceRecord:
         if not isinstance(conference_id, str):
@@ -157,6 +199,12 @@ class ConferenceService:
             if (session is None or session.user_id != user_id
                     or session.device_id != member.device_id):
                 room.members.pop(user_id)
+        for pair, route_id in list(room.routes.items()):
+            route = self._state.conference_media_routes.get(route_id)
+            if (route is None or room.members.get(pair[0]) != route.first
+                    or room.members.get(pair[1]) != route.second):
+                room.routes.pop(pair)
+                self._state.conference_media_routes.pop(route_id, None)
         return room
 
     def _require_visible(self, record: ConferenceRecord, user_id: str) -> None:
@@ -183,7 +231,7 @@ class ConferenceService:
             "title": record.title, "invited_user_ids": list(record.invited_user_ids),
             "created_at_ms": record.created_at_ms, "revision": record.revision,
             "ended": record.ended, "link_available": bool(record.link_hash),
-            "media_available": False,
+            "media_available": bool(self._relay_endpoint) and not record.ended,
             "participants": [
                 {"user_id": member.user_id, "device_id": member.device_id,
                  "joined_at_ms": member.joined_at_ms}
@@ -197,3 +245,22 @@ class ConferenceService:
     @staticmethod
     def _hash_token(token: str) -> str:
         return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def conference_media_grant(state: InMemoryState, route_id: str, side: str) -> tuple[str, str] | None:
+    """Called under calls_lock for every registration and forwarded datagram."""
+    route = state.conference_media_routes.get(route_id)
+    if route is None or side not in ("a", "b"):
+        return None
+    record = state.conferences.get(route.conference_id)
+    room = state.conference_rooms.get(route.conference_id)
+    if record is None or record.ended or room is None:
+        return None
+    for member in (route.first, route.second):
+        session = state.sessions.get(member.session_id)
+        if (room.members.get(member.user_id) != member or session is None
+                or session.user_id != member.user_id or session.device_id != member.device_id):
+            return None
+    if side == "a":
+        return f"call-media-{route_id}-b", route.first_registration
+    return f"call-media-{route_id}-a", route.second_registration

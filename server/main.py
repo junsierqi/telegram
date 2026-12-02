@@ -10,6 +10,7 @@ from .server.media_plane import CALL_MEDIA_PREFIX, serve_udp_in_thread
 from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
+from .server.services.conference import conference_media_grant
 from .server.state import InMemoryState
 from .server.web_bridge import serve_web_bridge_in_thread
 
@@ -40,6 +41,8 @@ def _build_call_media_grant(state: InMemoryState):
         if side not in ("a", "b"):
             return None
         with state.calls_lock:
+            if call_id.startswith("conference_"):
+                return conference_media_grant(state, call_id, side)
             call = state.calls.get(call_id)
             if call is None or call.state != "accepted":
                 return None

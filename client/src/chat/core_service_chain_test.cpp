@@ -309,10 +309,63 @@ unsigned short port_number(const std::string& text) {
     require(end == text.size() && n > 0 && n <= 65535, "Invalid fixture port");
     return static_cast<unsigned short>(n);
 }
+
+void verify_conference_media_contract(unsigned short port) {
+    Client alice, bob, guest;
+    std::string users[3];
+    Client* clients[] = {&alice, &bob, &guest};
+    const std::string names[] = {"alice", "bob", "conference_guest"};
+    for (int index = 0; index < 3; ++index) {
+        require(clients[index]->api->connect("127.0.0.1", port), "Conference connection failed");
+        const auto login = clients[index]->api->login(
+            names[index], names[index] + "_pw", "core-conference-" + names[index]);
+        require(login.ok, "Conference login failed");
+        users[index] = login.user_id;
+    }
+    const auto conference = alice.api->create_conference("Core media", {users[1]});
+    require(conference.ok && conference.media_available, "Conference media capability missing");
+    require(bob.api->conference_media_rendezvous(conference.conference_id).error_code == "call_participant_denied",
+            "An unjoined invitee obtained media credentials");
+    require(bob.api->join_conference(conference.conference_id, {}).ok
+                && guest.api->join_conference(conference.conference_id, conference.link_token).ok,
+            "Conference participants could not join");
+    backend::ConferenceMediaResult routes[3];
+    for (int index = 0; index < 3; ++index) {
+        routes[index] = clients[index]->api->conference_media_rendezvous(conference.conference_id);
+        require(routes[index].ok && routes[index].peers.size() == 2, "The core lost a media peer");
+    }
+    for (int first = 0; first < 3; ++first) {
+        for (int second = first + 1; second < 3; ++second) {
+            const auto a = std::find_if(routes[first].peers.begin(), routes[first].peers.end(),
+                [&](const auto& peer) { return peer.peer_user_id == users[second]; });
+            const auto b = std::find_if(routes[second].peers.begin(), routes[second].peers.end(),
+                [&](const auto& peer) { return peer.peer_user_id == users[first]; });
+            require(a != routes[first].peers.end() && b != routes[second].peers.end()
+                        && a->route.ok && b->route.ok && a->route.call_id == b->route.call_id
+                        && a->route.key_b64 == b->route.key_b64
+                        && a->route.sender_id == b->route.recipient_id
+                        && a->route.registration != b->route.registration,
+                    "The C++ peers received inconsistent conference assignments");
+        }
+    }
+    require(guest.api->leave_conference(conference.conference_id).ok, "Conference media leave failed");
+    const auto after_leave = alice.api->conference_media_rendezvous(conference.conference_id);
+    require(after_leave.ok && after_leave.peers.size() == 1
+                && after_leave.peers.front().peer_user_id == users[1], "The core retained a departed media peer");
+    require(alice.api->end_conference(conference.conference_id, conference.revision).ok,
+            "Conference media end failed");
+    require(bob.api->conference_media_rendezvous(conference.conference_id).error_code == "call_participant_denied",
+            "An ended conference still issued media credentials");
+    std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--conference-media") {
+            verify_conference_media_contract(port_number(argv[2]));
+            return 0;
+        }
         require(argc == 3, "Usage: core_service_chain_test port owned-cache-directory");
         const auto directory = std::filesystem::path(argv[2]);
         require(std::filesystem::is_directory(directory), "Owned cache directory missing");

@@ -493,6 +493,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceMediaResult conference_media_rendezvous(const std::string&) {
+        ConferenceMediaResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceResult leave_conference(const std::string&) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";

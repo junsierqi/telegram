@@ -44,6 +44,7 @@ _DELETION_FIELDS = (
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "conferences", "conference_rooms",
+    "conference_media_routes",
 )
 
 
@@ -504,6 +505,13 @@ class AccountLifecycleService:
                 )
                 if room is not None:
                     room.members.pop(user_id, None)
+        for route_id, route in list(state.conference_media_routes.items()):
+            if (route.conference_id not in state.conferences
+                    or user_id in (route.first.user_id, route.second.user_id)):
+                state.conference_media_routes.pop(route_id)
+                room = state.conference_rooms.get(route.conference_id)
+                if room is not None:
+                    room.routes = {pair: value for pair, value in room.routes.items() if value != route_id}
         for records in (state.calls, state.call_history):
             for call_id, call in list(records.items()):
                 if user_id in (call.caller_user_id, call.callee_user_id):

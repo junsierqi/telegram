@@ -41,8 +41,26 @@ calls, removes the account from other invitations and live rosters, and rolls
 back these changes if persistence fails. Account export includes owned and
 invited conference metadata without invitation hashes or live session IDs.
 
-`media_available` is currently false. Creation/joining alone must not make the UI
-report an established audio/video connection.
+`media_available` reports whether the service has a relay endpoint configured.
+It does not report a completed handshake or working capture/playback device.
+Creation/joining alone must not make the UI report an established audio/video
+connection.
+
+## Media negotiation
+
+`conference_rendezvous_request` requires membership from the exact session that
+joined. `conference_rendezvous_info` returns the caller's current peer routes.
+The Qt-free provider exposes these through `conference_media_rendezvous`.
+
+Each pair receives its own AES-256-GCM key, directed sender/recipient identities
+and separate registration credentials. Credentials are stable while both exact
+sessions remain joined; refreshing the roster does not reset working routes.
+Keys and registration credentials are never persisted or included in account
+exports or roster pushes. This reuses the existing authenticated UDP registration
+challenge and encrypted relay framing used by one-to-one calls. The relay checks
+both sessions and memberships on each datagram and only forwards to the paired
+recipient. A departed participant loses its routes; revoking an invitation link
+keeps existing participants connected. Ending and account deletion clear routes.
 
 ## Validation
 
@@ -59,10 +77,17 @@ membership, rejoins, revokes the link and ends the call. The isolated commit
 candidate and working tree both pass. The existing one-to-one call session,
 history, privacy and account lifecycle validators also pass.
 
+`scripts/validate_conference_media.py` negotiates three participants over real
+TCP and exchanges encrypted payloads in both directions on all three pairs over
+the real UDP relay. It checks unique pair keys, no persisted media credentials,
+link revocation, leave, independent rooms, real device revocation, ending and
+account deletion rollback/cleanup. Pass `--binary` to also exercise the portable
+C++ media contract using `core_service_chain_test --conference-media` against
+that same service and relay.
+
 ## Remaining acceptance
 
-Implement participant-scoped media credentials, encrypted multi-peer relay
-transport, leave/end/revocation cleanup, audio mixing and video presentation.
+Implement desktop multi-peer capture/playback, audio mixing and video presentation.
 Then connect selected contacts and call links to the desktop, preserving account
 and window lifetimes, and validate actual UI-to-service workflows. No conference
 audio/video, call-link UI or native page parity acceptance is claimed by the

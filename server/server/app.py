@@ -297,7 +297,9 @@ class ServerApplication:
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
         self.call_session_service = CallSessionService(self.state, clock=self.clock, default_relay=call_relay_endpoint)
-        self.conference_service = ConferenceService(self.state, clock=self.clock)
+        self.conference_service = ConferenceService(
+            self.state, clock=self.clock, relay_endpoint=call_relay_endpoint,
+        )
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
@@ -3191,6 +3193,7 @@ class ServerApplication:
             MessageType.CONFERENCE_LEAVE_REQUEST,
             MessageType.CONFERENCE_END_REQUEST,
             MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+            MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
         ):
             try:
                 assert isinstance(payload, ConferenceRequestPayload)
@@ -3210,6 +3213,8 @@ class ServerApplication:
                         )
                     elif message_type == MessageType.CONFERENCE_GET_REQUEST:
                         result = service.get(session.user_id, payload.conference_id)
+                    elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
+                        result = service.rendezvous(session.user_id, session_id, payload.conference_id)
                     elif message_type == MessageType.CONFERENCE_LEAVE_REQUEST:
                         result = service.leave(session.user_id, session_id, payload.conference_id)
                     else:
@@ -3217,7 +3222,9 @@ class ServerApplication:
                             session.user_id, payload.conference_id, payload.revision,
                             end=message_type == MessageType.CONFERENCE_END_REQUEST,
                         )
-                    if message_type != MessageType.CONFERENCE_GET_REQUEST:
+                    if message_type not in (
+                        MessageType.CONFERENCE_GET_REQUEST, MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
+                    ):
                         # The invitation secret is returned only to its creator,
                         # never broadcast to invitees or other logged-in devices.
                         public_state = {key: value for key, value in result.items() if key != "link_token"}
@@ -3231,7 +3238,9 @@ class ServerApplication:
                             correlation_id=f"push_conference_{correlation_id}",
                         )
                 return make_response(
-                    MessageType.CONFERENCE_STATE, correlation_id=correlation_id,
+                    MessageType.CONFERENCE_RENDEZVOUS_INFO
+                    if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST else MessageType.CONFERENCE_STATE,
+                    correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id, payload=result,
                 ).to_dict()
             except ServiceError as exc:

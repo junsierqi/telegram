@@ -711,6 +711,8 @@ class MessageType(StrEnum):
     CONFERENCE_LEAVE_REQUEST = "conference_leave_request"
     CONFERENCE_END_REQUEST = "conference_end_request"
     CONFERENCE_REVOKE_LINK_REQUEST = "conference_revoke_link_request"
+    CONFERENCE_RENDEZVOUS_REQUEST = "conference_rendezvous_request"
+    CONFERENCE_RENDEZVOUS_INFO = "conference_rendezvous_info"
     CONFERENCE_STATE = "conference_state"
     ERROR = "error"
 
@@ -3070,6 +3072,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CONFERENCE_LEAVE_REQUEST,
         MessageType.CONFERENCE_END_REQUEST,
         MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+        MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
     ):
         return ConferenceRequestPayload(
             conference_id=payload.get("conference_id", ""), title=payload.get("title", ""),
