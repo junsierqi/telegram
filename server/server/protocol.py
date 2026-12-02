@@ -705,6 +705,13 @@ class MessageType(StrEnum):
     CALL_HISTORY_CHANGED = "call_history_changed"
     CALL_STATE = "call_state"
     CALL_RENDEZVOUS_INFO = "call_rendezvous_info"
+    CONFERENCE_CREATE_REQUEST = "conference_create_request"
+    CONFERENCE_JOIN_REQUEST = "conference_join_request"
+    CONFERENCE_GET_REQUEST = "conference_get_request"
+    CONFERENCE_LEAVE_REQUEST = "conference_leave_request"
+    CONFERENCE_END_REQUEST = "conference_end_request"
+    CONFERENCE_REVOKE_LINK_REQUEST = "conference_revoke_link_request"
+    CONFERENCE_STATE = "conference_state"
     ERROR = "error"
 
 
@@ -938,6 +945,15 @@ class CallInviteRequestPayload:
     callee_user_id: str
     callee_device_id: str
     kind: str  # "audio" | "video"
+
+
+@dataclass(slots=True)
+class ConferenceRequestPayload:
+    conference_id: str = ""
+    title: str = ""
+    invited_user_ids: list[str] = field(default_factory=list)
+    link_token: str = ""
+    revision: int = 0
 
 
 @dataclass(slots=True)
@@ -2120,6 +2136,7 @@ class AccountExportResponsePayload:
     push_tokens: list[dict[str, Any]]
     authored_messages: list[dict[str, Any]]
     call_history: list[dict[str, Any]] = field(default_factory=list)
+    conferences: list[dict[str, Any]] = field(default_factory=list)
     saved_gifs: list[dict[str, Any]] = field(default_factory=list)
     sticker_library: dict[str, Any] = field(default_factory=dict)
 
@@ -3045,6 +3062,19 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return RemoteDisconnectRequestPayload(
             remote_session_id=payload["remote_session_id"],
             reason=payload.get("reason", "peer_disconnected"),
+        )
+    if message_type in (
+        MessageType.CONFERENCE_CREATE_REQUEST,
+        MessageType.CONFERENCE_JOIN_REQUEST,
+        MessageType.CONFERENCE_GET_REQUEST,
+        MessageType.CONFERENCE_LEAVE_REQUEST,
+        MessageType.CONFERENCE_END_REQUEST,
+        MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+    ):
+        return ConferenceRequestPayload(
+            conference_id=payload.get("conference_id", ""), title=payload.get("title", ""),
+            invited_user_ids=payload.get("invited_user_ids", []),
+            link_token=payload.get("link_token", ""), revision=payload.get("revision", 0),
         )
     if message_type == MessageType.CALL_INVITE_REQUEST:
         return CallInviteRequestPayload(

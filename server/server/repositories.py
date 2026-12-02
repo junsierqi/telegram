@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 31
+POSTGRES_SCHEMA_VERSION = 32
 
 
 class PostgresStateRepository:
@@ -213,6 +213,7 @@ class PostgresStateRepository:
                 cur.execute("CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                cur.execute("CREATE TABLE IF NOT EXISTS conferences (conference_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
                     user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
                     PRIMARY KEY (user_id, conversation_id))""")
@@ -434,6 +435,11 @@ class PostgresStateRepository:
                 cur.executemany(
                     "INSERT INTO sticker_libraries (user_id, payload) VALUES (%s, %s)",
                     [(uid, json.dumps(value)) for uid, value in payload.get("sticker_libraries", {}).items()],
+                )
+                cur.execute("DELETE FROM conferences")
+                cur.executemany(
+                    "INSERT INTO conferences (conference_id, payload) VALUES (%s, %s)",
+                    [(row["conference_id"], json.dumps(row)) for row in payload.get("conferences", [])],
                 )
                 cur.execute("DELETE FROM call_history")
                 cur.execute("DELETE FROM stories")
@@ -906,6 +912,8 @@ class PostgresStateRepository:
                 stories = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM call_history")
                 call_history = [json.loads(row[0]) for row in cur.fetchall()]
+                cur.execute("SELECT payload FROM conferences")
+                conferences = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM history_views")
                 history_views = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT user_id, device_id, platform, token, registered_at_ms FROM push_tokens ORDER BY registered_at_ms")
@@ -927,6 +935,7 @@ class PostgresStateRepository:
                     "sticker_libraries": sticker_libraries,
                     "stories": stories,
                     "call_history": call_history,
+                    "conferences": conferences,
                     "history_views": history_views,
                     "conversation_flags": conversation_flags,
                     "drafts": drafts,

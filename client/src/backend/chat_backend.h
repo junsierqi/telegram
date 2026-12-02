@@ -478,6 +478,36 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceResult create_conference(const std::string&, const std::vector<std::string>&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult join_conference(const std::string&, const std::string&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult get_conference(const std::string&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult leave_conference(const std::string&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult end_conference(const std::string&, long long) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult revoke_conference_link(const std::string&, long long) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual CallHistoryResult list_call_history(const std::string&, int) {
         return {false, {}, {}, "unsupported_provider", {}};
     }

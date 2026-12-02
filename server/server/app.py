@@ -26,6 +26,7 @@ from .protocol import (
     CallHistoryListRequestPayload,
     CallInviteRequestPayload,
     CallStatePayload,
+    ConferenceRequestPayload,
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
     EmojiStatusSetRequestPayload,
@@ -219,6 +220,7 @@ from .services.presence import DEFAULT_TTL_SECONDS, PresenceService
 from .services.push_dispatch import PushDispatchWorker
 from .services.push_tokens import PushTokenService
 from .services.call_session import CallSessionService
+from .services.conference import ConferenceService
 from .services.remote_session import RemoteSessionService
 from .state import InMemoryState
 
@@ -295,6 +297,7 @@ class ServerApplication:
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
         self.call_session_service = CallSessionService(self.state, clock=self.clock, default_relay=call_relay_endpoint)
+        self.conference_service = ConferenceService(self.state, clock=self.clock)
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
@@ -3181,6 +3184,62 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type in (
+            MessageType.CONFERENCE_CREATE_REQUEST,
+            MessageType.CONFERENCE_JOIN_REQUEST,
+            MessageType.CONFERENCE_GET_REQUEST,
+            MessageType.CONFERENCE_LEAVE_REQUEST,
+            MessageType.CONFERENCE_END_REQUEST,
+            MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
+        ):
+            try:
+                assert isinstance(payload, ConferenceRequestPayload)
+                with self.state.calls_lock:
+                    service = self.conference_service
+                    previous_users = set()
+                    room = self.state.conference_rooms.get(payload.conference_id) if isinstance(payload.conference_id, str) else None
+                    if room is not None:
+                        previous_users.update(room.members)
+                    if message_type == MessageType.CONFERENCE_CREATE_REQUEST:
+                        result = service.create(
+                            session.user_id, session_id, payload.title, payload.invited_user_ids,
+                        )
+                    elif message_type == MessageType.CONFERENCE_JOIN_REQUEST:
+                        result = service.join(
+                            session.user_id, session_id, payload.conference_id, payload.link_token,
+                        )
+                    elif message_type == MessageType.CONFERENCE_GET_REQUEST:
+                        result = service.get(session.user_id, payload.conference_id)
+                    elif message_type == MessageType.CONFERENCE_LEAVE_REQUEST:
+                        result = service.leave(session.user_id, session_id, payload.conference_id)
+                    else:
+                        result = service.control(
+                            session.user_id, payload.conference_id, payload.revision,
+                            end=message_type == MessageType.CONFERENCE_END_REQUEST,
+                        )
+                    if message_type != MessageType.CONFERENCE_GET_REQUEST:
+                        # The invitation secret is returned only to its creator,
+                        # never broadcast to invitees or other logged-in devices.
+                        public_state = {key: value for key, value in result.items() if key != "link_token"}
+                        users = previous_users | set(result["invited_user_ids"])
+                        users.add(result["owner_user_id"])
+                        users.update(member["user_id"] for member in result["participants"])
+                        self._fanout_to_users(
+                            user_ids=sorted(users), origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.CONFERENCE_STATE,
+                            payload=public_state,
+                            correlation_id=f"push_conference_{correlation_id}",
+                        )
+                return make_response(
+                    MessageType.CONFERENCE_STATE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.CALL_INVITE_REQUEST:
             try:
                 assert isinstance(payload, CallInviteRequestPayload)
@@ -3413,6 +3472,7 @@ class ServerApplication:
                     push_tokens=export["push_tokens"],
                     authored_messages=export["authored_messages"],
                     call_history=export["call_history"],
+                    conferences=export["conferences"],
                     saved_gifs=export["saved_gifs"],
                     sticker_library=export["sticker_library"],
                 ),
@@ -3425,7 +3485,7 @@ class ServerApplication:
                 "avatar": (),
                 "contacts": ("contacts",),
                 "sessions": ("devices", "sessions"),
-                "other": ("push_tokens", "call_history", "saved_gifs", "sticker_library"),
+                "other": ("push_tokens", "call_history", "conferences", "saved_gifs", "sticker_library"),
             }
             if (not isinstance(payload.after_chat_id, str) or len(payload.after_chat_id) > 160
                     or type(payload.include_chats) is not bool or not isinstance(payload.sections, list)

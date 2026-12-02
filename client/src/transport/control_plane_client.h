@@ -415,6 +415,16 @@ public:
     [[nodiscard]] CallStateResult call_end(const std::string& call_id);
     [[nodiscard]] backend::CallRendezvousResult call_media_rendezvous(const std::string& call_id) override;
     [[nodiscard]] backend::CallHistoryResult list_call_history(const std::string& before, int limit) override;
+    [[nodiscard]] backend::ConferenceResult create_conference(
+        const std::string& title, const std::vector<std::string>& invited_user_ids) override;
+    [[nodiscard]] backend::ConferenceResult join_conference(
+        const std::string& conference_id, const std::string& link_token) override;
+    [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
+    [[nodiscard]] backend::ConferenceResult leave_conference(const std::string& conference_id) override;
+    [[nodiscard]] backend::ConferenceResult end_conference(
+        const std::string& conference_id, long long revision) override;
+    [[nodiscard]] backend::ConferenceResult revoke_conference_link(
+        const std::string& conference_id, long long revision) override;
     [[nodiscard]] AckResult delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) override;
     [[nodiscard]] backend::ChatFoldersResult get_chat_folders() override;
     [[nodiscard]] backend::ChatFoldersResult set_chat_folders(long long revision, const std::vector<backend::ChatFolder>& folders) override;

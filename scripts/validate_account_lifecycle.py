@@ -144,7 +144,7 @@ def scenario_archive_index_respects_selection_and_membership():
     meta = json.loads(first["metadata_json"])
     assert set(meta) == {
         "exported_at_ms", "contacts", "devices", "sessions", "push_tokens", "call_history",
-        "saved_gifs", "sticker_library",
+        "saved_gifs", "sticker_library", "conferences",
     }
     assert meta["saved_gifs"] == [] and meta["sticker_library"]["assets"] == []
     assert meta["contacts"] == [{"target_user_id": "u_bob"}]

@@ -43,7 +43,7 @@ _DELETION_FIELDS = (
     "pinned_conversations", "archived_conversations", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
-    "sticker_catalog", "sticker_libraries",
+    "sticker_catalog", "sticker_libraries", "conferences", "conference_rooms",
 )
 
 
@@ -229,6 +229,11 @@ class AccountLifecycleService:
             for t in self._state.push_tokens if t.user_id == user_id
         ]
         with self._state.calls_lock:
+            conferences = [
+                {key: value for key, value in asdict(record).items() if key != "link_hash"}
+                for record in self._state.conferences.values()
+                if user_id == record.owner_user_id or user_id in record.invited_user_ids
+            ]
             call_history = [
                 {key: value for key, value in asdict(call).items() if key != "hidden_for_user_ids"}
                 for call in self._state.call_history.values()
@@ -282,6 +287,7 @@ class AccountLifecycleService:
             "contacts": contacts,
             "push_tokens": push_tokens,
             "call_history": call_history,
+            "conferences": conferences,
             "saved_gifs": saved_gifs,
             "sticker_library": sticker_library,
         }
@@ -487,6 +493,17 @@ class AccountLifecycleService:
         for remote_id, remote in list(state.remote_sessions.items()):
             if user_id in (remote.requester_user_id, remote.target_user_id):
                 state.remote_sessions.pop(remote_id)
+        for conference_id, record in list(state.conferences.items()):
+            room = state.conference_rooms.get(conference_id)
+            if record.owner_user_id == user_id:
+                state.conferences.pop(conference_id)
+                state.conference_rooms.pop(conference_id, None)
+            else:
+                state.conferences[conference_id] = replace(
+                    record, invited_user_ids=[peer for peer in record.invited_user_ids if peer != user_id],
+                )
+                if room is not None:
+                    room.members.pop(user_id, None)
         for records in (state.calls, state.call_history):
             for call_id, call in list(records.items()):
                 if user_id in (call.caller_user_id, call.callee_user_id):

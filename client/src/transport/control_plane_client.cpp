@@ -3998,6 +3998,134 @@ backend::CallRendezvousResult ControlPlaneClient::call_media_rendezvous(const st
     return result;
 }
 
+namespace {
+
+backend::ConferenceResult parse_conference_response(const std::optional<std::string>& response) {
+    backend::ConferenceResult result;
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "conference_state") {
+        if (payload && extract_type(*response) == "error") {
+            result.error_code = extract_string(*payload, "code");
+            result.error_message = extract_string(*payload, "message");
+        } else {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto valid_string = [](const JsonObject& object, std::string_view key) {
+        const auto* value = find_member(object, key);
+        return value && value->is_string();
+    };
+    const auto valid_integer = [](const JsonObject& object, std::string_view key, double minimum) {
+        const auto* value = find_member(object, key);
+        const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+        return number && std::isfinite(*number) && *number >= minimum
+            && *number <= 9007199254740991.0 && std::floor(*number) == *number;
+    };
+    const auto* invited = find_member(*payload, "invited_user_ids");
+    const auto* participants = find_member(*payload, "participants");
+    bool valid = valid_string(*payload, "conference_id") && valid_string(*payload, "owner_user_id")
+        && valid_string(*payload, "title") && valid_integer(*payload, "created_at_ms", 0)
+        && valid_integer(*payload, "revision", 1) && invited && invited->is_array()
+        && participants && participants->is_array();
+    for (const auto key : {"ended", "link_available", "media_available"}) {
+        const auto* value = find_member(*payload, key);
+        valid = valid && value && std::holds_alternative<bool>(value->storage);
+    }
+    if (!valid || invited->as_array()->size() > 15 || participants->as_array()->size() > 16) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.conference_id = extract_string(*payload, "conference_id");
+    result.owner_user_id = extract_string(*payload, "owner_user_id");
+    result.title = extract_string(*payload, "title");
+    result.created_at_ms = extract_number(*payload, "created_at_ms");
+    result.revision = extract_number(*payload, "revision");
+    result.ended = extract_bool(*payload, "ended");
+    result.link_available = extract_bool(*payload, "link_available");
+    result.media_available = extract_bool(*payload, "media_available");
+    std::set<std::string> invited_users;
+    std::set<std::string> joined_users;
+    for (const auto& value : *invited->as_array()) {
+        if (!value.is_string() || value.as_string()->empty()
+                || *value.as_string() == result.owner_user_id
+                || !invited_users.insert(*value.as_string()).second) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.invited_user_ids.push_back(*value.as_string());
+    }
+    for (const auto& value : *participants->as_array()) {
+        const auto* row = value.as_object();
+        if (!row || !valid_string(*row, "user_id") || !valid_string(*row, "device_id")
+                || !valid_integer(*row, "joined_at_ms", 0)) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        backend::ConferenceParticipant member{
+            extract_string(*row, "user_id"), extract_string(*row, "device_id"),
+            extract_number(*row, "joined_at_ms"),
+        };
+        if (member.user_id.empty() || member.device_id.empty() || !joined_users.insert(member.user_id).second) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.participants.push_back(std::move(member));
+    }
+    if (const auto* token = find_member(*payload, "link_token")) {
+        if (!token->is_string() || token->as_string()->size() != 43) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.link_token = *token->as_string();
+    }
+    result.ok = !result.conference_id.empty() && !result.owner_user_id.empty()
+        && (!result.ended || (result.participants.empty() && !result.link_available));
+    if (!result.ok) {
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+} // namespace
+
+backend::ConferenceResult ControlPlaneClient::create_conference(
+        const std::string& title, const std::vector<std::string>& invited_user_ids) {
+    return parse_conference_response(send_and_wait("conference_create_request",
+        "{\"title\":" + quote(title) + ",\"invited_user_ids\":" + quote_string_array(invited_user_ids) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::join_conference(
+        const std::string& conference_id, const std::string& link_token) {
+    return parse_conference_response(send_and_wait("conference_join_request",
+        "{\"conference_id\":" + quote(conference_id) + ",\"link_token\":" + quote(link_token) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::get_conference(const std::string& conference_id) {
+    return parse_conference_response(send_and_wait("conference_get_request",
+        "{\"conference_id\":" + quote(conference_id) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::leave_conference(const std::string& conference_id) {
+    return parse_conference_response(send_and_wait("conference_leave_request",
+        "{\"conference_id\":" + quote(conference_id) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::end_conference(const std::string& conference_id, long long revision) {
+    return parse_conference_response(send_and_wait("conference_end_request",
+        "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::revoke_conference_link(
+        const std::string& conference_id, long long revision) {
+    return parse_conference_response(send_and_wait("conference_revoke_link_request",
+        "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));
+}
+
 backend::CallHistoryResult ControlPlaneClient::list_call_history(const std::string& before, int limit) {
     backend::CallHistoryResult result;
     const auto response = send_and_wait("call_history_list_request",

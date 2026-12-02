@@ -320,6 +320,19 @@ int main(int argc, char** argv) {
         chat::ChatStore a, b;
         initialize(alice, a, port_number(argv[1]), "alice");
         initialize(bob, b, port_number(argv[1]), "bob");
+        const auto conference = alice.api->create_conference("Core conference", {"u_bob"});
+        require(conference.ok && conference.link_available && !conference.media_available
+                    && conference.link_token.size() == 43 && conference.participants.size() == 1,
+                "The core did not create a real conference invitation");
+        const auto joined_conference = bob.api->join_conference(conference.conference_id, {});
+        require(joined_conference.ok && joined_conference.participants.size() == 2,
+                "The real conference roster lost an invited participant");
+        require(bob.api->end_conference(conference.conference_id, conference.revision).error_code
+                    == "call_participant_denied", "A participant ended the owner's conference");
+        require(bob.api->leave_conference(conference.conference_id).ok,
+                "The shared core could not leave the conference");
+        require(bob.api->join_conference(conference.conference_id, {}).ok,
+                "The shared core could not rejoin the conference");
         verify_profile_photos(alice, bob);
         const auto personal_channel_id = verify_personal_channel(alice, bob);
         const auto saved_gif_id = verify_gif_library(alice, bob, port_number(argv[1]));
@@ -535,6 +548,23 @@ int main(int argc, char** argv) {
                     && restored_gifs.items.size() == 1 && restored_gifs.items.front().attachment_id == saved_gif_id
                     && alice.api->fetch_attachment(saved_gif_id).ok,
                 "The saved GIF library or bytes did not survive the actual service restart");
+        const auto restored_conference = alice.api->get_conference(conference.conference_id);
+        require(restored_conference.ok && restored_conference.participants.empty()
+                    && restored_conference.link_available && restored_conference.revision == conference.revision,
+                "Restart lost the conference invitation or restored stale live devices");
+        require(bob.api->join_conference(conference.conference_id, conference.link_token).ok,
+                "The core could not join the persisted conference");
+        const auto revoked_conference = alice.api->revoke_conference_link(
+            conference.conference_id, conference.revision);
+        require(revoked_conference.ok && !revoked_conference.link_available
+                    && revoked_conference.participants.size() == 1,
+                "Revoking the link removed a current conference participant");
+        require(alice.api->end_conference(conference.conference_id, conference.revision).error_code
+                    == "invalid_registration_payload", "A stale revision ended the conference");
+        const auto ended_conference = alice.api->end_conference(
+            conference.conference_id, revoked_conference.revision);
+        require(ended_conference.ok && ended_conference.ended && ended_conference.participants.empty(),
+                "The core did not end the real conference");
         const auto fresh = alice.api->send_message(peer, "after actual restart");
         require(fresh.ok, "Send after recovery failed");
         restored_a.apply_sent_message(peer, fresh);

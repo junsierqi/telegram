@@ -1138,6 +1138,29 @@ struct CallHistoryResult {
     std::string error_message;
 };
 
+struct ConferenceParticipant {
+    std::string user_id;
+    std::string device_id;
+    long long joined_at_ms = 0;
+};
+
+struct ConferenceResult {
+    bool ok = false;
+    std::string conference_id;
+    std::string owner_user_id;
+    std::string title;
+    std::vector<std::string> invited_user_ids;
+    std::vector<ConferenceParticipant> participants;
+    long long created_at_ms = 0;
+    long long revision = 0;
+    bool ended = false;
+    bool link_available = false;
+    bool media_available = false;
+    std::string link_token;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct ChatFolder {
     std::string id;
     std::string name;

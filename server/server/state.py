@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
 
+from .conference import ConferenceRecord, ConferenceRoom
 from .crypto import hash_password
 from .media_library import GifLibraryRecord, SavedGifRecord
 from .sticker_library import (
@@ -351,6 +352,8 @@ class InMemoryState:
         # in-flight calls (acceptable for a real-time channel).
         self.calls: dict[str, CallRecord] = {}
         self.call_history: dict[str, CallHistoryRecord] = {}
+        self.conferences: dict[str, ConferenceRecord] = {}
+        self.conference_rooms: dict[str, ConferenceRoom] = {}
         self.calls_lock = RLock()
         self.contacts: dict[str, list[str]] = {}
         # Per-owner contact display aliases, matching Telegram's edit-contact
@@ -448,6 +451,7 @@ class InMemoryState:
             "conversations": [asdict(conversation) for conversation in self.conversations.values()],
             "remote_sessions": [asdict(session) for session in self.remote_sessions.values()],
             "call_history": [asdict(call) for call in self.call_history.values()],
+            "conferences": [asdict(record) for record in self.conferences.values()],
             "history_views": [view.to_payload() for view in self.history_views.values()],
             "sessions": [asdict(session) for session in self.sessions.values()],
             "contacts": {owner: list(targets) for owner, targets in self.contacts.items()},
@@ -702,6 +706,10 @@ class InMemoryState:
             }
         self.avatar_blobs = {entry["photo_id"]: AvatarBlobRecord(**entry) for entry in payload.get("avatar_blobs", [])}
         self.call_history = {entry["call_id"]: CallHistoryRecord(**entry) for entry in payload.get("call_history", [])}
+        self.conferences = {
+            entry["conference_id"]: ConferenceRecord(**entry)
+            for entry in payload.get("conferences", [])
+        }
         self.history_views = {
             (row["user_id"], row["conversation_id"]): ConversationHistoryView(
                 user_id=row["user_id"], conversation_id=row["conversation_id"], version=int(row["version"]),
@@ -786,6 +794,7 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS conferences (conference_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history_views (
               user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, payload TEXT NOT NULL,
               PRIMARY KEY (user_id, conversation_id)
@@ -884,7 +893,7 @@ class InMemoryState:
                           "contacts", "attachments", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
                           "conversation_reports", "account_settings", "account_features", "gif_libraries",
-                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "history_views", "push_tokens"):
+                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -929,6 +938,10 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO call_history (call_id, payload) VALUES (?, ?)",
                 [(key, json.dumps(asdict(call))) for key, call in self.call_history.items()],
+            )
+            conn.executemany(
+                "INSERT INTO conferences (conference_id, payload) VALUES (?, ?)",
+                [(key, json.dumps(asdict(record))) for key, record in self.conferences.items()],
             )
             conn.executemany(
                 "INSERT INTO history_views (user_id, conversation_id, payload) VALUES (?, ?, ?)",
@@ -1274,5 +1287,6 @@ class InMemoryState:
             }
             payload["stories"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM stories")]
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
+            payload["conferences"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM conferences")]
             payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]
             self._apply_payload(payload)
