@@ -10,6 +10,7 @@
 
 #include <QElapsedTimer>
 #include <QDialog>
+#include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QRadioButton>
 #include <QScrollArea>
@@ -401,6 +402,60 @@ int main(int argc, char** argv) {
             }
             return mixed[0] && mixed[1] && mixed[2];
         }, "Native playback did not mix both remote speakers");
+        // Finish the preceding playback test before collecting this processor's frames.
+        // The transport rejects older packet sequences after this distinct marker.
+        const auto capture_marker = audio_frame(-12345);
+        require(engines[0]->send_audio_frame(capture_marker), "The microphone test boundary could not send");
+        wait_until([&] { return received[1].contains(users[0]) && received[1].at(users[0]) == capture_marker; },
+                   "The previous audio stream did not reach its test boundary");
+        require(engines[0]->set_noise_suppression(true) && engines[0]->noise_suppression_enabled(),
+                "Microphone noise suppression could not initialize");
+        const auto previous_audio = engines[1]->audio_received;
+        int filtered_frames = 0;
+        double filtered_energy = 0.;
+        double original_energy = 0.;
+        engines[1]->audio_received = [&](const std::string& user_id, const QByteArray& pcm) {
+            if (user_id != users[0]) {
+                return;
+            }
+            ++filtered_frames;
+            if (filtered_frames > 300) {
+                for (int offset = 0; offset < pcm.size(); offset += 2) {
+                    const double sample = media::read_pcm_sample(
+                        {pcm.constData(), static_cast<std::size_t>(pcm.size())}, offset);
+                    filtered_energy += sample * sample;
+                }
+            }
+        };
+        std::uint32_t noise_random = 42;
+        QByteArray noise_frame(media::call_audio_frame_bytes, '\0');
+        for (int frame = 0; frame < 400; ++frame) {
+            std::string samples(media::call_audio_frame_bytes, '\0');
+            for (int index = 0; index < media::call_audio_frame_samples; ++index) {
+                noise_random = noise_random * 1664525u + 1013904223u;
+                const int sample = static_cast<int>((noise_random >> 16) % 2001) - 1000;
+                media::write_pcm_sample(samples, index * 2, sample);
+                if (frame >= 300) {
+                    original_energy += static_cast<double>(sample) * sample;
+                }
+            }
+            noise_frame = QByteArray(samples.data(), static_cast<qsizetype>(samples.size()));
+            require(engines[0]->send_capture_frame(noise_frame), "Filtered microphone audio could not send");
+            wait_until([&] { return filtered_frames > frame; }, "Filtered encrypted audio did not reach its peer");
+        }
+        std::cout << "Filtered capture frames: " << filtered_frames
+                  << ", noise energy ratio: " << filtered_energy / original_energy << '\n';
+        require(filtered_frames == 400, "The capture test counted audio outside its marked stream");
+        require(filtered_energy < original_energy * .25,
+                "The encrypted capture path did not suppress stationary microphone noise");
+        require(engines[0]->set_noise_suppression(false) && !engines[0]->noise_suppression_enabled(),
+                "Noise suppression could not switch off without restarting the call");
+        engines[1]->audio_received = previous_audio;
+        received[1].clear();
+        require(engines[0]->send_capture_frame(noise_frame), "Unprocessed microphone audio could not send");
+        wait_until([&] { return received[1].contains(users[0]) && received[1].at(users[0]) == noise_frame; },
+                   "Disabling noise suppression did not restore exact capture bytes");
+        std::cout << "[ok] real encrypted microphone suppression and exact disabled capture bytes\n";
         QImage image(320, 240, QImage::Format_RGB32);
         image.fill(QColor(30, 220, 60));
         for (auto& engine : engines) {
@@ -594,6 +649,20 @@ int main(int argc, char** argv) {
         QCoreApplication::processEvents();
         const QPointer settings_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
         require(settings_box && settings_box->isVisible(), "The actual conference Settings control did not open its page");
+        auto* noise_toggle = settings_box->findChild<QCheckBox*>("conferenceNoiseSuppression");
+        desktop::NativeConferenceMedia* settings_media = nullptr;
+        for (auto* child : windows[0]->children()) {
+            if (auto* engine = dynamic_cast<desktop::NativeConferenceMedia*>(child)) {
+                settings_media = engine;
+            }
+        }
+        require(noise_toggle && settings_media && !noise_toggle->isChecked()
+                    && !settings_media->noise_suppression_enabled(),
+                "The actual conference did not apply its default noise suppression preference");
+        noise_toggle->click();
+        require(settings_media->noise_suppression_enabled(), "The Settings switch did not enable microphone processing");
+        noise_toggle->click();
+        require(!settings_media->noise_suppression_enabled(), "The Settings switch did not disable microphone processing");
         settings_box->findChild<QPushButton*>("conferenceMicrophone")->click();
         const QPointer device_picker(settings_box->findChild<QDialog*>("conferenceDevicePicker"));
         require(device_picker, "The actual conference microphone picker did not open");

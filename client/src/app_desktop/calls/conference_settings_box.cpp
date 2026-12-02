@@ -3,6 +3,8 @@
 #include "app_desktop/calls/conference_device_picker.h"
 
 #include <QDialog>
+#include <QCheckBox>
+#include <QSignalBlocker>
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -53,8 +55,7 @@ protected:
         constexpr int line_width = 3;
         const int spacing = std::clamp((width() - lines * line_width) / (lines - 1), 0, 5);
         for (int index = 0; index < lines; ++index) {
-            painter.setBrush(static_cast<float>(index + 1) / lines <= level_
-                ? QColor("#4db8ff") : QColor("#39424f"));
+            painter.setBrush(static_cast<float>(index + 1) / lines <= level_ ? QColor("#4db8ff") : QColor("#39424f"));
             painter.drawRoundedRect(QRectF(index * (line_width + spacing), 0, line_width, height()), 1, 1);
         }
     }
@@ -65,6 +66,73 @@ private:
     float target_ = 0.f;
 };
 
+class NoiseSuppressionToggle final : public QCheckBox {
+public:
+    explicit NoiseSuppressionToggle(QWidget* parent) : QCheckBox("Enable Noise Suppression", parent) {
+        setObjectName("conferenceNoiseSuppression");
+        setAccessibleName(text());
+        setFixedHeight(44);
+        setCursor(Qt::PointingHandCursor);
+        animation_ = new QVariantAnimation(this);
+        animation_->setDuration(120);
+        connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            progress_ = value.toReal();
+            update();
+        });
+        connect(this, &QCheckBox::toggled, this, [this](bool checked) {
+            animation_->stop();
+            animation_->setStartValue(progress_);
+            animation_->setEndValue(checked ? 1. : 0.);
+            animation_->start();
+        });
+    }
+
+    void restore_checked(bool checked) {
+        const QSignalBlocker blocker(this);
+        animation_->stop();
+        setChecked(checked);
+        progress_ = checked ? 1. : 0.;
+        update();
+    }
+
+protected:
+    bool hitButton(const QPoint& point) const override {
+        return rect().contains(point);
+    }
+
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::white);
+        painter.drawText(QRect(24, 0, width() - 100, height()), Qt::AlignVCenter | Qt::AlignLeft, text());
+        if (hasFocus()) {
+            painter.setPen(QPen(QColor("#4db8ff"), 1, Qt::DotLine));
+            painter.drawRect(rect().adjusted(20, 4, -20, -4));
+        }
+        painter.translate(width() - 58, (height() - 20) / 2);
+        if (layoutDirection() == Qt::RightToLeft) {
+            painter.translate(34, 0);
+            painter.scale(-1, 1);
+        }
+        const QColor off("#91979e");
+        const QColor on("#4db8ff");
+        const auto mix = [&](int a, int b) {
+            return qRound(a + (b - a) * progress_);
+        };
+        const QColor color(mix(off.red(), on.red()), mix(off.green(), on.green()), mix(off.blue(), on.blue()));
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawRoundedRect(QRectF(3, 3, 28, 14), 7, 7);
+        painter.setPen(QPen(color, 2));
+        painter.setBrush(QColor("#2c333d"));
+        painter.drawEllipse(QRectF(2 + qRound(14 * progress_), 2, 16, 16));
+    }
+
+private:
+    QVariantAnimation* animation_ = nullptr;
+    qreal progress_ = 0.;
+};
+
 class SettingsBox final : public QDialog {
 public:
     SettingsBox(QWidget* parent, ConferenceSettingsOptions options)
@@ -72,13 +140,11 @@ public:
         setObjectName("conferenceSettingsBox");
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle("Settings");
-        resize(360, 260);
-        setStyleSheet(
-            "QDialog{background:#2c333d;color:white;}QLabel{color:white;background:transparent;}"
-            "QPushButton{background:transparent;color:#4db8ff;border:0;padding:10px;}"
-            "QPushButton[deviceRow=true]{padding:10px 24px 8px 24px;text-align:left;}"
-            "QPushButton[deviceRow=true]:hover{background:#3a424d;}"
-        );
+        resize(360, 304);
+        setStyleSheet("QDialog{background:#2c333d;color:white;}QLabel{color:white;background:transparent;}"
+                      "QPushButton{background:transparent;color:#4db8ff;border:0;padding:10px;}"
+                      "QPushButton[deviceRow=true]{padding:10px 24px 8px 24px;text-align:left;}"
+                      "QPushButton[deviceRow=true]:hover{background:#3a424d;}");
         auto* layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 18, 0, 8);
         layout->setSpacing(0);
@@ -86,8 +152,8 @@ public:
         title->setContentsMargins(24, 0, 24, 16);
         title->setStyleSheet("font-size:16px;font-weight:600;");
         layout->addWidget(title);
-        const auto row = [&](const QString& label, const QString& name, NativeMediaDeviceKind kind,
-                             const QString& key, const QString& inherited) {
+        const auto row = [&](const QString& label, const QString& name, NativeMediaDeviceKind kind, const QString& key,
+                             const QString& inherited) {
             auto* button = new QPushButton(this);
             button->setObjectName(name);
             button->setAccessibleName(label);
@@ -111,8 +177,8 @@ public:
             });
             return value;
         };
-        speakers_ = row("Speakers", "conferenceSpeakers", NativeMediaDeviceKind::Playback,
-                        "media/call_playback_device", "media/playback_device");
+        speakers_ = row("Speakers", "conferenceSpeakers", NativeMediaDeviceKind::Playback, "media/call_playback_device",
+                        "media/playback_device");
         microphone_ = row("Microphone", "conferenceMicrophone", NativeMediaDeviceKind::Capture,
                           "media/call_capture_device", "media/capture_device");
         auto* level_wrap = new QWidget(this);
@@ -136,6 +202,12 @@ public:
             }
         });
         level_timer->start();
+        noise_ = new NoiseSuppressionToggle(this);
+        noise_->setChecked(QSettings().value("media/group_call_noise_suppression", false).toBool());
+        layout->addWidget(noise_);
+        connect(noise_, &QCheckBox::clicked, this, [this](bool enabled) {
+            save_noise_suppression(enabled);
+        });
         error_ = new QLabel(this);
         error_->setObjectName("conferenceSettingsError");
         error_->setTextFormat(Qt::PlainText);
@@ -150,12 +222,16 @@ public:
         connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
         layout->addWidget(buttons);
         if (devices_) {
-            connect(devices_, &NativeMediaDevices::devicesChanged, this, [this] { refresh(); });
+            connect(devices_, &NativeMediaDevices::devicesChanged, this, [this] {
+                refresh();
+            });
             connect(devices_, &QObject::destroyed, this, &QDialog::reject);
         }
         auto* timer = new QTimer(this);
         timer->setInterval(200);
-        connect(timer, &QTimer::timeout, this, [this] { refresh(); });
+        connect(timer, &QTimer::timeout, this, [this] {
+            refresh();
+        });
         timer->start();
         refresh();
     }
@@ -163,6 +239,36 @@ public:
 private:
     bool valid() const {
         return devices_ && (!options_.account_valid || options_.account_valid());
+    }
+
+    void save_noise_suppression(bool enabled) {
+        if (!valid()) {
+            reject();
+            return;
+        }
+        constexpr auto key = "media/group_call_noise_suppression";
+        QSettings settings;
+        const auto previous = settings.value(key);
+        settings.setValue(key, enabled);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            if (previous.isValid()) {
+                settings.setValue(key, previous);
+            } else {
+                settings.remove(key);
+            }
+            noise_->restore_checked(previous.isValid() ? previous.toBool() : false);
+            error_->setText("Could not save noise suppression. Please try again.");
+            error_->show();
+            return;
+        }
+        const auto apply = options_.apply_preferences;
+        const QPointer guard(this);
+        const auto error = apply ? apply() : QString();
+        if (guard) {
+            error_->setText(error);
+            error_->setVisible(!error.isEmpty());
+        }
     }
 
     QString device_name(NativeMediaDeviceKind kind, const QString& key, const QString& inherited) const {
@@ -184,10 +290,10 @@ private:
             reject();
             return;
         }
-        speakers_->setText(device_name(NativeMediaDeviceKind::Playback,
-            "media/call_playback_device", "media/playback_device"));
-        microphone_->setText(device_name(NativeMediaDeviceKind::Capture,
-            "media/call_capture_device", "media/capture_device"));
+        speakers_->setText(
+            device_name(NativeMediaDeviceKind::Playback, "media/call_playback_device", "media/playback_device"));
+        microphone_->setText(
+            device_name(NativeMediaDeviceKind::Capture, "media/call_capture_device", "media/capture_device"));
     }
 
     void open_picker(NativeMediaDeviceKind kind, const QString& key, const QString& inherited) {
@@ -235,6 +341,7 @@ private:
     QLabel* microphone_ = nullptr;
     QLabel* error_ = nullptr;
     MicrophoneLevelMeter* meter_ = nullptr;
+    NoiseSuppressionToggle* noise_ = nullptr;
 };
 
 } // namespace

@@ -49,3 +49,6 @@ if(MSVC)
 else()
     target_compile_options(client_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# Portable optional audio processing remains separate from the protocol core.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../audio" "${CMAKE_CURRENT_BINARY_DIR}/audio")

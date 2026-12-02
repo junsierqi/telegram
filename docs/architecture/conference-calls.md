@@ -503,7 +503,7 @@ account data.
 The synthetic native media test switches devices while muted and verifies real
 incoming encrypted PCM through the unchanged relay connection before returning
 to default devices. Physical device switching, unplug/replug behavior and the
-conference's own device-selection menu still require separate acceptance.
+physical audio quality still require external acceptance. The conference device-selection menu is covered below.
 
 
 ## Shared desktop device enumeration
@@ -546,8 +546,9 @@ are taken after layout events and checked for visible controls and an unclipped
 selected name. Original 1x/2x/3x settings masks are copied byte-for-byte from the
 pinned reference; their provenance and hashes are under `assets/application/conference`.
 
-This closes the audio selection path, not the complete Settings box. The microphone level meter is implemented below. Noise suppression and
-conditional global push-to-talk controls remain open. Join-muted administration applies
+This closes the audio selection path, not the complete Settings box. The microphone
+level meter and noise suppression are implemented below. Conditional global
+push-to-talk controls remain open. Join-muted administration applies
 to a non-conference group call and must come from group/channel call permissions,
 not a fabricated private-call option. Conditional call messages require a separate
 capability/state audit before adding a toggle. Full-page layout remains unaccepted.
@@ -606,3 +607,38 @@ checks rendered level changes and return to silence. Real native integration
 feeds a muted input through the conference meter and verifies that no peer audio
 callback receives it, then exercises ordinary encrypted audio and video. These
 checks do not establish physical microphone calibration or noise-reduction quality.
+
+
+## Local microphone noise suppression
+
+The separate static `client_audio_processing` target is C++20 without Qt or a
+platform UI. It can be configured directly with `cmake -S client/audio -B build-audio`.
+It wraps the pinned SpeexDSP 1.2.1 floating-point preprocessor and accepts exactly
+480 mono signed little-endian 16-bit samples at 48 kHz. The algorithm is our
+implementation choice, not a claim of WebRTC audio-processing equivalence.
+The upstream code, provenance hashes and redistribution notices live under
+`third_party/speexdsp`; desktop build outputs carry `licenses/SpeexDSP.txt`.
+
+Conference Settings exposes the source's **Enable Noise Suppression** row, stores
+`media/group_call_noise_suppression` locally (default disabled, matching `core_settings.h`), and applies changes
+to the existing media engine immediately. Failed saves restore the selection;
+failed activation remains visible. This is a local device preference, so there is
+no server API or account-permission change. Persistent service data remains under
+the Python service. The preference can be reused by other frontends without Qt.
+
+The actual capture path downmixes to mono, measures raw input, checks mute, applies
+the noise filter and sends encrypted frames to peers. Prepared wire-frame injection
+and remote playback bypass microphone processing. Muting cannot leak filtered
+frames; opening Settings does not create another microphone. Disabling processing
+is byte-exact, and changing modes discards the learned noise profile. Automatic
+gain control, voice activity gating and echo cancellation are not enabled here.
+
+Portable MSVC/GCC checks cover malformed frames, bypass, silence, profile reset
+and stationary-noise energy after warmup. Native integration sends deterministic
+noise through a real encrypted three-peer session, verifies attenuation at a peer,
+then disables processing and verifies exact capture bytes. The actual conference
+Settings switch is checked against the live engine; device/mute/video checks remain
+in that integration suite. These checks do not establish physical microphone,
+voice intelligibility, echo cancellation or subjective audio quality. Push to talk,
+source-complete Settings layout and the other outstanding conference workflows
+remain separate work; this node does not mark the whole page accepted.

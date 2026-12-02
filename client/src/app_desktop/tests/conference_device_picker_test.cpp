@@ -2,6 +2,7 @@
 #include "app_desktop/calls/conference_settings_box.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEvent>
@@ -53,6 +54,13 @@ bool active_input_bar(QWidget* meter) {
     const auto ratio = meter->devicePixelRatioF();
     const auto color = image.pixelColor(qRound(ratio), qRound(9 * ratio));
     return color.blue() > 220 && color.green() > 120 && color.red() < 130;
+}
+
+QColor noise_track_color(QCheckBox* toggle, bool checked) {
+    const auto image = toggle->grab().toImage();
+    const auto ratio = toggle->devicePixelRatioF();
+    const int x = toggle->width() - 58 + (checked ? 8 : 24);
+    return image.pixelColor(qRound(x * ratio), qRound(toggle->height() / 2 * ratio));
 }
 
 void discard_closed() {
@@ -163,6 +171,21 @@ int main(int argc, char** argv) {
         wait_until([&] { return active_input_bar(level_meter); }, "Real input values did not paint active meter bars");
         input_level = 0.f;
         wait_until([&] { return !active_input_bar(level_meter); }, "The microphone meter retained an old input level");
+        auto* noise = settings_box->findChild<QCheckBox*>("conferenceNoiseSuppression");
+        require(noise && !noise->isChecked(), "The default noise suppression control is missing");
+        const int before_noise = changes;
+        require(noise_track_color(noise, false) == QColor("#91979e"),
+                "The inactive toggle did not use the pinned conference color");
+        noise->click();
+        wait_until([&] { return noise_track_color(noise, true) == QColor("#4db8ff"); },
+                   "The enabled toggle did not animate to the pinned conference color");
+        require(settings.value("media/group_call_noise_suppression").toBool() && changes == before_noise + 1,
+                "Enabling noise suppression did not persist and apply immediately");
+        noise->click();
+        wait_until([&] { return noise_track_color(noise, false) == QColor("#91979e"); },
+                   "The disabled toggle retained its active appearance");
+        require(!settings.value("media/group_call_noise_suppression").toBool() && changes == before_noise + 2,
+                "Disabling noise suppression did not persist and apply immediately");
         auto* microphone = settings_box->findChild<QPushButton*>("conferenceMicrophone");
         require(microphone, "The conference Settings box has no microphone entry");
         microphone->click();
@@ -170,7 +193,7 @@ int main(int argc, char** argv) {
         require(nested, "The microphone entry did not open its real picker");
         option(nested, "preview-usb-microphone")->click();
         discard_closed();
-        require(changes == 3 && settings_box->isVisible()
+        require(changes == 5 && settings_box->isVisible()
                     && settings_box->findChild<QLabel*>("conferenceMicrophoneValue")->text() == "USB Microphone",
                 "The Settings box did not retain its page, refresh its value and apply the selected device");
         QCoreApplication::processEvents();
@@ -188,15 +211,25 @@ int main(int argc, char** argv) {
         option(nested, "default")->click();
         QCoreApplication::processEvents();
         auto* activation_error = settings_box->findChild<QLabel*>("conferenceSettingsError");
-        require(changes == 4 && settings.value(options.preference_key).toByteArray() == "default"
+        require(changes == 6 && settings.value(options.preference_key).toByteArray() == "default"
                     && activation_error && activation_error->isVisible()
                     && activation_error->text().contains("Could not activate"),
                 "A saved preference concealed its failed device activation");
         discard_closed();
-        valid = false;
-        microphone->click();
+        noise->click();
+        require(settings.value("media/group_call_noise_suppression").toBool() && changes == 7
+                    && activation_error->isVisible(),
+                "Noise suppression concealed an activation failure or lost its saved preference");
+        const QPointer reopened(desktop::create_conference_settings_box(nullptr, settings_options));
+        require(reopened && reopened->findChild<QCheckBox*>("conferenceNoiseSuppression")->isChecked(),
+                "Reopening Settings did not restore its saved noise suppression preference");
+        reopened->close();
         discard_closed();
-        require(!settings_box && changes == 4, "An expired conference Settings page remained actionable");
+        valid = false;
+        noise->click();
+        discard_closed();
+        require(!settings_box && changes == 7 && settings.value("media/group_call_noise_suppression").toBool(),
+                "An expired conference Settings page changed noise suppression");
         std::cout << "[ok] call device inheritance, persistence, hotplug, stale-account rejection and unchanged close\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

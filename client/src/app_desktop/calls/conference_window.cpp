@@ -178,6 +178,10 @@ struct ConferenceWindow::State {
             show_error(QStringLiteral("Could not switch audio devices. Check your microphone and speaker."));
             return false;
         }
+        if (!media->set_noise_suppression(QSettings().value("media/group_call_noise_suppression", false).toBool())) {
+            show_error(QStringLiteral("Could not enable noise suppression."));
+            return false;
+        }
         media->set_camera(camera_enabled, preferred_device("media/camera_device"));
         return true;
     }

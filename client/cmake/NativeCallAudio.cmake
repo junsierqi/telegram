@@ -9,7 +9,7 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         )
         target_include_directories(chat_desktop_call_audio PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
         target_compile_features(chat_desktop_call_audio PRIVATE cxx_std_20)
-        target_link_libraries(chat_desktop_call_audio PRIVATE Qt6::Network Qt6::Multimedia bcrypt)
+        target_link_libraries(chat_desktop_call_audio PRIVATE client_audio_processing Qt6::Network Qt6::Multimedia bcrypt)
         set_property(SOURCE app_desktop/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS TELEGRAM_NATIVE_CALL_AUDIO)
         target_link_libraries(app_desktop PRIVATE chat_desktop_call_audio)
         add_library(chat_desktop_conference STATIC
@@ -39,6 +39,11 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         target_link_libraries(conference_media_test PRIVATE client_core chat_desktop_call_audio Qt6::Network Qt6::Multimedia)
         target_link_libraries(conference_media_test PRIVATE chat_desktop_conference)
         foreach(target IN ITEMS app_desktop conference_media_test)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/licenses"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/speexdsp/NOTICES.txt"
+                    "$<TARGET_FILE_DIR:${target}>/licenses/SpeexDSP.txt")
             qt_add_resources(${target} conference_settings_icons PREFIX "/conference"
                 BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/conference"
                 FILES

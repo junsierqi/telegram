@@ -28,6 +28,10 @@ public:
     // Consume local capture peaks, including muted input; playback never contributes.
     float take_input_level();
     void set_camera(bool enabled, const QByteArray& device = {});
+    bool set_noise_suppression(bool enabled);
+    bool noise_suppression_enabled() const;
+    // Capture frames pass through local processing; prepared wire frames bypass it.
+    bool send_capture_frame(const QByteArray& mono_pcm);
     bool send_audio_frame(const QByteArray& mono_pcm);
     bool send_video_frame(const QImage& image);
 

@@ -148,7 +148,8 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-linux --target pcm_audio_test conference_link_test
+          cmake --build build-linux --target noise_suppressor_test pcm_audio_test conference_link_test
+          ./build-linux/client/src/core/audio/noise_suppressor_test
           ./build-linux/client/src/pcm_audio_test
           ./build-linux/client/src/conference_link_test
 
@@ -208,7 +209,8 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-macos --target pcm_audio_test conference_link_test
+          cmake --build build-macos --target noise_suppressor_test pcm_audio_test conference_link_test
+          ./build-macos/client/src/core/audio/noise_suppressor_test
           ./build-macos/client/src/pcm_audio_test
           ./build-macos/client/src/conference_link_test
 
@@ -275,7 +277,8 @@ jobs:
       - name: Check conference audio and encrypted native media
         shell: cmd
         run: |
-          cmake --build build --config Release --target pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test || exit /b 1
+          cmake --build build --config Release --target noise_suppressor_test pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test || exit /b 1
+          build\client\src\core\audio\Release\noise_suppressor_test.exe || exit /b 1
           build\client\src\Release\pcm_audio_test.exe || exit /b 1
           build\client\src\Release\media_devices_test.exe || exit /b 1
           build\client\src\Release\conference_link_test.exe || exit /b 1

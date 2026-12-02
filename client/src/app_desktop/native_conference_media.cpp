@@ -2,6 +2,7 @@
 
 #include "app_desktop/native_call_audio.h"
 #include "media/pcm_audio.h"
+#include "media/noise_suppressor.h"
 
 #include <QAudioDevice>
 #include <QAudioSink>
@@ -158,7 +159,7 @@ struct NativeConferenceMedia::State {
                 const auto mono = media::downmix_call_audio(
                     {frame.constData(), static_cast<std::size_t>(frame.size())}, input_channels);
                 if (mono) {
-                    owner->send_audio_frame(QByteArray(mono->data(), static_cast<qsizetype>(mono->size())));
+                    owner->send_capture_frame(QByteArray(mono->data(), static_cast<qsizetype>(mono->size())));
                 }
             }
         });
@@ -245,6 +246,7 @@ struct NativeConferenceMedia::State {
     std::unique_ptr<QAudioSink> sink;
     QIODevice* capture = nullptr;
     QIODevice* playback = nullptr;
+    media::NoiseSuppressor noise_suppressor;
     QByteArray capture_buffer;
     QByteArray playback_buffer;
     int input_channels = 1;
@@ -421,6 +423,35 @@ void NativeConferenceMedia::set_muted(bool muted) {
     for (auto& [user_id, peer] : state_->peers) {
         peer->transport->setMuted(muted);
     }
+}
+
+bool NativeConferenceMedia::set_noise_suppression(bool enabled) {
+    return state_->noise_suppressor.set_enabled(enabled);
+}
+
+bool NativeConferenceMedia::noise_suppression_enabled() const {
+    return state_->noise_suppressor.enabled();
+}
+
+bool NativeConferenceMedia::send_capture_frame(const QByteArray& mono_pcm) {
+    if (!state_->started || mono_pcm.size() != media::call_audio_frame_bytes) {
+        return false;
+    }
+    state_->measure_input(mono_pcm);
+    if (state_->muted) {
+        return false;
+    }
+    const auto frame = state_->noise_suppressor.process(
+        {mono_pcm.constData(), static_cast<std::size_t>(mono_pcm.size())});
+    if (!frame) {
+        return false;
+    }
+    bool sent = false;
+    const QByteArray output(frame->data(), static_cast<qsizetype>(frame->size()));
+    for (auto& [user_id, peer] : state_->peers) {
+        sent = peer->transport->sendFrame(output) || sent;
+    }
+    return sent;
 }
 
 bool NativeConferenceMedia::send_audio_frame(const QByteArray& mono_pcm) {
