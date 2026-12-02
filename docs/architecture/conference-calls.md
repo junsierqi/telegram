@@ -299,9 +299,10 @@ opens two real service-backed windows, verifies their roster/registration, uses
 the mute and owner-end buttons, and waits for both windows to close. Pinned
 Open Sans is loaded explicitly for offscreen screenshot evidence. Initial
 380x520 size and 51px heading follow `calls.style`; this does not establish
-whole-page pixel parity. Received-invite UI, received-URL activation,
-group/channel-bound voice chats, device selection, screen sharing and final
-visual acceptance remain open.
+whole-page pixel parity. Incoming invitation panels and plain-text received call
+URLs now have real service coverage as described below. Formatted URL entities
+and external URL dispatch, group/channel-bound voice chats, device selection,
+screen sharing and final visual acceptance remain open.
 
 `conference_link_box.cpp` shares to service-backed conversations and propagates
 canonical send acknowledgements to the sender's chat store. Completed sends
@@ -429,9 +430,8 @@ permissions and persistence still decide whether termination succeeds.
 and SQLite, including lost terminal replies and failed accepted-call persistence.
 The desktop fixture also checks that encrypted audio remains usable after a
 failed replacement, then retries the actual join and checks both service states.
-Private conference switching uses the checked departure flow below. Pending
-incoming-conference replacement and group/channel leave confirmation remain
-distinct open paths.
+Private conference switching uses the checked departure flow below. Group/channel
+leave confirmation remains a distinct open path.
 
 A session/account-scoped desktop reservation covers the interval from an
 explicit join/create click through presentation of its result. Incoming calls
@@ -471,3 +471,20 @@ Real TCP tests cover two logins sharing a device, no membership-query lease
 renewal, revoked/expired invitation access, lost leave replies and claim recovery.
 The desktop flow additionally restores encrypted audio/video after failed leave,
 retries a conference switch and observes that the old window does not rejoin.
+
+
+## Replacing a pending private conference invitation
+
+An explicit new join/create declines the old incoming conference invitation and
+checks its terminal response before proceeding. A lost decline reply is recovered
+through invitation status. A service failure retains the old panel and the new
+confirmation's retry action. The old panel is disabled during this operation to
+prevent a simultaneous local Answer click. An already pending acceptance must
+finish its presentation before another transition; accepted membership belonging
+to another login is never ended by declining this panel.
+
+The Qt-free helper and real TCP fixtures exercise decline failure, dropped
+terminal replies, stale UI sessions and accepted invitations on the same or a
+different login. The desktop workflow uses its real incoming panel and Join
+confirmation, and verifies that the caller remains alone in the old conference
+while the client joins only the new destination.

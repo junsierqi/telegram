@@ -568,6 +568,47 @@ void verify_call_busy(unsigned short port) {
     std::cout << "[ok] typed busy signaling and compatible durable decline history\n";
 }
 
+void verify_conference_invitation_replacement(unsigned short port) {
+    Client alice, bob, mirror;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
+                && mirror.api->connect("127.0.0.1", port), "Invitation replacement clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "invitation-receiver").ok
+                && bob.api->login("bob", "bob_pw", "invitation-caller").ok
+                && mirror.api->login("alice", "alice_pw", "invitation-receiver").ok,
+            "Invitation replacement clients could not authenticate");
+    namespace calls = telegram_like::client::calls;
+    const auto room = bob.api->create_conference("Invitation replacement fixture", {"u_alice"});
+    require(room.ok, "The invitation replacement fixture could not ring");
+    const auto pending = alice.api->pending_conference_invitations();
+    require(pending.ok && pending.invitations.size() == 1, "The pending invitation is missing");
+    const auto id = pending.invitations.front().invitation_id;
+    require(!calls::finish_conference_invitation_for_replacement(*alice.api, id, mirror.api->session_id()).ok,
+            "A stale login declined an invitation");
+    require(!calls::finish_conference_invitation_for_replacement(*alice.api, id, alice.api->session_id()).ok
+                && alice.api->get_conference_invitation(id).state == "ringing",
+            "A failed decline did not retain the ringing invitation");
+    require(calls::finish_conference_invitation_for_replacement(*alice.api, id, alice.api->session_id()).ok
+                && alice.api->get_conference_invitation(id).state == "declined"
+                && !alice.api->get_conference_membership(room.conference_id).member_here,
+            "A lost decline reply did not recover authoritative terminal state");
+    require(bob.api->end_conference(room.conference_id, room.revision).ok, "The first invitation fixture did not end");
+    for (const bool accepted_here : {false, true}) {
+        const auto next = bob.api->create_conference("Accepted invitation replacement fixture", {"u_alice"});
+        const auto ringing = alice.api->pending_conference_invitations();
+        require(next.ok && ringing.ok && ringing.invitations.size() == 1, "The accepted invitation fixture did not ring");
+        const auto invitation = ringing.invitations.front().invitation_id;
+        auto& receiver = accepted_here ? alice : mirror;
+        require(receiver.api->accept_conference_invitation(invitation).ok, "The fixture invitation did not accept");
+        const auto result = calls::finish_conference_invitation_for_replacement(
+            *alice.api, invitation, alice.api->session_id());
+        require(result.ok != accepted_here
+                    && receiver.api->get_conference_membership(next.conference_id).member_here,
+                "Invitation replacement disturbed accepted membership or raced local presentation");
+        require(bob.api->end_conference(next.conference_id, next.revision).ok, "The accepted fixture did not end");
+    }
+    std::cout << "[ok] invitation replacement checked decline failure, lost replies and exact-session acceptance\n";
+}
+
 void verify_conference_replacement(unsigned short port, bool fail_leave) {
     Client alice, bob, mirror;
     require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
@@ -768,6 +809,10 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string(argv[1]) == "--call-busy") {
             verify_call_busy(port_number(argv[2]));
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--conference-invitation-replacement") {
+            verify_conference_invitation_replacement(port_number(argv[2]));
             return 0;
         }
         if (argc == 3 && (std::string(argv[1]) == "--conference-replacement"

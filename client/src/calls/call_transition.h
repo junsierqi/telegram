@@ -22,6 +22,9 @@ struct CallReplacementResult : backend::AckResult {
 // A lost end acknowledgement is recovered by reading authoritative terminal state.
 CallReplacementResult finish_call_for_replacement(backend::ChatBackend& provider, const CallReplacement& call);
 
+backend::AckResult finish_conference_invitation_for_replacement(
+    backend::ChatBackend& provider, const std::string& invitation_id, const std::string& session_id);
+
 struct ConferenceReplacement {
     std::string conference_id;
     std::string invitation_token;

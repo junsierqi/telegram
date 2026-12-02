@@ -30,6 +30,7 @@ from scripts.validate_sticker_library import DOCUMENT, upload_sticker
 from scripts.validation_media import upload_document
 from scripts.call_transport_fixture import (
     drop_first_call_reply, defer_first_conference_reply, drop_first_conference_departure_reply,
+    drop_first_conference_decline_reply,
 )
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
@@ -105,7 +106,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
     def interrupt_first_conference_create(*args, **kwargs):
         if len(args) > 2 and args[2] in ("Replacement conference fixture", "Pending replacement busy fixture",
-                                        "Conference switch destination fixture"):
+                                        "Conference switch destination fixture", "Invitation switch ringing fixture",
+                                        "Invitation switch destination fixture"):
             replacement_create_attempts.append(kwargs.get("join_creator", True))
             return create_conference(*args, **kwargs)
         conference_create_attempts.append(kwargs.get("join_creator", True))
@@ -181,6 +183,19 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return leave_conference(actor, session_id, conference_id)
 
     app.conference_service.leave = fail_first_conference_departure
+    decline_invitation = app.conference_service.invitations.decline
+    invitation_decline_failures = []
+
+    def fail_first_invitation_decline(actor, session_id, invitation_id, reason):
+        invitation = app.state.conference_invitations.get(invitation_id)
+        record = app.state.conferences.get(invitation.conference_id) if invitation else None
+        if (args.require_native_audio and not invitation_decline_failures and actor == "u_alice"
+                and record is not None and record.title == "Invitation switch ringing fixture"):
+            invitation_decline_failures.append(invitation_id)
+            raise ServiceError(ErrorCode.UNKNOWN, "Could not decline the current call. Try again.")
+        return decline_invitation(actor, session_id, invitation_id, reason)
+
+    app.conference_service.invitations.decline = fail_first_invitation_decline
     call_heartbeats = []
     heartbeat = app.call_session_service.heartbeat
 
@@ -287,6 +302,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     dropped_conference_departures = (drop_first_conference_departure_reply(
         server, actor_user_id="u_alice", title="Replacement conference fixture")
         if args.require_native_audio else [])
+    dropped_invitation_declines = (drop_first_conference_decline_reply(
+        server, actor_user_id="u_alice", invitation_ids=invitation_decline_failures)
+                                  if args.require_native_audio else [])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
@@ -374,7 +392,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
-                for name in ("real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
+                for name in ("real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
                     source = Path(tmp) / name
                     if source.is_file():
@@ -600,6 +618,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
             call_replacement = "Calls retained live media after failed replacement and recovered a lost end reply before joining" in result.stdout
+            invitation_switch = "Calls retained failed incoming conference declines and recovered lost replies before switching" in result.stdout
             conference_switch = "Calls restored real conference media after failed leave and switched without stale rejoin" in result.stdout
             hidden_call_connected = "desktop connected call media while its panel was hidden before remote acceptance" in result.stdout
             call_login_ownership = "desktop closed a call answered by another login sharing its device ID" in result.stdout
@@ -611,7 +630,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             print("[ok ] desktop recovered a committed outgoing call after its TCP reply was lost")
             if args.require_native_audio:
                 assert call_membership and call_heartbeats and hidden_call_connected
-                assert call_replacement and replacement_create_attempts == [False, True, False]
+                assert call_replacement and replacement_create_attempts == [False, True, False, True, False]
                 assert replacement_end_failures == dropped_end_replies and len(dropped_end_replies) == 1
                 assert dropped_end_replies[0] == recovered_call.call_id
                 replacement_room, = [record for record in app.state.conferences.values()
@@ -619,6 +638,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert replacement_room.owner_user_id == "u_bob" and replacement_room.ended
                 assert deferred_join_replies == [replacement_room.conference_id]
                 assert conference_switch
+                assert invitation_switch
+                assert invitation_decline_failures == dropped_invitation_declines and len(dropped_invitation_declines) == 1
+                replaced_invitation = app.state.conference_invitations[dropped_invitation_declines[0]]
+                assert replaced_invitation.state == "declined" and replaced_invitation.detail == "declined"
+                for title in ("Invitation switch ringing fixture", "Invitation switch destination fixture"):
+                    room, = [record for record in app.state.conferences.values() if record.title == title]
+                    assert room.ended
                 assert conference_leave_failures == dropped_conference_departures == [replacement_room.conference_id]
                 destination_room, = [record for record in app.state.conferences.values()
                                      if record.title == "Conference switch destination fixture"]
@@ -923,7 +949,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + int(call_replacement) + int(conference_switch) + 2
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + int(call_replacement) + int(conference_switch) + int(invitation_switch) + 2
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

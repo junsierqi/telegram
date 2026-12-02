@@ -10814,6 +10814,39 @@ private:
             }
             const auto call = guard->has_active_phone_call() ? guard->native_call_session_ : nullptr;
             const auto window = guard->native_call_window_;
+            if (call && !call->conference_id.empty()) {
+                const auto* answer = window ? window->findChild<QPushButton*>("callAnswer") : nullptr;
+                if (answer && answer->property("callAcceptPending").toBool()) {
+                    return std::function<backend::AckResult()>([] {
+                        return backend::AckResult{false, "call_transition_pending",
+                            "The current call is still connecting. Try again."};
+                    });
+                }
+                if (window) {
+                    window->setEnabled(false);
+                }
+                return std::function<backend::AckResult()>([guard, provider, call, window, reservation] {
+                    static_cast<void>(reservation);
+                    const auto result = telegram_like::client::calls::finish_conference_invitation_for_replacement(
+                        *provider, call->id, call->actor_session_id);
+                    QMetaObject::invokeMethod(qApp, [guard, provider, call, window, result] {
+                        if (!guard || !window || guard->client_ != provider || guard->native_call_session_ != call
+                                || provider->session_id() != call->actor_session_id) {
+                            return;
+                        }
+                        if (result.ok) {
+                            call->ended_remotely.store(true);
+                            window->close();
+                        } else {
+                            window->setEnabled(true);
+                            if (auto* status = window->findChild<QLabel*>("callStateLabel")) {
+                                status->setText(qstr(result.error_message));
+                            }
+                        }
+                    }, Qt::QueuedConnection);
+                    return result;
+                });
+            }
             const telegram_like::client::calls::CallReplacement replacement{
                 call ? call->id : std::string(), call ? call->request_id : std::string(),
                 call ? call->actor_session_id : provider->session_id()};
@@ -10821,10 +10854,6 @@ private:
                 static_cast<void>(reservation);
                 if (!call) {
                     return backend::AckResult{true, {}, {}};
-                }
-                if (!call->conference_id.empty()) {
-                    return backend::AckResult{false, "call_transition_pending",
-                        "Answer or decline the current conference invitation first."};
                 }
                 const auto result = telegram_like::client::calls::finish_call_for_replacement(*provider, replacement);
                 if (result.ok) {

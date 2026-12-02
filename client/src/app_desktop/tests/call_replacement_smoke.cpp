@@ -56,6 +56,49 @@ NativeConferenceMedia* conference_media(QWidget* window) {
     return nullptr;
 }
 
+void verify_pending_invitation_switch(const CallReplacementSmokeActions& actions) {
+    const auto incoming = actions.peer->create_conference("Invitation switch ringing fixture", {actions.actor});
+    require(incoming.ok, "The old invitation fixture did not ring");
+    wait_until([] { return visible_window("nativeCallWindow"); }, "The old conference invitation did not present");
+    const QPointer old_window(visible_window("nativeCallWindow"));
+    const auto destination = actions.peer->create_conference_link("Invitation switch destination fixture");
+    require(destination.ok, "The invitation switch destination could not create");
+    const auto url = telegram_like::client::calls::conference_invitation_url(
+        {destination.conference_id, destination.link_token});
+    require(url.has_value(), "The invitation switch destination has no link");
+    actions.open_invitation(QString::fromStdString(*url));
+    wait_until([] { return visible_window("conferenceJoinBox"); }, "The invitation switch confirmation did not open");
+    const QPointer confirmation(visible_window("conferenceJoinBox"));
+    auto* join = confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+    auto* status = confirmation->findChild<QLabel*>("conferenceJoinStatus");
+    require(join && status, "The invitation switch confirmation has no join action");
+    wait_until([&] { return join->isEnabled(); }, "The invitation switch preview did not load");
+    join->click();
+    wait_until([&] { return old_window && old_window->isEnabled() && join->isEnabled() && status->isVisible(); },
+               "Failed invitation decline did not retain the old panel and new join retry");
+    require(actions.peer->get_conference(destination.conference_id).participants.empty()
+                && actions.peer->get_conference(incoming.conference_id).pending_invited_user_ids.size() == 1,
+            "Failed invitation decline joined the next conference or stopped the old ring");
+    if (!actions.evidence_dir.isEmpty()) {
+        require(confirmation->grab().save(QDir(actions.evidence_dir).filePath("real-invitation-switch-retry.png")),
+                "Invitation switch retry render failed");
+    }
+    join->click();
+    wait_until([&] {
+        return !old_window && visible_window("conferenceWindow")
+            && actions.peer->get_conference(destination.conference_id).participants.size() == 1;
+    }, "A lost invitation decline reply blocked the next conference");
+    const auto old = actions.peer->get_conference(incoming.conference_id);
+    require(old.ok && old.pending_invited_user_ids.empty() && old.participants.size() == 1
+                && old.participants.front().user_id == actions.peer->user_id(),
+            "Invitation replacement accepted the old ring or ended the caller's conference");
+    require(actions.peer->end_conference(incoming.conference_id, old.revision).ok
+                && actions.peer->end_conference(destination.conference_id, destination.revision).ok,
+            "Invitation replacement fixtures could not end");
+    wait_until([] { return !visible_window("conferenceWindow"); }, "The invitation switch destination did not close");
+    std::cout << "[ok ] Calls retained failed incoming conference declines and recovered lost replies before switching\n";
+}
+
 void verify_conference_switch(const CallReplacementSmokeActions& actions, const backend::ConferenceResult& origin) {
     const QPointer old_window(visible_window("conferenceWindow"));
     require(old_window, "The old conference window is missing before switching");
@@ -182,6 +225,7 @@ void verify_call_replacement_workflow(const CallReplacementSmokeActions& actions
                 && joined.participants.front().user_id == actions.actor,
             "The desktop did not end the old call before joining its new conference");
     verify_conference_switch(actions, invitation);
+    verify_pending_invitation_switch(actions);
     std::cout << "[ok ] Calls retained live media after failed replacement and recovered a lost end reply before joining\n";
 }
 

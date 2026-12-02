@@ -59,6 +59,20 @@ def drop_first_conference_departure_reply(server: Any, *, actor_user_id: str, ti
     return _drop_first_reply(server, matches, "conference_id")
 
 
+def drop_first_conference_decline_reply(
+        server: Any, *, actor_user_id: str, invitation_ids: list[str] | None = None) -> list[str]:
+    def matches(envelope):
+        payload = envelope.get("payload", {})
+        return (envelope.get("type") == "conference_invitation"
+                and not envelope.get("correlation_id", "").startswith("push_")
+                and envelope.get("actor_user_id") == actor_user_id
+                and payload.get("callee_user_id") == actor_user_id
+                and payload.get("state") == "declined" and payload.get("detail") == "declined"
+                and (invitation_ids is None or payload.get("invitation_id") in invitation_ids))
+
+    return _drop_first_reply(server, matches, "invitation_id")
+
+
 def defer_first_conference_reply(server: Any, *, title: str, delay_seconds: float = 1.5) -> list[str]:
     """Delay one real join ACK while allowing later pushes and requests through."""
     deferred: list[str] = []

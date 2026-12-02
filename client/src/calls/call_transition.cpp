@@ -79,6 +79,45 @@ CallReplacementResult finish_call_for_replacement(backend::ChatBackend& provider
     return fail(state.error_code, state.error_message);
 }
 
+backend::AckResult finish_conference_invitation_for_replacement(
+        backend::ChatBackend& provider, const std::string& invitation_id, const std::string& session_id) {
+    const auto actor = provider.user_id();
+    const auto valid_session = [&] {
+        return !session_id.empty() && provider.session_id() == session_id
+            && !actor.empty() && provider.user_id() == actor;
+    };
+    if (!valid_session()) {
+        return {false, "invalid_session", {}};
+    }
+    if (invitation_id.empty()) {
+        return {false, "invalid_input_payload", {}};
+    }
+    const auto declined = provider.decline_conference_invitation(invitation_id, "declined");
+    if (!valid_session()) {
+        return {false, "invalid_session", {}};
+    }
+    const auto terminal = [&](const backend::ConferenceCallInvitation& state) {
+        return state.ok && state.invitation_id == invitation_id && state.callee_user_id == actor
+            && (state.state == "declined" || state.state == "missed" || state.state == "canceled"
+                || (state.state == "accepted" && !state.accepted_here));
+    };
+    if (terminal(declined)) {
+        return {true, {}, {}};
+    }
+    const auto observed = provider.get_conference_invitation(invitation_id);
+    if (!valid_session()) {
+        return {false, "invalid_session", {}};
+    }
+    if (terminal(observed)) {
+        return {true, {}, {}};
+    }
+    if (observed.ok && observed.state == "accepted" && observed.accepted_here) {
+        return {false, "call_transition_pending", "The current call is still connecting. Try again."};
+    }
+    return {false, declined.error_code.empty() ? "bad_response" : declined.error_code,
+        "Could not decline the current call. Try again."};
+}
+
 ConferenceReplacementResult finish_conference_for_replacement(
         backend::ChatBackend& provider, const ConferenceReplacement& call) {
     ConferenceReplacementResult result;
