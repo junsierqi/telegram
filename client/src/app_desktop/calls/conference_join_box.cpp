@@ -277,9 +277,22 @@ void ConferenceJoinBox::join_call() {
     const auto actor = state.options.actor_user_id;
     const auto session = state.session_id;
     const QPointer guard(this);
-    std::thread([provider, invitation, actor, session, guard] {
-        const auto result = provider->join_conference(invitation.conference_id, invitation.token);
-        QMetaObject::invokeMethod(qApp, [guard, result, provider, actor, session, invitation] {
+    const auto replace = state.options.prepare_call_replacement
+        ? state.options.prepare_call_replacement() : std::function<backend::AckResult()>{};
+    std::thread([provider, invitation, actor, session, guard, replace] {
+        backend::ConferenceResult result;
+        const auto replaced = replace ? replace() : backend::AckResult{true, {}, {}};
+        if (!replaced.ok) {
+            result.error_code = replaced.error_code;
+            result.error_message = replaced.error_message;
+        } else if (provider->user_id() == actor && provider->session_id() == session) {
+            result = provider->join_conference(invitation.conference_id, invitation.token);
+        } else {
+            result.error_code = "invalid_session";
+        }
+        QMetaObject::invokeMethod(qApp, [guard, result, provider, actor, session, invitation,
+                                       replacement_failed = !replaced.ok, replace] {
+            static_cast<void>(replace);
             if (!guard || !guard->state_->valid()) {
                 if (result.ok) {
                     std::thread([provider, actor, session, id = result.conference_id,
@@ -295,8 +308,8 @@ void ConferenceJoinBox::join_call() {
             state.busy = false;
             state.render();
             if (!result.ok) {
-                if (result.error_code == "call_participant_denied" || result.error_code == "unknown_call"
-                        || result.error_code == "call_already_terminal") {
+                if (!replacement_failed && (result.error_code == "call_participant_denied" || result.error_code == "unknown_call"
+                        || result.error_code == "call_already_terminal")) {
                     state.preview.ok = false;
                     state.render();
                 }

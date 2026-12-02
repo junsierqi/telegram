@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer
 from scripts.validate_sticker_library import DOCUMENT, upload_sticker
 from scripts.validation_media import upload_document
-from scripts.call_transport_fixture import drop_first_call_reply
+from scripts.call_transport_fixture import drop_first_call_reply, defer_first_conference_reply
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.main import _build_call_media_grant
@@ -99,8 +99,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     relay.call_grant = _build_call_media_grant(app.state)
     create_conference = app.conference_service.create
     conference_create_attempts = []
+    replacement_create_attempts = []
 
     def interrupt_first_conference_create(*args, **kwargs):
+        if len(args) > 2 and args[2] in ("Replacement conference fixture", "Pending replacement busy fixture"):
+            replacement_create_attempts.append(kwargs.get("join_creator", True))
+            return create_conference(*args, **kwargs)
         conference_create_attempts.append(kwargs.get("join_creator", True))
         time.sleep(0.1)
         if len(conference_create_attempts) == 1:
@@ -143,6 +147,24 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return delete_call_history(user_id, call_id, delete_all, for_everyone)
 
     app.call_session_service.delete_history = observe_call_history_delete
+    end_call = app.call_session_service.end
+    replacement_end_failures = []
+
+    def fail_first_replacement_end(call_id, actor, device_id, *, session_id=""):
+        record = app.state.calls.get(call_id)
+        if (args.require_native_audio and not replacement_end_failures and record is not None
+                and actor == record.caller_user_id == "u_alice" and record.state == "accepted"):
+            replacement_end_failures.append(call_id)
+
+            def fail_save(state):
+                assert call_id in state.call_history, "Replacement did not reach durable terminal history"
+                raise OSError("Could not save the current call. Try again.")
+
+            with patch.object(InMemoryState, "save_runtime_state", fail_save):
+                return end_call(call_id, actor, device_id, session_id=session_id)
+        return end_call(call_id, actor, device_id, session_id=session_id)
+
+    app.call_session_service.end = fail_first_replacement_end
     call_heartbeats = []
     heartbeat = app.call_session_service.heartbeat
 
@@ -243,6 +265,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app.contacts_service.list = delayed_contacts
     server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
     dropped_call_replies = drop_first_call_reply(server)
+    dropped_end_replies = drop_first_call_reply(server, state="ended") if args.require_native_audio else []
+    deferred_join_replies = (defer_first_conference_reply(server, title="Replacement conference fixture")
+                             if args.require_native_audio else [])
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     relay_thread = threading.Thread(target=relay.serve_forever, daemon=True)
     thread.start()
@@ -330,7 +355,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
-                for name in ("real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
+                for name in ("real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
                     source = Path(tmp) / name
                     if source.is_file():
@@ -555,6 +580,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert native_passcode, "Windows did not complete the local passcode workflow"
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
+            call_replacement = "Calls retained live media after failed replacement and recovered a lost end reply before joining" in result.stdout
             hidden_call_connected = "desktop connected call media while its panel was hidden before remote acceptance" in result.stdout
             call_login_ownership = "desktop closed a call answered by another login sharing its device ID" in result.stdout
             assert call_login_ownership
@@ -565,6 +591,21 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             print("[ok ] desktop recovered a committed outgoing call after its TCP reply was lost")
             if args.require_native_audio:
                 assert call_membership and call_heartbeats and hidden_call_connected
+                assert call_replacement and replacement_create_attempts == [False, True]
+                assert replacement_end_failures == dropped_end_replies and len(dropped_end_replies) == 1
+                assert dropped_end_replies[0] == recovered_call.call_id
+                replacement_room, = [record for record in app.state.conferences.values()
+                                     if record.title == "Replacement conference fixture"]
+                assert replacement_room.owner_user_id == "u_bob" and replacement_room.ended
+                assert deferred_join_replies == [replacement_room.conference_id]
+                pending_busy, = [record for record in app.state.conferences.values()
+                                 if record.title == "Pending replacement busy fixture"]
+                assert pending_busy.ended
+                pending_invitation, = [record for record in app.state.conference_invitations.values()
+                                       if record.conference_id == pending_busy.conference_id]
+                assert pending_invitation.state == "declined" and pending_invitation.detail == "busy"
+
+
                 assert any(actor == "u_alice" and app.state.calls[call_id].caller_session_id == session_id
                            for call_id, actor, session_id in call_heartbeats)
                 assert native_audio, "Windows desktop audio support was required for this run"
@@ -856,7 +897,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + 2
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + int(call_replacement) + 2
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

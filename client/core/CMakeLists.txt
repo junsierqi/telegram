@@ -14,6 +14,8 @@ add_library(client_core STATIC
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
+    "${core_sources}/calls/call_transition.cpp"
+    "${core_sources}/calls/call_transition.h"
     "${core_sources}/remote_control/remote_session_controller.cpp"
     "${core_sources}/net/socket_error.cpp"
     "${core_sources}/net/socket_subsystem.cpp"

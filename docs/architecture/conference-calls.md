@@ -406,3 +406,37 @@ The service uses its own invitation membership snapshot because Telegram's
 closed server cannot establish our participant-selection semantics. This does
 not mark conference action timeline messages implemented. Legacy providers that
 omit the optional identity list keep the existing panel without a summary.
+
+
+## Replacing an ordinary call with a private conference
+
+The pinned `calls_instance.cpp::startOrJoinConferenceCall` destroys the current
+call before starting a private conference, except for explicit migration. The
+shared Qt-free `calls::finish_call_for_replacement` reads the old call, declines
+an incoming ring or ends an owned outgoing/accepted call, and verifies a durable
+terminal acknowledgement. A lost end reply is recovered through status lookup.
+Another login sharing a device ID cannot end the accepted call. A failed durable
+end leaves the old call active and prevents the conference join/create operation.
+
+Desktop join confirmations, owned-link Join, and immediate conference creation
+prepare a current-call snapshot on the GUI thread and run termination before the
+new service operation. Successful termination closes only that exact old panel;
+creating an idle invitation link does not end the phone call. Failed replacement
+retains the join confirmation and its retry action. The provider's normal Python
+permissions and persistence still decide whether termination succeeds.
+
+`scripts/validate_call_replacement.py` exercises the real C++ helper against JSON
+and SQLite, including lost terminal replies and failed accepted-call persistence.
+The desktop fixture also checks that encrypted audio remains usable after a
+failed replacement, then retries the actual join and checks both service states.
+Private-conference-to-conference switching and pending incoming-conference
+replacement remain separate open paths; the existing conference window still
+activates instead of switching. Group/channel leave confirmation is also distinct.
+
+A session/account-scoped desktop reservation covers the interval from an
+explicit join/create click through presentation of its result. Incoming calls
+remain busy during this interval even after the old panel closes. Reservation
+lifetime extends through the GUI result callback, including failed requests and
+cancelled dialogs; a worker returning is not sufficient to release it. The
+integration fixture delays a real join reply while allowing other TCP messages
+through and verifies busy rejection without creating another incoming panel.

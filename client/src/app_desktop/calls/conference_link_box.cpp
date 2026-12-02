@@ -210,9 +210,21 @@ void ConferenceLinkBox::join_call() {
     const auto actor = state.options.actor_user_id;
     const auto session = state.session_id;
     const QPointer guard(this);
-    std::thread([provider, invitation, guard, actor, session] {
-        const auto result = provider->join_conference(invitation.conference_id, invitation.link_token);
-        QMetaObject::invokeMethod(qApp, [guard, provider, actor, session, result, token = invitation.link_token] {
+    const auto replace = state.options.prepare_call_replacement
+        ? state.options.prepare_call_replacement() : std::function<backend::AckResult()>{};
+    std::thread([provider, invitation, guard, actor, session, replace] {
+        backend::ConferenceResult result;
+        const auto replaced = replace ? replace() : backend::AckResult{true, {}, {}};
+        if (!replaced.ok) {
+            result.error_code = replaced.error_code;
+            result.error_message = replaced.error_message;
+        } else if (provider->user_id() == actor && provider->session_id() == session) {
+            result = provider->join_conference(invitation.conference_id, invitation.link_token);
+        } else {
+            result.error_code = "invalid_session";
+        }
+        QMetaObject::invokeMethod(qApp, [guard, provider, actor, session, result, replace, token = invitation.link_token] {
+            static_cast<void>(replace);
             if (!guard || !guard->state_->valid()) {
                 if (result.ok && provider->user_id() == actor && provider->session_id() == session) {
                     const auto id = result.conference_id;

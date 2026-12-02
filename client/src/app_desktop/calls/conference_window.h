@@ -27,6 +27,8 @@ struct ConferenceWindowOptions {
     QColor button_background{"#3a424d"};
     QColor leave_background{"#dc5353"};
     bool synthetic_media = false;
+    using CallReplacementOperation = std::function<backend::AckResult()>;
+    std::function<CallReplacementOperation()> prepare_call_replacement;
 };
 
 class ConferenceWindow final : public QMainWindow {

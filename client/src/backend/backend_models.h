@@ -2,6 +2,7 @@
 
 #include "media/document_media.h"
 
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>

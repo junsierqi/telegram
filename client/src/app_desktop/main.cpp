@@ -40,7 +40,9 @@
 #include "app_desktop/calls/conference_invitation_summary.h"
 #include "app_desktop/tests/conference_invitation_smoke.h"
 #include "app_desktop/tests/call_membership_smoke.h"
+#include "app_desktop/tests/call_replacement_smoke.h"
 #include "calls/conference_link.h"
+#include "calls/call_transition.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
 #include "app_desktop/desktop_media_pip.h"
@@ -10777,6 +10779,61 @@ private:
                 && guard->store_.current_user_id() == actor && guard->store_.account_scope() == scope
                 && guard->session_generation_ == generation;
         };
+        options.prepare_call_replacement = [guard, provider] {
+            if (!guard || !provider) {
+                return std::function<backend::AckResult()>([] {
+                    return backend::AckResult{false, "invalid_session", {}};
+                });
+            }
+            if (guard->conference_join_pending()) {
+                return std::function<backend::AckResult()>([] {
+                    return backend::AckResult{false, "call_transition_pending", "Another call is still starting."};
+                });
+            }
+            auto pending = std::make_shared<PendingConferenceJoin>();
+            pending->provider = provider;
+            pending->session_id = provider->session_id();
+            pending->generation = guard->session_generation_;
+            guard->pending_conference_join_ = pending;
+            struct Reservation {
+                explicit Reservation(std::shared_ptr<PendingConferenceJoin> value) : pending(std::move(value)) {
+                    pending->count.fetch_add(1);
+                }
+                ~Reservation() {
+                    pending->count.fetch_sub(1);
+                }
+                std::shared_ptr<PendingConferenceJoin> pending;
+            };
+            const auto reservation = std::make_shared<Reservation>(pending);
+            const auto call = guard->has_active_phone_call() ? guard->native_call_session_ : nullptr;
+            const auto window = guard->native_call_window_;
+            const telegram_like::client::calls::CallReplacement replacement{
+                call ? call->id : std::string(), call ? call->request_id : std::string(),
+                call ? call->actor_session_id : provider->session_id()};
+            return std::function<backend::AckResult()>([guard, provider, call, window, replacement, reservation] {
+                static_cast<void>(reservation);
+                if (!call) {
+                    return backend::AckResult{true, {}, {}};
+                }
+                if (!call->conference_id.empty()) {
+                    return backend::AckResult{false, "call_transition_pending",
+                        "Answer or decline the current conference invitation first."};
+                }
+                const auto result = telegram_like::client::calls::finish_call_for_replacement(*provider, replacement);
+                if (result.ok) {
+                    QMetaObject::invokeMethod(qApp, [guard, provider, call, window, replacement] {
+                        if (guard && window && guard->client_ == provider
+                                && provider->session_id() == replacement.session_id
+                                && guard->native_call_session_ == call) {
+                            call->ended_remotely.store(true);
+                            window->close();
+                            guard->refresh_open_call_history();
+                        }
+                    }, Qt::QueuedConnection);
+                }
+                return backend::AckResult{result.ok, result.error_code, result.error_message};
+            });
+        };
         options.synthetic_media = args_.ui_preview || args_.gui_smoke || args_.ui_workflow_smoke;
         options.display_name = [guard](const std::string& id) {
             return guard ? guard->sender_names_.value(qstr(id), qstr(id)) : QString();
@@ -10962,14 +11019,26 @@ private:
                 note->hide();
             }
         };
+        const auto replace = !link_only && options.prepare_call_replacement
+            ? options.prepare_call_replacement() : std::function<backend::AckResult()>{};
         set_busy(true);
         std::thread([provider, invitees = std::move(invitees), guard, valid, link_only,
-                     picker, history, picker_bound, session_id, set_busy, video_users = std::move(video_users)] {
-            const auto result = link_only ? provider->create_conference_link({})
-                : provider->create_conference_with_options({}, invitees, video_users);
+                     picker, history, picker_bound, session_id, set_busy, replace, video_users = std::move(video_users)] {
+            backend::ConferenceResult result;
+            const auto replaced = replace ? replace() : backend::AckResult{true, {}, {}};
+            if (!replaced.ok) {
+                result.error_code = replaced.error_code;
+                result.error_message = replaced.error_message;
+            } else if (provider->session_id() != session_id) {
+                result.error_code = "invalid_session";
+            } else {
+                result = link_only ? provider->create_conference_link({})
+                    : provider->create_conference_with_options({}, invitees, video_users);
+            }
             QMetaObject::invokeMethod(qApp, [result, guard, valid, link_only, provider,
-                                           picker, history, picker_bound, session_id, set_busy,
+                                           picker, history, picker_bound, session_id, set_busy, replace,
                                            video = !video_users.empty()] {
+                static_cast<void>(replace);
                 if (!valid() || (picker_bound && (!picker || !picker->isVisible()))) {
                     if (result.ok && provider->session_id() == session_id) {
                         std::thread([provider, result, session_id] {
@@ -11340,6 +11409,13 @@ private:
         dialog->move(call->geometry().center()-QPoint(dialog->width()/2,dialog->height()/2)); dialog->show();
     }
 
+    struct PendingConferenceJoin {
+        std::weak_ptr<backend::ChatBackend> provider;
+        std::string session_id;
+        quint64 generation = 0;
+        std::atomic_uint count{0};
+    };
+
     struct CallWindowSession {
         std::string id;
         std::string request_id;
@@ -11520,7 +11596,7 @@ private:
             if (local_desktop_locked_ || matching) {
                 return;
             }
-            if (has_active_phone_call() || first_top_level("conferenceWindow")) {
+            if (has_active_phone_call() || conference_join_pending() || first_top_level("conferenceWindow")) {
                 const auto provider = client_;
                 std::thread([provider, id = invitation.invitation_id] {
                     static_cast<void>(provider->decline_conference_invitation(id, "busy"));
@@ -11650,6 +11726,13 @@ private:
         };
     }
 
+    bool conference_join_pending() const {
+        const auto pending = pending_conference_join_;
+        return pending && pending->provider.lock() == client_ && client_
+            && pending->session_id == client_->session_id() && pending->generation == session_generation_
+            && pending->count.load() > 0;
+    }
+
     bool has_active_phone_call() const {
         const auto call = native_call_session_;
         return native_call_window_ && call && !call->closed.load() && !call->ended_remotely.load()
@@ -11677,7 +11760,7 @@ private:
             const bool active_panel = has_active_phone_call();
             const bool another_call = active_panel && call->id != event.call_id;
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
-            const bool conference_active = first_top_level("conferenceWindow") != nullptr;
+            const bool conference_active = first_top_level("conferenceWindow") != nullptr || conference_join_pending();
 #else
             const bool conference_active = false;
 #endif
@@ -38029,7 +38112,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 camera->click();
                 std::cout << "[ok ] desktop confirmed, cancelled and stopped screen sharing through the call relay\n";
 #endif
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                desktop_ui::CallReplacementSmokeActions replacement;
+                replacement.peer = remote;
+                replacement.actor = store_.current_user_id();
+                replacement.call_id = dialed;
+                replacement.phone_window = native_call_window_;
+                replacement.evidence_dir = qstr(args_.smoke_save_dir);
+                replacement.open_invitation = [this](const QString& url) { show_conference_invitation(url); };
+                replacement.verify_old_media = [&] {
+                    heardByPeer.clear();
+                    const QByteArray after_failure(960, 'r');
+                    require(audio->sendFrame(after_failure) && wait_for([&] { return heardByPeer == after_failure; }),
+                            "Failed call replacement interrupted the existing encrypted audio");
+                };
+                desktop_ui::verify_call_replacement_workflow(replacement);
+#else
                 hangup->click();
+#endif
                 require(wait_for([&] { return !native_call_window_ && ended->load(); }),
                     "desktop hangup did not signal the remote participant");
                 std::cout << "[ok ] desktop dialed from the chat header, received remote answer and signaled hangup\n";
@@ -50675,6 +50775,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QHash<QString,QString> preview_wallet_currencies_;
     QPointer<QMainWindow> native_call_window_;
     std::shared_ptr<CallWindowSession> native_call_session_;
+    std::shared_ptr<PendingConferenceJoin> pending_conference_join_;
     QPointer<desktop_ui::IncomingCallController> incoming_calls_controller_;
     std::weak_ptr<backend::ChatBackend> incoming_calls_owner_;
     quint64 incoming_calls_generation_ = 0;

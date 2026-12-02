@@ -283,6 +283,7 @@ jobs:
           python scripts\validate_conference_invitations.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_call_busy.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_call_membership.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
+          python scripts\validate_call_replacement.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_incoming_calls.py --binary build\client\src\Release\core_service_chain_test.exe --qt-binary build\client\src\Release\call_control_test.exe || exit /b 1
 
       - name: Run download policy and history tests

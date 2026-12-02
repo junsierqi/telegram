@@ -1,5 +1,6 @@
 #include "backend/chat_backend.h"
 #include "chat/chat_store.h"
+#include "calls/call_transition.h"
 #include "transport/control_plane_client.h"
 
 #include <algorithm>
@@ -385,6 +386,54 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_call_replacement(unsigned short port, bool fail_storage) {
+    Client alice, bob, mirror;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
+                && mirror.api->connect("127.0.0.1", port), "Call replacement clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "replacement-alice").ok
+                && bob.api->login("bob", "bob_pw", "replacement-bob").ok
+                && mirror.api->login("alice", "alice_pw", "replacement-alice").ok,
+            "Call replacement clients could not authenticate");
+    namespace calls = telegram_like::client::calls;
+    const auto call = alice.api->call_invite_with_options("u_bob", {}, "audio", {.request_id = "replacement-intent"});
+    require(call.ok, "Call replacement could not ring");
+    if (fail_storage) {
+        require(bob.api->call_accept(call.call_id).ok, "The failed replacement fixture could not connect");
+    }
+    const calls::CallReplacement request{{}, "replacement-intent", alice.api->session_id()};
+    const auto replaced = calls::finish_call_for_replacement(*alice.api, request);
+    if (fail_storage) {
+        require(!replaced.ok && alice.api->get_call(call.call_id).state == "accepted"
+                    && alice.api->list_call_history({}, 20).entries.empty(),
+                "Failed durable termination falsely completed call replacement");
+        std::cout << "[ok] call replacement retained the live call after durable end failed\n";
+        return;
+    }
+    require(replaced.ok && replaced.call_id == call.call_id
+                && alice.api->get_call(call.call_id).state == "canceled",
+            "A pending outgoing request was not ended before replacement");
+    require(calls::finish_call_for_replacement(*alice.api, request).ok,
+            "An already terminal call blocked replacement");
+    const auto incoming = bob.api->call_invite("u_alice", {}, "audio");
+    require(incoming.ok && calls::finish_call_for_replacement(*alice.api,
+                {incoming.call_id, {}, alice.api->session_id()}).ok
+                && bob.api->get_call(incoming.call_id).state == "declined",
+            "Replacing an incoming ring tried to end it instead of declining it");
+    const auto live = alice.api->call_invite("u_bob", {}, "audio");
+    require(live.ok && bob.api->call_accept(live.call_id).ok, "Live replacement fixture could not connect");
+    require(!calls::finish_call_for_replacement(*mirror.api,
+                {live.call_id, {}, mirror.api->session_id()}).ok
+                && alice.api->get_call(live.call_id).state == "accepted",
+            "Another login sharing the device ID terminated the active call");
+    require(!calls::finish_call_for_replacement(*alice.api,
+                {live.call_id, {}, mirror.api->session_id()}).ok,
+            "A stale UI session replaced a current login's call");
+    require(calls::finish_call_for_replacement(*alice.api,
+                {live.call_id, {}, alice.api->session_id()}).ok,
+            "The exact caller could not finish its accepted call");
+    std::cout << "[ok] shared call replacement handled ringing, accepted, terminal and exact-session ownership\n";
+}
+
 void verify_call_request_recovery(unsigned short port) {
     Client alice, bob;
     require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
@@ -620,6 +669,11 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && (std::string(argv[1]) == "--call-replacement"
+                || std::string(argv[1]) == "--call-replacement-failure")) {
+            verify_call_replacement(port_number(argv[2]), std::string(argv[1]) == "--call-replacement-failure");
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--call-request-recovery") {
             verify_call_request_recovery(port_number(argv[2]));
             return 0;

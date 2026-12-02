@@ -29,6 +29,8 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         target_sources(app_desktop PRIVATE
             app_desktop/tests/call_membership_smoke.cpp
             app_desktop/tests/call_membership_smoke.h
+            app_desktop/tests/call_replacement_smoke.cpp
+            app_desktop/tests/call_replacement_smoke.h
             app_desktop/tests/conference_invitation_smoke.cpp
             app_desktop/tests/conference_invitation_smoke.h
         )
