@@ -1,10 +1,16 @@
 #include "app_desktop/native_conference_media.h"
 #include "app_desktop/calls/conference_window.h"
+#include "app_desktop/calls/conference_link_box.h"
+#include "calls/conference_link.h"
 #include "media/pcm_audio.h"
 #include "transport/control_plane_client.h"
 
 #include <QElapsedTimer>
+#include <QEvent>
 #include <QApplication>
+#include <QClipboard>
+#include <QLineEdit>
+#include <QLabel>
 #include <QAbstractButton>
 #include <QFontDatabase>
 #include <QListWidget>
@@ -37,6 +43,7 @@ void wait_until(Condition condition, const char* message, int timeout_ms = 5000)
     timer.start();
     while (!condition() && timer.elapsed() < timeout_ms) {
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QThread::msleep(2);
     }
     require(condition(), message);
@@ -186,6 +193,87 @@ int main(int argc, char** argv) {
             engine.reset();
         }
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const auto invitation = clients[0]->create_conference_link("Link integration");
+        require(invitation.ok && invitation.participants.empty(), "Link creation joined a call");
+        desktop::ConferenceWindowOptions link_options;
+        link_options.provider = clients[0];
+        link_options.actor_user_id = users[0];
+        QPointer link_box = new desktop::ConferenceLinkBox(link_options, invitation);
+        link_box->show();
+        link_box->findChild<QPushButton*>("conferenceLinkCopy")->click();
+        const auto old_url = QApplication::clipboard()->text();
+        require(telegram_like::client::calls::parse_conference_invitation(old_url.toStdString()).has_value(),
+                "Call link copy did not contain a valid invitation");
+        link_box->findChild<QPushButton*>("conferenceLinkRotate")->click();
+        wait_until([&] { return link_box->findChild<QLineEdit*>("conferenceLinkValue")->text() != old_url; },
+                   "Link rotation did not update the visible URL");
+        auto fresh_url = link_box->findChild<QLineEdit*>("conferenceLinkValue")->text();
+        const auto before_external_rotation = clients[0]->get_conference(invitation.conference_id);
+        require(clients[0]->rotate_conference_link(invitation.conference_id, before_external_rotation.revision).ok,
+                "External link rotation failed");
+        wait_until([&] {
+            return link_box->findChild<QLineEdit*>("conferenceLinkValue")->text().isEmpty()
+                && !link_box->findChild<QPushButton*>("conferenceLinkCopy")->isEnabled();
+        }, "The link box kept advertising a secret replaced on another device");
+        link_box->findChild<QPushButton*>("conferenceLinkRotate")->click();
+        wait_until([&] { return !link_box->findChild<QLineEdit*>("conferenceLinkValue")->text().isEmpty(); },
+                   "The owner could not create a replacement link");
+        fresh_url = link_box->findChild<QLineEdit*>("conferenceLinkValue")->text();
+        int shared_acknowledgements = 0;
+        link_box->message_sent = [&](const std::string& id, const auto& message) {
+            require(id == "conv_alice_bob" && message.ok && message.text == fresh_url.toStdString(),
+                    "The share callback lost its canonical service message");
+            ++shared_acknowledgements;
+        };
+        require(clients[1]->join_conference(invitation.conference_id, invitation.link_token).error_code
+                    == "call_participant_denied", "The UI retained a revoked call link");
+        link_box->findChild<QPushButton*>("conferenceLinkShare")->click();
+        auto* share_box = link_box->findChild<QDialog*>("conferenceLinkShareBox");
+        auto* chats = share_box ? share_box->findChild<QListWidget*>("conferenceShareChats") : nullptr;
+        require(chats, "Real call link share picker did not open");
+        wait_until([&] { return chats->count() > 0; }, "The share picker did not load real conversations");
+        bool selected = false;
+        for (int row = 0; row < chats->count(); ++row) {
+            if (chats->item(row)->data(Qt::UserRole).toString() == "conv_alice_bob") {
+                chats->item(row)->setSelected(true);
+                selected = true;
+            }
+        }
+        require(selected, "Share fixture conversation missing");
+        QPointer share_guard(share_box);
+        share_box->findChild<QPushButton*>("conferenceShareSend")->click();
+        wait_until([&] { return !share_guard && shared_acknowledgements == 1; },
+                   "The shared call link did not receive a service ACK");
+        const auto delivered = clients[1]->conversation_sync();
+        bool found_link = false;
+        for (const auto& chat : delivered.conversations) {
+            for (const auto& message : chat.messages) {
+                found_link = found_link || message.text == fresh_url.toStdString();
+            }
+        }
+        require(found_link, "The recipient did not receive the actual call link");
+        link_box->findChild<QPushButton*>("conferenceLinkShare")->click();
+        auto* closing_share = link_box->findChild<QDialog*>("conferenceLinkShareBox");
+        auto* closing_chats = closing_share->findChild<QListWidget*>("conferenceShareChats");
+        wait_until([&] { return closing_chats->count() > 0; }, "Closing share fixture did not load");
+        for (int row = 0; row < closing_chats->count(); ++row) {
+            if (closing_chats->item(row)->data(Qt::UserRole).toString() == "conv_alice_bob") {
+                closing_chats->item(row)->setSelected(true);
+            }
+        }
+        closing_share->findChild<QPushButton*>("conferenceShareSend")->click();
+        closing_share->reject();
+        wait_until([&] { return shared_acknowledgements == 2; },
+                   "Closing the picker lost the ACK of an already submitted share");
+        bool joined_from_link = false;
+        link_box->joined = [&](const auto& result, const auto& token) {
+            joined_from_link = result.ok && !token.empty() && result.participants.size() == 1;
+        };
+        link_box->findChild<QPushButton*>("conferenceLinkJoin")->click();
+        wait_until([&] { return joined_from_link && !link_box; }, "Open call did not join through the real service");
+        const auto link_state = clients[0]->get_conference(invitation.conference_id);
+        require(clients[0]->end_conference(invitation.conference_id, link_state.revision).ok,
+                "Link fixture cleanup failed");
         const auto window_call = clients[0]->create_conference("Window integration", {users[1]});
         require(window_call.ok && clients[1]->join_conference(window_call.conference_id, {}).ok,
                 "Window fixture could not join the real service");
@@ -205,6 +293,39 @@ int main(int argc, char** argv) {
                 && windows[1]->property("conferenceConnectedPeers").toInt() == 1
                 && windows[0]->findChild<QListWidget*>("conferenceParticipants")->count() == 2;
         }, "Conference windows did not render and negotiate their real roster", 10000);
+        const auto window_media = [](desktop::ConferenceWindow* window) {
+            for (auto* child : window->children()) {
+                if (auto* engine = dynamic_cast<desktop::NativeConferenceMedia*>(child)) {
+                    return engine;
+                }
+            }
+            return static_cast<desktop::NativeConferenceMedia*>(nullptr);
+        };
+        auto* first_media = window_media(windows[0]);
+        auto* second_media = window_media(windows[1]);
+        require(first_media && second_media, "The actual window media engines are missing");
+        windows[0]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        windows[1]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        wait_until([&] {
+            first_media->send_video_frame(image);
+            second_media->send_video_frame(image);
+            return windows[0]->findChild<QLabel*>("conferenceVideo")
+                && windows[1]->findChild<QLabel*>("conferenceVideo");
+        }, "Conference windows did not render actual peer video");
+        windows[1]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        wait_until([&] { return !windows[0]->findChild<QLabel*>("conferenceVideo"); },
+                   "Camera-off left a remote video tile visible", 1000);
+        windows[1]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        wait_until([&] {
+            second_media->send_video_frame(image);
+            return windows[0]->findChild<QLabel*>("conferenceVideo") != nullptr;
+        }, "The reenabled camera did not return to the window");
+        require(clients[0]->conference_media_rendezvous(window_call.conference_id, true).ok,
+                "Window media restart failed");
+        wait_until([&] {
+            return !windows[0]->findChild<QLabel*>("conferenceVideo")
+                && !windows[1]->findChild<QLabel*>("conferenceVideo");
+        }, "A restarted media stream retained its old video frame");
         auto* mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
         mute->click();
         require(mute->isChecked() && mute->text() == "Unmute", "Window mute action failed");
@@ -216,6 +337,24 @@ int main(int argc, char** argv) {
         wait_until([&] { return !windows[0] && !windows[1]; }, "Ended call windows did not close", 10000);
         require(clients[0]->get_conference(window_call.conference_id).ended,
                 "The window did not end the persisted conference");
+        const auto cancelled_call = clients[0]->create_conference_link("Cancelled window");
+        desktop::ConferenceWindowOptions cancellation_options;
+        cancellation_options.provider = clients[0];
+        cancellation_options.actor_user_id = users[0];
+        cancellation_options.synthetic_media = true;
+        QPointer cancelled_window = new desktop::ConferenceWindow(cancellation_options);
+        require(cancelled_window->open_conference(cancelled_call), "Cancellation fixture could not open");
+        cancelled_window->deleteLater();
+        wait_until([&] { return !cancelled_window; }, "The cancelled window did not destroy");
+        wait_until([&] { return clients[0]->get_conference(cancelled_call.conference_id).participants.empty(); },
+                   "An asynchronous join survived window destruction");
+        const auto queued_call = clients[0]->create_conference("Queued end", {});
+        QPointer queued_window = new desktop::ConferenceWindow(cancellation_options);
+        require(queued_window->open_conference(queued_call), "Queued end fixture could not open");
+        queued_window->findChild<QPushButton*>("conferenceEnd")->click();
+        wait_until([&] { return !queued_window; }, "An end click was lost during the initial roster request");
+        require(clients[0]->get_conference(queued_call.conference_id).ended,
+                "The queued end action did not reach the service");
         std::cout << "[ok] native three-peer PCM mix/video, mute, roster update and callback destruction\n";
         return 0;
     } catch (const std::exception& error) {

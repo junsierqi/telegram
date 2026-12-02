@@ -18,7 +18,9 @@
 #include <QVBoxLayout>
 
 #include <algorithm>
+#include <atomic>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -125,6 +127,16 @@ struct ConferenceWindow::State {
             }
         }
         video_area->setVisible(!videos.empty());
+        reflow_videos();
+    }
+
+    void reflow_videos() {
+        int row = 0;
+        for (const auto& [user_id, label] : videos) {
+            auto* container = label->parentWidget();
+            video_grid->removeWidget(container);
+            video_grid->addWidget(container, row++, 0);
+        }
     }
 
     void apply_media(const backend::ConferenceMediaResult& routes) {
@@ -133,10 +145,21 @@ struct ConferenceWindow::State {
             return;
         }
         std::set<std::string> expected;
+        std::map<std::string, std::string> next_routes;
         for (const auto& peer : routes.peers) {
             expected.insert(peer.peer_user_id);
+            next_routes[peer.peer_user_id] = peer.route.call_id;
+            if (!peer_routes.contains(peer.peer_user_id) || peer_routes.at(peer.peer_user_id) != peer.route.call_id) {
+                connected.erase(peer.peer_user_id);
+                if (const auto video = videos.find(peer.peer_user_id); video != videos.end()) {
+                    delete video->second->parentWidget();
+                    videos.erase(video);
+                }
+            }
         }
         std::erase_if(connected, [&](const auto& user_id) { return !expected.contains(user_id); });
+        peer_routes = std::move(next_routes);
+        owner->setProperty("conferenceConnectedPeers", static_cast<int>(connected.size()));
         if (!media) {
             media = new NativeConferenceMedia(owner);
             const QPointer guard(owner);
@@ -189,6 +212,7 @@ struct ConferenceWindow::State {
                     tile->setPixmap(QPixmap::fromImage(image).scaled(320, 240, Qt::KeepAspectRatio, Qt::SmoothTransformation));
                 }
                 state.video_area->setVisible(!state.videos.empty());
+                state.reflow_videos();
             };
             if (!media->start(routes, {}, {}, options.synthetic_media)) {
                 delete media;
@@ -212,12 +236,15 @@ struct ConferenceWindow::State {
     std::string invitation_token;
     QTimer poll;
     bool pending = false;
+    bool end_requested = false;
     bool refresh_again = false;
     bool restart_media = true;
     bool closing = false;
     bool ended = false;
     bool muted = false;
     bool camera_enabled = false;
+    std::shared_ptr<std::mutex> request_lock = std::make_shared<std::mutex>();
+    std::shared_ptr<std::atomic_bool> active = std::make_shared<std::atomic_bool>(true);
     NativeConferenceMedia* media = nullptr;
     QLabel* title = nullptr;
     QLabel* subtitle = nullptr;
@@ -227,6 +254,7 @@ struct ConferenceWindow::State {
     QGridLayout* video_grid = nullptr;
     QPushButton* end = nullptr;
     std::set<std::string> connected;
+    std::map<std::string, std::string> peer_routes;
     std::map<std::string, QLabel*> row_status;
     std::map<std::string, QLabel*> videos;
 };
@@ -340,14 +368,25 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     root->addWidget(state.end);
     connect(state.end, &QPushButton::clicked, this, [this] {
         auto& state = *state_;
-        if (!state.valid() || state.pending) {
+        if (!state.valid()) {
             return;
         }
+        if (state.pending) {
+            state.end_requested = true;
+            return;
+        }
+        state.end_requested = false;
         state.pending = true;
         const auto provider = state.options.provider;
         const auto snapshot = state.snapshot;
+        const auto request_lock = state.request_lock;
+        const auto active = state.active;
         const QPointer guard(this);
-        std::thread([provider, snapshot, guard] {
+        std::thread([provider, snapshot, guard, request_lock, active] {
+            std::lock_guard lock(*request_lock);
+            if (!active->load()) {
+                return;
+            }
             const auto result = provider->end_conference(snapshot.conference_id, snapshot.revision);
             QMetaObject::invokeMethod(qApp, [guard, result] {
                 if (!guard || !guard->state_->valid()) {
@@ -369,10 +408,21 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     connect(&state.poll, &QTimer::timeout, this, &ConferenceWindow::refresh);
 }
 
-ConferenceWindow::~ConferenceWindow() = default;
+ConferenceWindow::~ConferenceWindow() {
+    QCloseEvent event;
+    closeEvent(&event);
+}
 
 const std::string& ConferenceWindow::conference_id() const {
     return state_->snapshot.conference_id;
+}
+
+void ConferenceWindow::update_invitation(const backend::ConferenceResult& invitation) {
+    if (state_->valid() && invitation.ok && invitation.conference_id == state_->snapshot.conference_id
+            && invitation.revision >= state_->snapshot.revision && !invitation.link_token.empty()) {
+        state_->snapshot.revision = invitation.revision;
+        state_->invitation_token = invitation.link_token;
+    }
 }
 
 bool ConferenceWindow::open_conference(backend::ConferenceResult initial, std::string invitation_token) {
@@ -409,8 +459,14 @@ void ConferenceWindow::refresh() {
     const auto id = state.snapshot.conference_id;
     const auto token = state.invitation_token;
     const auto restart = state.restart_media;
+    const auto request_lock = state.request_lock;
+    const auto active = state.active;
     const QPointer guard(this);
-    std::thread([provider, actor, id, token, restart, guard] {
+    std::thread([provider, actor, id, token, restart, guard, request_lock, active] {
+        std::lock_guard lock(*request_lock);
+        if (!active->load()) {
+            return;
+        }
         auto snapshot = provider->get_conference(id);
         backend::ConferenceMediaResult routes;
         if (!snapshot.ok && snapshot.error_code == "call_participant_denied" && !token.empty()) {
@@ -438,7 +494,14 @@ void ConferenceWindow::refresh() {
                 return;
             }
             if (snapshot.ok) {
-                state.snapshot = snapshot;
+                if (snapshot.revision < state.snapshot.revision) {
+                    state.refresh_again = true;
+                } else {
+                    if (snapshot.revision > state.snapshot.revision) {
+                        state.invitation_token.clear();
+                    }
+                    state.snapshot = snapshot;
+                }
                 if (routes.ok) {
                     state.restart_media = false;
                 }
@@ -446,6 +509,17 @@ void ConferenceWindow::refresh() {
                 state.render_roster();
             } else {
                 state.show_error(text(snapshot.error_message.empty() ? snapshot.error_code : snapshot.error_message));
+                if (snapshot.error_code == "call_participant_denied" || snapshot.error_code == "unknown_call"
+                        || snapshot.error_code == "call_already_terminal" || snapshot.error_code == "invalid_session") {
+                    state.ended = true;
+                    guard->close();
+                    return;
+                }
+            }
+            if (state.end_requested) {
+                state.end_requested = false;
+                state.end->click();
+                return;
             }
             if (state.refresh_again) {
                 state.refresh_again = false;
@@ -459,6 +533,7 @@ void ConferenceWindow::closeEvent(QCloseEvent* event) {
     auto& state = *state_;
     if (!state.closing) {
         state.closing = true;
+        state.active->store(false);
         state.poll.stop();
         delete state.media;
         state.media = nullptr;
@@ -466,7 +541,11 @@ void ConferenceWindow::closeEvent(QCloseEvent* event) {
         if (!state.ended && provider && !state.snapshot.conference_id.empty()
                 && provider->session_id() == state.session_id && provider->user_id() == state.options.actor_user_id) {
             const auto id = state.snapshot.conference_id;
-            std::thread([provider, id] { static_cast<void>(provider->leave_conference(id)); }).detach();
+            const auto request_lock = state.request_lock;
+            std::thread([provider, id, request_lock] {
+                std::lock_guard lock(*request_lock);
+                static_cast<void>(provider->leave_conference(id));
+            }).detach();
         }
     }
     QMainWindow::closeEvent(event);

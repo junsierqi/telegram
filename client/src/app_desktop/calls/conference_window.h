@@ -36,6 +36,7 @@ public:
 
     bool open_conference(backend::ConferenceResult initial, std::string invitation_token = {});
     void refresh();
+    void update_invitation(const backend::ConferenceResult& invitation);
     const std::string& conference_id() const;
 
     std::function<void(std::string, std::string, long long)> invite_requested;

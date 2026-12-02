@@ -31,6 +31,8 @@
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
 #include "app_desktop/calls/conference_window.h"
+#include "app_desktop/calls/conference_link_box.h"
+#include "calls/conference_link.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
 #include "app_desktop/desktop_media_pip.h"
@@ -10736,55 +10738,133 @@ private:
     }
 
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
-    void create_native_conference(std::vector<std::string> invitees) {
-        if (auto* existing = first_top_level("conferenceWindow")) {
-            existing->show();
-            existing->raise();
-            return;
-        }
+    desktop_ui::ConferenceWindowOptions conference_window_options() {
+        desktop_ui::ConferenceWindowOptions options;
         const auto provider = client_;
         const auto actor = store_.current_user_id();
         const auto scope = store_.account_scope();
         const auto generation = session_generation_;
         const QPointer guard(this);
-        if (!provider) {
-            return;
-        }
-        const auto valid = [guard, provider, actor, scope, generation] {
+        options.provider = provider;
+        options.actor_user_id = actor;
+        options.account_valid = [guard, provider, actor, scope, generation] {
             return guard && !guard->shutting_down_ && guard->client_ == provider
                 && guard->store_.current_user_id() == actor && guard->store_.account_scope() == scope
                 && guard->session_generation_ == generation;
         };
-        std::thread([provider, invitees = std::move(invitees), guard, valid, actor] {
-            const auto result = provider->create_conference({}, invitees);
-            QMetaObject::invokeMethod(qApp, [provider, result, guard, valid, actor] {
+        options.synthetic_media = args_.ui_preview || args_.gui_smoke || args_.ui_workflow_smoke;
+        options.display_name = [guard](const std::string& id) {
+            return guard ? guard->sender_names_.value(qstr(id), qstr(id)) : QString();
+        };
+        options.avatar = [guard](const std::string& id, const QString& name, int size) {
+            return guard ? guard->avatar_pixmap_for(id, name, size) : QPixmap();
+        };
+        options.icon = [](const QString& key, int size, const QColor& color) {
+            return desktop_assets::native_icon(key, size, color);
+        };
+        return options;
+    }
+
+    void show_conference_link_box(backend::ConferenceResult result,
+                                  QPointer<desktop_ui::ConferenceWindow> session = {}) {
+        auto options = conference_window_options();
+        const auto valid = options.account_valid;
+        const QPointer guard(this);
+        auto* box = new desktop_ui::ConferenceLinkBox(std::move(options), std::move(result), this);
+        box->message_sent = [guard, valid](const std::string& id, const backend::MessageResult& message) {
+            if (valid()) {
+                guard->store_.apply_sent_message(id, message);
+                guard->save_cache();
+                guard->render_store();
+            }
+        };
+        box->invitation_changed = [session](const auto& invitation) {
+            if (session) {
+                session->update_invitation(invitation);
+            }
+        };
+        box->joined = [guard, valid](auto invitation, const auto& token) {
+            if (valid()) {
+                invitation.link_token = token;
+                guard->open_native_conference(std::move(invitation));
+            }
+        };
+        present_dialog(box);
+    }
+
+    void open_native_conference(backend::ConferenceResult result) {
+        if (auto* existing = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
+            if (existing->conference_id() == result.conference_id) {
+                existing->update_invitation(result);
+            } else if (client_) {
+                const auto provider = client_;
+                const auto id = result.conference_id;
+                std::thread([provider, id] { static_cast<void>(provider->leave_conference(id)); }).detach();
+                QMessageBox::information(this, "Call", "Leave the current call before joining another.");
+            }
+            existing->show();
+            existing->raise();
+            return;
+        }
+        auto options = conference_window_options();
+        const auto valid = options.account_valid;
+        const auto provider = options.provider;
+        const QPointer guard(this);
+        auto* window = new desktop_ui::ConferenceWindow(std::move(options), this);
+        const QPointer session(window);
+        window->invite_requested = [guard, session, provider, valid](std::string id, std::string token, long long) {
+            if (!valid()) {
+                return;
+            }
+            std::thread([guard, session, provider, valid, id, token] {
+                auto invitation = provider->get_conference(id);
+                invitation.link_token = token;
+                QMetaObject::invokeMethod(qApp, [guard, session, valid, invitation] {
+                    if (valid() && session && invitation.ok) {
+                        if (invitation.link_token.empty() && invitation.owner_user_id != guard->store_.current_user_id()) {
+                            QMessageBox::information(guard, "Call Link", "Ask the call owner to share an invitation link.");
+                        } else {
+                            guard->show_conference_link_box(invitation, session);
+                        }
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+        };
+        window->setWindowIcon(native_application_icon());
+        if (!window->open_conference(result, result.link_token)) {
+            delete window;
+        }
+    }
+
+    void create_native_conference(std::vector<std::string> invitees, bool link_only = false) {
+        if (!link_only) {
+            if (auto* existing = first_top_level("conferenceWindow")) {
+                existing->show();
+                existing->raise();
+                return;
+            }
+        }
+        const auto options = conference_window_options();
+        const auto provider = options.provider;
+        const auto valid = options.account_valid;
+        const QPointer guard(this);
+        if (!provider) {
+            return;
+        }
+        std::thread([provider, invitees = std::move(invitees), guard, valid, link_only] {
+            const auto result = link_only ? provider->create_conference_link({})
+                : provider->create_conference({}, invitees);
+            QMetaObject::invokeMethod(qApp, [result, guard, valid, link_only] {
                 if (!valid()) {
                     return;
                 }
                 if (!result.ok) {
                     QMessageBox::warning(guard, "Call", qstr(result.error_message.empty()
                         ? result.error_code : result.error_message));
-                    return;
-                }
-                desktop_ui::ConferenceWindowOptions options;
-                options.provider = provider;
-                options.actor_user_id = actor;
-                options.account_valid = valid;
-                options.synthetic_media = guard->args_.ui_preview || guard->args_.gui_smoke
-                    || guard->args_.ui_workflow_smoke;
-                options.display_name = [guard](const std::string& id) {
-                    return guard ? guard->sender_names_.value(qstr(id), qstr(id)) : QString();
-                };
-                options.avatar = [guard](const std::string& id, const QString& name, int size) {
-                    return guard ? guard->avatar_pixmap_for(id, name, size) : QPixmap();
-                };
-                options.icon = [](const QString& key, int size, const QColor& color) {
-                    return desktop_assets::native_icon(key, size, color);
-                };
-                auto* window = new desktop_ui::ConferenceWindow(std::move(options), guard);
-                window->setWindowIcon(native_application_icon());
-                if (!window->open_conference(result, result.link_token)) {
-                    delete window;
+                } else if (link_only) {
+                    guard->show_conference_link_box(result);
+                } else {
+                    guard->open_native_conference(result);
                 }
             }, Qt::QueuedConnection);
         }).detach();
@@ -10809,7 +10889,19 @@ private:
         const auto picker_valid = account_dialog_context(dialog);
         auto lastVideo=std::make_shared<bool>(false);
         const auto unavailable=[note] { note->setText("Conference calls and call links are not available for this account."); note->show(); };
-        QObject::connect(link,&QPushButton::clicked,dialog,unavailable);
+        QObject::connect(link, &QPushButton::clicked, dialog, [this, picker_valid, owner, unavailable, dialog] {
+            if (!picker_valid()) {
+                return;
+            }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            if (owner && !desktop_ui::is_preview_backend(*owner)) {
+                dialog->accept();
+                create_native_conference({}, true);
+                return;
+            }
+#endif
+            unavailable();
+        });
         QObject::connect(list,&QListWidget::itemSelectionChanged,dialog,[this,list,create,dialog] { create->setText(list->selectedItems().empty() ? "Create" : "Call"); refresh_calls_dialog_palette(dialog); });
         list->callAction=[list,lastVideo](QListWidgetItem* item,int action) {
             if(!item) return;
@@ -37459,6 +37551,66 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(remoteHistory.ok && remoteHistory.entries.size() == 2, "clearing Alice's history deleted Bob's records");
                 if (history) history->findChild<QPushButton*>("callsClose")->click();
                 std::cout << "[ok ] Calls displayed real records and confirmed account-only clearing\n";
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                show_new_call_dialog();
+                auto* conference_picker = first_top_level("newCallModal");
+                auto* create_link = conference_picker ? conference_picker->findChild<QPushButton*>("newCallCreateLink") : nullptr;
+                require(create_link, "The real call link entry is missing");
+                create_link->click();
+                require(wait_for([] { return first_top_level("conferenceLinkBox") != nullptr; }),
+                        "The real call link entry did not create an invitation");
+                auto* call_link = dynamic_cast<desktop_ui::ConferenceLinkBox*>(first_top_level("conferenceLinkBox"));
+                auto* link_value = call_link ? call_link->findChild<QLineEdit*>("conferenceLinkValue") : nullptr;
+                require(link_value && telegram_like::client::calls::parse_conference_invitation(str(link_value->text())).has_value(),
+                        "The real call link entry returned an invalid invitation");
+                call_link->findChild<QPushButton*>("conferenceLinkCopy")->click();
+                require(QApplication::clipboard()->text() == link_value->text(), "The real call link did not copy");
+                const auto shared_call_url = link_value->text();
+                call_link->findChild<QPushButton*>("conferenceLinkShare")->click();
+                auto* share_call_box = call_link->findChild<QDialog*>("conferenceLinkShareBox");
+                auto* share_call_chats = share_call_box ? share_call_box->findChild<QListWidget*>("conferenceShareChats") : nullptr;
+                require(share_call_chats && wait_for([share_call_chats] { return share_call_chats->count() > 0; }),
+                        "The real call link share entry did not load chats");
+                bool share_target_found = false;
+                for (int row = 0; row < share_call_chats->count(); ++row) {
+                    if (share_call_chats->item(row)->data(Qt::UserRole).toString() == "conv_conference_workflow") {
+                        share_call_chats->item(row)->setSelected(true);
+                        share_target_found = true;
+                    }
+                }
+                require(share_target_found, "The call link share destination is missing");
+                share_call_box->findChild<QPushButton*>("conferenceShareSend")->click();
+                require(wait_for([&] {
+                    const auto* chat = loaded_info_conversation("conv_conference_workflow");
+                    return chat && std::any_of(chat->messages.begin(), chat->messages.end(), [&](const auto& message) {
+                        return qstr(message.text) == shared_call_url;
+                    });
+                }), "The sender's chat store did not receive the canonical shared call link");
+                std::cout << "[ok ] Calls shared a real invitation and updated the sender chat store from its ACK\n";
+                call_link->findChild<QPushButton*>("conferenceLinkJoin")->click();
+                require(wait_for([] { return first_top_level("conferenceWindow") != nullptr; }),
+                        "Open call did not open the real conference window");
+                auto* joined_window = first_top_level("conferenceWindow");
+                auto* joined_rows = joined_window->findChild<QListWidget*>("conferenceParticipants");
+                require(joined_rows && wait_for([joined_rows] { return joined_rows->count() == 1; }),
+                        "The call link did not join its actual owner");
+                joined_window->findChild<QPushButton*>("conferenceEnd")->click();
+                require(wait_for([] { return !first_top_level("conferenceWindow"); }),
+                        "Ending the linked call did not close its window");
+                std::cout << "[ok ] Calls created and copied a real invitation and joined and ended its conference\n";
+                show_new_call_dialog();
+                conference_picker = first_top_level("newCallModal");
+                auto* create_conference = conference_picker ? conference_picker->findChild<QPushButton*>("newCallSubmit") : nullptr;
+                require(create_conference, "The real conference creation entry is missing");
+                create_conference->click();
+                require(wait_for([] { return first_top_level("conferenceWindow") != nullptr; }),
+                        "An empty New Call selection did not create the real conference");
+                first_top_level("conferenceWindow")->findChild<QPushButton*>("conferenceEnd")->click();
+                require(wait_for([] { return !first_top_level("conferenceWindow"); }),
+                        "The newly created conference did not end");
+                std::cout << "[ok ] Calls created and ended a conference through its normal selector\n";
+#endif
+
             }
             {
                 show_native_folders_page();

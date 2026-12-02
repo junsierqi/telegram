@@ -50,7 +50,8 @@ inline std::optional<std::string> mix_call_audio(std::span<const std::string_vie
 }
 
 inline std::optional<std::string> downmix_call_audio(std::string_view input, int channels) {
-    if ((channels != 1 && channels != 2) || input.size() != call_audio_frame_bytes * channels) {
+    if ((channels != 1 && channels != 2)
+            || input.size() != static_cast<std::size_t>(call_audio_frame_bytes * channels)) {
         return std::nullopt;
     }
     if (channels == 1) {

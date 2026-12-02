@@ -179,6 +179,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         conversation_id="conv_intro_empty", title="Business start page fixture",
         participant_user_ids=["u_alice", "u_bob"],
     )
+    app.state.conversations["conv_conference_workflow"] = ConversationRecord(
+        conversation_id="conv_conference_workflow", title="Conference fixture",
+        participant_user_ids=["u_alice", "u_bob"], messages=[],
+    )
     app.state.conversations["conv_media_workflow"] = ConversationRecord(
         conversation_id="conv_media_workflow", title="Normalized media fixture",
         participant_user_ids=["u_alice", "u_bob"],
@@ -461,6 +465,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                                if item["mime_type"] == "video/mp4"]
             assert exported_video["file"].endswith(".mp4") and exported_video["caption"] == "Video story posted from desktop"
             assert (story_video_manifest.parent / exported_video["file"]).read_bytes() == story_fixture.read_bytes()
+            conference_share = "Calls shared a real invitation and updated the sender chat store from its ACK" in result.stdout
+            conference_links = "Calls created and copied a real invitation and joined and ended its conference" in result.stdout
+            conference_create = "Calls created and ended a conference through its normal selector" in result.stdout
+            if conference_links and conference_create:
+                conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
+                assert len(conferences) == 2 and all(record.ended for record in conferences)
+                shared_links = app.state.conversations["conv_conference_workflow"].messages
+                assert len(shared_links) == 1 and shared_links[0]["sender_user_id"] == "u_alice"
+                assert shared_links[0]["text"].startswith("telegram-like://call/")
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -474,6 +487,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
             if args.require_native_audio:
                 assert native_audio, "Windows desktop audio support was required for this run"
+                assert conference_links and conference_create and conference_share, "Windows did not complete the conference entry workflows"
                 assert native_video, "Windows desktop video support was required for this run"
                 assert native_share, "Windows desktop screen sharing was required for this run"
                 assert round_video, "Windows desktop video message recording was required for this run"
@@ -489,7 +503,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Privacy pickers each load Alice's directory once. The final
             # post-deletion sign-in opens Bob's session and loads it once.
-            assert contact_calls == ["u_alice"] * 19 + ["u_bob"], (
+            alice_contact_requests = 19 + int(conference_links) + int(conference_create)
+            assert contact_calls == ["u_alice"] * alice_contact_requests + ["u_bob"], (
                 f"Unexpected contact list requests: {contact_calls}"
             )
             email_dir = Path(tmp) / "email"
@@ -753,7 +768,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

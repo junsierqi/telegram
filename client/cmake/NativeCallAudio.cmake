@@ -15,6 +15,8 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         add_library(chat_desktop_conference STATIC
             app_desktop/calls/conference_window.cpp
             app_desktop/calls/conference_window.h
+            app_desktop/calls/conference_link_box.cpp
+            app_desktop/calls/conference_link_box.h
         )
         target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)

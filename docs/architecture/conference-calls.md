@@ -2,8 +2,9 @@
 
 The desktop New Call dialog supports real one-to-one calls. The Windows desktop
 now routes multiple-contact or empty selections to a real conference window;
-single-contact selections keep the one-to-one flow. Create Call Link and the
-incoming conference invitation flow still need their desktop integration.
+single-contact selections keep the one-to-one flow. Create Call Link uses the
+real service through a separate copy/share/rotate/join dialog. Incoming
+conference invitations and opening received call URLs still need integration.
 Wallet remains stage four.
 
 ## Control plane
@@ -118,11 +119,10 @@ not open hardware devices. Both the working tree and isolated candidate pass.
 Linux/macOS CI is configured to exercise the portable mixer; Windows CI also
 exercises the native engines. These remote CI jobs have not been run locally.
 
-Connect selected contacts and call links to the desktop, preserving account
-and window lifetimes, and validate actual UI-to-service workflows. No conference
-call-window, call-link UI or native page parity acceptance is claimed by the
-media-component milestones. Physical microphone, camera and speaker acceptance
-also remains separate from the synthetic transport test.
+The desktop New Call selector, link dialog and call window now have real
+UI-to-service workflow coverage. This does not establish native page pixel
+parity. Physical microphone, camera and speaker acceptance remains separate from
+the synthetic transport test.
 
 `calls/conference_window.cpp` isolates the new window from the desktop entry
 file. It fetches the actual roster and media assignments, checks account/session
@@ -131,5 +131,36 @@ opens two real service-backed windows, verifies their roster/registration, uses
 the mute and owner-end buttons, and waits for both windows to close. Pinned
 Open Sans is loaded explicitly for offscreen screenshot evidence. Initial
 380x520 size and 51px heading follow `calls.style`; this does not establish
-whole-page pixel parity. Link sharing, received-invite UI, conference history,
-device selection, screen sharing and final visual acceptance remain open.
+whole-page pixel parity. Received-invite UI, received-URL activation,
+group/channel-bound voice chats, device selection, screen sharing and final
+visual acceptance remain open.
+
+`conference_link_box.cpp` shares to service-backed conversations and propagates
+canonical send acknowledgements to the sender's chat store. Completed sends
+still deliver their ACK callback if the picker has already closed. Partial
+success removes acknowledged targets before retry. The link box detects a newer
+invitation revision and stops advertising its stale token; an owner can request
+a new token explicitly. Window requests share a lifetime gate and request mutex
+so a pending refresh/rejoin cannot run after the final leave. End clicks during
+a pending request are queued. Media route changes clear obsolete video tiles.
+
+The standalone native test exercises these states using real service traffic,
+including actual video tiles and camera-off, peer stream restart, external link
+rotation, closing a submitted share, window destruction and a queued end. The
+desktop workflow additionally follows the normal New Call entries and applies
+the shared message ACK to its real chat store. The share fixture uses its own
+conversation so it does not consume another workflow's composer draft.
+
+History mapping needs a source audit before adding custom records to a native
+history list. The pinned `calls_box_controller.cpp` uses the phone-call message
+filter for its history and has a separate active group-call section driven by
+channels with active calls. This does not establish that every private call-link
+record belongs in the one-to-one history list. Owned-link recovery and active
+conversation-call discovery still need explicit service/UI coverage.
+
+The pinned `data_media_types.cpp::ComputeCallData` also explicitly handles
+`messageActionConferenceCall`, including its conference ID, other participants,
+duration, missed/active/invitation states. `history_view_call.cpp` resolves that
+conference when its timeline card is activated. Real conference invitation/call
+messages therefore still need a dedicated service/core/timeline mapping; plain
+shared invitation URLs do not replace these call-action messages.
