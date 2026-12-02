@@ -3,6 +3,7 @@
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
 #include "app_desktop/calls/conference_invitation_controller.h"
+#include "app_desktop/calls/conference_invitation_summary.h"
 #include "calls/conference_link.h"
 #include "media/pcm_audio.h"
 #include "transport/control_plane_client.h"
@@ -132,7 +133,7 @@ int main(int argc, char** argv) {
             users[index] = login.user_id;
         }
         {
-            const auto ringing = clients[0]->create_conference("Controller recovery", {users[2]});
+            const auto ringing = clients[0]->create_conference("Controller recovery", {users[1], users[2]});
             require(ringing.ok, "Controller recovery fixture could not create");
             desktop::ConferenceWindowOptions options;
             options.provider = clients[2];
@@ -144,6 +145,34 @@ int main(int argc, char** argv) {
             const auto invitation = observed.begin()->second;
             require(invitation.state == "ringing" && invitation.conference_id == ringing.conference_id,
                     "The controller recovered the wrong incoming conference");
+            require(invitation.other_participants.size() == 2
+                        && invitation.other_participants.front().user_id == users[0]
+                        && invitation.other_participants.back().user_id == users[1],
+                    "The recovered invitation lost its authoritative participant identities");
+            QWidget summary_body;
+            summary_body.resize(720, 540);
+            const auto avatar = [](const std::string&, const QString&, int size) {
+                QPixmap image(size, size);
+                image.fill(QColor("#5294d8"));
+                return image;
+            };
+            desktop::ConferenceInvitationSummary summary(invitation, avatar, &summary_body);
+            summary_body.show();
+            require(summary.isVisible() && summary.property("participantCount").toInt() == 2,
+                    "A multi-person incoming call omitted its participant pill");
+            auto one = invitation;
+            one.other_participants.resize(1);
+            desktop::ConferenceInvitationSummary single(one, avatar, &summary_body);
+            require(single.isHidden(), "A single other participant incorrectly showed the summary");
+            auto many = invitation;
+            many.other_participants.push_back({"fixture_extra_one", "Extra One"});
+            many.other_participants.push_back({"fixture_extra_two", "Extra Two"});
+            desktop::ConferenceInvitationSummary four(many, avatar, &summary_body);
+            const auto shown = four.property("visibleParticipantIds").toStringList();
+            require(shown.size() == 3 && !shown.contains(QString::fromStdString(invitation.caller_user_id))
+                        && four.accessibleName() == "4 participants",
+                    "The source participant avatar limit or caller exclusion is missing");
+
             require(clients[2]->decline_conference_invitation(invitation.invitation_id, "declined").ok,
                     "Controller recovery fixture could not decline");
             wait_until([&] { return observed.at(invitation.invitation_id).state == "declined"; },

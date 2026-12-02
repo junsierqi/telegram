@@ -21,6 +21,8 @@ if(WIN32 AND TARGET Qt6::Multimedia)
             app_desktop/calls/conference_join_box.h
             app_desktop/calls/conference_invitation_controller.cpp
             app_desktop/calls/conference_invitation_controller.h
+            app_desktop/calls/conference_invitation_summary.cpp
+            app_desktop/calls/conference_invitation_summary.h
         )
         target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)

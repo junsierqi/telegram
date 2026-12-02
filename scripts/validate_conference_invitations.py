@@ -64,6 +64,25 @@ def verify(**storage) -> None:
             assert failed["code"] == "unknown", failed
         assert not app.state.conferences and not pending()
 
+        summary_room = request(alice, "create", "conference_state", title="Participant summary fixture",
+                               invited_user_ids=[bob.actor, outsider.actor])
+        summary, = pending()
+        assert summary["other_participants"] == [
+            {"user_id": alice.actor, "display_name": "Alice"},
+            {"user_id": outsider.actor, "display_name": "Conference Guest"},
+        ]
+        outsider_summary, = pending(outsider)
+        assert outsider_summary["other_participants"] == [
+            {"user_id": alice.actor, "display_name": "Alice"},
+            {"user_id": bob.actor, "display_name": "Bob"},
+        ]
+        assert len(summary_room["participants"]) == 1, "Reading summary joined the receiver"
+        assert all(set(participant) == {"user_id", "display_name"}
+                   for participant in summary["other_participants"])
+        request(alice, "end", "conference_state", conference_id=summary_room["conference_id"],
+                revision=summary_room["revision"])
+        assert not pending() and not pending(outsider)
+
         room = create(video_user_ids=[bob.actor])
         invitation, = pending()
         assert invitation["video"] and invitation["state"] == "ringing"

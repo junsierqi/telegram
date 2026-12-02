@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QThread>
+#include <QLabel>
 
 #include <iostream>
 #include <algorithm>
@@ -47,7 +48,9 @@ void wait_until(Condition condition, const char* message) {
 void verify_incoming_conference_workflow(
         const std::shared_ptr<backend::ChatBackend>& peer, const std::string& actor,
         const QString& evidence_dir, QAbstractButton* call_action) {
-    const auto incoming = peer->create_conference_with_options("Incoming conference fixture", {actor}, {actor});
+    const auto other = qEnvironmentVariable("TELEGRAM_WORKFLOW_CONFERENCE_PEER").toStdString();
+    require(!other.empty(), "The real conference summary fixture has no other participant");
+    const auto incoming = peer->create_conference_with_options("Incoming conference fixture", {actor, other}, {actor});
     require(incoming.ok && incoming.participants.size() == 1, "The peer could not ring its conference");
     wait_until([] { return visible_window("nativeCallWindow"); }, "The incoming conference panel did not open");
     const QPointer panel(visible_window("nativeCallWindow"));
@@ -56,6 +59,30 @@ void verify_incoming_conference_workflow(
     require(answer && camera && camera->isChecked(), "Incoming conference controls lost video intent");
     require(peer->get_conference(incoming.conference_id).participants.size() == 1,
             "Showing an incoming panel joined without consent");
+    auto* summary = panel->findChild<QWidget*>("conferenceInvitationSummary");
+    require(summary && summary->isVisible() && summary->property("participantCount").toInt() == 2
+                && summary->accessibleName() == "2 participants"
+                && summary->property("visibleParticipantIds").toStringList()
+                    == QStringList({QString::fromStdString(peer->user_id()), QString::fromStdString(other)}),
+            "The incoming conference omitted its authoritative participant summary");
+    const int old_width = panel->width();
+    panel->resize(400, 520);
+    QCoreApplication::processEvents();
+    require(summary->x() == (summary->parentWidget()->width() - summary->width()) / 2
+                && summary->geometry().bottom() < panel->findChild<QWidget*>("callControls")->y(),
+            "The incoming participant summary overlaps controls or loses its center at narrow width");
+    panel->resize(old_width, 540);
+    QCoreApplication::processEvents();
+    const auto rendered = panel->grab().toImage();
+    const auto origin = summary->mapTo(panel, QPoint(0, 0));
+    const auto background = rendered.pixelColor(1, origin.y());
+    for (const auto corner : {QPoint(0, 0), QPoint(summary->width() - 1, 0),
+                              QPoint(0, summary->height() - 1), summary->rect().bottomRight()}) {
+        require(rendered.pixelColor(origin + corner) == background,
+                "The conference summary painted an opaque corner over the call background");
+    }
+    std::cout << "[ok ] Calls rendered authoritative other-participant identities without joining\n";
+
     if (!evidence_dir.isEmpty()) {
         require(panel->grab().save(QDir(evidence_dir).filePath("real-incoming-conference.png")),
                 "The incoming conference render failed");

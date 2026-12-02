@@ -4288,6 +4288,30 @@ backend::ConferenceCallInvitation parse_conference_invitation(const JsonObject& 
     result.expires_at_ms = extract_number(body, "expires_at_ms");
     result.video = extract_bool(body, "video");
     result.accepted_here = extract_bool(body, "accepted_here");
+    if (const auto* participants = find_member(body, "other_participants")) {
+        const auto* list = participants->as_array();
+        if (!list || list->size() > 16) {
+            return result;
+        }
+        std::set<std::string> ids;
+        for (const auto& participant : *list) {
+            const auto* object = participant.as_object();
+            if (!object) {
+                return result;
+            }
+            const auto* user = find_member(*object, "user_id");
+            const auto* name = find_member(*object, "display_name");
+            if (!user || !user->is_string() || user->as_string()->empty() || user->as_string()->size() > 128
+                    || !name || !name->is_string() || name->as_string()->size() > 1024
+                    || *user->as_string() == result.callee_user_id || !ids.insert(*user->as_string()).second) {
+                return result;
+            }
+            result.other_participants.push_back({*user->as_string(), *name->as_string()});
+        }
+        if (!ids.empty() && !ids.count(result.caller_user_id)) {
+            return result;
+        }
+    }
     const std::set<std::string> states{"ringing", "accepted", "declined", "missed", "canceled"};
     if (result.invitation_id.empty() || result.conference_id.empty() || result.caller_user_id.empty()
             || result.callee_user_id.empty() || result.caller_user_id == result.callee_user_id

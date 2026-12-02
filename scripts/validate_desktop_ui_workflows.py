@@ -90,6 +90,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     app = ServerApplication(db_file=database_path, email_sender=deliver_fixture, password_reset_sender=deliver_reset_fixture,
                             email_update_sender=deliver_update_fixture,
                             call_relay_endpoint=f"127.0.0.1:{relay.server_address[1]}")
+    summary_guest = app.auth_service.register(
+        username="conference_summary_fixture", password="conference_summary_pw",
+        display_name="Summary Guest", device_id="conference-summary-bootstrap",
+    )["user_id"]
     # Populate a multi-page history within a single test run.
     app.rate_limiter.configure("message_send", rate=5.0, burst=80)
     relay.call_grant = _build_call_media_grant(app.state)
@@ -289,6 +293,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
             (Path(tmp) / "workflow-song.wav").write_bytes(audio_bytes)
             env = os.environ.copy()
+            env["TELEGRAM_WORKFLOW_CONFERENCE_PEER"] = summary_guest
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
             if env["QT_QPA_PLATFORM"] == "offscreen":
                 env["QT_SCALE_FACTOR"] = "1"
@@ -505,6 +510,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert conference_retry and conference_cancel
                 assert conference_receive
                 assert conference_incoming
+                assert "Calls rendered authoritative other-participant identities without joining" in result.stdout
                 assert call_admission
                 received_render = (Path(tmp) / "real-received-call-link.png").read_bytes()
                 assert received_render.startswith(b"\x89PNG\r\n\x1a\n")
@@ -529,8 +535,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     room, = [record for record in app.state.conferences.values() if record.title == title]
                     assert room.owner_user_id == "u_bob" and room.ended
                     invitation, = [record for record in app.state.conference_invitations.values()
-                                   if record.conference_id == room.conference_id]
+                                   if record.conference_id == room.conference_id and record.callee_user_id == "u_alice"]
                     assert invitation.state == state and invitation.detail == detail
+                    if title == "Incoming conference fixture":
+                        assert invitation.other_participants == (("u_bob", "Bob"), (summary_guest, "Summary Guest"))
+                        guest_invitation, = [record for record in app.state.conference_invitations.values()
+                                             if record.conference_id == room.conference_id
+                                             and record.callee_user_id == summary_guest]
+                        assert guest_invitation.state == "canceled" and guest_invitation.detail == "conference_ended"
+
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -843,7 +856,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + 1
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + 2
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

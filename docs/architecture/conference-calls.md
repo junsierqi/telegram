@@ -58,8 +58,7 @@ exercises the Qt-free C++ provider against an owned service. Native conference
 tests check pending/status recovery without a push handler and stale response
 suppression. The desktop workflow drives the normal incoming panel's answer and
 decline buttons, checks busy rejection, and compares the resulting service records.
-The participant avatar/count pill from the pinned incoming conference panel and
-its complete pixel comparison remain open visual acceptance work.
+The incoming participant summary now has a dedicated identity snapshot and desktop widget; its complete native-window pixel comparison remains open visual acceptance work.
 
 The normal outgoing phone-call action activates an existing conference instead
 of opening a second call panel, following `calls_instance.cpp::startOutgoingCall`
@@ -384,3 +383,26 @@ awaiting a remote answer. Window visibility cannot veto an accepted call's route
 response; closing, replacing the call, or switching accounts still does. The
 actual desktop test hides the panel before acceptance, connects media while
 hidden, restores it, and verifies encrypted audio/video and lease renewal.
+
+
+## Incoming conference participant summary
+
+Incoming invitation `other_participants` is a bounded snapshot of the caller and
+selected invitees excluding that invitation's receiver. It contains only public
+user IDs and display names, with caller first. This describes the invitation,
+not current joined membership. Reading pending/status metadata neither joins the
+conference nor issues media credentials. Names/identities remain available for
+post-commit account-removal cancellation without reading deleted records.
+
+The pinned `data_media_types.cpp::ComputeCallData` consumes conference-action
+other participants; `calls_instance.cpp::showConferenceInvite` adds the caller
+if missing. `calls_panel.cpp::initConferenceInvite` renders only for at least two
+identities, uses at most three avatars, and omits the caller from the avatar row
+when more than three identities exist. The desktop widget follows these rules
+and the 24px avatar, 10px advance, 2px stroke, pill padding and body offset in
+`calls.style` and `replace_boost_box.cpp::CreateUserpicsWithMoreBadge`.
+
+The service uses its own invitation membership snapshot because Telegram's
+closed server cannot establish our participant-selection semantics. This does
+not mark conference action timeline messages implemented. Legacy providers that
+omit the optional identity list keep the existing panel without a summary.

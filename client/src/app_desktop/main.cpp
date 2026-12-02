@@ -37,6 +37,7 @@
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
 #include "app_desktop/calls/conference_invitation_controller.h"
+#include "app_desktop/calls/conference_invitation_summary.h"
 #include "app_desktop/tests/conference_invitation_smoke.h"
 #include "app_desktop/tests/call_membership_smoke.h"
 #include "calls/conference_link.h"
@@ -11532,6 +11533,12 @@ private:
             }
             show_call_window(true, qstr(invitation.invitation_id), qstr(invitation.caller_user_id),
                              invitation.video, invitation.conference_id);
+            if (native_call_window_ && native_call_session_ && native_call_session_->id == invitation.invitation_id) {
+                new desktop_ui::ConferenceInvitationSummary(invitation,
+                    [this](const std::string& id, const QString& name, int size) {
+                        return avatar_pixmap_for(id, sender_names_.value(qstr(id), name), size);
+                    }, native_call_window_->centralWidget());
+            }
             return;
         }
         if (!matching) {

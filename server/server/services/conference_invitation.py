@@ -33,6 +33,10 @@ class ConferenceInvitationService:
             caller_user_id=caller, caller_name=self._state.users[caller].public_display_name,
             caller_session_id=session_id, callee_user_id=user, created_at_ms=now_ms,
             expires_at_ms=now_ms + RING_TIMEOUT_MS, video=user in video_users,
+            other_participants=tuple(
+                (participant, self._state.users[participant].public_display_name)
+                for participant in (caller, *invited) if participant != user
+            ),
         ) for user in invited]
 
     def publish(self, records: list[ConferenceInviteRecord]) -> None:
@@ -119,6 +123,10 @@ class ConferenceInvitationService:
             "expires_at_ms": record.expires_at_ms, "video": record.video,
             "state": record.state, "detail": record.detail,
             "accepted_here": bool(session_id and record.accepted_session_id == session_id),
+            "other_participants": [
+                {"user_id": user_id, "display_name": name}
+                for user_id, name in record.other_participants
+            ],
         }
 
     def _lookup(self, actor: str, invitation_id: str) -> ConferenceInviteRecord:

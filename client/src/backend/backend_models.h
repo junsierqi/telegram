@@ -1175,6 +1175,11 @@ struct ConferencePreview : AckResult {
     bool media_available = false;
 };
 
+struct ConferenceInvitationParticipant {
+    std::string user_id;
+    std::string display_name;
+};
+
 struct ConferenceCallInvitation : AckResult {
     std::string invitation_id;
     std::string conference_id;
@@ -1187,6 +1192,7 @@ struct ConferenceCallInvitation : AckResult {
     std::string state;
     std::string detail;
     bool accepted_here = false;
+    std::vector<ConferenceInvitationParticipant> other_participants;
 };
 
 struct ConferenceInvitationsResult : AckResult {

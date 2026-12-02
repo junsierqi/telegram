@@ -55,3 +55,4 @@ class ConferenceInviteRecord:
     detail: str = ""
     accepted_session_id: str = ""
     finished_at_ms: int = 0
+    other_participants: tuple[tuple[str, str], ...] = ()

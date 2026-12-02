@@ -534,6 +534,10 @@ void verify_conference_invitations(unsigned short port) {
     const auto pending = bob.api->pending_conference_invitations();
     require(pending.ok && pending.invitations.size() == 1 && pending.invitations.front().video,
             "Typed conference pending invitations lost video intent");
+    require(pending.invitations.front().other_participants.size() == 1
+                && pending.invitations.front().other_participants.front().user_id == "u_alice"
+                && pending.invitations.front().other_participants.front().display_name == "Alice",
+            "Typed incoming conference lost its other participant identities");
     const auto id = pending.invitations.front().invitation_id;
     const auto accepted = bob.api->accept_conference_invitation(id);
     require(accepted.ok && accepted.local_membership_id && accepted.participants.size() == 2
