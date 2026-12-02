@@ -27,6 +27,19 @@ inline void write_pcm_sample(std::string& frame, std::size_t offset, int sample)
     frame[offset + 1] = static_cast<char>((value >> 8) & 0xff);
 }
 
+// A nonretaining input meter may sample one or several interleaved capture frames.
+inline std::optional<float> call_audio_level(std::string_view input) {
+    if (input.size() % 2 != 0) {
+        return std::nullopt;
+    }
+    int peak = 0;
+    for (std::size_t offset = 0; offset < input.size(); offset += 2) {
+        const int sample = read_pcm_sample(input, offset);
+        peak = std::max(peak, sample < 0 ? -sample : sample);
+    }
+    return static_cast<float>(peak) / 32768.f;
+}
+
 // Fixed 10 ms, signed 16-bit little-endian frames. Each peer contributes at
 // most once. Missing peers contribute silence; clipping never wraps sign.
 inline std::optional<std::string> mix_call_audio(std::span<const std::string_view> frames) {

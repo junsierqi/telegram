@@ -546,9 +546,8 @@ are taken after layout events and checked for visible controls and an unclipped
 selected name. Original 1x/2x/3x settings masks are copied byte-for-byte from the
 pinned reference; their provenance and hashes are under `assets/application/conference`.
 
-This closes the audio selection path, not the complete Settings box. The same
-source also includes the microphone level meter, noise suppression and conditional
-global push-to-talk controls; these remain open. Join-muted administration applies
+This closes the audio selection path, not the complete Settings box. The microphone level meter is implemented below. Noise suppression and
+conditional global push-to-talk controls remain open. Join-muted administration applies
 to a non-conference group call and must come from group/channel call permissions,
 not a fabricated private-call option. Conditional call messages require a separate
 capability/state audit before adding a toggle. Full-page layout remains unaccepted.
@@ -584,3 +583,26 @@ camera objects from their callbacks. The real conference workflow opens the
 actual preference page and verifies that neither probe competes with call media.
 These are fixture and real transport checks; physical microphone/camera access,
 permissions, hotplug and output quality remain external acceptance requirements.
+
+
+## Conference microphone input level
+
+The shared Qt-free `media::call_audio_level` reads signed little-endian 16-bit
+capture samples without retaining them. It handles full-scale negative samples,
+interleaved channel peaks, silence and malformed partial samples. Native capture
+measures before the mute gate. Only local capture contributes; received playback
+does not. The read consumes the peak, device restart clears it, old samples expire
+and opening Settings discards the peak accumulated while the page was closed.
+
+The Settings meter reads the existing conference engine every 100 ms and uses
+200 ms interpolation, following `settings_calls.h`. Its 44 bars, 3 px width,
+18 px height and active/inactive colors follow `groupCallLevelMeter`; spacing is
+capped at the source's 5 px and compresses to keep all bars inside a narrow page.
+It never opens another capture device. Muted input remains useful for checking
+the microphone while the send gate continues to reject its audio frames.
+
+The portable test runs under MSVC and standalone GCC without Qt. Qt controls
+checks rendered level changes and return to silence. Real native integration
+feeds a muted input through the conference meter and verifies that no peer audio
+callback receives it, then exercises ordinary encrypted audio and video. These
+checks do not establish physical microphone calibration or noise-reduction quality.

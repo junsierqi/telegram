@@ -420,6 +420,13 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         options.account_valid = [guard] {
             return guard && guard->isVisible() && guard->state_->valid() && !guard->state_->replacement_pending;
         };
+        if (state.media) {
+            static_cast<void>(state.media->take_input_level());
+        }
+        options.input_level = [guard] {
+            return guard && guard->state_->valid() && guard->state_->media
+                ? guard->state_->media->take_input_level() : 0.f;
+        };
         options.apply_preferences = [guard] {
             if (!guard || !guard->state_->valid() || guard->state_->replacement_pending) {
                 return QStringLiteral("The current call is no longer active.");

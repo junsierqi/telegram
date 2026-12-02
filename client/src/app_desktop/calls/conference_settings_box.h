@@ -13,6 +13,7 @@ struct ConferenceSettingsOptions {
     NativeMediaDevices* devices = nullptr;
     std::function<bool()> account_valid;
     std::function<QString()> apply_preferences;
+    std::function<float()> input_level;
 };
 
 QDialog* create_conference_settings_box(QWidget* parent, ConferenceSettingsOptions options);

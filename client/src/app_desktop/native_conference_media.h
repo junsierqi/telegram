@@ -25,6 +25,8 @@ public:
     bool update_peers(const backend::ConferenceMediaResult& routes);
     bool set_devices(const QByteArray& input, const QByteArray& output);
     void set_muted(bool muted);
+    // Consume local capture peaks, including muted input; playback never contributes.
+    float take_input_level();
     void set_camera(bool enabled, const QByteArray& device = {});
     bool send_audio_frame(const QByteArray& mono_pcm);
     bool send_video_frame(const QImage& image);

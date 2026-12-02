@@ -16,10 +16,12 @@
 #include <QVideoFrame>
 #include <QVideoSink>
 
+#include <algorithm>
 #include <deque>
 #include <map>
 #include <set>
 #include <vector>
+#include <utility>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -89,6 +91,8 @@ struct NativeConferenceMedia::State {
         playback = nullptr;
         capture_buffer.clear();
         playback_buffer.clear();
+        input_level = 0.f;
+        level_updated.invalidate();
     }
 
     void notify_device_error(QString error) {
@@ -137,6 +141,7 @@ struct NativeConferenceMedia::State {
                 return;
             }
             const auto input = capture->readAll();
+            measure_input(input);
             if (muted) {
                 capture_buffer.clear();
                 return;
@@ -159,6 +164,17 @@ struct NativeConferenceMedia::State {
         });
         playback_timer.start();
         return true;
+    }
+
+    void measure_input(const QByteArray& input) {
+        if (input.isEmpty()) {
+            return;
+        }
+        const auto level = media::call_audio_level({input.constData(), static_cast<std::size_t>(input.size())});
+        if (level) {
+            input_level = std::max(input_level, *level);
+            level_updated.restart();
+        }
     }
 
     void render_audio() {
@@ -236,6 +252,8 @@ struct NativeConferenceMedia::State {
     bool started = false;
     bool synthetic = false;
     bool muted = false;
+    float input_level = 0.f;
+    QElapsedTimer level_updated;
     bool camera_enabled = false;
     std::uint64_t device_epoch = 0;
     std::uint64_t next_peer_epoch = 0;
@@ -406,7 +424,11 @@ void NativeConferenceMedia::set_muted(bool muted) {
 }
 
 bool NativeConferenceMedia::send_audio_frame(const QByteArray& mono_pcm) {
-    if (!state_->started || state_->muted || mono_pcm.size() != media::call_audio_frame_bytes) {
+    if (!state_->started || mono_pcm.size() != media::call_audio_frame_bytes) {
+        return false;
+    }
+    state_->measure_input(mono_pcm);
+    if (state_->muted) {
         return false;
     }
     bool sent = false;
@@ -414,6 +436,13 @@ bool NativeConferenceMedia::send_audio_frame(const QByteArray& mono_pcm) {
         sent = peer->transport->sendFrame(mono_pcm) || sent;
     }
     return sent;
+}
+
+float NativeConferenceMedia::take_input_level() {
+    if (!state_->level_updated.isValid() || state_->level_updated.hasExpired(200)) {
+        state_->input_level = 0.f;
+    }
+    return std::exchange(state_->input_level, 0.f);
 }
 
 void NativeConferenceMedia::set_camera(bool enabled, const QByteArray& device) {

@@ -413,6 +413,11 @@ int main(int argc, char** argv) {
                     && engines[0]->set_devices("alternate-input", "alternate-output"),
                 "A live conference could not switch audio devices idempotently");
         require(!engines[0]->send_audio_frame(audio_frame(1000)), "Changing devices unmuted the conference");
+        static_cast<void>(engines[0]->take_input_level());
+        require(!engines[0]->send_audio_frame(audio_frame(16384)) && engines[0]->take_input_level() == .5f
+                    && engines[0]->take_input_level() == 0.f,
+                "Muted input metering sent audio, lost its amplitude or retained consumed samples");
+
         received[0].clear();
         require(engines[1]->send_audio_frame(audio_frame(6000)), "Remote audio stopped during a device switch");
         wait_until([&] {
@@ -420,6 +425,8 @@ int main(int argc, char** argv) {
             return found != received[0].end() && found->second == audio_frame(6000);
         }, "A device switch discarded the live encrypted transport");
         require(received[0].at(users[1]) == audio_frame(6000), "A device switch changed incoming PCM bytes");
+        require(engines[0]->take_input_level() == 0.f, "Remote playback entered the local microphone meter");
+
         require(engines[0]->set_devices({}, {}), "The conference could not return to default devices");
         require(!engines[0]->send_audio_frame(audio_frame(1000)), "Muted conference still sent microphone audio");
         require(engines[0]->update_peers(routes[0]), "An unchanged roster reset working routes");
@@ -581,6 +588,8 @@ int main(int argc, char** argv) {
         require(settings_button && !settings_button->icon().isNull(), "The conference has no native Settings control");
         require(windows[0]->rect().contains(settings_button->mapTo(windows[0], settings_button->rect().center())),
                 "The conference Settings control was clipped outside the window");
+        auto* device_mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
+        device_mute->click();
         settings_button->click();
         QCoreApplication::processEvents();
         const QPointer settings_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
@@ -600,15 +609,33 @@ int main(int argc, char** argv) {
         require(selected_microphone && QSettings().value("media/call_capture_device").toByteArray() == "preview-usb-microphone"
                     && settings_box->findChild<QLabel*>("conferenceMicrophoneValue")->text() == "USB Microphone",
                 "The actual conference device selection did not save or update its page");
+        auto* level_meter = settings_box->findChild<QWidget*>("conferenceMicrophoneLevel");
+        require(level_meter && level_meter->height() == 18, "The actual call Settings page has no input meter");
+        {
+            int leaked_frames = 0;
+            const auto clear_receiver = qScopeGuard([guard = QPointer(second_media)] {
+                if (guard) {
+                    guard->audio_received = {};
+                }
+            });
+            second_media->audio_received = [&](const std::string&, QByteArray) { ++leaked_frames; };
+            wait_until([&] {
+                require(!first_media->send_audio_frame(audio_frame(16384)), "Metering a muted microphone sent its PCM");
+                const auto rendered = level_meter->grab().toImage();
+                const auto ratio = level_meter->devicePixelRatioF();
+                const auto color = rendered.pixelColor(qRound(ratio), qRound(9 * ratio));
+                return color.blue() > 220 && color.green() > 120 && color.red() < 130;
+            }, "The real muted call input did not reach its Settings meter");
+            require(leaked_frames == 0, "The Settings input meter leaked muted microphone frames");
+        }
         const auto settings_evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_SETTINGS_INTEGRATION_EVIDENCE");
         if (!settings_evidence.isEmpty()) {
             require(settings_box->grab().save(settings_evidence), "The actual conference Settings page did not render");
         }
         settings_box->findChild<QDialogButtonBox*>()->buttons().front()->click();
         wait_until([&] { return !settings_box; }, "Done did not close the actual conference Settings page");
-        auto* device_mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
-        device_mute->click();
-        require(!first_media->send_audio_frame(audio_frame(9000)), "Changing devices unmuted the actual conference");
+        require(device_mute->isChecked() && !first_media->send_audio_frame(audio_frame(9000)),
+                "Changing devices unmuted the actual conference");
         device_mute->click();
         QByteArray after_device_switch;
         const auto reset_received = qScopeGuard([guard = QPointer(second_media)] {

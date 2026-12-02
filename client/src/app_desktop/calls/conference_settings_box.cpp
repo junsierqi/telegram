@@ -7,15 +7,63 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPointer>
+#include <QPainter>
+#include <QVariantAnimation>
 #include <QPushButton>
 #include <QSettings>
 #include <QTimer>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <cmath>
 #include <utility>
 
 namespace telegram_like::client::app_desktop {
 namespace {
+
+class MicrophoneLevelMeter final : public QWidget {
+public:
+    explicit MicrophoneLevelMeter(QWidget* parent) : QWidget(parent) {
+        setObjectName("conferenceMicrophoneLevel");
+        setAccessibleName("Microphone input level");
+        setFixedHeight(18);
+        animation_ = new QVariantAnimation(this);
+        animation_->setDuration(200);
+        connect(animation_, &QVariantAnimation::valueChanged, this, [this](const QVariant& value) {
+            level_ = value.toFloat();
+            update();
+        });
+    }
+
+    void set_level(float value) {
+        value = std::isfinite(value) ? std::clamp(value, 0.f, 1.f) : 0.f;
+        animation_->stop();
+        animation_->setStartValue(target_);
+        animation_->setEndValue(value);
+        target_ = value;
+        animation_->start();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        constexpr int lines = 44;
+        constexpr int line_width = 3;
+        const int spacing = std::clamp((width() - lines * line_width) / (lines - 1), 0, 5);
+        for (int index = 0; index < lines; ++index) {
+            painter.setBrush(static_cast<float>(index + 1) / lines <= level_
+                ? QColor("#4db8ff") : QColor("#39424f"));
+            painter.drawRoundedRect(QRectF(index * (line_width + spacing), 0, line_width, height()), 1, 1);
+        }
+    }
+
+private:
+    QVariantAnimation* animation_ = nullptr;
+    float level_ = 0.f;
+    float target_ = 0.f;
+};
 
 class SettingsBox final : public QDialog {
 public:
@@ -24,7 +72,7 @@ public:
         setObjectName("conferenceSettingsBox");
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowTitle("Settings");
-        resize(360, 210);
+        resize(360, 260);
         setStyleSheet(
             "QDialog{background:#2c333d;color:white;}QLabel{color:white;background:transparent;}"
             "QPushButton{background:transparent;color:#4db8ff;border:0;padding:10px;}"
@@ -67,6 +115,27 @@ public:
                         "media/call_playback_device", "media/playback_device");
         microphone_ = row("Microphone", "conferenceMicrophone", NativeMediaDeviceKind::Capture,
                           "media/call_capture_device", "media/capture_device");
+        auto* level_wrap = new QWidget(this);
+        auto* level_layout = new QHBoxLayout(level_wrap);
+        level_layout->setContentsMargins(22, 10, 20, 10);
+        meter_ = new MicrophoneLevelMeter(level_wrap);
+        level_layout->addWidget(meter_);
+        layout->addWidget(level_wrap);
+        auto* level_timer = new QTimer(this);
+        level_timer->setInterval(100);
+        connect(level_timer, &QTimer::timeout, this, [this] {
+            if (!valid()) {
+                reject();
+                return;
+            }
+            const auto read = options_.input_level;
+            const QPointer guard(this);
+            const float level = read ? read() : 0.f;
+            if (guard) {
+                meter_->set_level(level);
+            }
+        });
+        level_timer->start();
         error_ = new QLabel(this);
         error_->setObjectName("conferenceSettingsError");
         error_->setTextFormat(Qt::PlainText);
@@ -142,8 +211,9 @@ private:
         options.changed = [guard] {
             if (guard && guard->valid()) {
                 guard->refresh();
-                if (guard->options_.apply_preferences) {
-                    const auto error = guard->options_.apply_preferences();
+                const auto apply = guard->options_.apply_preferences;
+                if (apply) {
+                    const auto error = apply();
                     if (guard) {
                         guard->error_->setText(error);
                         guard->error_->setVisible(!error.isEmpty());
@@ -164,6 +234,7 @@ private:
     QLabel* speakers_ = nullptr;
     QLabel* microphone_ = nullptr;
     QLabel* error_ = nullptr;
+    MicrophoneLevelMeter* meter_ = nullptr;
 };
 
 } // namespace

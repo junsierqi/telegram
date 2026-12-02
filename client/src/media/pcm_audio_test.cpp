@@ -38,6 +38,14 @@ int main() {
         require(media::mix_call_audio(frames) == positive, "One speaker changed gain");
         frames.clear();
         require(media::mix_call_audio(frames) == constant_frame(0), "Missing peers did not produce silence");
+        require(media::call_audio_level(constant_frame(-32768)) == 1.f
+                    && media::call_audio_level(constant_frame(0)) == 0.f
+                    && media::call_audio_level(constant_frame(16384)) == .5f,
+                "The input meter changed signed full-scale, silence or half-scale amplitude");
+        const std::string mixed_levels("\0\x40\0\xa0", 4);
+        require(media::call_audio_level(mixed_levels) == .75f && media::call_audio_level({}) == 0.f
+                    && !media::call_audio_level(std::string_view("x", 1)),
+                "The input meter lost a channel peak or accepted a partial sample");
         const auto tiny = std::string("\0\0", 2);
         frames = {tiny};
         require(!media::mix_call_audio(frames), "A truncated frame reached playback");
@@ -51,7 +59,7 @@ int main() {
         require(media::downmix_call_audio(negative, 1) == negative, "Mono capture changed bytes");
         require(!media::downmix_call_audio(stereo, 3) && !media::downmix_call_audio(tiny, 1),
                 "Invalid capture formats reached the network");
-        std::cout << "[ok] portable call audio clipping, mixing, mono/stereo and format bounds\n";
+        std::cout << "[ok] portable call audio clipping, mixing, mono/stereo, input levels and format bounds\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

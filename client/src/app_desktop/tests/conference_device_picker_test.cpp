@@ -5,6 +5,8 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QFontDatabase>
 #include <QFont>
 #include <QLabel>
@@ -33,6 +35,24 @@ QRadioButton* option(QDialog* dialog, const QByteArray& id) {
         }
     }
     throw std::runtime_error("The requested device option is missing");
+}
+
+template <typename Condition>
+void wait_until(Condition ready, const char* message) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!ready() && timer.elapsed() < 2000) {
+        QCoreApplication::processEvents();
+        QThread::msleep(2);
+    }
+    require(ready(), message);
+}
+
+bool active_input_bar(QWidget* meter) {
+    const auto image = meter->grab().toImage();
+    const auto ratio = meter->devicePixelRatioF();
+    const auto color = image.pixelColor(qRound(ratio), qRound(9 * ratio));
+    return color.blue() > 220 && color.green() > 120 && color.red() < 130;
 }
 
 void discard_closed() {
@@ -128,6 +148,8 @@ int main(int argc, char** argv) {
         settings_options.devices = &devices;
         settings_options.account_valid = [&] { return valid; };
         bool fail_activation = false;
+        float input_level = .75f;
+        settings_options.input_level = [&] { return input_level; };
         settings_options.apply_preferences = [&] {
             ++changes;
             return fail_activation ? QStringLiteral("Could not activate the selected audio device.") : QString();
@@ -136,6 +158,11 @@ int main(int argc, char** argv) {
         require(settings_box, "The actual conference Settings box did not create");
         settings_box->show();
         QCoreApplication::processEvents();
+        auto* level_meter = settings_box->findChild<QWidget*>("conferenceMicrophoneLevel");
+        require(level_meter && level_meter->height() == 18, "The conference input meter is missing");
+        wait_until([&] { return active_input_bar(level_meter); }, "Real input values did not paint active meter bars");
+        input_level = 0.f;
+        wait_until([&] { return !active_input_bar(level_meter); }, "The microphone meter retained an old input level");
         auto* microphone = settings_box->findChild<QPushButton*>("conferenceMicrophone");
         require(microphone, "The conference Settings box has no microphone entry");
         microphone->click();
