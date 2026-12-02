@@ -9,6 +9,13 @@
 #include "transport/control_plane_client.h"
 
 #include <QElapsedTimer>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QRadioButton>
+#include <QScrollArea>
+#include <QSettings>
+#include <QScopeGuard>
+#include <QTemporaryDir>
 #include <QEvent>
 #include <QApplication>
 #include <QClipboard>
@@ -112,6 +119,14 @@ private:
 int main(int argc, char** argv) {
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    QTemporaryDir settings_directory;
+    if (!settings_directory.isValid()) {
+        return 1;
+    }
+    QCoreApplication::setOrganizationName("ConferenceMediaFixture");
+    QCoreApplication::setApplicationName("ConferenceMediaFixture");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_directory.path());
     try {
         require(QFontDatabase::addApplicationFont(
                     "client/src/app_desktop/assets/native/fonts/OpenSans-Regular.ttf") >= 0,
@@ -561,7 +576,65 @@ int main(int argc, char** argv) {
         auto* first_media = window_media(windows[0]);
         auto* second_media = window_media(windows[1]);
         require(first_media && second_media, "The actual window media engines are missing");
+        const auto before_devices = clients[0]->conference_media_rendezvous(window_call.conference_id);
+        auto* settings_button = windows[0]->findChild<QAbstractButton*>("conferenceSettings");
+        require(settings_button && !settings_button->icon().isNull(), "The conference has no native Settings control");
+        require(windows[0]->rect().contains(settings_button->mapTo(windows[0], settings_button->rect().center())),
+                "The conference Settings control was clipped outside the window");
+        settings_button->click();
+        QCoreApplication::processEvents();
+        const QPointer settings_box(windows[0]->findChild<QDialog*>("conferenceSettingsBox"));
+        require(settings_box && settings_box->isVisible(), "The actual conference Settings control did not open its page");
+        settings_box->findChild<QPushButton*>("conferenceMicrophone")->click();
+        const QPointer device_picker(settings_box->findChild<QDialog*>("conferenceDevicePicker"));
+        require(device_picker, "The actual conference microphone picker did not open");
+        bool selected_microphone = false;
+        for (auto* option : device_picker->findChildren<QRadioButton*>("conferenceDeviceOption")) {
+            if (option->property("deviceId").toByteArray() == "preview-usb-microphone") {
+                option->click();
+                selected_microphone = true;
+                break;
+            }
+        }
+        QCoreApplication::processEvents();
+        require(selected_microphone && QSettings().value("media/call_capture_device").toByteArray() == "preview-usb-microphone"
+                    && settings_box->findChild<QLabel*>("conferenceMicrophoneValue")->text() == "USB Microphone",
+                "The actual conference device selection did not save or update its page");
+        const auto settings_evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_SETTINGS_INTEGRATION_EVIDENCE");
+        if (!settings_evidence.isEmpty()) {
+            require(settings_box->grab().save(settings_evidence), "The actual conference Settings page did not render");
+        }
+        settings_box->findChild<QDialogButtonBox*>()->buttons().front()->click();
+        wait_until([&] { return !settings_box; }, "Done did not close the actual conference Settings page");
+        auto* device_mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
+        device_mute->click();
+        require(!first_media->send_audio_frame(audio_frame(9000)), "Changing devices unmuted the actual conference");
+        device_mute->click();
+        QByteArray after_device_switch;
+        const auto reset_received = qScopeGuard([guard = QPointer(second_media)] {
+            if (guard) {
+                guard->audio_received = {};
+            }
+        });
+        second_media->audio_received = [&](const std::string& sender, QByteArray frame) {
+            if (sender == users[0]) {
+                after_device_switch = std::move(frame);
+            }
+        };
+        require(first_media->send_audio_frame(audio_frame(9000)), "The actual conference could not send after choosing a microphone");
+        wait_until([&] { return after_device_switch == audio_frame(9000); },
+                   "The actual Settings device selection interrupted encrypted audio");
+        second_media->audio_received = {};
+        const auto after_devices = clients[0]->conference_media_rendezvous(window_call.conference_id);
+        require(before_devices.ok && after_devices.ok && before_devices.peers.size() == 1 && after_devices.peers.size() == 1
+                    && before_devices.peers.front().route.call_id == after_devices.peers.front().route.call_id
+                    && before_devices.peers.front().route.key_b64 == after_devices.peers.front().route.key_b64,
+                "A local device selection replaced the conference's encrypted peer route");
+        std::cout << "[ok] actual conference Settings applied device selection without losing mute or encrypted audio\n";
+
         windows[0]->findChild<QAbstractButton*>("conferenceCamera")->click();
+        require(windows[0]->findChild<QAbstractButton*>("conferenceCamera")->accessibleName() == "Stop Video",
+                "The active camera control kept a stale accessible action");
         windows[1]->findChild<QAbstractButton*>("conferenceCamera")->click();
         wait_until([&] {
             first_media->send_video_frame(image);
@@ -581,11 +654,13 @@ int main(int argc, char** argv) {
                 "Window media restart failed");
         wait_until([&] {
             return !windows[0]->findChild<QLabel*>("conferenceVideo")
-                && !windows[1]->findChild<QLabel*>("conferenceVideo");
-        }, "A restarted media stream retained its old video frame");
+                && !windows[1]->findChild<QLabel*>("conferenceVideo")
+                && !windows[0]->findChild<QScrollArea*>("conferenceVideos")->isVisible()
+                && !windows[1]->findChild<QScrollArea*>("conferenceVideos")->isVisible();
+        }, "A restarted media stream retained its old video frame or empty video area");
         auto* mute = windows[0]->findChild<QAbstractButton*>("conferenceMute");
         mute->click();
-        require(mute->isChecked() && mute->text() == "Unmute", "Window mute action failed");
+        require(mute->isChecked() && mute->text() == "Unmute" && mute->accessibleName() == "Unmute", "Window mute action failed");
         const auto evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_EVIDENCE");
         if (!evidence.isEmpty()) {
             require(windows[0]->grab().save(evidence), "Conference screenshot failed");

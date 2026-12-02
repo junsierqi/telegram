@@ -519,3 +519,42 @@ widget collection. This platform module is separate from the Qt-free `client_cor
 retained device identity, Unavailable state, category isolation and notifications
 without constructing a physical device monitor. Existing desktop preference and
 conference workflows provide the integration regression after extraction.
+
+
+## Private conference Settings and device picker
+
+The pinned `calls_group_panel.cpp::initSettings` opens a Settings box from the
+bottom controls. `calls_group_settings.cpp::SettingsBox` puts Speakers before
+Microphone and uses the inherited call-device resolver. The desktop now uses a
+separate Qt Widgets settings component and the shared device model. Selections
+save an explicit local call override, refresh the settings value and apply to
+capture/playback immediately. The picker follows `ChooseMediaDeviceBox`: Default,
+active devices, and a disabled Unavailable entry only for the current known
+selection. Losing the account/window scope closes the page without a late save.
+A failed device activation is reported on the Settings page separately from a
+successfully saved preference. Closing an unchanged picker does not write a
+preference. Device names containing
+ampersands retain their literal display and accessible name.
+
+`conference_device_picker_test` uses an isolated temporary settings directory
+and preview devices. It checks inheritance, explicit Default, persistence,
+disconnect/reconnect, stale-account rejection, unchanged close and the actual
+Settings-to-picker navigation. The real conference window fixture follows the
+bottom Settings control, chooses its microphone and checks preserved mute,
+unchanged pair route/key and actual encrypted PCM. Settings and picker screenshots
+are taken after layout events and checked for visible controls and an unclipped
+selected name. Original 1x/2x/3x settings masks are copied byte-for-byte from the
+pinned reference; their provenance and hashes are under `assets/application/conference`.
+
+This closes the audio selection path, not the complete Settings box. The same
+source also includes the microphone level meter, noise suppression and conditional
+global push-to-talk controls; these remain open. Join-muted administration applies
+to a non-conference group call and must come from group/channel call permissions,
+not a fabricated private-call option. Conditional call messages require a separate
+capability/state audit before adding a toggle. Full-page layout remains unaccepted.
+
+Media reconnection now hides an emptied video area immediately after removing
+obsolete video tiles, rather than leaving a blank region until the next roster
+poll. Native integration requires both stale tiles and their empty area to be
+gone. The bottom controls reserve sufficient width for the active Stop Video
+label; mute/camera accessible names and tooltips follow their current action.

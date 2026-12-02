@@ -1,11 +1,14 @@
 #include "app_desktop/calls/conference_window.h"
 
 #include "app_desktop/native_conference_media.h"
+#include "app_desktop/desktop_icon_mask.h"
+#include "app_desktop/calls/conference_settings_box.h"
 #include "calls/call_transition.h"
 
 #include <QCloseEvent>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDialog>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -37,6 +40,25 @@ QByteArray preferred_device(const QString& key, const QString& inherited = {}) {
     const QSettings settings;
     const auto id = settings.value(key).toByteArray();
     return id.isEmpty() && !inherited.isEmpty() ? settings.value(inherited).toByteArray() : id;
+}
+
+QIcon settings_icon(const QColor& color) {
+    QIcon result;
+    for (int scale = 1; scale <= 3; ++scale) {
+        const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
+        auto mask = desktop_assets::grayscale_icon_coverage(
+            QImage(QStringLiteral(":/conference/calls_settings%1.png").arg(suffix)));
+        if (mask.isNull()) {
+            continue;
+        }
+        QPainter painter(&mask);
+        painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
+        painter.fillRect(mask.rect(), color);
+        painter.end();
+        mask.setDevicePixelRatio(scale);
+        result.addPixmap(QPixmap::fromImage(mask));
+    }
+    return result;
 }
 
 QLabel* plain_label(const QString& value, QWidget* parent = nullptr) {
@@ -147,6 +169,19 @@ struct ConferenceWindow::State {
         }
     }
 
+    bool apply_device_preferences() {
+        if (!media) {
+            return true;
+        }
+        if (!media->set_devices(preferred_device("media/call_capture_device", "media/capture_device"),
+                                preferred_device("media/call_playback_device", "media/playback_device"))) {
+            show_error(QStringLiteral("Could not switch audio devices. Check your microphone and speaker."));
+            return false;
+        }
+        media->set_camera(camera_enabled, preferred_device("media/camera_device"));
+        return true;
+    }
+
     void apply_media(const backend::ConferenceMediaResult& routes) {
         if (!routes.ok) {
             show_error(text(routes.error_message.empty() ? routes.error_code : routes.error_message));
@@ -156,6 +191,7 @@ struct ConferenceWindow::State {
         const auto output = preferred_device("media/call_playback_device", "media/playback_device");
         std::set<std::string> expected;
         std::map<std::string, std::string> next_routes;
+        bool removed_video = false;
         for (const auto& peer : routes.peers) {
             expected.insert(peer.peer_user_id);
             next_routes[peer.peer_user_id] = peer.route.call_id;
@@ -164,8 +200,13 @@ struct ConferenceWindow::State {
                 if (const auto video = videos.find(peer.peer_user_id); video != videos.end()) {
                     delete video->second->parentWidget();
                     videos.erase(video);
+                    removed_video = true;
                 }
             }
+        }
+        if (removed_video) {
+            video_area->setVisible(!videos.empty());
+            reflow_videos();
         }
         std::erase_if(connected, [&](const auto& user_id) { return !expected.contains(user_id); });
         peer_routes = std::move(next_routes);
@@ -235,16 +276,16 @@ struct ConferenceWindow::State {
             show_error(QStringLiteral("Could not update the call connection."));
             return;
         }
-        if (!media->set_devices(input, output)) {
-            show_error(QStringLiteral("Could not switch audio devices. Check your microphone and speaker."));
+        if (!apply_device_preferences()) {
             return;
         }
-        media->set_camera(camera_enabled, preferred_device("media/camera_device"));
         show_error({});
     }
 
     ConferenceWindow* owner;
     ConferenceWindowOptions options;
+    QPointer<NativeMediaDevices> device_model;
+    QPointer<QDialog> settings_dialog;
     std::string session_id;
     backend::ConferenceResult snapshot;
     std::string invitation_token;
@@ -281,6 +322,7 @@ struct ConferenceWindow::State {
 ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* parent)
     : QMainWindow(parent, Qt::Window), state_(std::make_unique<State>(this, std::move(options))) {
     auto& state = *state_;
+    state.device_model = new NativeMediaDevices(state.options.synthetic_media, this);
     setObjectName("conferenceWindow");
     setAttribute(Qt::WA_DeleteOnClose);
     resize(380, 520);
@@ -334,14 +376,16 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     root->addWidget(state.error_label);
     auto* controls = new QHBoxLayout();
     controls->setContentsMargins(16, 12, 16, 12);
-    controls->setSpacing(8);
+    controls->setSpacing(5);
     auto button = [&](const QString& label, const QString& name, const QString& icon) {
         auto* value = new QToolButton(body);
         value->setText(label);
         value->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         value->setObjectName(name);
         value->setAccessibleName(label);
-        value->setFixedSize(76, 68);
+        value->setToolTip(label);
+        value->setFixedSize(name == QLatin1String("conferenceCamera") ? 80 : 60, 68);
+        value->setStyleSheet("font-size:11px;");
         if (state.options.icon) {
             value->setIcon(state.options.icon(icon, 32, state.options.text));
             value->setIconSize(QSize(32, 32));
@@ -349,6 +393,38 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         controls->addWidget(value);
         return value;
     };
+    auto* settings = button("Settings", "conferenceSettings", {});
+    settings->setIcon(settings_icon(state.options.text));
+    settings->setIconSize(QSize(24, 24));
+    connect(settings, &QToolButton::clicked, this, [this] {
+        auto& state = *state_;
+        if (!state.valid() || state.replacement_pending) {
+            return;
+        }
+        if (state.settings_dialog) {
+            state.settings_dialog->raise();
+            state.settings_dialog->activateWindow();
+            return;
+        }
+        ConferenceSettingsOptions options;
+        options.devices = state.device_model;
+        const QPointer guard(this);
+        options.account_valid = [guard] {
+            return guard && guard->isVisible() && guard->state_->valid() && !guard->state_->replacement_pending;
+        };
+        options.apply_preferences = [guard] {
+            if (!guard || !guard->state_->valid() || guard->state_->replacement_pending) {
+                return QStringLiteral("The current call is no longer active.");
+            }
+            return guard->state_->apply_device_preferences() ? QString()
+                : QStringLiteral("Could not activate the selected audio device. Check your microphone and speaker.");
+        };
+        state.settings_dialog = create_conference_settings_box(this, std::move(options));
+        if (state.settings_dialog) {
+            state.settings_dialog->setWindowModality(Qt::WindowModal);
+            state.settings_dialog->open();
+        }
+    });
     auto* mute = button("Mute", "conferenceMute", "call_record_active");
     auto* video = button("Video", "conferenceCamera", "call_camera_muted");
     auto* invite = button("Invite", "conferenceInvite", "call_create_link");
@@ -359,6 +435,8 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     connect(mute, &QToolButton::toggled, this, [this, mute](bool checked) {
         state_->muted = checked;
         mute->setText(checked ? "Unmute" : "Mute");
+        mute->setAccessibleName(mute->text());
+        mute->setToolTip(mute->text());
         if (state_->media) {
             state_->media->set_muted(checked);
         }
@@ -367,6 +445,8 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     connect(video, &QToolButton::toggled, this, [this, video](bool checked) {
         state_->camera_enabled = checked;
         video->setText(checked ? "Stop Video" : "Video");
+        video->setAccessibleName(video->text());
+        video->setToolTip(video->text());
         if (state_->media) {
             state_->media->set_camera(checked, preferred_device("media/camera_device"));
         }

@@ -1,4 +1,5 @@
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopMediaDevices.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopConferenceSettings.cmake")
 
 add_library(chat_desktop_call_control STATIC
     app_desktop/calls/call_membership_controller.cpp

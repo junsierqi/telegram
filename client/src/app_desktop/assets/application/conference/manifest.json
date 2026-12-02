@@ -1,0 +1,41 @@
+{
+  "reference_revision": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "source_evidence": "calls/calls.style groupCallSettingsInner and calls/group/calls_group_panel.cpp initSettings",
+  "license": "Upstream Telegram Desktop resource bundle; see repository LICENSE and upstream LEGAL.",
+  "handling_decision": "Unmodified upstream grayscale mask bytes; rendered with the existing coverage helper.",
+  "assets": [
+    {
+      "path": "calls_settings.png",
+      "source": "Telegram/Resources/icons/calls/calls_settings.png",
+      "sha256": "53cc93f37c884c67711549e1700e712ea3c081eedb112ede3948e89462631784",
+      "scale": 1,
+      "pixel_size": [
+        24,
+        24
+      ],
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/calls/calls_settings.png"
+    },
+    {
+      "path": "calls_settings@2x.png",
+      "source": "Telegram/Resources/icons/calls/calls_settings@2x.png",
+      "sha256": "94e77ec24a8f9d5cb7ab919e3d6bbc3aad0ff47b8ea2d02b8c9bbfea1398c6f5",
+      "scale": 2,
+      "pixel_size": [
+        48,
+        48
+      ],
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/calls/calls_settings@2x.png"
+    },
+    {
+      "path": "calls_settings@3x.png",
+      "source": "Telegram/Resources/icons/calls/calls_settings@3x.png",
+      "sha256": "220e0c2148bac2441e38d502d34a913dd7f6ef0d23849292b26f8354742c4065",
+      "scale": 3,
+      "pixel_size": [
+        72,
+        72
+      ],
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/calls/calls_settings@3x.png"
+    }
+  ]
+}

@@ -275,11 +275,12 @@ jobs:
       - name: Check conference audio and encrypted native media
         shell: cmd
         run: |
-          cmake --build build --config Release --target pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test || exit /b 1
+          cmake --build build --config Release --target pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test || exit /b 1
           build\client\src\Release\pcm_audio_test.exe || exit /b 1
           build\client\src\Release\media_devices_test.exe || exit /b 1
           build\client\src\Release\conference_link_test.exe || exit /b 1
           set QT_QPA_PLATFORM=offscreen
+          build\client\src\Release\conference_device_picker_test.exe || exit /b 1
           python scripts\validate_conference_media.py --binary build\client\src\Release\core_service_chain_test.exe --native-binary build\client\src\Release\conference_media_test.exe || exit /b 1
           python scripts\validate_conference_invitations.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_call_busy.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

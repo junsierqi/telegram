@@ -24,7 +24,8 @@ if(WIN32 AND TARGET Qt6::Multimedia)
             app_desktop/calls/conference_invitation_summary.cpp
             app_desktop/calls/conference_invitation_summary.h
         )
-        target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
+        target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets
+            PRIVATE chat_desktop_call_audio chat_desktop_conference_settings)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)
         target_sources(app_desktop PRIVATE
             app_desktop/tests/call_membership_smoke.cpp
@@ -37,6 +38,15 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         add_executable(conference_media_test app_desktop/tests/conference_media_test.cpp)
         target_link_libraries(conference_media_test PRIVATE client_core chat_desktop_call_audio Qt6::Network Qt6::Multimedia)
         target_link_libraries(conference_media_test PRIVATE chat_desktop_conference)
+        foreach(target IN ITEMS app_desktop conference_media_test)
+            qt_add_resources(${target} conference_settings_icons PREFIX "/conference"
+                BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/conference"
+                FILES
+                    app_desktop/assets/application/conference/calls_settings.png
+                    app_desktop/assets/application/conference/calls_settings@2x.png
+                    app_desktop/assets/application/conference/calls_settings@3x.png
+                    app_desktop/assets/application/conference/manifest.json)
+        endforeach()
         qt_add_resources(conference_media_test conference_preview_test_assets PREFIX "/controls"
             BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"
             FILES
