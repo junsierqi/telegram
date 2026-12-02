@@ -23,6 +23,7 @@ public:
     bool start(const backend::ConferenceMediaResult& routes, const QByteArray& input,
                const QByteArray& output, bool synthetic = false);
     bool update_peers(const backend::ConferenceMediaResult& routes);
+    bool set_devices(const QByteArray& input, const QByteArray& output);
     void set_muted(bool muted);
     void set_camera(bool enabled, const QByteArray& device = {});
     bool send_audio_frame(const QByteArray& mono_pcm);

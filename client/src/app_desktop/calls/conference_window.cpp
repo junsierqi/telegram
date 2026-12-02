@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -30,6 +31,12 @@ namespace {
 
 QString text(const std::string& value) {
     return QString::fromUtf8(value.data(), static_cast<qsizetype>(value.size()));
+}
+
+QByteArray preferred_device(const QString& key, const QString& inherited = {}) {
+    const QSettings settings;
+    const auto id = settings.value(key).toByteArray();
+    return id.isEmpty() && !inherited.isEmpty() ? settings.value(inherited).toByteArray() : id;
 }
 
 QLabel* plain_label(const QString& value, QWidget* parent = nullptr) {
@@ -145,6 +152,8 @@ struct ConferenceWindow::State {
             show_error(text(routes.error_message.empty() ? routes.error_code : routes.error_message));
             return;
         }
+        const auto input = preferred_device("media/call_capture_device", "media/capture_device");
+        const auto output = preferred_device("media/call_playback_device", "media/playback_device");
         std::set<std::string> expected;
         std::map<std::string, std::string> next_routes;
         for (const auto& peer : routes.peers) {
@@ -215,18 +224,22 @@ struct ConferenceWindow::State {
                 state.video_area->setVisible(!state.videos.empty());
                 state.reflow_videos();
             };
-            if (!media->start(routes, {}, {}, options.synthetic_media)) {
+            if (!media->start(routes, input, output, options.synthetic_media)) {
                 delete media;
                 media = nullptr;
                 show_error(QStringLiteral("Audio devices are unavailable. Check your microphone and speaker."));
                 return;
             }
             media->set_muted(muted);
-            media->set_camera(camera_enabled);
         } else if (!media->update_peers(routes)) {
             show_error(QStringLiteral("Could not update the call connection."));
             return;
         }
+        if (!media->set_devices(input, output)) {
+            show_error(QStringLiteral("Could not switch audio devices. Check your microphone and speaker."));
+            return;
+        }
+        media->set_camera(camera_enabled, preferred_device("media/camera_device"));
         show_error({});
     }
 
@@ -355,7 +368,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         state_->camera_enabled = checked;
         video->setText(checked ? "Stop Video" : "Video");
         if (state_->media) {
-            state_->media->set_camera(checked);
+            state_->media->set_camera(checked, preferred_device("media/camera_device"));
         }
     });
     connect(invite, &QToolButton::clicked, this, [this] {

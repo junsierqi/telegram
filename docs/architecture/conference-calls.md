@@ -488,3 +488,19 @@ terminal replies, stale UI sessions and accepted invitations on the same or a
 different login. The desktop workflow uses its real incoming panel and Join
 confirmation, and verifies that the caller remains alone in the old conference
 while the client joins only the new destination.
+
+
+## Conference device preferences
+
+The private conference reads the same local capture/playback overrides, inherited
+media device preferences and camera selection as ordinary calls. Roster polling
+applies changed preferences to a running conference. Audio device switching
+restarts only capture/playback; it preserves encrypted peer transports, camera
+and mute state. A failed switch attempts to restore the preceding audio devices
+and reports an error. These are platform-local preferences, not service-owned
+account data.
+
+The synthetic native media test switches devices while muted and verifies real
+incoming encrypted PCM through the unchanged relay connection before returning
+to default devices. Physical device switching, unplug/replug behavior and the
+conference's own device-selection menu still require separate acceptance.

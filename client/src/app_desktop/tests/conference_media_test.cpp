@@ -394,6 +394,18 @@ int main(int argc, char** argv) {
         wait_until([&] { return videos[0].size() == 2 && videos[1].size() == 2 && videos[2].size() == 2; },
                    "Native encrypted video lost a peer");
         engines[0]->set_muted(true);
+        require(engines[0]->set_devices("alternate-input", "alternate-output")
+                    && engines[0]->set_devices("alternate-input", "alternate-output"),
+                "A live conference could not switch audio devices idempotently");
+        require(!engines[0]->send_audio_frame(audio_frame(1000)), "Changing devices unmuted the conference");
+        received[0].clear();
+        require(engines[1]->send_audio_frame(audio_frame(6000)), "Remote audio stopped during a device switch");
+        wait_until([&] {
+            const auto found = received[0].find(users[1]);
+            return found != received[0].end() && found->second == audio_frame(6000);
+        }, "A device switch discarded the live encrypted transport");
+        require(received[0].at(users[1]) == audio_frame(6000), "A device switch changed incoming PCM bytes");
+        require(engines[0]->set_devices({}, {}), "The conference could not return to default devices");
         require(!engines[0]->send_audio_frame(audio_frame(1000)), "Muted conference still sent microphone audio");
         require(engines[0]->update_peers(routes[0]), "An unchanged roster reset working routes");
         auto wrong_room = routes[0];

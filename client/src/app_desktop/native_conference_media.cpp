@@ -239,6 +239,8 @@ struct NativeConferenceMedia::State {
     bool camera_enabled = false;
     std::uint64_t device_epoch = 0;
     std::uint64_t next_peer_epoch = 0;
+    QByteArray input_id;
+    QByteArray output_id;
     QByteArray camera_id;
     std::unique_ptr<QCamera> camera;
     std::unique_ptr<QMediaCaptureSession> camera_session;
@@ -267,11 +269,33 @@ bool NativeConferenceMedia::start(const backend::ConferenceMediaResult& routes, 
         state_->conference_id.clear();
         return false;
     }
+    state_->input_id = input;
+    state_->output_id = output;
     state_->started = true;
     if (state_->camera_enabled) {
         state_->camera_enabled = false;
         set_camera(true, state_->camera_id);
     }
+    return true;
+}
+
+bool NativeConferenceMedia::set_devices(const QByteArray& input, const QByteArray& output) {
+    auto& state = *state_;
+    if (!state.started) {
+        return false;
+    }
+    if (state.input_id == input && state.output_id == output) {
+        return true;
+    }
+    state.stop_devices();
+    if (!state.start_devices(input, output)) {
+        state.stop_devices();
+        static_cast<void>(state.start_devices(state.input_id, state.output_id));
+        state.notify_device_error(QStringLiteral("Could not switch audio devices. Check your microphone and speaker."));
+        return false;
+    }
+    state.input_id = input;
+    state.output_id = output;
     return true;
 }
 
