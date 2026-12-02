@@ -87,8 +87,19 @@ that same service and relay.
 
 ## Remaining acceptance
 
-Implement desktop multi-peer capture/playback, audio mixing and video presentation.
-Then connect selected contacts and call links to the desktop, preserving account
+`NativeConferenceMedia` implements one desktop microphone and playback sink,
+bounded per-peer receive queues, participant-scoped encrypted transports and
+single-camera video capture. `media/pcm_audio.h` supplies Qt-free 48 kHz mono
+mixing, stereo capture downmix and saturating signed-16-bit output. The desktop
+synthetic test verifies three real native media engines against the service and
+UDP relay: unchanged PCM bytes, two-speaker playback mixing, video decoding,
+mute, roster changes and destruction from a queued playback callback. It does
+not open hardware devices. Both the working tree and isolated candidate pass.
+Linux/macOS CI is configured to exercise the portable mixer; Windows CI also
+exercises the native engines. These remote CI jobs have not been run locally.
+
+Connect selected contacts and call links to the desktop, preserving account
 and window lifetimes, and validate actual UI-to-service workflows. No conference
-audio/video, call-link UI or native page parity acceptance is claimed by the
-control-plane milestone.
+call-window, call-link UI or native page parity acceptance is claimed by the
+media-component milestones. Physical microphone, camera and speaker acceptance
+also remains separate from the synthetic transport test.

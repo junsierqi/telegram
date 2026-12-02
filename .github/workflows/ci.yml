@@ -146,6 +146,11 @@ jobs:
           cmake --build build-linux --target sticker_playback_lifetime_test
           ./build-linux/client/src/sticker_playback_lifetime_test
 
+      - name: Check portable conference audio mixing
+        run: |
+          cmake --build build-linux --target pcm_audio_test
+          ./build-linux/client/src/pcm_audio_test
+
       - name: Run download policy and history tests
         run: |
           ./build-linux/client/src/local_download_index_test "$RUNNER_TEMP"
@@ -199,6 +204,11 @@ jobs:
         run: |
           cmake --build build-macos --target sticker_playback_lifetime_test
           ./build-macos/client/src/sticker_playback_lifetime_test
+
+      - name: Check portable conference audio mixing
+        run: |
+          cmake --build build-macos --target pcm_audio_test
+          ./build-macos/client/src/pcm_audio_test
 
       - name: Confirm .app bundles materialised
         run: |
@@ -259,6 +269,14 @@ jobs:
         run: |
           cmake --build build --config Release --target sticker_playback_lifetime_test || exit /b 1
           build\client\src\Release\sticker_playback_lifetime_test.exe || exit /b 1
+
+      - name: Check conference audio and encrypted native media
+        shell: cmd
+        run: |
+          cmake --build build --config Release --target pcm_audio_test conference_media_test || exit /b 1
+          build\client\src\Release\pcm_audio_test.exe || exit /b 1
+          set QT_QPA_PLATFORM=offscreen
+          python scripts\validate_conference_media.py --native-binary build\client\src\Release\conference_media_test.exe || exit /b 1
 
       - name: Run download policy and history tests
         shell: cmd

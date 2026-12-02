@@ -23,6 +23,9 @@ include("${PROJECT_SOURCE_DIR}/client/cmake/DesktopPresentation.cmake")
 add_executable(core_service_chain_test chat/core_service_chain_test.cpp)
 target_link_libraries(core_service_chain_test PRIVATE client_core)
 
+add_executable(pcm_audio_test media/pcm_audio_test.cpp)
+target_link_libraries(pcm_audio_test PRIVATE client_core)
+
 add_executable(chat_store_core_test chat/chat_store_test.cpp)
 target_link_libraries(chat_store_core_test PRIVATE client_core)
 

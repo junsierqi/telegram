@@ -20,7 +20,7 @@ from server.server.protocol import MessageType
 from server.server.relay_peer import RelayPeerSession
 
 
-def verify(binary: Path | None = None) -> None:
+def verify(binary: Path | None = None, native_binary: Path | None = None) -> None:
     with TemporaryDirectory(prefix="conference-media-") as directory:
         thread, relay = serve_udp_in_thread("127.0.0.1", 0)
         host, port = relay.server_address
@@ -40,6 +40,8 @@ def verify(binary: Path | None = None) -> None:
                         [str(binary.resolve()), "--conference-media", str(endpoint[1])],
                         check=True, timeout=30,
                     )
+                if native_binary is not None:
+                    subprocess.run([str(native_binary.resolve()), str(endpoint[1])], check=True, timeout=40)
                 peers = [cleanup.enter_context(Peer(endpoint)) for _ in range(3)]
                 alice, bob, guest = peers
                 for peer, user in zip(peers, ("alice", "bob", "conference_guest")):
@@ -154,5 +156,7 @@ def verify(binary: Path | None = None) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path)
-    verify(parser.parse_args().binary)
+    parser.add_argument("--native-binary", type=Path)
+    arguments = parser.parse_args()
+    verify(arguments.binary, arguments.native_binary)
     print("[ok] three-peer encrypted media, distinct pair keys, leave/end/revocation and room isolation")
