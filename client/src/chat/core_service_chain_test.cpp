@@ -841,6 +841,48 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--history-page-scope") {
+            Client alice;
+            require(alice.api->connect("127.0.0.1", port_number(argv[2]))
+                        && alice.api->login("alice", "alice_pw", "history-page-scope").ok,
+                    "The history scope client could not sign in");
+            const auto first = alice.api->conversation_history_page(peer, {}, 25);
+            require(first.ok && first.conversations.size() == 1
+                        && first.conversations.front().conversation_id == peer
+                        && first.conversations.front().messages.size() == 25
+                        && first.conversations.front().has_more
+                        && !first.conversations.front().next_before_message_id.empty(),
+                    "The shared provider returned an unrelated conversation");
+            const auto other = alice.api->conversation_history_page("history_scope_other", {}, 15);
+            require(other.ok && other.conversations.size() == 1
+                        && other.conversations.front().has_more,
+                    "The second history page has no independent cursor");
+            chat::ChatStore store;
+            store.set_account_scope("history-page-scope");
+            store.set_current_user("u_alice");
+            store.apply_history_page(first);
+            store.apply_history_page(other);
+            const auto cursor = other.conversations.front().next_before_message_id;
+            const auto second = alice.api->conversation_history_page(
+                peer, first.conversations.front().next_before_message_id, 25);
+            require(second.ok && second.conversations.size() == 1,
+                    "The next history page widened its scope");
+            store.apply_history_page(second);
+            require(conversation(store).messages.size() == 50,
+                    "The shared provider repeated the first history page");
+            require(store.history_has_more("history_scope_other")
+                        && store.history_next_before_message_id("history_scope_other") == cursor,
+                    "Loading one history page reset another conversation's pagination");
+            const auto legacy = alice.api->conversation_history_page(peer, "legacy-broad", 25);
+            require(legacy.ok && legacy.conversations.size() == 1,
+                    "A legacy broad reply escaped the shared provider's scope filter");
+            for (const auto* marker : {"duplicate-scope", "missing-scope", "malformed-scope"}) {
+                const auto invalid = alice.api->conversation_history_page(peer, marker, 25);
+                require(!invalid.ok, "The shared provider accepted an invalid scoped history reply");
+            }
+            std::cout << "[ok] scoped history, independent cursors and legacy/malformed reply handling\n";
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--call-history-batch") {
             Client alice;
             const auto port = port_number(argv[2]);

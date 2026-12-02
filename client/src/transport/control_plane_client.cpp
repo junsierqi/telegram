@@ -691,7 +691,7 @@ SyncResult ControlPlaneClient::conversation_history_page(const std::string& conv
                                                          const std::string& before_message_id,
                                                          int limit) {
     SyncResult result;
-    std::string payload = "{\"history_limits\":{"
+    std::string payload = "{\"conversation_ids\":[" + quote(conversation_id) + "],\"history_limits\":{"
                         + quote(conversation_id) + ":" + std::to_string(limit) + "}";
     if (!before_message_id.empty()) {
         payload += ",\"before_message_ids\":{"
@@ -715,11 +715,29 @@ SyncResult ControlPlaneClient::conversation_history_page(const std::string& conv
         return result;
     }
     const auto* convs = find_member(*payload_obj, "conversations");
-    if (convs && convs->is_array()) {
-        for (const auto& conv_val : *convs->as_array()) {
-            if (!conv_val.is_object()) continue;
-            result.conversations.push_back(parse_conversation_descriptor(*conv_val.as_object()));
+    if (!convs || !convs->is_array()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    for (const auto& conv_val : *convs->as_array()) {
+        if (!conv_val.is_object()) {
+            result.error_code = "bad_response";
+            return result;
         }
+        const auto& object = *conv_val.as_object();
+        if (extract_string(object, "conversation_id") != conversation_id) {
+            continue; // Older services may ignore the optional scope extension.
+        }
+        if (!result.conversations.empty()) {
+            result.error_code = "bad_response";
+            result.conversations.clear();
+            return result;
+        }
+        result.conversations.push_back(parse_conversation_descriptor(object));
+    }
+    if (result.conversations.empty()) {
+        result.error_code = "unknown_conversation";
+        return result;
     }
     result.ok = true;
     return result;

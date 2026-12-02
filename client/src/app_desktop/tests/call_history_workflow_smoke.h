@@ -16,6 +16,8 @@ struct CallHistoryWorkflowActions {
     QString output;
     std::function<QDialog*()> open;
     std::function<std::string()> current_call;
+    std::function<bool()> reload_history_after_account_change;
+    std::function<bool()> history_ready;
     std::function<void()> invalidate;
     std::function<void()> restore;
 };

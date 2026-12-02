@@ -45,6 +45,7 @@ from ..protocol import (
     PersonalChannelResponsePayload,
     ServiceError,
     SharedMediaEntryDescriptor,
+    conversation_scope_ids,
 )
 from ..state import (
     AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
@@ -437,14 +438,23 @@ class ChatService:
         versions: dict[str, int] | None = None,
         history_limits: dict[str, int] | None = None,
         before_message_ids: dict[str, str] | None = None,
+        *,
+        conversation_ids: list[str] | None = None,
     ) -> list[ConversationDescriptor]:
         versions = versions or {}
         history_limits = history_limits or {}
         before_message_ids = before_message_ids or {}
+        selected = None
+        if conversation_ids is not None:
+            selected = set(conversation_scope_ids(conversation_ids))
+            if any(not self.conversation_visible(user_id, identifier) for identifier in selected):
+                raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
         self.release_due_scheduled()
         self.expire_messages()
         conversations: list[ConversationDescriptor] = []
         for conversation in self._state.conversations.values():
+            if selected is not None and conversation.conversation_id not in selected:
+                continue
             if not self.conversation_visible(user_id, conversation.conversation_id):
                 continue
             history_limit = int(history_limits.get(conversation.conversation_id, 0))

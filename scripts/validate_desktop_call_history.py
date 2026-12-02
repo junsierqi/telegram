@@ -94,6 +94,7 @@ def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage)
             str(binary.resolve()), "--ui-call-history-smoke", "--host", address[0],
             "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
             "--device", "call-history-ui-fixture", "--cache-file", "",
+            "--conversation", "conv_alice_bob",
             "--smoke-save-dir", str(evidence.resolve()),
         ], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
         if result.returncode:

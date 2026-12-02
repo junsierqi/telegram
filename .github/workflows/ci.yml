@@ -152,6 +152,7 @@ jobs:
           ./build-linux/client/src/core/mutation_request_cache_test
           ./build-linux/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-linux/client/src/core_service_chain_test
+          python scripts/validate_history_page_scope.py --binary build-linux/client/src/core_service_chain_test
           ./build-linux/client/src/core/push_to_talk_test
           ./build-linux/client/src/core/audio/noise_suppressor_test
           ./build-linux/client/src/pcm_audio_test
@@ -218,6 +219,7 @@ jobs:
           ./build-macos/client/src/core/mutation_request_cache_test
           ./build-macos/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-macos/client/src/core_service_chain_test
+          python scripts/validate_history_page_scope.py --binary build-macos/client/src/core_service_chain_test
           ./build-macos/client/src/core/push_to_talk_test
           ./build-macos/client/src/core/audio/noise_suppressor_test
           ./build-macos/client/src/pcm_audio_test
@@ -291,6 +293,7 @@ jobs:
           build\client\src\core\Release\mutation_request_cache_test.exe || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
+          python scripts\validate_history_page_scope.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           build\client\src\core\Release\push_to_talk_test.exe || exit /b 1
           build\client\src\core\audio\Release\noise_suppressor_test.exe || exit /b 1
           build\client\src\Release\pcm_audio_test.exe || exit /b 1

@@ -49,6 +49,9 @@ QDialog* confirmation() {
 } // namespace
 
 void verify_call_history_workflow(const CallHistoryWorkflowActions& actions) {
+    require(actions.reload_history_after_account_change && actions.history_ready
+                && actions.reload_history_after_account_change() && wait_for(actions.history_ready),
+            "An old account's pending history request blocked the current account");
     auto* page = actions.open();
     auto* list = page ? page->findChild<QListWidget*>("callsHistoryList") : nullptr;
     auto* retry = page ? page->findChild<QPushButton*>("callsLoadMore") : nullptr;

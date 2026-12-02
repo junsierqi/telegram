@@ -1880,6 +1880,22 @@ class ConversationSyncRequestPayload:
     versions: dict[str, int] = field(default_factory=dict)
     history_limits: dict[str, int] = field(default_factory=dict)
     before_message_ids: dict[str, str] = field(default_factory=dict)
+    conversation_ids: list[str] | None = None
+
+
+def conversation_scope_ids(value: object) -> list[str]:
+    if not isinstance(value, list) or len(value) > 1000:
+        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+    try:
+        valid = all(
+            isinstance(item, str) and 0 < len(item.encode("utf-8")) <= 256
+            for item in value
+        )
+    except UnicodeError:
+        valid = False
+    if not valid or len(set(value)) != len(value):
+        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+    return list(value)
 
 
 @dataclass(slots=True)
@@ -3006,6 +3022,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 for key, value in before_message_ids.items()
                 if str(value)
             },
+            conversation_ids=(
+                conversation_scope_ids(payload["conversation_ids"])
+                if payload.get("conversation_ids") is not None else None
+            ),
         )
     if message_type in (
         MessageType.DEVICE_LIST_REQUEST,

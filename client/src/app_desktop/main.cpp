@@ -37143,6 +37143,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             desktop_ui::CallHistoryWorkflowActions actions;
             actions.provider = client_;
             actions.output = qstr(args_.smoke_save_dir);
+            actions.reload_history_after_account_change = [this] {
+                const auto id = store_.selected_conversation_id();
+                history_loading_[id] = {client_, session_generation_ - 1};
+                load_older_history();
+                const auto pending = history_loading_.find(id);
+                return pending != history_loading_.end()
+                    && pending->second.generation == session_generation_ && !load_older_->isEnabled();
+            };
+            actions.history_ready = [this] { return load_older_->isEnabled(); };
             actions.current_call = [this] {
                 return native_call_session_ ? native_call_session_->id : std::string();
             };
@@ -47183,8 +47192,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!client_) return;
         const auto conversation_id = str(conversation_->text().trimmed());
         if (conversation_id.empty()) return;
-        if (history_loading_[conversation_id].lock()==client_) return;
-        history_loading_[conversation_id]=client_;
+        const auto pending = history_loading_.find(conversation_id);
+        if (pending != history_loading_.end() && pending->second.provider.lock() == client_
+            && pending->second.generation == session_generation_) {
+            return;
+        }
+        history_loading_[conversation_id] = {client_, session_generation_};
         const auto before = store_.history_next_before_message_id(conversation_id);
         const auto historyEpoch = cleared_history_epochs_.value(qstr(conversation_id));
         const auto generation = session_generation_;
@@ -47193,10 +47206,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, before, historyEpoch, generation] {
             const auto page = client->conversation_history_page(conversation_id, before, 25);
             QMetaObject::invokeMethod(qApp, [this, conversation_id, page, window_guard, client, historyEpoch, generation] {
-                if (!window_guard || session_generation_ != generation
+                if (!window_guard) return;
+                const auto pending = history_loading_.find(conversation_id);
+                if (pending != history_loading_.end() && pending->second.provider.lock() == client
+                    && pending->second.generation == generation
+                    && historyEpoch == cleared_history_epochs_.value(qstr(conversation_id))) {
+                    history_loading_.erase(pending);
+                }
+                if (session_generation_ != generation
                     || historyEpoch != cleared_history_epochs_.value(qstr(conversation_id))) return;
-                const auto pending=history_loading_.find(conversation_id);
-                if(pending!=history_loading_.end() && pending->second.lock()==client) history_loading_.erase(pending);
                 if(client_ != client) return;
                 if (shutting_down_) return;
                 load_older_->setEnabled(true);
@@ -52083,7 +52101,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPushButton* advanced_poll_vote_ {nullptr};
     QPushButton* advanced_poll_close_ {nullptr};
     QPlainTextEdit* advanced_log_ {nullptr};
-    std::map<std::string,std::weak_ptr<backend::ChatBackend>> history_loading_;
+    struct HistoryLoadRequest {
+        std::weak_ptr<backend::ChatBackend> provider;
+        quint64 generation = 0;
+    };
+    std::map<std::string, HistoryLoadRequest> history_loading_;
     std::shared_ptr<backend::ChatBackend> client_;
     struct OwnPhotoPreview {QImage image;std::weak_ptr<backend::ChatBackend> owner;quint64 generation=0;std::string actor,scope;};
     quint64 project_profile_photo_revision_ {0};

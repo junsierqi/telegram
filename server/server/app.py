@@ -1744,13 +1744,28 @@ class ServerApplication:
 
         if message_type == MessageType.CONVERSATION_SYNC:
             assert isinstance(payload, ConversationSyncRequestPayload)
-            conversations = self.chat_service.sync_for_user_since(
-                session.user_id,
-                payload.cursors,
-                payload.versions,
-                payload.history_limits,
-                payload.before_message_ids,
+            scope = (
+                {"conversation_ids": payload.conversation_ids}
+                if payload.conversation_ids is not None else {}
             )
+            incremental = (
+                payload.conversation_ids is not None or payload.cursors or payload.versions
+                or payload.history_limits or payload.before_message_ids
+            )
+            try:
+                conversations = self.chat_service.sync_for_user_since(
+                    session.user_id,
+                    payload.cursors,
+                    payload.versions,
+                    payload.history_limits,
+                    payload.before_message_ids,
+                    **scope,
+                )
+            except ServiceError as error:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=error,
+                )
             for conv in conversations:
                 self._apply_conversation_preferences(session.user_id, conv)
             return make_response(
@@ -1760,10 +1775,11 @@ class ServerApplication:
                 actor_user_id=session.user_id,
                 payload=ConversationSyncResponsePayload(
                     conversations=conversations,
-                    sync_mode="delta" if (payload.cursors or payload.versions or payload.history_limits or payload.before_message_ids) else "snapshot",
+                    sync_mode="delta" if incremental else "snapshot",
                     removed_conversation_ids=sorted(
                         cid for cid in set(payload.cursors) | set(payload.versions)
-                        if not self.chat_service.conversation_visible(session.user_id, cid)
+                        if (payload.conversation_ids is None or cid in payload.conversation_ids)
+                        and not self.chat_service.conversation_visible(session.user_id, cid)
                     ),
                 ),
             ).to_dict()
