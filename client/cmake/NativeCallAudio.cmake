@@ -25,6 +25,8 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)
         target_sources(app_desktop PRIVATE
+            app_desktop/tests/call_membership_smoke.cpp
+            app_desktop/tests/call_membership_smoke.h
             app_desktop/tests/conference_invitation_smoke.cpp
             app_desktop/tests/conference_invitation_smoke.h
         )

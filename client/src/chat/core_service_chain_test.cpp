@@ -385,6 +385,36 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_call_membership(unsigned short port) {
+    Client alice, bob, mirror;
+    for (auto* client : {&alice, &bob, &mirror}) {
+        require(client->api->connect("127.0.0.1", port), "Call membership client could not connect");
+    }
+    require(alice.api->login("alice", "alice_pw", "lease-alice").ok
+                && bob.api->login("bob", "bob_pw", "lease-bob").ok
+                && mirror.api->login("bob", "bob_pw", "lease-bob").ok,
+            "Call membership clients could not authenticate");
+    const auto call = alice.api->call_invite_with_options("u_bob", {}, "audio", {.membership_lease = true});
+    require(call.ok && call.lease_timeout_ms == 45000, "The caller lease was not negotiated");
+    const auto accepted = bob.api->call_accept_with_options(call.call_id, {.membership_lease = true});
+    require(accepted.ok && accepted.lease_timeout_ms == 45000, "The callee lease was not negotiated");
+    require(mirror.api->call_heartbeat(call.call_id).error_code == "call_participant_denied",
+            "A login sharing the device ID renewed another session's membership");
+    const auto caller_pulse = alice.api->call_heartbeat(call.call_id);
+    const auto callee_pulse = bob.api->call_heartbeat(call.call_id);
+    require(caller_pulse.ok && callee_pulse.ok && caller_pulse.state == "accepted"
+                && callee_pulse.state == "accepted" && caller_pulse.lease_timeout_ms == 45000,
+            "The typed authenticated membership heartbeat failed");
+    require(alice.api->call_end(call.call_id).ok, "The leased call could not end");
+    const auto legacy = alice.api->call_invite("u_bob", {}, "audio");
+    require(legacy.ok && legacy.lease_timeout_ms == 0, "The original call API silently enabled leases");
+    const auto legacy_accept = bob.api->call_accept(legacy.call_id);
+    require(legacy_accept.ok && legacy_accept.lease_timeout_ms == 0,
+            "The original accept API silently enabled leases");
+    require(alice.api->call_end(legacy.call_id).ok, "The legacy call could not end");
+    std::cout << "[ok] typed negotiated phone membership and unchanged legacy API behavior\n";
+}
+
 void verify_call_busy(unsigned short port) {
     Client alice, bob;
     require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
@@ -517,6 +547,10 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--call-membership") {
+            verify_call_membership(port_number(argv[2]));
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--call-busy") {
             verify_call_busy(port_number(argv[2]));
             return 0;

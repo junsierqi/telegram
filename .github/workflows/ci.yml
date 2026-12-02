@@ -282,6 +282,7 @@ jobs:
           python scripts\validate_conference_media.py --binary build\client\src\Release\core_service_chain_test.exe --native-binary build\client\src\Release\conference_media_test.exe || exit /b 1
           python scripts\validate_conference_invitations.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_call_busy.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
+          python scripts\validate_call_membership.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
 
       - name: Run download policy and history tests
         shell: cmd

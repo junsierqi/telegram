@@ -1093,6 +1093,10 @@ struct RemoteRendezvousCandidate {
 
 // M122: voice/video call state result returned from CALL_INVITE/ACCEPT/
 // DECLINE/END dispatch arms (server replies with CALL_STATE either way).
+struct CallOptions {
+    bool membership_lease = false;
+};
+
 struct CallStateResult {
     bool ok {false};
     std::string call_id;
@@ -1105,6 +1109,7 @@ struct CallStateResult {
     std::string caller_device_id;
     std::string callee_user_id;
     std::string callee_device_id;
+    int lease_timeout_ms = 0;
 };
 
 struct CallRendezvousResult {

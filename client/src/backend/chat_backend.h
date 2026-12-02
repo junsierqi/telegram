@@ -471,6 +471,28 @@ public:
     virtual RemoteRendezvousResult remote_rendezvous_request(const std::string& remote_session_id) = 0;
     virtual CallStateResult call_invite(const std::string& callee_user_id, const std::string& callee_device_id, const std::string& kind) = 0;
     virtual CallStateResult call_accept(const std::string& call_id) = 0;
+    virtual CallStateResult call_invite_with_options(const std::string& user, const std::string& device,
+                                                   const std::string& kind, const CallOptions& options) {
+        if (!options.membership_lease) {
+            return call_invite(user, device, kind);
+        }
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual CallStateResult call_accept_with_options(const std::string& id, const CallOptions& options) {
+        if (!options.membership_lease) {
+            return call_accept(id);
+        }
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual CallStateResult call_heartbeat(const std::string&) {
+        CallStateResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual CallStateResult call_decline(const std::string& call_id) = 0;
     virtual CallStateResult call_decline_with_reason(const std::string& call_id, const std::string& reason) {
         if (reason == "declined") {

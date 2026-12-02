@@ -138,6 +138,15 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         return delete_call_history(user_id, call_id, delete_all, for_everyone)
 
     app.call_session_service.delete_history = observe_call_history_delete
+    call_heartbeats = []
+    heartbeat = app.call_session_service.heartbeat
+
+    def observe_call_heartbeat(call_id, actor, device, *, session_id):
+        result = heartbeat(call_id, actor, device, session_id=session_id)
+        call_heartbeats.append((call_id, actor, session_id))
+        return result
+
+    app.call_session_service.heartbeat = observe_call_heartbeat
     list_stories = app.stories_service.list
     story_photo = app.stories_service.photo
     story_grid_failures = {"list": 0, "photo": 0}
@@ -488,6 +497,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             conference_receive = "Calls opened a received invitation from its chat text and joined only after consent" in result.stdout
             conference_incoming = "Calls answered and declined incoming conferences and rejected a busy invitation" in result.stdout
             call_admission = "Calls kept one active panel and returned real busy signaling across call types" in result.stdout
+            call_membership = "Calls renewed exact-session membership without interrupting connected media" in result.stdout
             if conference_links and conference_create:
                 conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
                 assert conference_retry and conference_cancel
@@ -531,6 +541,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
             if args.require_native_audio:
+                assert call_membership and call_heartbeats
+                assert any(actor == "u_alice" and app.state.calls[call_id].caller_session_id == session_id
+                           for call_id, actor, session_id in call_heartbeats)
                 assert native_audio, "Windows desktop audio support was required for this run"
                 assert conference_links and conference_create and conference_share, "Windows did not complete the conference entry workflows"
                 assert native_video, "Windows desktop video support was required for this run"
@@ -820,7 +833,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

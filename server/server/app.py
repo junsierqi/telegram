@@ -297,7 +297,10 @@ class ServerApplication:
         )
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
-        self.call_session_service = CallSessionService(self.state, clock=self.clock, default_relay=call_relay_endpoint)
+        self.call_session_service = CallSessionService(
+            self.state, clock=self.clock, default_relay=call_relay_endpoint,
+            membership_clock=call_membership_clock,
+        )
         self.conference_service = ConferenceService(
             self.state, clock=self.clock, relay_endpoint=call_relay_endpoint,
             membership_clock=call_membership_clock,
@@ -3325,6 +3328,7 @@ class ServerApplication:
                         callee_device_id=payload.callee_device_id,
                         kind=payload.kind,
                         caller_session_id=session_id,
+                        lease_supported=payload.lease_supported,
                     )
                     self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
@@ -3346,6 +3350,7 @@ class ServerApplication:
             MessageType.CALL_ACCEPT_REQUEST,
             MessageType.CALL_DECLINE_REQUEST,
             MessageType.CALL_END_REQUEST,
+            MessageType.CALL_HEARTBEAT_REQUEST,
         ):
             try:
                 assert isinstance(payload, CallActionRequestPayload)
@@ -3355,12 +3360,16 @@ class ServerApplication:
                         MessageType.CALL_ACCEPT_REQUEST: self.call_session_service.accept,
                         MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
                         MessageType.CALL_END_REQUEST: self.call_session_service.end,
+                        MessageType.CALL_HEARTBEAT_REQUEST: self.call_session_service.heartbeat,
                     }[message_type]
                     options = {"session_id": session_id}
                     if message_type == MessageType.CALL_DECLINE_REQUEST:
                         options["reason"] = payload.reason
+                    elif message_type == MessageType.CALL_ACCEPT_REQUEST:
+                        options["lease_supported"] = payload.lease_supported
                     state_payload = operation(payload.call_id, session.user_id, session.device_id, **options)
-                    self._notify_call_state(state_payload, session_id, session.user_id)
+                    if message_type != MessageType.CALL_HEARTBEAT_REQUEST:
+                        self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
                     correlation_id=correlation_id,

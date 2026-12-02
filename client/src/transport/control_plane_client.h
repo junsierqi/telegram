@@ -415,6 +415,12 @@ public:
                                               const std::string& callee_device_id,
                                               const std::string& kind);
     [[nodiscard]] CallStateResult call_accept(const std::string& call_id);
+    [[nodiscard]] CallStateResult call_invite_with_options(
+        const std::string& user, const std::string& device, const std::string& kind,
+        const backend::CallOptions& options) override;
+    [[nodiscard]] CallStateResult call_accept_with_options(
+        const std::string& id, const backend::CallOptions& options) override;
+    [[nodiscard]] CallStateResult call_heartbeat(const std::string& id) override;
     [[nodiscard]] CallStateResult call_decline(const std::string& call_id);
     [[nodiscard]] CallStateResult call_decline_with_reason(
         const std::string& call_id, const std::string& reason) override;

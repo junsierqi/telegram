@@ -697,6 +697,7 @@ class MessageType(StrEnum):
     CALL_INVITE_REQUEST = "call_invite_request"
     CALL_ACCEPT_REQUEST = "call_accept_request"
     CALL_DECLINE_REQUEST = "call_decline_request"
+    CALL_HEARTBEAT_REQUEST = "call_heartbeat_request"
     CALL_END_REQUEST = "call_end_request"
     CALL_RENDEZVOUS_REQUEST = "call_rendezvous_request"
     CALL_HISTORY_LIST_REQUEST = "call_history_list_request"
@@ -956,6 +957,7 @@ class CallInviteRequestPayload:
     callee_user_id: str
     callee_device_id: str
     kind: str  # "audio" | "video"
+    lease_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -977,6 +979,7 @@ class CallActionRequestPayload:
     """Call actions; decline additionally accepts an optional busy reason."""
     call_id: str
     reason: str = "declined"
+    lease_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -989,6 +992,7 @@ class CallStatePayload:
     kind: str  # "audio" | "video"
     state: str  # "ringing" | "accepted" | "declined" | "ended" | "canceled"
     detail: str = ""
+    lease_timeout_ms: int = 0
 
 
 @dataclass(slots=True)
@@ -3109,6 +3113,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             callee_user_id=payload.get("callee_user_id", ""),
             callee_device_id=payload.get("callee_device_id", ""),
             kind=payload.get("kind", "audio"),
+            lease_supported=payload.get("lease_supported", False),
         )
     if message_type == MessageType.CALL_HISTORY_LIST_REQUEST:
         return CallHistoryListRequestPayload(before=payload.get("before", ""), limit=payload.get("limit", 50))
@@ -3121,9 +3126,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CALL_ACCEPT_REQUEST,
         MessageType.CALL_DECLINE_REQUEST,
         MessageType.CALL_END_REQUEST,
+        MessageType.CALL_HEARTBEAT_REQUEST,
         MessageType.CALL_RENDEZVOUS_REQUEST,
     ):
-        return CallActionRequestPayload(call_id=payload["call_id"], reason=payload.get("reason", "declined"))
+        return CallActionRequestPayload(
+            call_id=payload["call_id"], reason=payload.get("reason", "declined"),
+            lease_supported=payload.get("lease_supported", False),
+        )
     if message_type == MessageType.REMOTE_INPUT_EVENT:
         return RemoteInputEventRequestPayload(
             remote_session_id=payload["remote_session_id"],

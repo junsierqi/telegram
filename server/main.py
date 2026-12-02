@@ -47,7 +47,8 @@ def _build_call_media_grant(state: InMemoryState, *, membership_clock: Callable[
             if call_id.startswith("conference_"):
                 return conference_media_grant(state, call_id, side, now_ms=int(membership_clock() * 1000))
             call = state.calls.get(call_id)
-            if call is None or call.state != "accepted" or not call_sessions_active(state, call):
+            if (call is None or call.state != "accepted"
+                    or not call_sessions_active(state, call, now_ms=int(membership_clock() * 1000))):
                 return None
             if side == "a":
                 return f"{CALL_MEDIA_PREFIX}{call_id}-b", call.caller_media_registration

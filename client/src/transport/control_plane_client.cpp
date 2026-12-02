@@ -3936,6 +3936,16 @@ CallStateResult parse_call_state_event(const std::string& response) {
     result.caller_device_id = extract_string(*payload_obj, "caller_device_id");
     result.callee_user_id = extract_string(*payload_obj, "callee_user_id");
     result.callee_device_id = extract_string(*payload_obj, "callee_device_id");
+    if (const auto* lease = find_member(*payload_obj, "lease_timeout_ms")) {
+        const auto* number = std::get_if<double>(&lease->storage);
+        if (!number || !std::isfinite(*number) || *number < 0 || *number > 300000
+                || std::floor(*number) != *number) {
+            result.ok = false;
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.lease_timeout_ms = static_cast<int>(*number);
+    }
     return result;
 }
 
@@ -3943,19 +3953,42 @@ CallStateResult ControlPlaneClient::call_invite(
     const std::string& callee_user_id,
     const std::string& callee_device_id,
     const std::string& kind) {
+    return call_invite_with_options(callee_user_id, callee_device_id, kind, {});
+}
+
+CallStateResult ControlPlaneClient::call_invite_with_options(
+        const std::string& callee_user_id, const std::string& callee_device_id,
+        const std::string& kind, const backend::CallOptions& options) {
     const std::string payload =
         "{\"callee_user_id\":" + quote(callee_user_id)
         + ",\"callee_device_id\":" + quote(callee_device_id)
-        + ",\"kind\":" + quote(kind) + "}";
+        + ",\"kind\":" + quote(kind)
+        + ",\"lease_supported\":" + (options.membership_lease ? "true}" : "false}");
     auto response = send_and_wait("call_invite_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
     return parse_call_state_event(*response);
 }
 
 CallStateResult ControlPlaneClient::call_accept(const std::string& call_id) {
-    const std::string payload = "{\"call_id\":" + quote(call_id) + "}";
+    return call_accept_with_options(call_id, {});
+}
+
+CallStateResult ControlPlaneClient::call_accept_with_options(
+        const std::string& call_id, const backend::CallOptions& options) {
+    const std::string payload = "{\"call_id\":" + quote(call_id)
+        + ",\"lease_supported\":" + (options.membership_lease ? "true}" : "false}");
     auto response = send_and_wait("call_accept_request", payload);
     if (!response) { CallStateResult r; r.error_code = "transport_error"; return r; }
+    return parse_call_state_event(*response);
+}
+
+CallStateResult ControlPlaneClient::call_heartbeat(const std::string& call_id) {
+    const auto response = send_and_wait("call_heartbeat_request", "{\"call_id\":" + quote(call_id) + "}");
+    if (!response) {
+        CallStateResult result;
+        result.error_code = "transport_error";
+        return result;
+    }
     return parse_call_state_event(*response);
 }
 

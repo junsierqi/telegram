@@ -47,6 +47,7 @@ _TERMINAL = frozenset({_DECLINED, _ENDED, _CANCELED, _MISSED})
 _ACTIVE = frozenset({_RINGING, _ACCEPTED})
 
 _SUPPORTED_KINDS = frozenset({"audio", "video"})
+CALL_MEMBERSHIP_TTL_MS = 45_000
 
 
 def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
@@ -61,7 +62,7 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
     return ""
 
 
-def call_sessions_active(state: InMemoryState, record: CallRecord) -> bool:
+def _call_sessions_authenticated(state: InMemoryState, record: CallRecord) -> bool:
     participants = [(record.caller_user_id, record.caller_device_id, record.caller_session_id)]
     if record.state == _ACCEPTED:
         participants.append((record.callee_user_id, record.callee_device_id, record.callee_session_id))
@@ -72,14 +73,26 @@ def call_sessions_active(state: InMemoryState, record: CallRecord) -> bool:
     return True
 
 
+def call_sessions_active(state: InMemoryState, record: CallRecord, *, now_ms: int | None = None) -> bool:
+    if not _call_sessions_authenticated(state, record):
+        return False
+    now_ms = int(time.monotonic() * 1000) if now_ms is None else now_ms
+    if record.caller_lease_enabled and record.caller_deadline_ms <= now_ms:
+        return False
+    return not (record.state == _ACCEPTED and record.callee_lease_enabled
+                and record.callee_deadline_ms <= now_ms)
+
+
 class CallSessionService:
     def __init__(self, state: InMemoryState, *, default_relay: str = "",
-                 clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000) -> None:
+                 clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000,
+                 membership_clock: Callable[[], float] = time.monotonic) -> None:
         self._state = state
         self.signaling_lock = state.calls_lock
         self._default_relay = default_relay
         self._clock = clock
         self._ring_timeout_ms = ring_timeout_ms
+        self._membership_clock = membership_clock
         self.privacy = PeoplePrivacy(state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy")
 
     def describe(self) -> str:
@@ -96,7 +109,10 @@ class CallSessionService:
         callee_device_id: str,
         kind: str,
         caller_session_id: str = "",
+        lease_supported: bool = False,
     ) -> CallStatePayload:
+        if type(lease_supported) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if not isinstance(kind, str) or kind not in _SUPPORTED_KINDS:
             raise ServiceError(ErrorCode.CALL_INVALID_KIND)
         if not isinstance(callee_user_id, str) or not isinstance(callee_device_id, str):
@@ -126,17 +142,21 @@ class CallSessionService:
             relay_endpoint=self._default_relay,
             relay_region="dev",
             caller_session_id=self._require_session(caller_user_id, caller_device_id, caller_session_id),
+            caller_lease_enabled=lease_supported,
+            caller_deadline_ms=self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS if lease_supported else 0,
         )
         self._state.calls[call_id] = record
         return self._to_state_payload(record, detail="ringing")
 
     def accept(self, call_id: str, actor_user_id: str, device_id: str,
-               *, session_id: str = "") -> CallStatePayload:
+               *, session_id: str = "", lease_supported: bool = False) -> CallStatePayload:
+        if type(lease_supported) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if (record.state != _RINGING or self._ring_expired(record, self._now_ms())
-                or not call_sessions_active(self._state, record)):
+                or not self._active(record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         accepted_session_id = self._require_session(actor_user_id, device_id, session_id)
         accepted_key = record.relay_key_b64 or generate_key_b64()
@@ -146,7 +166,31 @@ class CallSessionService:
         record.relay_key_b64 = accepted_key
         record.callee_device_id = device_id
         record.accepted_at_ms = accepted_at_ms
+        record.callee_lease_enabled = lease_supported
+        record.callee_deadline_ms = self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS if lease_supported else 0
         return self._to_state_payload(record, detail="accepted")
+
+    def heartbeat(self, call_id: str, actor_user_id: str, device_id: str,
+                  *, session_id: str) -> CallStatePayload:
+        record = self._lookup(call_id)
+        self._require_session(actor_user_id, device_id, session_id)
+        if not self._matches_device(record, actor_user_id, device_id, session_id):
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
+        if record.state not in _ACTIVE or not self._active(record):
+            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
+        if actor_user_id == record.caller_user_id:
+            record.caller_lease_enabled = True
+            record.caller_deadline_ms = self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS
+        elif record.state == _ACCEPTED:
+            record.callee_lease_enabled = True
+            record.callee_deadline_ms = self._membership_now_ms() + CALL_MEMBERSHIP_TTL_MS
+        return self._to_state_payload(record, detail="heartbeat")
+
+    def _membership_now_ms(self) -> int:
+        return int(self._membership_clock() * 1000)
+
+    def _active(self, record: CallRecord) -> bool:
+        return call_sessions_active(self._state, record, now_ms=self._membership_now_ms())
 
     def decline(self, call_id: str, actor_user_id: str, device_id: str,
                 *, session_id: str = "", reason: str = "declined") -> CallStatePayload:
@@ -156,7 +200,7 @@ class CallSessionService:
         if reason not in ("declined", "busy"):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if (record.state != _RINGING or self._ring_expired(record, self._now_ms())
-                or not call_sessions_active(self._state, record)):
+                or not self._active(record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         self._finish(record, _DECLINED)
         return self._to_state_payload(record, detail=f"{reason}_by_callee")
@@ -187,7 +231,7 @@ class CallSessionService:
         record = self._lookup(call_id)
         if not self._matches_device(record, actor_user_id, device_id, session_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _ACCEPTED or not call_sessions_active(self._state, record):
+        if record.state != _ACCEPTED or not self._active(record):
             raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
         if not record.relay_endpoint:
             raise ServiceError(ErrorCode.CALL_MEDIA_UNAVAILABLE)
@@ -235,12 +279,14 @@ class CallSessionService:
         for record in list(self._state.calls.values()):
             if record.state in _TERMINAL and now - record.finished_at_ms >= 300_000:
                 self._state.calls.pop(record.call_id, None)
-            elif record.state in _ACTIVE and not call_sessions_active(self._state, record):
+            elif record.state in _ACTIVE and not self._active(record):
+                detail = ("participant_session_ended" if not _call_sessions_authenticated(self._state, record)
+                          else "participant_membership_expired")
                 try:
                     self._finish(record, _ENDED if record.state == _ACCEPTED else _CANCELED)
                 except ServiceError:
                     continue
-                expired.append(self._to_state_payload(record, detail="participant_session_ended"))
+                expired.append(self._to_state_payload(record, detail=detail))
             elif record.state == _RINGING and self._ring_expired(record, now):
                 try:
                     self._finish(record, _MISSED)
@@ -365,4 +411,6 @@ class CallSessionService:
             kind=record.kind,
             state=record.state,
             detail=detail,
+            lease_timeout_ms=CALL_MEMBERSHIP_TTL_MS
+            if record.caller_lease_enabled or record.callee_lease_enabled else 0,
         )

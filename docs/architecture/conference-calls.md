@@ -71,6 +71,29 @@ This does not implement the separate group/channel leave confirmation or private
 conference migration flow. Incoming public names are fallbacks and preserve
 known local contact display names.
 
+Phone-call creation/acceptance can explicitly negotiate `lease_supported: true`.
+The response's `lease_timeout_ms` confirms support; missing/zero keeps the legacy
+contract. `CallOptions::membership_lease` is opt-in in the Qt-free provider.
+Updated desktop panels opt in and send `call_heartbeat_request` at a bounded
+fraction of the advertised 45-second timeout. Closing the panel stops renewal,
+including when its asynchronous end request cannot be persisted. Heartbeat ACKs
+do not replace an already-connected panel's media status with Connecting.
+
+Only the exact caller or accepting callee session can renew its own membership.
+UDP registrations/data do not renew it, and a new login sharing the device ID
+cannot renew the old login. Expired participants cannot revive the lease. The
+relay checks deadlines before forwarding in either direction, even before the
+periodic cleanup or while terminal-history persistence fails. Cleanup retries
+and publishes `participant_membership_expired` only after durable history commits.
+Calls from peers that did not negotiate leases retain their original behavior.
+`scripts/validate_call_membership.py` checks real encrypted UDP expiry, storage
+rollback and legacy compatibility with JSON/SQLite, plus optional typed C++ RPCs.
+The GUI workflow waits for a real timer-driven ACK while media remains Connected.
+It also hides and restores the call panel while waiting: hiding a view does not
+end the logical call or stop renewal. `CallMembershipController` owns desktop
+scheduling and serializes RPC completion through the GUI thread; the shared C++
+provider and models remain independent of Qt.
+
 The owner and selected invitees can read and join by conference ID. An uninvited
 account needs the secret to join; once it leaves it cannot read the roster. A
 link does not bypass block lists. Selecting invitees also respects their saved

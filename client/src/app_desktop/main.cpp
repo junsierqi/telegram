@@ -28,6 +28,7 @@
 #include "app_desktop/profile/profile_stories_controller.h"
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
+#include "app_desktop/calls/call_membership_controller.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
 #include "app_desktop/calls/conference_window.h"
@@ -35,6 +36,7 @@
 #include "app_desktop/calls/conference_join_box.h"
 #include "app_desktop/calls/conference_invitation_controller.h"
 #include "app_desktop/tests/conference_invitation_smoke.h"
+#include "app_desktop/tests/call_membership_smoke.h"
 #include "calls/conference_link.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
@@ -11344,11 +11346,64 @@ private:
         std::atomic<bool> accepted{false};
         std::atomic<bool> closed{false};
         std::atomic<bool> ended_remotely{false};
+        QPointer<desktop_ui::CallMembershipController> lease_controller;
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
         bool audio_requested = false;
         QPointer<desktop_ui::NativeCallAudio> audio;
 #endif
     };
+
+    void start_call_lease(const std::shared_ptr<CallWindowSession>& call, const backend::CallStateResult& result) {
+        if (!result.ok || result.lease_timeout_ms <= 0 || !native_call_window_ || !client_ || call->lease_controller) {
+            return;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto session = provider->session_id();
+        const QPointer owner(this);
+        const QPointer window(native_call_window_);
+        desktop_ui::CallMembershipOptions options;
+        options.provider = provider;
+        options.call_id = result.call_id;
+        options.timeout_ms = result.lease_timeout_ms;
+        options.account_valid = [owner, window, provider, generation, call, actor, session] {
+            return owner && window && !call->closed.load()
+                && !call->ended_remotely.load() && !owner->shutting_down_ && owner->client_ == provider
+                && owner->session_generation_ == generation && owner->native_call_session_ == call
+                && owner->store_.current_user_id() == actor && provider->session_id() == session;
+        };
+        options.renewed = [owner, window, call](backend::CallStateResult pulse) {
+            if (!owner || !window) {
+                return;
+            }
+            window->setProperty("callLeaseRenewals", window->property("callLeaseRenewals").toInt() + 1);
+            if (owner && ((pulse.state == "accepted" && !call->accepted.load())
+                    || (pulse.state != "accepted" && pulse.state != "ringing"))) {
+                owner->apply_call_state_event(pulse);
+            }
+        };
+        options.lost = [window, call](std::string) {
+            if (!window) {
+                return;
+            }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            delete call->audio.data();
+            if (auto* body = dynamic_cast<NativeCallBody*>(window->centralWidget())) {
+                body->showRemoteFrame({});
+            }
+#endif
+            for (const auto* name : {"callCamera", "callMicrophone", "callScreencast"}) {
+                if (auto* control = window->findChild<QWidget*>(name)) {
+                    control->setEnabled(false);
+                }
+            }
+            if (auto* status = window->findChild<QLabel*>("callStateLabel")) {
+                status->setText("Call connection lost.");
+            }
+        };
+        call->lease_controller = new desktop_ui::CallMembershipController(std::move(options), window);
+    }
 
     void start_call_audio(const std::shared_ptr<CallWindowSession>& call) {
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -11663,7 +11718,10 @@ private:
 #endif
                 const auto callId=call->id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
                 std::thread([this,guard,client,callId,call,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
-                    const auto result=client->call_accept(callId);
+                    auto result = client->call_accept_with_options(callId, {.membership_lease = true});
+                    if (result.error_code == "unsupported_provider") {
+                        result = client->call_accept(callId);
+                    }
                     if(result.ok) {
                         call->accepted.store(true);
                         if(call->closed.load() && !call->ended_remotely.load()) { client->call_end(callId); return; }
@@ -11674,7 +11732,10 @@ private:
                         if(result.ok) { answer->hide(); if(end) if(auto* button=dynamic_cast<NativeCallControl*>(end.data())) button->setAppearance("call_discard","End Call",QColor("#d75a5a")); }
                         if(!result.ok) status->setText("The call could not be accepted.");
                         else if(!call->accepted_signal) status->setText("Connecting\u2026");
-                        if(result.ok) start_call_audio(call);
+                        if (result.ok) {
+                            start_call_lease(call, result);
+                            start_call_audio(call);
+                        }
                     },Qt::QueuedConnection);
                 }).detach();
             });
@@ -11693,7 +11754,11 @@ private:
         });
         window->show();
         if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,call,status=QPointer<QLabel>(status),video,generation=session_generation_] {
-            const auto result=client->call_invite(str(peer),{},video ? "video" : "audio");
+            auto result = client->call_invite_with_options(
+                str(peer), {}, video ? "video" : "audio", {.membership_lease = true});
+            if (result.error_code == "unsupported_provider") {
+                result = client->call_invite(str(peer), {}, video ? "video" : "audio");
+            }
             if(call->closed.load() && result.ok) {
                 if (!call->ended_remotely.load()) client->call_end(result.call_id);
                 return;
@@ -11704,6 +11769,9 @@ private:
                     return;
                 }
                 call->id=result.call_id;
+                if (result.ok) {
+                    start_call_lease(call, result);
+                }
                 if (!call->accepted_signal && !call->ended_remotely.load()) {
                     if (result.ok) status->setText("Calling…");
                     else if (result.error_code == "calls_restricted") status->setText("This person limits who can call them.");
@@ -37700,6 +37768,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     && wait_for([&] { return outgoing->text()=="Connected" && remoteReady && native_call_session_->audio; }),
                     "desktop and remote media channels did not register with the relay");
                 const auto audio=native_call_session_->audio;
+                desktop_ui::verify_native_call_membership(native_call_window_);
                 audio->frameReceived=[&](QByteArray frame) { heardByDesktop=std::move(frame); };
                 const QByteArray sentByDesktop(960,'d'), sentByPeer(960,'p');
                 require(audio->sendFrame(sentByDesktop) && remoteAudio.sendFrame(sentByPeer)

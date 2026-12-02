@@ -198,6 +198,10 @@ class CallRecord:
     callee_media_registration: str = ""
     caller_session_id: str = ""
     callee_session_id: str = ""
+    caller_lease_enabled: bool = False
+    callee_lease_enabled: bool = False
+    caller_deadline_ms: int = 0
+    callee_deadline_ms: int = 0
 
 
 @dataclass(slots=True)
