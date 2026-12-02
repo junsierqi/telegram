@@ -10836,9 +10836,19 @@ private:
         }
     }
 
-    void create_native_conference(std::vector<std::string> invitees, bool link_only = false) {
+    void create_native_conference(std::vector<std::string> invitees, bool link_only = false,
+                                  QPointer<QDialog> picker = {}, QPointer<QDialog> history = {}) {
+        if (picker && picker->property("conferenceCreating").toBool()) {
+            return;
+        }
         if (!link_only) {
             if (auto* existing = first_top_level("conferenceWindow")) {
+                if (picker) {
+                    picker->accept();
+                }
+                if (history) {
+                    history->accept();
+                }
                 existing->show();
                 existing->raise();
                 return;
@@ -10851,17 +10861,63 @@ private:
         if (!provider) {
             return;
         }
-        std::thread([provider, invitees = std::move(invitees), guard, valid, link_only] {
+        const auto session_id = provider->session_id();
+        const auto picker_bound = !picker.isNull();
+        const auto set_busy = [picker](bool busy) {
+            if (!picker) {
+                return;
+            }
+            picker->setProperty("conferenceCreating", busy);
+            for (const auto* name : {"newCallCreateLink", "newCallSubmit", "newCallPeers", "newCallSearch"}) {
+                if (auto* control = picker->findChild<QWidget*>(name)) {
+                    control->setEnabled(!busy);
+                }
+            }
+            if (auto* note = picker->findChild<QLabel*>("newCallError")) {
+                note->hide();
+            }
+        };
+        set_busy(true);
+        std::thread([provider, invitees = std::move(invitees), guard, valid, link_only,
+                     picker, history, picker_bound, session_id, set_busy] {
             const auto result = link_only ? provider->create_conference_link({})
                 : provider->create_conference({}, invitees);
-            QMetaObject::invokeMethod(qApp, [result, guard, valid, link_only] {
-                if (!valid()) {
+            QMetaObject::invokeMethod(qApp, [result, guard, valid, link_only, provider,
+                                           picker, history, picker_bound, session_id, set_busy] {
+                if (!valid() || (picker_bound && (!picker || !picker->isVisible()))) {
+                    if (result.ok && provider->session_id() == session_id) {
+                        std::thread([provider, result, session_id] {
+                            if (provider->session_id() == session_id) {
+                                const auto ended = provider->end_conference(result.conference_id, result.revision);
+                                if (!ended.ok && provider->session_id() == session_id) {
+                                    provider->leave_conference(result.conference_id);
+                                }
+                            }
+                        }).detach();
+                    }
                     return;
                 }
+                set_busy(false);
                 if (!result.ok) {
-                    QMessageBox::warning(guard, "Call", qstr(result.error_message.empty()
-                        ? result.error_code : result.error_message));
-                } else if (link_only) {
+                    const auto message = result.error_message.empty()
+                        ? QStringLiteral("Could not create the call. Try again.") : qstr(result.error_message);
+                    if (picker) {
+                        if (auto* note = picker->findChild<QLabel*>("newCallError")) {
+                            note->setText(message);
+                            note->show();
+                        }
+                    } else {
+                        QMessageBox::warning(guard, "Call", message);
+                    }
+                    return;
+                }
+                if (picker) {
+                    picker->accept();
+                }
+                if (history) {
+                    history->accept();
+                }
+                if (link_only) {
                     guard->show_conference_link_box(result);
                 } else {
                     guard->open_native_conference(result);
@@ -10895,8 +10951,7 @@ private:
             }
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
             if (owner && !desktop_ui::is_preview_backend(*owner)) {
-                dialog->accept();
-                create_native_conference({}, true);
+                create_native_conference({}, true, dialog);
                 return;
             }
 #endif
@@ -10912,7 +10967,8 @@ private:
         QObject::connect(search,&QLineEdit::textChanged,list,[list,link](const QString& query) { int count=0; for(int row=0;row<list->count();++row) { auto* item=list->item(row); const bool match=item->text().contains(query.trimmed(),Qt::CaseInsensitive); item->setHidden(!match); count+=match; } link->setVisible(query.trimmed().isEmpty()); list->setStatus(count ? QString() : QString("No contacts found")); });
         QObject::connect(search,&QLineEdit::returnPressed,dialog,[list,lastVideo] { for(int row=0;row<list->count();++row) { auto* item=list->item(row); if(item->isHidden()) continue; item->setData(Qt::UserRole+11,*lastVideo); item->setSelected(!item->isSelected()); list->setCurrentItem(item,QItemSelectionModel::NoUpdate); break; } });
         QObject::connect(create,&QPushButton::clicked,dialog,[this,page=QPointer<QDialog>(dialog),history,owner,generation,actor,scope,picker_valid,list,unavailable] {
-            if (!picker_valid() || !page || owner != client_ || generation != session_generation_ || !owner) {
+            if (!picker_valid() || !page || page->property("conferenceCreating").toBool()
+                || owner != client_ || generation != session_generation_ || !owner) {
                 return;
             }
             const auto chosen = list->selectedItems();
@@ -10923,11 +10979,7 @@ private:
                     for (const auto* item : chosen) {
                         invitees.push_back(str(item->data(Qt::UserRole).toString()));
                     }
-                    page->accept();
-                    if (history) {
-                        history->accept();
-                    }
-                    create_native_conference(std::move(invitees));
+                    create_native_conference(std::move(invitees), false, page, history);
                     return;
                 }
 #endif
@@ -37556,6 +37608,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* conference_picker = first_top_level("newCallModal");
                 auto* create_link = conference_picker ? conference_picker->findChild<QPushButton*>("newCallCreateLink") : nullptr;
                 require(create_link, "The real call link entry is missing");
+                auto* conference_peers = conference_picker->findChild<QListWidget*>("newCallPeers");
+                require(conference_peers && wait_for([conference_peers] { return conference_peers->count() > 0; }),
+                        "The call retry fixture did not load contacts");
+                auto* selected_peer = conference_peers->item(0);
+                selected_peer->setSelected(true);
+                create_link->click();
+                require(conference_picker->property("conferenceCreating").toBool() && !create_link->isEnabled(),
+                        "Call creation did not guard duplicate submissions");
+                QMetaObject::invokeMethod(create_link, "clicked", Qt::DirectConnection);
+                auto* conference_error = conference_picker->findChild<QLabel*>("newCallError");
+                require(conference_error && wait_for([&] {
+                    return conference_error->isVisible() && !conference_picker->property("conferenceCreating").toBool();
+                }), "The failed call creation did not return to its selector");
+                require(first_top_level("newCallModal") == conference_picker && create_link->isEnabled()
+                            && selected_peer->isSelected() && conference_peers->selectedItems().size() == 1,
+                        "Call creation failure lost the picker or selected contact");
+                std::cout << "[ok ] Calls retained selected contacts after creation failure and allowed retry\n";
                 create_link->click();
                 require(wait_for([] { return first_top_level("conferenceLinkBox") != nullptr; }),
                         "The real call link entry did not create an invitation");
@@ -37609,6 +37678,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([] { return !first_top_level("conferenceWindow"); }),
                         "The newly created conference did not end");
                 std::cout << "[ok ] Calls created and ended a conference through its normal selector\n";
+                show_new_call_dialog();
+                auto* cancelled_picker = first_top_level("newCallModal");
+                auto* cancelled_link = cancelled_picker ? cancelled_picker->findChild<QPushButton*>("newCallCreateLink") : nullptr;
+                require(cancelled_link, "The pending cancellation fixture did not open");
+                cancelled_link->click();
+                require(cancelled_picker->property("conferenceCreating").toBool(), "The cancellation fixture did not submit");
+                qobject_cast<QDialog*>(cancelled_picker)->reject();
+                require(wait_for([] { return !first_top_level("newCallModal"); }),
+                        "Closing a pending call creation kept the selector open");
+                std::cout << "[ok ] Calls closed a pending creation without opening a late call dialog\n";
 #endif
 
             }

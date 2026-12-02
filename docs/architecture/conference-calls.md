@@ -183,6 +183,17 @@ desktop workflow additionally follows the normal New Call entries and applies
 the shared message ACK to its real chat store. The share fixture uses its own
 conversation so it does not consume another workflow's composer draft.
 
+New Call keeps its selector and selected contacts when conference creation fails,
+and blocks duplicate submissions while waiting for the service. The pinned
+`calls_group_invite_controller.cpp::PrepareCreateCallBox` explicitly retains its
+box after a failed Create Call Link request. Our asynchronous conference creation
+also retains the selector on a service failure. Closing a pending selector
+discards the late result and ends the newly created conference; if ending cannot
+be persisted, leaving still removes the current session's live membership.
+Account/session guards prevent cleanup from operating through a replacement login.
+The desktop integration fixture interrupts the first create request and also
+closes a submitted selector, checking the final durable records and live rooms.
+
 History mapping needs a source audit before adding custom records to a native
 history list. The pinned `calls_box_controller.cpp` uses the phone-call message
 filter for its history and has a separate active group-call section driven by

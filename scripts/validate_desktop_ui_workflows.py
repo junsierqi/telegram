@@ -91,6 +91,17 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
     # Populate a multi-page history within a single test run.
     app.rate_limiter.configure("message_send", rate=5.0, burst=80)
     relay.call_grant = _build_call_media_grant(app.state)
+    create_conference = app.conference_service.create
+    conference_create_attempts = []
+
+    def interrupt_first_conference_create(*args, **kwargs):
+        conference_create_attempts.append(kwargs.get("join_creator", True))
+        time.sleep(0.1)
+        if len(conference_create_attempts) == 1:
+            raise ServiceError(ErrorCode.UNKNOWN, "Call creation interrupted. Try again.")
+        return create_conference(*args, **kwargs)
+
+    app.conference_service.create = interrupt_first_conference_create
     fixture_secret, _ = app.two_fa_service.begin_enable("u_alice")
     app.two_fa_service.confirm_enable("u_alice", generate_totp_code(fixture_secret))
     begin_enable = app.two_fa_service.begin_enable
@@ -468,9 +479,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             conference_share = "Calls shared a real invitation and updated the sender chat store from its ACK" in result.stdout
             conference_links = "Calls created and copied a real invitation and joined and ended its conference" in result.stdout
             conference_create = "Calls created and ended a conference through its normal selector" in result.stdout
+            conference_retry = "Calls retained selected contacts after creation failure and allowed retry" in result.stdout
+            conference_cancel = "Calls closed a pending creation without opening a late call dialog" in result.stdout
             if conference_links and conference_create:
                 conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
-                assert len(conferences) == 2 and all(record.ended for record in conferences)
+                assert conference_retry and conference_cancel
+                assert conference_create_attempts == [False, False, True, False], conference_create_attempts
+                assert len(conferences) == 3 and all(record.ended for record in conferences)
+                assert not app.state.conference_rooms and not app.state.conference_media_routes
                 shared_links = app.state.conversations["conv_conference_workflow"].messages
                 assert len(shared_links) == 1 and shared_links[0]["sender_user_id"] == "u_alice"
                 assert shared_links[0]["text"].startswith("telegram-like://call/")
@@ -503,7 +519,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
             # Privacy pickers each load Alice's directory once. The final
             # post-deletion sign-in opens Bob's session and loads it once.
-            alice_contact_requests = 19 + int(conference_links) + int(conference_create)
+            alice_contact_requests = 19 + int(conference_links) + int(conference_create) + int(conference_cancel)
             assert contact_calls == ["u_alice"] * alice_contact_requests + ["u_bob"], (
                 f"Unexpected contact list requests: {contact_calls}"
             )
@@ -768,7 +784,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:
