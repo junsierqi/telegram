@@ -1,0 +1,99 @@
+#include "app_desktop/tests/conference_invitation_smoke.h"
+
+#include <QApplication>
+#include <QAbstractButton>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QPointer>
+#include <QPushButton>
+#include <QThread>
+
+#include <iostream>
+#include <stdexcept>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+QWidget* visible_window(const char* name) {
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (widget->isVisible() && widget->objectName() == QLatin1String(name)) {
+            return widget;
+        }
+    }
+    return nullptr;
+}
+
+template<typename Condition>
+void wait_until(Condition condition, const char* message) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!condition() && timer.elapsed() < 8000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        QThread::msleep(2);
+    }
+    require(condition(), message);
+}
+
+} // namespace
+
+void verify_incoming_conference_workflow(
+        const std::shared_ptr<backend::ChatBackend>& peer, const std::string& actor, const QString& evidence_dir) {
+    const auto incoming = peer->create_conference_with_options("Incoming conference fixture", {actor}, {actor});
+    require(incoming.ok && incoming.participants.size() == 1, "The peer could not ring its conference");
+    wait_until([] { return visible_window("nativeCallWindow"); }, "The incoming conference panel did not open");
+    const QPointer panel(visible_window("nativeCallWindow"));
+    auto* answer = panel->findChild<QPushButton*>("callAnswer");
+    auto* camera = panel->findChild<QPushButton*>("callCamera");
+    require(answer && camera && camera->isChecked(), "Incoming conference controls lost video intent");
+    require(peer->get_conference(incoming.conference_id).participants.size() == 1,
+            "Showing an incoming panel joined without consent");
+    if (!evidence_dir.isEmpty()) {
+        require(panel->grab().save(QDir(evidence_dir).filePath("real-incoming-conference.png")),
+                "The incoming conference render failed");
+    }
+    answer->click();
+    wait_until([&] {
+        return visible_window("conferenceWindow") && (!panel || !panel->isVisible());
+    }, "Answering did not transfer the panel into its conference window");
+    auto* joined_camera = visible_window("conferenceWindow")->findChild<QAbstractButton*>("conferenceCamera");
+    require(joined_camera && joined_camera->isChecked(), "Answering lost the selected video intent");
+    require(peer->get_conference(incoming.conference_id).participants.size() == 2,
+            "Answering did not join the real conference");
+
+    const auto busy = peer->create_conference("Busy conference fixture", {actor});
+    require(busy.ok && !busy.pending_invited_user_ids.empty(), "The busy fixture did not ring");
+    wait_until([&] {
+        const auto state = peer->get_conference(busy.conference_id);
+        return state.ok && state.pending_invited_user_ids.empty();
+    }, "The desktop did not decline a conference while already in a call");
+    require(peer->get_conference(busy.conference_id).participants.size() == 1,
+            "The busy receiver joined another conference");
+    require(peer->end_conference(busy.conference_id, busy.revision).ok
+                && peer->end_conference(incoming.conference_id, incoming.revision).ok,
+            "The peer could not end its incoming conference fixtures");
+    wait_until([] { return !visible_window("conferenceWindow"); }, "The ended conference window remained open");
+
+    const auto declined = peer->create_conference("Declined conference fixture", {actor});
+    require(declined.ok, "The conference decline fixture could not create");
+    wait_until([] { return visible_window("nativeCallWindow"); }, "The conference decline panel did not open");
+    auto* decline = visible_window("nativeCallWindow")->findChild<QPushButton*>("callHangup");
+    require(decline, "The incoming conference had no decline control");
+    decline->click();
+    wait_until([&] {
+        const auto state = peer->get_conference(declined.conference_id);
+        return state.ok && state.pending_invited_user_ids.empty();
+    }, "Declining did not clear real conference ringing");
+    require(peer->get_conference(declined.conference_id).participants.size() == 1
+                && peer->end_conference(declined.conference_id, declined.revision).ok,
+            "Declining joined or stranded the conference");
+    std::cout << "[ok ] Calls answered and declined incoming conferences and rejected a busy invitation\n";
+}
+
+} // namespace telegram_like::client::app_desktop

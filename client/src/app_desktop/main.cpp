@@ -33,6 +33,8 @@
 #include "app_desktop/calls/conference_window.h"
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
+#include "app_desktop/calls/conference_invitation_controller.h"
+#include "app_desktop/tests/conference_invitation_smoke.h"
 #include "calls/conference_link.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
@@ -10914,7 +10916,8 @@ private:
     }
 
     void create_native_conference(std::vector<std::string> invitees, bool link_only = false,
-                                  QPointer<QDialog> picker = {}, QPointer<QDialog> history = {}) {
+                                  QPointer<QDialog> picker = {}, QPointer<QDialog> history = {},
+                                  std::vector<std::string> video_users = {}) {
         if (picker && picker->property("conferenceCreating").toBool()) {
             return;
         }
@@ -10956,11 +10959,12 @@ private:
         };
         set_busy(true);
         std::thread([provider, invitees = std::move(invitees), guard, valid, link_only,
-                     picker, history, picker_bound, session_id, set_busy] {
+                     picker, history, picker_bound, session_id, set_busy, video_users = std::move(video_users)] {
             const auto result = link_only ? provider->create_conference_link({})
-                : provider->create_conference({}, invitees);
+                : provider->create_conference_with_options({}, invitees, video_users);
             QMetaObject::invokeMethod(qApp, [result, guard, valid, link_only, provider,
-                                           picker, history, picker_bound, session_id, set_busy] {
+                                           picker, history, picker_bound, session_id, set_busy,
+                                           video = !video_users.empty()] {
                 if (!valid() || (picker_bound && (!picker || !picker->isVisible()))) {
                     if (result.ok && provider->session_id() == session_id) {
                         std::thread([provider, result, session_id] {
@@ -10999,6 +11003,9 @@ private:
                     guard->show_conference_link_box(result);
                 } else {
                     guard->open_native_conference(result);
+                    if (video) {
+                        guard->enable_conference_camera(result.conference_id);
+                    }
                 }
             }, Qt::QueuedConnection);
         }).detach();
@@ -11054,10 +11061,14 @@ private:
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
                 if (!desktop_ui::is_preview_backend(*owner)) {
                     std::vector<std::string> invitees;
+                    std::vector<std::string> video_users;
                     for (const auto* item : chosen) {
                         invitees.push_back(str(item->data(Qt::UserRole).toString()));
+                        if (item->data(Qt::UserRole + 11).toBool()) {
+                            video_users.push_back(invitees.back());
+                        }
                     }
-                    create_native_conference(std::move(invitees), false, page, history);
+                    create_native_conference(std::move(invitees), false, page, history, std::move(video_users));
                     return;
                 }
 #endif
@@ -11326,6 +11337,7 @@ private:
 
     struct CallWindowSession {
         std::string id;
+        std::string conference_id;
         QString peer;
         bool incoming = false;
         bool accepted_signal = false;
@@ -11407,6 +11419,111 @@ private:
 #endif
     }
 
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+    void enable_conference_camera(const std::string& conference_id) {
+        auto* window = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"));
+        if (window && window->conference_id() == conference_id) {
+            if (auto* camera = window->findChild<QAbstractButton*>("conferenceCamera")) {
+                camera->setChecked(true);
+            }
+        }
+    }
+
+    void ensure_conference_invitation_controller() {
+        if (conference_invitation_owner_.lock() == client_
+                && conference_invitation_generation_ == session_generation_
+                && conference_invitation_actor_ == store_.current_user_id()) {
+            return;
+        }
+        delete conference_invitation_controller_.data();
+        conference_invitation_controller_ = nullptr;
+        conference_invitation_owner_ = client_;
+        conference_invitation_generation_ = session_generation_;
+        conference_invitation_actor_ = store_.current_user_id();
+        if (!client_ || store_.current_user_id().empty() || desktop_ui::is_preview_backend(*client_)) {
+            return;
+        }
+        auto* controller = new desktop_ui::ConferenceInvitationController(conference_window_options(), this);
+        conference_invitation_controller_ = controller;
+        controller->changed = [this](const auto& invitation) { apply_conference_invitation_event(invitation); };
+    }
+
+    void apply_conference_invitation_event(const backend::ConferenceCallInvitation& invitation) {
+        if (!invitation.ok || invitation.callee_user_id != store_.current_user_id()) {
+            return;
+        }
+        const auto call = native_call_session_;
+        const bool matching = call && native_call_window_ && call->id == invitation.invitation_id;
+        if (invitation.state == "ringing") {
+            if (local_desktop_locked_ || matching) {
+                return;
+            }
+            if (native_call_window_ || first_top_level("conferenceWindow")) {
+                const auto provider = client_;
+                std::thread([provider, id = invitation.invitation_id] {
+                    static_cast<void>(provider->decline_conference_invitation(id, "busy"));
+                }).detach();
+                return;
+            }
+            sender_names_.insert(qstr(invitation.caller_user_id), qstr(invitation.caller_name));
+            show_call_window(true, qstr(invitation.invitation_id), qstr(invitation.caller_user_id),
+                             invitation.video, invitation.conference_id);
+            return;
+        }
+        if (!matching) {
+            return;
+        }
+        const auto* answer = native_call_window_->findChild<QPushButton*>("callAnswer");
+        if (invitation.state == "accepted" && invitation.accepted_here && answer
+                && answer->property("callAcceptPending").toBool()) {
+            return;
+        }
+        call->ended_remotely.store(true);
+        native_call_window_->close();
+    }
+
+    void accept_conference_call(const std::shared_ptr<CallWindowSession>& call) {
+        const auto provider = client_;
+        const auto options = conference_window_options();
+        const auto joined = conference_join_handler();
+        const QPointer window(native_call_window_);
+        const auto* camera = window ? window->findChild<QPushButton*>("callCamera") : nullptr;
+        const bool video = camera && camera->isChecked();
+        const QPointer owner(this);
+        std::thread([provider, options, joined, call, window, owner, video] {
+            const auto result = provider->accept_conference_invitation(call->id);
+            QMetaObject::invokeMethod(qApp, [provider, options, joined, call, window, owner, video, result] {
+                if (!options.account_valid() || !window || !window->isVisible() || call->closed.load()) {
+                    if (result.ok) {
+                        std::thread([provider, result] {
+                            static_cast<void>(provider->release_conference_membership(
+                                result.conference_id, result.local_membership_id));
+                        }).detach();
+                    }
+                    return;
+                }
+                if (auto* answer = window->findChild<QPushButton*>("callAnswer")) {
+                    answer->setProperty("callAcceptPending", false);
+                    answer->setEnabled(!result.ok);
+                }
+                if (!result.ok) {
+                    if (auto* label = window->findChild<QLabel*>("callStateLabel")) {
+                        label->setText("The call could not be accepted. Please try again.");
+                    }
+                    return;
+                }
+                call->accepted.store(true);
+                call->ended_remotely.store(true);
+                window->close();
+                joined(result, {});
+                if (video && owner) {
+                    owner->enable_conference_camera(result.conference_id);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+#endif
+
     void apply_call_state_event(const backend::CallStateResult& event) {
         const auto current = store_.current_user_id();
         if (!event.ok || current.empty() || event.call_id.empty()) return;
@@ -11447,7 +11564,8 @@ private:
         show_native_toast(notice);
     }
 
-    void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},bool video=false) {
+    void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},
+                          bool video=false, const std::string& conference_id={}) {
         if(native_call_window_) { native_call_window_->showNormal(); native_call_window_->raise(); native_call_window_->activateWindow(); return; }
         const auto* selected=store_.selected_conversation();
         const bool group=explicit_peer.isEmpty() && selected && (is_group_detail_kind(detail_peer_kind_for(*selected,{})) || selected->peer_kind=="channel");
@@ -11499,6 +11617,7 @@ private:
         call->id = str(incoming_id);
         call->peer = peer;
         call->incoming = incoming;
+        call->conference_id = conference_id;
         native_call_session_ = call;
         auto client=client_;
         auto* end=control("call_discard",incoming ? "Decline" : "End Call",QColor("#d75a5a")); end->setObjectName("callHangup"); row->addWidget(end);
@@ -11508,6 +11627,12 @@ private:
             QObject::connect(answer,&QPushButton::clicked,window,[this,client,call,answer,end,status=QPointer<QLabel>(status)] {
                 if(!client || answer->property("callAcceptPending").toBool() || call->accepted.load()) return;
                 answer->setProperty("callAcceptPending",true); answer->setEnabled(false);
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+                if (!call->conference_id.empty()) {
+                    accept_conference_call(call);
+                    return;
+                }
+#endif
                 const auto callId=call->id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
                 std::thread([this,guard,client,callId,call,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
                     const auto result=client->call_accept(callId);
@@ -11531,7 +11656,10 @@ private:
             call->closed.store(true);
             const auto callId = call->id;
             if(client && !callId.empty() && !call->ended_remotely.load()) std::thread([client,callId,call] {
-                if(call->incoming && !call->accepted.load()) client->call_decline(callId);
+                if (!call->conference_id.empty()) {
+                    static_cast<void>(client->decline_conference_invitation(callId, "declined"));
+                }
+                else if(call->incoming && !call->accepted.load()) client->call_decline(callId);
                 else client->call_end(callId);
             }).detach();
         });
@@ -13639,6 +13767,15 @@ private:
             return;
         }
         if (type == "call_history_changed") { refresh_open_call_history(); return; }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        if (type == "conference_invitation") {
+            ensure_conference_invitation_controller();
+            if (conference_invitation_controller_) {
+                conference_invitation_controller_->observe(transport::parse_conference_invitation_event(envelope));
+            }
+            return;
+        }
+#endif
         if (type == "call_state") {
             const auto event = transport::parse_call_state_event(envelope);
             apply_call_state_event(event);
@@ -37828,6 +37965,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 conversation_->setText(previous_conversation);
                 render_store();
                 std::cout << "[ok ] Calls opened a received invitation from its chat text and joined only after consent\n";
+                desktop_ui::verify_incoming_conference_workflow(
+                    remote, store_.current_user_id(), qstr(args_.smoke_save_dir));
 #endif
 
             }
@@ -45206,6 +45345,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        ensure_conference_invitation_controller();
+#endif
         if (quick_reply_suggestions_ && !project_quick_reply_chat()) quick_reply_suggestions_->hide();
         if (quick_reply_suggestions_ && store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
             quick_reply_suggestions_->hide();
@@ -50248,6 +50390,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QHash<QString,QString> preview_wallet_currencies_;
     QPointer<QMainWindow> native_call_window_;
     std::shared_ptr<CallWindowSession> native_call_session_;
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+    QPointer<desktop_ui::ConferenceInvitationController> conference_invitation_controller_;
+    std::weak_ptr<backend::ChatBackend> conference_invitation_owner_;
+    quint64 conference_invitation_generation_ = 0;
+    std::string conference_invitation_actor_;
+#endif
     std::vector<CallHistoryEntry> preview_calls_;
     std::weak_ptr<backend::ChatBackend> preview_calls_owner_;
     quint64 preview_calls_generation_=0;

@@ -8,7 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
 
-from .conference import ConferenceMediaRoute, ConferenceRecord, ConferenceRoom
+from .conference import ConferenceInviteRecord, ConferenceMediaRoute, ConferenceRecord, ConferenceRoom
 from .crypto import hash_password
 from .media_library import GifLibraryRecord, SavedGifRecord
 from .sticker_library import (
@@ -357,6 +357,7 @@ class InMemoryState:
         self.conferences: dict[str, ConferenceRecord] = {}
         self.conference_rooms: dict[str, ConferenceRoom] = {}
         self.conference_media_routes: dict[str, ConferenceMediaRoute] = {}
+        self.conference_invitations: dict[str, ConferenceInviteRecord] = {}
         self.calls_lock = RLock()
         self.contacts: dict[str, list[str]] = {}
         # Per-owner contact display aliases, matching Telegram's edit-contact

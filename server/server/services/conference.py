@@ -17,6 +17,7 @@ from ..media_crypto import generate_key_b64
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
 from .people_privacy import PeoplePrivacy
+from .conference_invitation import ConferenceInvitationService
 
 
 MAX_CONFERENCE_PARTICIPANTS = 16
@@ -33,12 +34,14 @@ class ConferenceService:
         self._relay_endpoint = relay_endpoint
         self._membership_clock = membership_clock
         self._expired_members: dict[str, set[str]] = {}
+        self.invitations = ConferenceInvitationService(state, self, clock=clock)
         self._privacy = PeoplePrivacy(
             state, "call_privacy", ErrorCode.CALL_PRIVACY_CONFLICT, "call privacy",
         )
 
     def create(self, actor_user_id: str, session_id: str, title: str,
-               invited_user_ids: list[str], *, join_creator: bool = True) -> dict:
+               invited_user_ids: list[str], *, join_creator: bool = True,
+               video_user_ids: list[str] | tuple[str, ...] = ()) -> dict:
         session = self._session(actor_user_id, session_id)
         if (type(join_creator) is not bool or not isinstance(title, str) or len(title) > 128
                 or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in title)
@@ -58,6 +61,11 @@ class ConferenceService:
             title=title.strip(), invited_user_ids=list(invited_user_ids),
             created_at_ms=self._now_ms(), link_hash=self._hash_token(token),
         )
+        invitations = self.invitations.prepare(
+            actor_user_id, session_id, record.conference_id, invited_user_ids, video_user_ids,
+        )
+        if not join_creator and video_user_ids:
+            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
         self._state.conferences[record.conference_id] = record
         try:
             self._state.save_runtime_state()
@@ -70,11 +78,13 @@ class ConferenceService:
                     actor_user_id, session.device_id, session_id, self._now_ms(),
                 ),
             }, member_deadlines_ms={actor_user_id: self._deadline_ms()})
+            self.invitations.publish(invitations)
         return {**self._view(record), "link_token": token}
 
     def join(self, actor_user_id: str, session_id: str, conference_id: str,
              link_token: str) -> dict:
         session = self._session(actor_user_id, session_id)
+        self.invitations.expire()
         record = self._lookup(conference_id)
         room = self._require_join_access(record, actor_user_id, link_token)
         current = room.members.get(actor_user_id)
@@ -90,6 +100,7 @@ class ConferenceService:
             )
         room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
         self._state.conference_rooms[conference_id] = room
+        self.invitations.joined(actor_user_id, session_id, conference_id)
         return self._view(record)
 
     def preview(self, actor_user_id: str, conference_id: str, link_token: str) -> dict:
@@ -172,6 +183,7 @@ class ConferenceService:
             self._state.conferences[conference_id] = record
             raise ServiceError(ErrorCode.UNKNOWN, "Could not update the call. Try again.") from None
         if end:
+            self.invitations.cancel_room(conference_id)
             room = self._state.conference_rooms.get(conference_id)
             if room is not None:
                 for route_id in room.routes.values():
@@ -290,6 +302,13 @@ class ConferenceService:
     def _deadline_ms(self) -> int:
         return int(self._membership_clock() * 1000) + MEMBERSHIP_TTL_MS
 
+    def member_session_active(self, conference_id: str, user_id: str, session_id: str) -> bool:
+        record = self._state.conferences.get(conference_id)
+        if record is None or record.ended:
+            return False
+        member = self._room(record).members.get(user_id)
+        return member is not None and member.session_id == session_id
+
     def _require_visible(self, record: ConferenceRecord, user_id: str) -> None:
         if (user_id != record.owner_user_id and user_id not in record.invited_user_ids
                 and user_id not in self._room(record).members):
@@ -315,6 +334,7 @@ class ConferenceService:
             "created_at_ms": record.created_at_ms, "revision": record.revision,
             "ended": record.ended, "link_available": bool(record.link_hash),
             "media_available": bool(self._relay_endpoint) and not record.ended,
+            "pending_invited_user_ids": self.invitations.pending_users(record.conference_id),
             "participants": [
                 {"user_id": member.user_id, "device_id": member.device_id,
                  "joined_at_ms": member.joined_at_ms}

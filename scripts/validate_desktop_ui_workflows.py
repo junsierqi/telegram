@@ -314,7 +314,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
-                for name in ("real-received-call-link.png", "profile-photo-history.png", "profile-photo-delete.png",
+                for name in ("real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
                     source = Path(tmp) / name
                     if source.is_file():
@@ -486,16 +486,18 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             conference_retry = "Calls retained selected contacts after creation failure and allowed retry" in result.stdout
             conference_cancel = "Calls closed a pending creation without opening a late call dialog" in result.stdout
             conference_receive = "Calls opened a received invitation from its chat text and joined only after consent" in result.stdout
+            conference_incoming = "Calls answered and declined incoming conferences and rejected a busy invitation" in result.stdout
             if conference_links and conference_create:
                 conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
                 assert conference_retry and conference_cancel
                 assert conference_receive
+                assert conference_incoming
                 received_render = (Path(tmp) / "real-received-call-link.png").read_bytes()
                 assert received_render.startswith(b"\x89PNG\r\n\x1a\n")
                 if env["QT_QPA_PLATFORM"] == "offscreen":
                     width, height = struct.unpack(">II", received_render[16:24])
                     assert width == 364 and height >= 200, (width, height)
-                assert conference_create_attempts == [False, False, True, False, False], conference_create_attempts
+                assert conference_create_attempts == [False, False, True, False, False, True, True, True], conference_create_attempts
                 assert len(conferences) == 3 and all(record.ended for record in conferences)
                 assert not app.state.conference_rooms and not app.state.conference_media_routes
                 shared_links = app.state.conversations["conv_conference_workflow"].messages
@@ -505,6 +507,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 received_call, = [record for record in app.state.conferences.values()
                                   if record.title == "Received call fixture"]
                 assert received_call.owner_user_id == "u_bob" and received_call.ended
+                for title, state, detail in (
+                    ("Incoming conference fixture", "accepted", "answered"),
+                    ("Busy conference fixture", "declined", "busy"),
+                    ("Declined conference fixture", "declined", "declined"),
+                ):
+                    room, = [record for record in app.state.conferences.values() if record.title == title]
+                    assert room.owner_user_id == "u_bob" and room.ended
+                    invitation, = [record for record in app.state.conference_invitations.values()
+                                   if record.conference_id == room.conference_id]
+                    assert invitation.state == state and invitation.detail == detail
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -799,7 +811,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

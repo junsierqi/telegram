@@ -4056,6 +4056,23 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
         }
         result.invited_user_ids.push_back(*value.as_string());
     }
+    result.pending_invited_user_ids = result.invited_user_ids;
+    if (const auto* pending = find_member(*payload, "pending_invited_user_ids")) {
+        if (!pending->is_array() || pending->as_array()->size() > 15) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.pending_invited_user_ids.clear();
+        std::set<std::string> pending_users;
+        for (const auto& user : *pending->as_array()) {
+            if (!user.is_string() || !invited_users.count(*user.as_string())
+                    || !pending_users.insert(*user.as_string()).second) {
+                result.error_code = "bad_response";
+                return result;
+            }
+            result.pending_invited_user_ids.push_back(*user.as_string());
+        }
+    }
     for (const auto& value : *participants->as_array()) {
         const auto* row = value.as_object();
         if (!row || !valid_string(*row, "user_id") || !valid_string(*row, "device_id")
@@ -4094,11 +4111,130 @@ backend::ConferenceResult parse_conference_state_event(const std::string& envelo
     return parse_conference_response(envelope);
 }
 
+namespace {
+
+backend::ConferenceCallInvitation parse_conference_invitation(const JsonObject& body) {
+    backend::ConferenceCallInvitation result;
+    result.error_code = "bad_response";
+    for (const auto* name : {"invitation_id", "conference_id", "caller_user_id", "caller_name",
+            "callee_user_id", "state", "detail"}) {
+        const auto* value = find_member(body, name);
+        if (!value || !value->is_string() || value->as_string()->size() > 1024) {
+            return result;
+        }
+    }
+    for (const auto* name : {"created_at_ms", "expires_at_ms"}) {
+        const auto* value = find_member(body, name);
+        const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+        if (!number || !std::isfinite(*number) || *number < 0 || *number > 9007199254740991.0
+                || std::floor(*number) != *number) {
+            return result;
+        }
+    }
+    for (const auto* name : {"video", "accepted_here"}) {
+        const auto* value = find_member(body, name);
+        if (!value || !std::holds_alternative<bool>(value->storage)) {
+            return result;
+        }
+    }
+    result.invitation_id = extract_string(body, "invitation_id");
+    result.conference_id = extract_string(body, "conference_id");
+    result.caller_user_id = extract_string(body, "caller_user_id");
+    result.caller_name = extract_string(body, "caller_name");
+    result.callee_user_id = extract_string(body, "callee_user_id");
+    result.state = extract_string(body, "state");
+    result.detail = extract_string(body, "detail");
+    result.created_at_ms = extract_number(body, "created_at_ms");
+    result.expires_at_ms = extract_number(body, "expires_at_ms");
+    result.video = extract_bool(body, "video");
+    result.accepted_here = extract_bool(body, "accepted_here");
+    const std::set<std::string> states{"ringing", "accepted", "declined", "missed", "canceled"};
+    if (result.invitation_id.empty() || result.conference_id.empty() || result.caller_user_id.empty()
+            || result.callee_user_id.empty() || result.caller_user_id == result.callee_user_id
+            || result.expires_at_ms <= result.created_at_ms || !states.count(result.state)
+            || (result.accepted_here && result.state != "accepted")) {
+        return result;
+    }
+    result.ok = true;
+    result.error_code.clear();
+    return result;
+}
+
+backend::ConferenceCallInvitation parse_conference_invitation_response(
+        const std::optional<std::string>& response) {
+    backend::ConferenceCallInvitation result;
+    const auto body = parse_domain_response(response, "conference_invitation", result);
+    return body ? parse_conference_invitation(*body) : result;
+}
+
+} // namespace
+
+backend::ConferenceCallInvitation parse_conference_invitation_event(const std::string& envelope) {
+    return parse_conference_invitation_response(envelope);
+}
+
+backend::ConferenceInvitationsResult ControlPlaneClient::pending_conference_invitations() {
+    backend::ConferenceInvitationsResult result;
+    const auto body = parse_domain_response(send_and_wait("conference_invitations_request", "{}"),
+        "conference_invitations", result);
+    if (!body) {
+        return result;
+    }
+    result.ok = false;
+    result.error_code = "bad_response";
+    const auto* rows = find_member(*body, "invitations");
+    if (!rows || !rows->is_array()) {
+        return result;
+    }
+    std::set<std::string> ids;
+    for (const auto& row : *rows->as_array()) {
+        const auto* object = row.as_object();
+        if (!object) {
+            return result;
+        }
+        auto invitation = parse_conference_invitation(*object);
+        if (!invitation.ok || invitation.state != "ringing" || invitation.callee_user_id != user_id_
+                || !ids.insert(invitation.invitation_id).second) {
+            return result;
+        }
+        result.invitations.push_back(std::move(invitation));
+    }
+    result.error_code.clear();
+    result.ok = true;
+    return result;
+}
+
+backend::ConferenceCallInvitation ControlPlaneClient::get_conference_invitation(const std::string& id) {
+    return parse_conference_invitation_response(send_and_wait("conference_invitation_get_request",
+        "{\"invitation_id\":" + quote(id) + "}"));
+}
+
+backend::ConferenceCallInvitation ControlPlaneClient::decline_conference_invitation(
+        const std::string& id, const std::string& reason) {
+    return parse_conference_invitation_response(send_and_wait("conference_invitation_decline_request",
+        "{\"invitation_id\":" + quote(id) + ",\"reason\":" + quote(reason) + "}"));
+}
+
+backend::ConferenceResult ControlPlaneClient::accept_conference_invitation(const std::string& id) {
+    std::lock_guard lock(conference_membership_mutex_);
+    auto result = parse_conference_response(send_and_wait("conference_invitation_accept_request",
+        "{\"invitation_id\":" + quote(id) + "}"));
+    claim_conference_membership(result);
+    return result;
+}
+
 backend::ConferenceResult ControlPlaneClient::create_conference(
         const std::string& title, const std::vector<std::string>& invited_user_ids) {
+    return create_conference_with_options(title, invited_user_ids, {});
+}
+
+backend::ConferenceResult ControlPlaneClient::create_conference_with_options(
+        const std::string& title, const std::vector<std::string>& invited_user_ids,
+        const std::vector<std::string>& video_users) {
     std::lock_guard lock(conference_membership_mutex_);
     auto result = parse_conference_response(send_and_wait("conference_create_request",
-        "{\"title\":" + quote(title) + ",\"invited_user_ids\":" + quote_string_array(invited_user_ids) + "}"));
+        "{\"title\":" + quote(title) + ",\"invited_user_ids\":" + quote_string_array(invited_user_ids)
+        + ",\"video_user_ids\":" + quote_string_array(video_users) + "}"));
     claim_conference_membership(result);
     return result;
 }

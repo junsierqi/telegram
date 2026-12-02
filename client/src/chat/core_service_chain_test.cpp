@@ -385,6 +385,61 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_conference_invitations(unsigned short port) {
+    Client alice, bob, mirror;
+    for (auto* client : {&alice, &bob, &mirror}) {
+        require(client->api->connect("127.0.0.1", port), "Conference invitation client could not connect");
+    }
+    require(alice.api->login("alice", "alice_pw", "conference-ring-alice").ok
+                && bob.api->login("bob", "bob_pw", "conference-ring-bob").ok
+                && mirror.api->login("bob", "bob_pw", "conference-ring-bob").ok,
+            "Conference invitation clients could not authenticate");
+    const auto room = alice.api->create_conference_with_options("Typed ringing", {"u_bob"}, {"u_bob"});
+    require(room.ok && room.local_membership_id && room.pending_invited_user_ids.size() == 1,
+            "Typed conference creation did not ring its participant");
+    const auto pending = bob.api->pending_conference_invitations();
+    require(pending.ok && pending.invitations.size() == 1 && pending.invitations.front().video,
+            "Typed conference pending invitations lost video intent");
+    const auto id = pending.invitations.front().invitation_id;
+    const auto accepted = bob.api->accept_conference_invitation(id);
+    require(accepted.ok && accepted.local_membership_id && accepted.participants.size() == 2
+                && accepted.pending_invited_user_ids.empty(), "Typed invitation acceptance did not join");
+    const auto here = bob.api->get_conference_invitation(id);
+    const auto elsewhere = mirror.api->get_conference_invitation(id);
+    require(here.ok && here.accepted_here && elsewhere.ok && !elsewhere.accepted_here,
+            "Typed invitation ownership confused sessions sharing a device ID");
+    require(mirror.api->accept_conference_invitation(id).error_code == "call_not_ringing",
+            "A second session stole the accepted invitation");
+    require(bob.api->release_conference_membership(room.conference_id, accepted.local_membership_id).ok,
+            "Accepted invitation did not participate in local membership ownership");
+    require(alice.api->get_conference(room.conference_id).participants.size() == 1,
+            "Closing the accepted invitation left a phantom member");
+    const auto declined_room = alice.api->create_conference("Typed decline", {"u_bob"});
+    const auto second = bob.api->pending_conference_invitations();
+    require(declined_room.ok && second.ok && second.invitations.size() == 1,
+            "The second typed invitation did not ring");
+    const auto declined = bob.api->decline_conference_invitation(second.invitations.front().invitation_id, "busy");
+    require(declined.ok && declined.state == "declined" && declined.detail == "busy"
+                && bob.api->pending_conference_invitations().invitations.empty(),
+            "Typed busy response did not clear ringing");
+    bool decoded = false;
+    {
+        std::lock_guard lock(bob.mutex);
+        for (const auto& [type, envelope] : bob.events) {
+            if (type == "conference_invitation") {
+                const auto event = telegram_like::client::transport::parse_conference_invitation_event(envelope);
+                require(event.ok, "Typed conference push could not decode");
+                decoded = true;
+            }
+        }
+    }
+    require(decoded, "The C++ client did not receive a real conference invitation push");
+    require(alice.api->end_conference(room.conference_id, room.revision).ok
+                && alice.api->end_conference(declined_room.conference_id, declined_room.revision).ok,
+            "Typed conference fixture could not end");
+    std::cout << "[ok] typed conference invitations and exact-session membership ownership\n";
+}
+
 void verify_account_call_cleanup(unsigned short port) {
     Client alice, bob;
     require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
@@ -427,6 +482,10 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--conference-invitations") {
+            verify_conference_invitations(port_number(argv[2]));
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--account-call-cleanup") {
             verify_account_call_cleanup(port_number(argv[2]));
             return 0;

@@ -3189,6 +3189,48 @@ class ServerApplication:
                 )
 
         if message_type in (
+            MessageType.CONFERENCE_INVITATIONS_REQUEST,
+            MessageType.CONFERENCE_INVITATION_GET_REQUEST,
+            MessageType.CONFERENCE_INVITATION_ACCEPT_REQUEST,
+            MessageType.CONFERENCE_INVITATION_DECLINE_REQUEST,
+        ):
+            try:
+                assert isinstance(payload, ConferenceRequestPayload)
+                with self.state.calls_lock:
+                    invitations = self.conference_service.invitations
+                    try:
+                        response_type = MessageType.CONFERENCE_INVITATION
+                        if message_type == MessageType.CONFERENCE_INVITATIONS_REQUEST:
+                            result = {"invitations": invitations.pending(session.user_id, session_id)}
+                            response_type = MessageType.CONFERENCE_INVITATIONS
+                        elif message_type == MessageType.CONFERENCE_INVITATION_ACCEPT_REQUEST:
+                            result = invitations.accept(session.user_id, session_id, payload.invitation_id)
+                            response_type = MessageType.CONFERENCE_STATE
+                            self._fanout_to_users(
+                                user_ids=[result["owner_user_id"], *result["invited_user_ids"]],
+                                origin_session_id=session_id, actor_user_id=session.user_id,
+                                message_type=MessageType.CONFERENCE_STATE, payload=result,
+                                correlation_id=f"push_conference_{correlation_id}",
+                            )
+                        elif message_type == MessageType.CONFERENCE_INVITATION_DECLINE_REQUEST:
+                            result = invitations.decline(
+                                session.user_id, session_id, payload.invitation_id, payload.reason,
+                            )
+                        else:
+                            result = invitations.get(session.user_id, session_id, payload.invitation_id)
+                    finally:
+                        self._notify_conference_invitations()
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type in (
             MessageType.CONFERENCE_CREATE_REQUEST,
             MessageType.CONFERENCE_JOIN_REQUEST,
             MessageType.CONFERENCE_GET_REQUEST,
@@ -3210,7 +3252,7 @@ class ServerApplication:
                     if message_type == MessageType.CONFERENCE_CREATE_REQUEST:
                         result = service.create(
                             session.user_id, session_id, payload.title, payload.invited_user_ids,
-                            join_creator=payload.join_creator,
+                            join_creator=payload.join_creator, video_user_ids=payload.video_user_ids,
                         )
                     elif message_type == MessageType.CONFERENCE_JOIN_REQUEST:
                         result = service.join(
@@ -3255,6 +3297,7 @@ class ServerApplication:
                             payload=public_state,
                             correlation_id=f"push_conference_{correlation_id}",
                         )
+                    self._notify_conference_invitations()
                 response_type = MessageType.CONFERENCE_STATE
                 if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
                     response_type = MessageType.CONFERENCE_RENDEZVOUS_INFO
@@ -4052,6 +4095,14 @@ class ServerApplication:
                     payload=CallHistoryChangedPayload(removed),
                     correlation_id=f"push_account_removed_history_{user_id}",
                 )
+        for invitation in summary.get("canceled_conference_invitations", []):
+            self._fanout_to_users(
+                user_ids=[user for user in (invitation["caller_user_id"], invitation["callee_user_id"])
+                          if user in self.state.users],
+                origin_session_id="", actor_user_id=actor,
+                message_type=MessageType.CONFERENCE_INVITATION, payload=invitation,
+                correlation_id=f"push_account_removed_{invitation['invitation_id']}",
+            )
         self._notify_account_history_changes(summary["affected_conversations"])
 
     def _notify_account_history_changes(self, conversation_ids: list[str]) -> None:
@@ -4148,6 +4199,17 @@ class ServerApplication:
                     actor_user_id=state["owner_user_id"], message_type=MessageType.CONFERENCE_STATE,
                     payload=state, correlation_id=f"push_conference_expired_{state['conference_id']}",
                 )
+            self.conference_service.invitations.expire()
+            self._notify_conference_invitations()
+
+    def _notify_conference_invitations(self) -> None:
+        for invitation in self.conference_service.invitations.drain_changes():
+            self._fanout_to_users(
+                user_ids=[invitation["caller_user_id"], invitation["callee_user_id"]],
+                origin_session_id="", actor_user_id=invitation["caller_user_id"],
+                message_type=MessageType.CONFERENCE_INVITATION, payload=invitation,
+                correlation_id=f"push_{invitation['invitation_id']}_{invitation['state']}",
+            )
 
     def _notify_call_state(self, payload: CallStatePayload, session_id: str, actor_user_id: str) -> None:
         devices = self.call_session_service.notification_devices(payload.call_id)
@@ -4206,13 +4268,21 @@ class ServerApplication:
                 if session.session_id in seen_sessions:
                     continue
                 seen_sessions.add(session.session_id)
+                session_payload = user_payload
+                if message_type == MessageType.CONFERENCE_INVITATION:
+                    session_payload = {
+                        **user_payload,
+                        "accepted_here": self.conference_service.invitations.accepted_here(
+                            user_payload["invitation_id"], session.session_id,
+                        ),
+                    }
                 envelope = make_response(
                     message_type,
                     correlation_id=correlation_id,
                     session_id=session.session_id,
                     actor_user_id=actor_user_id,
                     sequence=0,
-                    payload=user_payload,
+                    payload=session_payload,
                 ).to_dict()
                 if self.connection_registry.push(session.session_id, envelope):
                     delivered_to.append(session.session_id)

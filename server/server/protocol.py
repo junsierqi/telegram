@@ -710,6 +710,12 @@ class MessageType(StrEnum):
     CONFERENCE_GET_REQUEST = "conference_get_request"
     CONFERENCE_PREVIEW_REQUEST = "conference_preview_request"
     CONFERENCE_PREVIEW = "conference_preview"
+    CONFERENCE_INVITATIONS_REQUEST = "conference_invitations_request"
+    CONFERENCE_INVITATIONS = "conference_invitations"
+    CONFERENCE_INVITATION_GET_REQUEST = "conference_invitation_get_request"
+    CONFERENCE_INVITATION_ACCEPT_REQUEST = "conference_invitation_accept_request"
+    CONFERENCE_INVITATION_DECLINE_REQUEST = "conference_invitation_decline_request"
+    CONFERENCE_INVITATION = "conference_invitation"
     CONFERENCE_LEAVE_REQUEST = "conference_leave_request"
     CONFERENCE_END_REQUEST = "conference_end_request"
     CONFERENCE_REVOKE_LINK_REQUEST = "conference_revoke_link_request"
@@ -961,6 +967,9 @@ class ConferenceRequestPayload:
     revision: int = 0
     join_creator: bool = True
     restart_media: bool = False
+    invitation_id: str = ""
+    reason: str = "declined"
+    video_user_ids: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -3075,6 +3084,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CONFERENCE_JOIN_REQUEST,
         MessageType.CONFERENCE_GET_REQUEST,
         MessageType.CONFERENCE_PREVIEW_REQUEST,
+        MessageType.CONFERENCE_INVITATIONS_REQUEST,
+        MessageType.CONFERENCE_INVITATION_GET_REQUEST,
+        MessageType.CONFERENCE_INVITATION_ACCEPT_REQUEST,
+        MessageType.CONFERENCE_INVITATION_DECLINE_REQUEST,
         MessageType.CONFERENCE_LEAVE_REQUEST,
         MessageType.CONFERENCE_END_REQUEST,
         MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
@@ -3087,6 +3100,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             link_token=payload.get("link_token", ""), revision=payload.get("revision", 0),
             join_creator=payload.get("join_creator", True),
             restart_media=payload.get("restart_media", False),
+            invitation_id=payload.get("invitation_id", ""), reason=payload.get("reason", "declined"),
+            video_user_ids=payload.get("video_user_ids", []),
         )
     if message_type == MessageType.CALL_INVITE_REQUEST:
         return CallInviteRequestPayload(

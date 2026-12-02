@@ -28,6 +28,7 @@ from ..protocol import AccountInactivityResponsePayload, CallStatePayload, Error
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets
 from .attachment_store import message_attachment_ids
+from .conference_invitation import ConferenceInvitationService
 from .two_fa import TwoFAService, verify_totp
 
 
@@ -44,7 +45,7 @@ _DELETION_FIELDS = (
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "conferences", "conference_rooms",
-    "conference_media_routes",
+    "conference_media_routes", "conference_invitations",
 )
 
 
@@ -364,6 +365,15 @@ class AccountLifecycleService:
     @staticmethod
     def _remove_account(state: InMemoryState, user_id: str) -> tuple[dict, list[str]]:
         terminated_calls, call_history_changes = AccountLifecycleService._call_removal_notifications(state, user_id)
+        canceled_conference_invitations = []
+        for invitation_id, invitation in list(state.conference_invitations.items()):
+            if user_id in (invitation.caller_user_id, invitation.callee_user_id):
+                if invitation.state == "ringing":
+                    canceled_conference_invitations.append({
+                        **ConferenceInvitationService.view(invitation),
+                        "state": "canceled", "detail": "participant_account_removed",
+                    })
+                state.conference_invitations.pop(invitation_id)
         sessions_revoked = 0
         for sid in list(state.sessions):
             if state.sessions[sid].user_id == user_id:
@@ -568,6 +578,7 @@ class AccountLifecycleService:
             "affected_conversations": affected_conversations,
             "terminated_calls": terminated_calls,
             "call_history_changes": call_history_changes,
+            "canceled_conference_invitations": canceled_conference_invitations,
         }, orphaned_media
 
     def describe(self) -> str:

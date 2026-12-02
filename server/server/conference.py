@@ -38,3 +38,20 @@ class ConferenceMediaRoute:
     key_b64: str
     first_registration: str
     second_registration: str
+
+
+@dataclass(slots=True)
+class ConferenceInviteRecord:
+    invitation_id: str
+    conference_id: str
+    caller_user_id: str
+    caller_name: str
+    caller_session_id: str
+    callee_user_id: str
+    created_at_ms: int
+    expires_at_ms: int
+    video: bool = False
+    state: str = "ringing"
+    detail: str = ""
+    accepted_session_id: str = ""
+    finished_at_ms: int = 0

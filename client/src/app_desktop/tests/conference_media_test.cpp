@@ -2,6 +2,7 @@
 #include "app_desktop/calls/conference_window.h"
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
+#include "app_desktop/calls/conference_invitation_controller.h"
 #include "calls/conference_link.h"
 #include "media/pcm_audio.h"
 #include "transport/control_plane_client.h"
@@ -129,6 +130,29 @@ int main(int argc, char** argv) {
             const auto login = clients[index]->login(names[index], names[index] + "_pw", "qt-conference-" + names[index]);
             require(login.ok, "Login failed");
             users[index] = login.user_id;
+        }
+        {
+            const auto ringing = clients[0]->create_conference("Controller recovery", {users[2]});
+            require(ringing.ok, "Controller recovery fixture could not create");
+            desktop::ConferenceWindowOptions options;
+            options.provider = clients[2];
+            options.actor_user_id = users[2];
+            desktop::ConferenceInvitationController controller(options);
+            std::map<std::string, backend::ConferenceCallInvitation> observed;
+            controller.changed = [&](const auto& invitation) { observed[invitation.invitation_id] = invitation; };
+            wait_until([&] { return !observed.empty(); }, "The controller did not recover offline ringing");
+            const auto invitation = observed.begin()->second;
+            require(invitation.state == "ringing" && invitation.conference_id == ringing.conference_id,
+                    "The controller recovered the wrong incoming conference");
+            require(clients[2]->decline_conference_invitation(invitation.invitation_id, "declined").ok,
+                    "Controller recovery fixture could not decline");
+            wait_until([&] { return observed.at(invitation.invitation_id).state == "declined"; },
+                       "Polling did not recover a terminal state without a push handler");
+            controller.observe(invitation);
+            require(observed.at(invitation.invitation_id).state == "declined",
+                    "An old pending response revived terminal ringing");
+            require(clients[0]->end_conference(ringing.conference_id, ringing.revision).ok,
+                    "Controller recovery fixture could not end");
         }
         desktop::ConferenceWindowOptions confirmation_options;
         confirmation_options.provider = clients[2];

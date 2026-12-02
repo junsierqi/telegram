@@ -76,7 +76,7 @@ struct ConferenceWindow::State {
             joined.insert(member.user_id);
         }
         auto participants = joined;
-        participants.insert(snapshot.invited_user_ids.begin(), snapshot.invited_user_ids.end());
+        participants.insert(snapshot.pending_invited_user_ids.begin(), snapshot.pending_invited_user_ids.end());
         for (const auto& user_id : participants) {
             auto* item = new QListWidgetItem(rows);
             item->setData(Qt::UserRole, text(user_id));

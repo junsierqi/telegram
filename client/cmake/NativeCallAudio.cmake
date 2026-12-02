@@ -19,9 +19,15 @@ if(WIN32 AND TARGET Qt6::Multimedia)
             app_desktop/calls/conference_link_box.h
             app_desktop/calls/conference_join_box.cpp
             app_desktop/calls/conference_join_box.h
+            app_desktop/calls/conference_invitation_controller.cpp
+            app_desktop/calls/conference_invitation_controller.h
         )
         target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)
+        target_sources(app_desktop PRIVATE
+            app_desktop/tests/conference_invitation_smoke.cpp
+            app_desktop/tests/conference_invitation_smoke.h
+        )
         add_executable(conference_media_test app_desktop/tests/conference_media_test.cpp)
         target_link_libraries(conference_media_test PRIVATE client_core chat_desktop_call_audio Qt6::Network Qt6::Multimedia)
         target_link_libraries(conference_media_test PRIVATE chat_desktop_conference)

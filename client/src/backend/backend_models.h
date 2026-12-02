@@ -1159,12 +1159,31 @@ struct ConferencePreview : AckResult {
     bool media_available = false;
 };
 
+struct ConferenceCallInvitation : AckResult {
+    std::string invitation_id;
+    std::string conference_id;
+    std::string caller_user_id;
+    std::string caller_name;
+    std::string callee_user_id;
+    long long created_at_ms = 0;
+    long long expires_at_ms = 0;
+    bool video = false;
+    std::string state;
+    std::string detail;
+    bool accepted_here = false;
+};
+
+struct ConferenceInvitationsResult : AckResult {
+    std::vector<ConferenceCallInvitation> invitations;
+};
+
 struct ConferenceResult {
     bool ok = false;
     std::string conference_id;
     std::string owner_user_id;
     std::string title;
     std::vector<std::string> invited_user_ids;
+    std::vector<std::string> pending_invited_user_ids;
     std::vector<ConferenceParticipant> participants;
     long long created_at_ms = 0;
     long long revision = 0;

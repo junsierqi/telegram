@@ -30,6 +30,7 @@ namespace telegram_like::client::transport {
 
 [[nodiscard]] CallStateResult parse_call_state_event(const std::string& envelope);
 [[nodiscard]] backend::ConferenceResult parse_conference_state_event(const std::string& envelope);
+[[nodiscard]] backend::ConferenceCallInvitation parse_conference_invitation_event(const std::string& envelope);
 [[nodiscard]] std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope);
 enum class SessionEndReason { DeviceRevoked, PasswordReset, AccountDeleted };
 [[nodiscard]] std::optional<SessionEndReason> parse_session_end_event(
@@ -422,6 +423,14 @@ public:
         const std::string& title, const std::vector<std::string>& invited_user_ids) override;
     [[nodiscard]] backend::ConferenceResult join_conference(
         const std::string& conference_id, const std::string& link_token) override;
+    [[nodiscard]] backend::ConferenceResult create_conference_with_options(
+        const std::string& title, const std::vector<std::string>& invited,
+        const std::vector<std::string>& video_users) override;
+    [[nodiscard]] backend::ConferenceInvitationsResult pending_conference_invitations() override;
+    [[nodiscard]] backend::ConferenceCallInvitation get_conference_invitation(const std::string& id) override;
+    [[nodiscard]] backend::ConferenceCallInvitation decline_conference_invitation(
+        const std::string& id, const std::string& reason) override;
+    [[nodiscard]] backend::ConferenceResult accept_conference_invitation(const std::string& id) override;
     [[nodiscard]] backend::ConferenceResult create_conference_link(const std::string& title) override;
     [[nodiscard]] backend::ConferencePreview preview_conference(
         const std::string& conference_id, const std::string& link_token) override;

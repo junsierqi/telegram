@@ -483,6 +483,36 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceResult create_conference_with_options(
+            const std::string& title, const std::vector<std::string>& invited,
+            const std::vector<std::string>& video_users) {
+        if (video_users.empty()) {
+            return create_conference(title, invited);
+        }
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceInvitationsResult pending_conference_invitations() {
+        ConferenceInvitationsResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceCallInvitation get_conference_invitation(const std::string&) {
+        ConferenceCallInvitation result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceCallInvitation decline_conference_invitation(const std::string&, const std::string&) {
+        ConferenceCallInvitation result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConferenceResult accept_conference_invitation(const std::string&) {
+        ConferenceResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceResult join_conference(const std::string&, const std::string&) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";

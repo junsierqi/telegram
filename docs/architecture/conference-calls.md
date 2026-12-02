@@ -4,8 +4,9 @@ The desktop New Call dialog supports real one-to-one calls. The Windows desktop
 now routes multiple-contact or empty selections to a real conference window;
 single-contact selections keep the one-to-one flow. Create Call Link uses the
 real service through a separate copy/share/rotate/join dialog. Received standalone
-call URLs open a summary and an explicit join confirmation. Incoming conference
-invitation notifications and call-action timeline cards still need integration.
+call URLs open a summary and an explicit join confirmation. Selected participants
+receive live conference invitations through the existing incoming call panel;
+acceptance joins the conference window. Call-action timeline cards still need integration.
 Wallet remains stage four.
 
 ## Control plane
@@ -20,6 +21,10 @@ Wallet remains stage four.
 | `conference_join_request` | Join as an invitee, owner, or holder of the invitation secret |
 | `conference_get_request` | Read the visible roster and durable invitation state |
 | `conference_preview_request` | Read a bounded invitation summary without joining |
+| `conference_invitations_request` | Recover pending incoming invitations after login or reconnect |
+| `conference_invitation_get_request` | Read a caller/callee-visible invitation state |
+| `conference_invitation_accept_request` | Explicitly join from the accepting login session |
+| `conference_invitation_decline_request` | Decline an invitation or report a busy client |
 | `conference_leave_request` | Leave from the session that joined |
 | `conference_revoke_link_request` | Owner revokes the link using the current durable revision |
 | `conference_rotate_link_request` | Owner replaces the invitation secret while keeping current participants |
@@ -30,6 +35,31 @@ Control responses and notifications use `conference_state`; preview replies use
 43-character `link_token` only to the requester. Other responses and pushes omit
 it. Storage retains its SHA-256 hash. These are invitation credentials, separate
 from media encryption keys and relay registration credentials.
+
+Live ringing is ephemeral and lasts 45 seconds. Durable creation must succeed
+before invitations are published. A successful ordinary join also accepts its
+pending invitation. `accepted_here` is computed for each authenticated session;
+sharing a device ID does not share acceptance ownership. Session credentials
+never appear in invitation payloads. Caller membership loss, session revocation,
+blocking, timeout, conference termination and account removal cancel ringing.
+Account removal publishes cancellation only after its durable transaction commits.
+Restart restores conference metadata without reviving incoming calls.
+
+The desktop controller combines push delivery with pending/status recovery and
+ignores stale ringing responses following a terminal notification. Closing a
+panel while acceptance is pending releases only the late result's local membership
+claim. Private conference call-action messages/history remain a separate missing
+workflow; a live invitation does not establish that those messages exist.
+
+`scripts/validate_conference_invitations.py` checks real TCP signaling with JSON
+and SQLite persistence, including failed durable creation and failed staged
+account removal. `--binary` (or `TELEGRAM_CORE_SERVICE_CHAIN_BINARY`) additionally
+exercises the Qt-free C++ provider against an owned service. Native conference
+tests check pending/status recovery without a push handler and stale response
+suppression. The desktop workflow drives the normal incoming panel's answer and
+decline buttons, checks busy rejection, and compares the resulting service records.
+The participant avatar/count pill from the pinned incoming conference panel and
+its complete pixel comparison remain open visual acceptance work.
 
 The owner and selected invitees can read and join by conference ID. An uninvited
 account needs the secret to join; once it leaves it cannot read the roster. A
