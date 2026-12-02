@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import socket
 import socketserver
 import ssl
-import threading
 from typing import Any
 
 from .app import ServerApplication
+from .outbound_queue import OutboundQueue
 from .protocol import ErrorCode, ErrorResponsePayload, MessageType, ServiceError, make_response
 
 
@@ -14,17 +15,21 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         app: ServerApplication = self.server.app  # type: ignore[attr-defined]
 
-        write_lock = threading.Lock()
+        def abort() -> None:
+            try:
+                self.connection.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+        def write_frame(frame: bytes) -> None:
+            self.wfile.write(frame)
+            self.wfile.flush()
+
+        outbox = OutboundQueue(write_frame, abort)
 
         def writer(envelope: dict[str, Any]) -> None:
-            with write_lock:
-                # ensure_ascii=False keeps non-ASCII characters as UTF-8 on the wire
-                # instead of \uXXXX escapes — smaller frames and matches what every
-                # current client (incl. C++ json_value.cpp) decodes natively.
-                self.wfile.write(
-                    (json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8")
-                )
-                self.wfile.flush()
+            # Preserve UTF-8 framing and FIFO ordering for replies and pushes.
+            outbox.submit((json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8"))
 
         registered_session_id: str | None = None
 
@@ -78,9 +83,13 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                 finally:
                     # The customer's send acknowledgement precedes the automatic responses on this socket.
                     app.publish_business_replies(business_replies)
+        except OSError:
+            # Peer disconnects and a failed/overloaded outbox close this socket.
+            pass
         finally:
             if registered_session_id is not None:
                 app.connection_registry.unregister(registered_session_id, writer)
+            outbox.close(drain=not outbox.failed)
 
 
 class ThreadedControlPlaneServer(socketserver.ThreadingTCPServer):

@@ -13,7 +13,7 @@ class ConnectionRegistry:
     Lets the dispatcher push unsolicited envelopes (message_deliver fan-out,
     presence updates, etc.) onto a specific session's socket. Writers are
     per-connection callables owned by the handler; the handler is responsible
-    for serializing concurrent writes with its own lock.
+    for ordering concurrent frames and bounding pending output per connection.
     """
 
     def __init__(self) -> None:
