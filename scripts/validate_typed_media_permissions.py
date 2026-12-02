@@ -65,6 +65,14 @@ def verify(**storage: str) -> None:
             ("animation.mp4", "video/mp4", b"opaque animation permission fixture", {"kind": "animation"},
              GroupPermission.GIF, GroupPermission.VIDEO),
             ("smile.webp", "image/webp", WEBP, DOCUMENT, GroupPermission.GIF, GroupPermission.PHOTO),
+            ("recording.wav", "audio/wav", b"opaque voice permission fixture", {"kind": "voice"},
+             GroupPermission.VOICE, GroupPermission.MUSIC),
+            ("voice-message.wav", "audio/wav", b"opaque music permission fixture", {"kind": "music"},
+             GroupPermission.MUSIC, GroupPermission.VOICE),
+            ("clip.mp4", "video/mp4", b"opaque round video permission fixture", {"kind": "video_note"},
+             GroupPermission.VIDEO_NOTE, GroupPermission.VIDEO),
+            ("video-message.mp4", "video/mp4", b"opaque regular video permission fixture", {"kind": "regular"},
+             GroupPermission.VIDEO, GroupPermission.VIDEO_NOTE),
         ]
         for filename, mime, sticker_format in (
             ("moving_square.tgs", "application/x-tgsticker", "tgs"),
@@ -73,10 +81,12 @@ def verify(**storage: str) -> None:
             document = {**DOCUMENT, "sticker": {**DOCUMENT["sticker"], "format": sticker_format}}
             cases.append((filename, mime, (fixtures / filename).read_bytes(), document,
                           GroupPermission.GIF, GroupPermission.VIDEO))
+        persisted_documents = {}
         for filename, mime, content, document, allowed, denied in cases:
             allow(allowed)
             sent = upload(filename, mime, content, document)
             assert sent["type"] == "message_deliver", (filename, sent)
+            persisted_documents[sent["payload"]["message_id"]] = sent["payload"]["document_media"]
             forward = {"source_conversation_id": group,
                        "source_message_id": sent["payload"]["message_id"],
                        "target_conversation_id": group}
@@ -118,10 +128,33 @@ def verify(**storage: str) -> None:
             "mime_type": "audio/wav", "content_b64": "ZmlsZQ==", "size_bytes": 4,
         })
         assert voice["type"] == "error" and voice["payload"]["code"] == "voice_messages_restricted", voice
+        typed_voice = upload("recording.wav", "audio/wav", b"opaque voice permission fixture",
+                             {"kind": "voice"}, conversation="conv_alice_bob")
+        assert typed_voice["type"] == "error" and typed_voice["payload"]["code"] == "voice_messages_restricted"
+        typed_music = upload("voice-message.wav", "audio/wav", b"opaque music permission fixture",
+                             {"kind": "music"}, conversation="conv_alice_bob")
+        assert typed_music["type"] == "message_deliver", typed_music
+        typed_note = upload("clip.mp4", "video/mp4", b"opaque round video permission fixture",
+                            {"kind": "video_note"}, conversation="conv_alice_bob")
+        assert typed_note["type"] == "error" and typed_note["payload"]["code"] == "voice_messages_restricted"
+        for document, mime in (
+            ({"kind": "voice", "width": 64, "height": 64}, "audio/wav"),
+            ({"kind": "music"}, "image/png"),
+            ({"kind": "video_note", "width": 64, "height": 48}, "video/mp4"),
+            ({"kind": "video_note"}, "audio/wav"),
+        ):
+            invalid = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
+                "conversation_id": group, "filename": "invalid", "mime_type": mime,
+                "total_size_bytes": 4, "options": {"document_media": document},
+            })
+            assert invalid["type"] == "error" and invalid["payload"]["code"] == "invalid_attachment_payload", invalid
     restored = ServerApplication(**storage)
     row = next(message for message in restored.state.conversations[group].messages
                if message["message_id"] == queued["payload"]["message_id"])
     assert row["document_media"]["kind"] == "sticker" and not row.get("scheduled")
+    for message in restored.state.conversations[group].messages:
+        if message["message_id"] in persisted_documents:
+            assert message["document_media"] == persisted_documents[message["message_id"]]
 
 
 if __name__ == "__main__":

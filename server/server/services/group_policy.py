@@ -35,6 +35,12 @@ def attachment_permission(
         return GroupPermission.FILE
     if kind in ("animation", "sticker"):
         return GroupPermission.GIF
+    if kind == "voice":
+        return GroupPermission.VOICE
+    if kind == "music":
+        return GroupPermission.MUSIC
+    if kind == "video_note":
+        return GroupPermission.VIDEO_NOTE
     name = filename.lower()
     mime = mime_type.split(";", 1)[0].strip().lower()
     if mime in ("image/gif", "application/x-tgsticker", "application/x-telegram-sticker"):
@@ -42,7 +48,7 @@ def attachment_permission(
     if mime.startswith("image/"):
         return GroupPermission.PHOTO
     if mime.startswith("video/"):
-        return GroupPermission.VIDEO_NOTE if name.startswith("video-message.") else GroupPermission.VIDEO
+        return GroupPermission.VIDEO_NOTE if kind is None and name.startswith("video-message.") else GroupPermission.VIDEO
     if mime.startswith("audio/"):
-        return GroupPermission.VOICE if name.startswith("voice-message.") else GroupPermission.MUSIC
+        return GroupPermission.VOICE if kind is None and name.startswith("voice-message.") else GroupPermission.MUSIC
     return GroupPermission.FILE

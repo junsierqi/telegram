@@ -9,7 +9,7 @@ namespace telegram_like::client::media {
 
 // Portable client values. Absence means unknown/legacy metadata; protocol
 // adapters map their own document attributes into this value.
-enum class DocumentMediaKind { Regular, Animation, Sticker, File };
+enum class DocumentMediaKind { Regular, Animation, Sticker, File, Voice, Music, VideoNote };
 struct DocumentMedia {
     DocumentMediaKind kind = DocumentMediaKind::Regular;
     int width = 0, height = 0;
@@ -24,10 +24,14 @@ inline constexpr long long maximum_decoded_document_pixels = 64LL * 1024 * 1024;
 [[nodiscard]] constexpr bool valid_document_media(const DocumentMedia& value) {
     return (value.kind == DocumentMediaKind::Regular ||
             value.kind == DocumentMediaKind::Animation ||
-            value.kind == DocumentMediaKind::Sticker || value.kind == DocumentMediaKind::File) &&
+            value.kind == DocumentMediaKind::Sticker || value.kind == DocumentMediaKind::File ||
+            value.kind == DocumentMediaKind::Voice || value.kind == DocumentMediaKind::Music ||
+            value.kind == DocumentMediaKind::VideoNote) &&
            value.width >= 0 && value.height >= 0 && ((value.width == 0) == (value.height == 0)) &&
            static_cast<long long>(value.width) * value.height <= maximum_decoded_document_pixels &&
            value.duration_ms >= 0 && value.duration_ms <= maximum_document_duration_ms &&
+           ((value.kind != DocumentMediaKind::Voice && value.kind != DocumentMediaKind::Music) || value.width == 0) &&
+           (value.kind != DocumentMediaKind::VideoNote || value.width == value.height) &&
            (value.kind == DocumentMediaKind::Sticker
                 ? value.sticker && valid_sticker_document(*value.sticker) &&
                       valid_sticker_dimensions(value.width, value.height)
@@ -42,12 +46,18 @@ normalized_document_media(std::optional<DocumentMedia> value) {
            : kind == DocumentMediaKind::Regular ? "regular"
            : kind == DocumentMediaKind::Sticker ? "sticker"
            : kind == DocumentMediaKind::File ? "file"
+           : kind == DocumentMediaKind::Voice ? "voice"
+           : kind == DocumentMediaKind::Music ? "music"
+           : kind == DocumentMediaKind::VideoNote ? "video_note"
                                                 : "";
 }
 [[nodiscard]] inline bool valid_document_media_for_mime(const DocumentMedia& value,
                                                         std::string_view mime) {
     return valid_document_media(value)
         && (value.kind != DocumentMediaKind::Animation || mime == "image/gif" || mime == "video/mp4")
+        && ((value.kind != DocumentMediaKind::Voice && value.kind != DocumentMediaKind::Music)
+            || mime.starts_with("audio/"))
+        && (value.kind != DocumentMediaKind::VideoNote || mime == "video/mp4")
         && (value.kind != DocumentMediaKind::Sticker || sticker_mime(value.sticker->format) == mime);
 }
 [[nodiscard]] inline bool is_sticker(const std::optional<DocumentMedia>& value,
@@ -74,7 +84,26 @@ normalized_document_media(std::optional<DocumentMedia> value) {
            mime == "video/mp4";
 }
 
-enum class SharedMediaCategory { PhotoVideo, File, Audio, Animation, Sticker };
+[[nodiscard]] inline bool is_voice_message(const std::optional<DocumentMedia>& value,
+    std::string_view mime, std::string_view filename = {}) {
+    return value ? value->kind == DocumentMediaKind::Voice && valid_document_media_for_mime(*value, mime)
+                 : mime.starts_with("audio/") && filename.starts_with("voice-message.");
+}
+
+[[nodiscard]] inline bool is_video_note(const std::optional<DocumentMedia>& value,
+    std::string_view mime, std::string_view filename = {}) {
+    return value ? value->kind == DocumentMediaKind::VideoNote && valid_document_media_for_mime(*value, mime)
+                 : mime.starts_with("video/") && filename.starts_with("video-message.");
+}
+
+[[nodiscard]] inline bool is_music(const std::optional<DocumentMedia>& value,
+    std::string_view mime, std::string_view filename = {}) {
+    return value ? (value->kind == DocumentMediaKind::Music || value->kind == DocumentMediaKind::Regular)
+                      && valid_document_media_for_mime(*value, mime) && mime.starts_with("audio/")
+                 : mime.starts_with("audio/") && !is_voice_message(value, mime, filename);
+}
+
+enum class SharedMediaCategory { PhotoVideo, File, Audio, Animation, Sticker, Voice, Music, VideoNote };
 
 [[nodiscard]] inline SharedMediaCategory shared_media_category(
     const std::optional<DocumentMedia>& value, std::string_view mime) {
@@ -86,6 +115,15 @@ enum class SharedMediaCategory { PhotoVideo, File, Audio, Animation, Sticker };
     }
     if (is_animation(value, mime)) {
         return SharedMediaCategory::Animation;
+    }
+    if (is_voice_message(value, mime)) {
+        return SharedMediaCategory::Voice;
+    }
+    if (is_video_note(value, mime)) {
+        return SharedMediaCategory::VideoNote;
+    }
+    if (value && value->kind == DocumentMediaKind::Music && valid_document_media_for_mime(*value, mime)) {
+        return SharedMediaCategory::Music;
     }
     if (mime.starts_with("image/") || mime.starts_with("video/")) {
         return SharedMediaCategory::PhotoVideo;

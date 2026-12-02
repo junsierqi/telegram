@@ -108,6 +108,12 @@ std::optional<media::DocumentMedia> read_document_media(const JsonObject& payloa
         result.kind = media::DocumentMediaKind::Sticker;
     } else if (kind == "file") {
         result.kind = media::DocumentMediaKind::File;
+    } else if (kind == "voice") {
+        result.kind = media::DocumentMediaKind::Voice;
+    } else if (kind == "music") {
+        result.kind = media::DocumentMediaKind::Music;
+    } else if (kind == "video_note") {
+        result.kind = media::DocumentMediaKind::VideoNote;
     } else if (kind != "regular") {
         return std::nullopt;
     }

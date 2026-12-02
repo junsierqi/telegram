@@ -9,7 +9,10 @@ The desktop's local fallback uses the same categories as the Python service:
 | Explicitly sent as a file | Files, including image/video/audio MIME types |
 | Animation or legacy `image/gif` | GIFs |
 | Other image/video | Photos and videos |
-| Other audio | Existing aggregate audio group |
+| Normalized voice recording | Voice messages and aggregate audio |
+| Normalized music | Music and aggregate audio |
+| Normalized round video | Voice messages and round video |
+| Legacy audio without normalized attributes | Existing aggregate audio group |
 | Other attachment | Files |
 
 Caption links are queried independently. Fetch authorization still belongs to
@@ -20,9 +23,13 @@ The reference is `MediaFile::sharedMediaTypes()` in
 The C++ provider additionally rejects animation attributes on MIME types other
 than GIF and MP4, matching the Python document validator.
 
-The own API still aggregates legacy audio and lacks separate normalized voice
-and round-video attributes. Those distinctions remain development work; this
-fix does not certify every native shared-media category.
+The own API and Qt-free codec now recognize `voice`, `music` and `video_note`
+document kinds. Voice/music accept audio MIME types and no image dimensions;
+video notes accept MP4 and square or unknown dimensions. They retain the existing
+duration bounds. Explicit types take precedence over legacy filename conventions
+in group rights and voice privacy. Legacy audio without attributes remains in
+the existing aggregate group. Desktop recording, presentation and media navigation
+integration are still being completed; these contracts do not certify all UI.
 
 Real C++/Python tests cover category queries before process shutdown and file
 classification after service restart. The desktop sticker workflow also checks
@@ -41,4 +48,6 @@ The corresponding source rule is `DocumentData::requiredSendRight()` in
 Real TCP checks cover allowed/denied typed uploads, forwarding, failed-write
 cleanup, scheduled delivery revalidation, voice privacy and SQLite/JSON restart.
 Legacy voice and round-video classification still uses the existing filename
-convention; normalized attributes for those categories remain open work.
+convention when attributes are absent. The real C++ service chain additionally
+checks normalized upload replies, push delivery, shared-media membership, local
+cache reload and file bytes after Python process restart.

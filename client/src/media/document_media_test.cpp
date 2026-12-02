@@ -51,6 +51,30 @@ int main(int argc, char** argv) {
         const auto encoded = transport::document_media_json(animation);
         require(decode("{\"document_media\":" + encoded + "}") == animation,
                 "Canonical metadata JSON roundtrip failed");
+        const media::DocumentMedia voice{media::DocumentMediaKind::Voice, 0, 0, 1234},
+            music{media::DocumentMediaKind::Music, 0, 0, 4321},
+            video_note{media::DocumentMediaKind::VideoNote, 64, 64, 1000};
+        for (const auto& document : {voice, music, video_note}) {
+            require(decode("{\"document_media\":" + transport::document_media_json(document) + "}") == document,
+                "Normalized voice/music/video-note metadata did not roundtrip");
+        }
+        require(media::is_voice_message(voice, "audio/wav", "recording.wav")
+            && !media::is_voice_message(music, "audio/wav", "voice-message.wav")
+            && media::is_music(music, "audio/wav", "voice-message.wav")
+            && media::is_video_note(video_note, "video/mp4", "clip.mp4")
+            && media::is_voice_message({}, "audio/wav", "voice-message.wav")
+            && !media::is_voice_message({}, "audio/wav", "track.wav"),
+            "Normalized media type lost precedence over legacy filename conventions");
+        require(media::shared_media_category(voice, "audio/wav") == media::SharedMediaCategory::Voice
+            && media::shared_media_category(music, "audio/wav") == media::SharedMediaCategory::Music
+            && media::shared_media_category(video_note, "video/mp4") == media::SharedMediaCategory::VideoNote,
+            "Typed audio/video-note shared-media categories were lost");
+        require(!media::valid_document_media_for_mime(voice, "image/png")
+            && !media::valid_document_media_for_mime(music, "video/mp4")
+            && !media::valid_document_media_for_mime(video_note, "audio/wav")
+            && !media::valid_document_media({media::DocumentMediaKind::Voice, 64, 64, 0})
+            && !media::valid_document_media({media::DocumentMediaKind::VideoNote, 64, 48, 0}),
+            "Invalid audio/video-note MIME or dimensions were accepted");
         const media::DocumentMedia file_media{media::DocumentMediaKind::File, 64, 48, 1000, std::nullopt};
         require(decode("{\"document_media\":" + transport::document_media_json(file_media) + "}") == file_media &&
                     media::is_sent_as_file(file_media) && media::inline_media_mime(file_media, "image/gif").empty() &&
@@ -188,7 +212,7 @@ int main(int argc, char** argv) {
                 "Absent legacy metadata changed cache output");
         loaded.set_current_user("other");
         require(loaded.conversation_view().empty(), "Actor change retained media state");
-        std::cout << "[ok] portable document media animation-regular-legacy/strict codec/exact "
+        std::cout << "[ok] portable document media animation-regular-legacy/voice-music-video-note/strict codec/exact "
                      "integers/pixel bounds/default upload "
                      "unavailable/pending-ACK/sync-push-history/cache/tombstones/actor scope\n";
         return 0;

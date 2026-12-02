@@ -12,10 +12,12 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 namespace backend = telegram_like::client::backend;
 namespace chat = telegram_like::client::chat;
+namespace media = telegram_like::client::media;
 constexpr auto peer = "conv_alice_bob";
 constexpr auto edited_text = "edited while C++ disconnected";
 
@@ -373,6 +375,37 @@ int main(int argc, char** argv) {
         require(pushed_file.document_media == file_media && pushed_file.mime_type == "video/mp4" &&
                     telegram_like::client::media::inline_media_mime(pushed_file.document_media, pushed_file.mime_type).empty(),
                 "Receiving the file push changed its presentation or MIME type");
+        struct AudioFixture {
+            media::DocumentMediaKind kind;
+            const char* filename;
+            const char* mime;
+            int side;
+        };
+        const AudioFixture audio_fixtures[] = {
+            {media::DocumentMediaKind::Voice, "recording.wav", "audio/wav", 0},
+            {media::DocumentMediaKind::Music, "voice-message.wav", "audio/wav", 0},
+            {media::DocumentMediaKind::VideoNote, "clip.mp4", "video/mp4", 64},
+        };
+        std::vector<std::pair<std::string, media::DocumentMedia>> typed_audio;
+        for (const auto& fixture : audio_fixtures) {
+            const media::DocumentMedia document{fixture.kind, fixture.side, fixture.side, 1000};
+            const auto uploaded = alice.api->send_attachment_with_document_media(
+                peer, "", fixture.filename, fixture.mime, animation_bytes, document);
+            require(uploaded.ok && uploaded.document_media == document,
+                "A normalized voice/music/video-note upload lost its attributes");
+            bob.await_message(b, uploaded.message_id);
+            require(message(b, uploaded.message_id).document_media == document,
+                "A normalized voice/music/video-note push lost its attributes");
+            typed_audio.emplace_back(uploaded.message_id, document);
+            const auto category = fixture.kind == media::DocumentMediaKind::Music ? "music" : "voice";
+            const auto directory = bob.api->shared_media_page(peer, category, 0, 100);
+            const auto photos = bob.api->shared_media_page(peer, "media", 0, 100);
+            require(directory.ok && std::any_of(directory.entries.begin(), directory.entries.end(),
+                    [&](const auto& entry) { return entry.attachment_id == uploaded.attachment_id; })
+                && photos.ok && std::none_of(photos.entries.begin(), photos.entries.end(),
+                    [&](const auto& entry) { return entry.attachment_id == uploaded.attachment_id; }),
+                "Normalized audio/video-note shared-media classification ignored document attributes");
+        }
         backend::PollSettings settings;
         settings.photo_b64 =
             "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVVgLAAEwAOPvCBQSAAAAAElFTkSuQmCC";
@@ -458,6 +491,13 @@ int main(int argc, char** argv) {
         fresh_upload_sync.apply_sync(bob.api->conversation_sync());
         require(message(fresh_upload_sync, typed_attachment.message_id).document_media == animation,
                 "Service restart lost the uploaded media attributes");
+        for (const auto& [id, document] : typed_audio) {
+            const auto& restored = message(fresh_upload_sync, id);
+            const auto downloaded = bob.api->fetch_attachment(restored.attachment_id);
+            require(message(restored_b, id).document_media == document
+                && restored.document_media == document && downloaded.ok && downloaded.content == animation_bytes,
+                "Service restart lost normalized voice/music/video-note attributes or file bytes");
+        }
         const auto restored_files = alice.api->shared_media_page(peer, "files", 0, 100);
         require(restored_files.ok && std::any_of(restored_files.entries.begin(), restored_files.entries.end(),
                 [&](const auto& entry) { return entry.attachment_id == file_attachment.attachment_id; }),

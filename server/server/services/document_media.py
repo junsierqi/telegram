@@ -22,7 +22,7 @@ def validate_document_media(value: Any, mime_type: str) -> dict:
     width = value.get("width", 0)
     height = value.get("height", 0)
     duration = value.get("duration_ms", 0)
-    if (kind not in ("regular", "animation", "sticker", "file")
+    if (kind not in ("regular", "animation", "sticker", "file", "voice", "music", "video_note")
             or any(type(number) is not int or number < 0 for number in (width, height, duration))
             or bool(width) != bool(height)
             or width * height > 64 * 1024 * 1024
@@ -35,6 +35,10 @@ def validate_document_media(value: Any, mime_type: str) -> dict:
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         result["sticker"] = _validate_sticker(value.get("sticker"), mime_type)
     elif "sticker" in value or (kind == "animation" and mime_type not in ("image/gif", "video/mp4")):
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+    if kind in ("voice", "music") and (not mime_type.startswith("audio/") or width):
+        raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+    if kind == "video_note" and (mime_type != "video/mp4" or width != height):
         raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
     return result
 

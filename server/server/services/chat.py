@@ -3186,6 +3186,12 @@ class ChatService:
         document_kind = document_media.get("kind", "") if isinstance(document_media, dict) else ""
         if document_kind == "sticker":
             return False
+        if document_kind == "voice":
+            return bool(attachment_id) and kind in ("voice", "audio")
+        if document_kind == "music":
+            return bool(attachment_id) and kind in ("music", "audio")
+        if document_kind == "video_note":
+            return bool(attachment_id) and kind in ("voice", "video_note", "video_notes", "round")
         sent_as_file = document_kind == "file"
         animation = not sent_as_file and (document_kind == "animation" or mime_type == "image/gif")
         if kind in ("gif", "gifs", "animation", "animations"):
