@@ -22,4 +22,17 @@ struct CallReplacementResult : backend::AckResult {
 // A lost end acknowledgement is recovered by reading authoritative terminal state.
 CallReplacementResult finish_call_for_replacement(backend::ChatBackend& provider, const CallReplacement& call);
 
+struct ConferenceReplacement {
+    std::string conference_id;
+    std::string invitation_token;
+    std::string session_id;
+};
+
+struct ConferenceReplacementResult : backend::AckResult {
+    backend::ConferenceResult recovered;
+};
+
+ConferenceReplacementResult finish_conference_for_replacement(
+    backend::ChatBackend& provider, const ConferenceReplacement& call);
+
 } // namespace telegram_like::client::calls

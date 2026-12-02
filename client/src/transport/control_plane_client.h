@@ -450,6 +450,8 @@ public:
     [[nodiscard]] backend::ConferenceResult rotate_conference_link(
         const std::string& conference_id, long long revision) override;
     [[nodiscard]] backend::ConferenceResult get_conference(const std::string& conference_id) override;
+    [[nodiscard]] backend::ConferenceMembershipResult get_conference_membership(
+        const std::string& conference_id) override;
     [[nodiscard]] backend::ConferenceMediaResult conference_media_rendezvous(
         const std::string& conference_id, bool restart_media = false) override;
     [[nodiscard]] backend::ConferenceResult leave_conference(const std::string& conference_id) override;

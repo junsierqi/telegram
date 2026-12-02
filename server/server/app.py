@@ -3209,6 +3209,7 @@ class ServerApplication:
                             response_type = MessageType.CONFERENCE_INVITATIONS
                         elif message_type == MessageType.CONFERENCE_INVITATION_ACCEPT_REQUEST:
                             result = invitations.accept(session.user_id, session_id, payload.invitation_id)
+                            result = self.conference_service.state_for_session(result, session.user_id, session_id)
                             response_type = MessageType.CONFERENCE_STATE
                             self._fanout_to_users(
                                 user_ids=[result["owner_user_id"], *result["invited_user_ids"]],
@@ -3238,6 +3239,7 @@ class ServerApplication:
             MessageType.CONFERENCE_CREATE_REQUEST,
             MessageType.CONFERENCE_JOIN_REQUEST,
             MessageType.CONFERENCE_GET_REQUEST,
+            MessageType.CONFERENCE_MEMBERSHIP_REQUEST,
             MessageType.CONFERENCE_PREVIEW_REQUEST,
             MessageType.CONFERENCE_LEAVE_REQUEST,
             MessageType.CONFERENCE_END_REQUEST,
@@ -3253,7 +3255,9 @@ class ServerApplication:
                     room = self.state.conference_rooms.get(payload.conference_id) if isinstance(payload.conference_id, str) else None
                     if room is not None:
                         previous_users.update(room.members)
-                    if message_type == MessageType.CONFERENCE_CREATE_REQUEST:
+                    if message_type == MessageType.CONFERENCE_MEMBERSHIP_REQUEST:
+                        result = service.membership(session.user_id, session_id, payload.conference_id)
+                    elif message_type == MessageType.CONFERENCE_CREATE_REQUEST:
                         result = service.create(
                             session.user_id, session_id, payload.title, payload.invited_user_ids,
                             join_creator=payload.join_creator, video_user_ids=payload.video_user_ids,
@@ -3279,8 +3283,13 @@ class ServerApplication:
                             end=message_type == MessageType.CONFERENCE_END_REQUEST,
                             rotate_link=message_type == MessageType.CONFERENCE_ROTATE_LINK_REQUEST,
                         )
+                    if message_type not in (MessageType.CONFERENCE_PREVIEW_REQUEST,
+                                             MessageType.CONFERENCE_RENDEZVOUS_REQUEST,
+                                             MessageType.CONFERENCE_MEMBERSHIP_REQUEST):
+                        result = service.state_for_session(result, session.user_id, session_id)
                     notify = message_type not in (
                         MessageType.CONFERENCE_GET_REQUEST, MessageType.CONFERENCE_PREVIEW_REQUEST,
+                        MessageType.CONFERENCE_MEMBERSHIP_REQUEST,
                     ) and (
                         message_type != MessageType.CONFERENCE_RENDEZVOUS_REQUEST or payload.restart_media
                     )
@@ -3303,7 +3312,9 @@ class ServerApplication:
                         )
                     self._notify_conference_invitations()
                 response_type = MessageType.CONFERENCE_STATE
-                if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
+                if message_type == MessageType.CONFERENCE_MEMBERSHIP_REQUEST:
+                    response_type = MessageType.CONFERENCE_MEMBERSHIP
+                elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
                     response_type = MessageType.CONFERENCE_RENDEZVOUS_INFO
                 elif message_type == MessageType.CONFERENCE_PREVIEW_REQUEST:
                     response_type = MessageType.CONFERENCE_PREVIEW
@@ -4316,6 +4327,10 @@ class ServerApplication:
                             user_payload["invitation_id"], session.session_id,
                         ),
                     }
+                elif message_type == MessageType.CONFERENCE_STATE and isinstance(user_payload, dict):
+                    session_payload = self.conference_service.state_for_session(
+                        user_payload, user_id, session.session_id,
+                    )
                 elif message_type == MessageType.CALL_STATE and isinstance(user_payload, CallStatePayload):
                     session_payload = replace(
                         user_payload, owned_here=(session.session_id in call_owner_sessions

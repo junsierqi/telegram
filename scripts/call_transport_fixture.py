@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any
+from typing import Any, Callable
 
 
-def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:
+def _drop_first_reply(server: Any, matches: Callable[[dict], bool], identity: str) -> list[str]:
     dropped: list[str] = []
     lock = threading.Lock()
     original = server.RequestHandlerClass
@@ -17,15 +17,10 @@ def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:
 
         def write(self, data: bytes) -> int:
             envelope = json.loads(data)
-            payload = envelope.get("payload", {})
-            if (envelope.get("type") == "call_state"
-                    and not envelope.get("correlation_id", "").startswith("push_")
-                    and payload.get("state") == state
-                    and payload.get("owned_here") and payload.get("request_id")
-                    and payload.get("caller_user_id") == "u_alice"):
+            if matches(envelope):
                 with lock:
                     if not dropped:
-                        dropped.append(payload["call_id"])
+                        dropped.append(envelope["payload"][identity])
                         return len(data)
             return self.stream.write(data)
 
@@ -39,6 +34,29 @@ def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:
 
     server.RequestHandlerClass = Handler
     return dropped
+
+
+def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:
+    def matches(envelope):
+        payload = envelope.get("payload", {})
+        return (envelope.get("type") == "call_state"
+                and not envelope.get("correlation_id", "").startswith("push_")
+                and payload.get("state") == state and payload.get("owned_here")
+                and payload.get("request_id") and payload.get("caller_user_id") == "u_alice")
+
+    return _drop_first_reply(server, matches, "call_id")
+
+
+def drop_first_conference_departure_reply(server: Any, *, actor_user_id: str, title: str) -> list[str]:
+    def matches(envelope):
+        payload = envelope.get("payload", {})
+        return (envelope.get("type") == "conference_state"
+                and not envelope.get("correlation_id", "").startswith("push_")
+                and envelope.get("actor_user_id") == actor_user_id and payload.get("title") == title
+                and payload.get("member_here") is False
+                and all(member["user_id"] != actor_user_id for member in payload.get("participants", ())))
+
+    return _drop_first_reply(server, matches, "conference_id")
 
 
 def defer_first_conference_reply(server: Any, *, title: str, delay_seconds: float = 1.5) -> list[str]:

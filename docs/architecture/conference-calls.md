@@ -429,9 +429,9 @@ permissions and persistence still decide whether termination succeeds.
 and SQLite, including lost terminal replies and failed accepted-call persistence.
 The desktop fixture also checks that encrypted audio remains usable after a
 failed replacement, then retries the actual join and checks both service states.
-Private-conference-to-conference switching and pending incoming-conference
-replacement remain separate open paths; the existing conference window still
-activates instead of switching. Group/channel leave confirmation is also distinct.
+Private conference switching uses the checked departure flow below. Pending
+incoming-conference replacement and group/channel leave confirmation remain
+distinct open paths.
 
 A session/account-scoped desktop reservation covers the interval from an
 explicit join/create click through presentation of its result. Incoming calls
@@ -440,3 +440,34 @@ lifetime extends through the GUI result callback, including failed requests and
 cancelled dialogs; a worker returning is not sufficient to release it. The
 integration fixture delays a real join reply while allowing other TCP messages
 through and verifies busy rejection without creating another incoming panel.
+
+
+## Checked private conference departure
+
+`conference_state.member_here` describes the exact authenticated member session,
+including personalized pushes. Sharing a user/device ID does not share live
+membership. The Qt-free DTO distinguishes an omitted legacy field from an
+explicit false value. `conference_membership_request` returns only the requested
+conference ID and this session's membership boolean. It does not renew a lease
+or reveal room existence, title, owner or other members. This remains available
+after a link guest leaves and loses permission to read the full room metadata.
+
+The shared core checks departure acknowledgements and uses this private status
+to recover a lost leave reply. Failed departure restores a local view claim.
+An existing active member may rejoin idempotently from the same exact session
+without a live invitation token, while a different login or expired membership
+must still satisfy current invitation access. Blocking and room-end checks still
+apply. Invitation revocation therefore prevents entry without breaking recovery
+of an already authorized member.
+
+The desktop suspends old media/refreshes and serializes departure behind any
+in-flight roster request. A view generation rejects old queued callbacks. Success
+closes the old window before presenting the next call. Failure reacquires the
+view claim, clears stale video, restarts media with fresh routes and retains the
+new confirmation's retry. Switching leaves other participants in the old call;
+it does not perform the owner's End Call for Everyone action.
+
+Real TCP tests cover two logins sharing a device, no membership-query lease
+renewal, revoked/expired invitation access, lost leave replies and claim recovery.
+The desktop flow additionally restores encrypted audio/video after failed leave,
+retries a conference switch and observes that the old window does not rejoin.

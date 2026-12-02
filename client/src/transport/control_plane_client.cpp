@@ -4185,6 +4185,15 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
     result.ended = extract_bool(*payload, "ended");
     result.link_available = extract_bool(*payload, "link_available");
     result.media_available = extract_bool(*payload, "media_available");
+    if (const auto* membership = find_member(*payload, "member_here")) {
+        const auto* value = std::get_if<bool>(&membership->storage);
+        if (!value) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.membership_known = true;
+        result.member_here = *value;
+    }
     std::set<std::string> invited_users;
     std::set<std::string> joined_users;
     for (const auto& value : *invited->as_array()) {
@@ -4509,6 +4518,31 @@ backend::ConferenceResult ControlPlaneClient::rotate_conference_link(
         const std::string& conference_id, long long revision) {
     return parse_conference_response(send_and_wait("conference_rotate_link_request",
         "{\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) + "}"));
+}
+
+backend::ConferenceMembershipResult ControlPlaneClient::get_conference_membership(const std::string& conference_id) {
+    backend::ConferenceMembershipResult result;
+    const auto response = send_and_wait("conference_membership_request",
+        "{\"conference_id\":" + quote(conference_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "conference_membership") {
+        capture_error(result, payload ? &*payload : nullptr, "bad_response");
+        return result;
+    }
+    const auto* membership = find_member(*payload, "member_here");
+    const auto* value = membership ? std::get_if<bool>(&membership->storage) : nullptr;
+    result.conference_id = extract_string(*payload, "conference_id");
+    if (!value || result.conference_id != conference_id) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.member_here = *value;
+    result.ok = true;
+    return result;
 }
 
 backend::ConferenceResult ControlPlaneClient::get_conference(const std::string& conference_id) {

@@ -578,6 +578,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ConferenceMembershipResult get_conference_membership(const std::string&) {
+        ConferenceMembershipResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceResult get_conference(const std::string&) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";

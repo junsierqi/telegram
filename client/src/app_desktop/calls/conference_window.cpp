@@ -1,6 +1,7 @@
 #include "app_desktop/calls/conference_window.h"
 
 #include "app_desktop/native_conference_media.h"
+#include "calls/call_transition.h"
 
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -240,6 +241,9 @@ struct ConferenceWindow::State {
     bool refresh_again = false;
     bool restart_media = true;
     bool closing = false;
+    bool replacement_pending = false;
+    bool ending = false;
+    std::uint64_t request_generation = 0;
     bool ended = false;
     bool muted = false;
     bool camera_enabled = false;
@@ -379,6 +383,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         }
         state.end_requested = false;
         state.pending = true;
+        state.ending = true;
         const auto provider = state.options.provider;
         const auto snapshot = state.snapshot;
         const auto request_lock = state.request_lock;
@@ -396,6 +401,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
                 }
                 auto& state = *guard->state_;
                 state.pending = false;
+                state.ending = false;
                 if (result.ok && result.ended) {
                     state.ended = true;
                     guard->close();
@@ -417,6 +423,74 @@ ConferenceWindow::~ConferenceWindow() {
 
 const std::string& ConferenceWindow::conference_id() const {
     return state_->snapshot.conference_id;
+}
+
+ConferenceWindowOptions::CallReplacementOperation ConferenceWindow::prepare_replacement() {
+    auto& state = *state_;
+    if (!state.valid() || state.replacement_pending || state.ending || state.end_requested) {
+        return [] { return backend::AckResult{false, "call_transition_pending", "The current call is still changing."}; };
+    }
+    state.replacement_pending = true;
+    ++state.request_generation;
+    state.pending = false;
+    state.refresh_again = false;
+    state.active->store(false);
+    state.poll.stop();
+    delete state.media;
+    state.media = nullptr;
+    state.connected.clear();
+    setProperty("conferenceConnectedPeers", 0);
+    for (const auto& [user_id, video] : state.videos) {
+        static_cast<void>(user_id);
+        delete video->parentWidget();
+    }
+    state.videos.clear();
+    state.video_area->hide();
+    setEnabled(false);
+    state.subtitle->setText("Leaving call...");
+    const auto provider = state.options.provider;
+    const auto request_lock = state.request_lock;
+    const auto membership = state.local_membership_id;
+    const telegram_like::client::calls::ConferenceReplacement old_call{
+        state.snapshot.conference_id, state.invitation_token, state.session_id};
+    const QPointer guard(this);
+    return [guard, provider, request_lock, membership, old_call] {
+        std::lock_guard lock(*request_lock);
+        const auto result = telegram_like::client::calls::finish_conference_for_replacement(*provider, old_call);
+        membership->store(result.recovered.ok ? result.recovered.local_membership_id : 0);
+        QMetaObject::invokeMethod(qApp, [guard, result] {
+            if (!guard) {
+                return;
+            }
+            auto& state = *guard->state_;
+            if (!state.valid()) {
+                guard->close();
+                return;
+            }
+            if (result.ok) {
+                state.ended = true;
+                guard->close();
+                return;
+            }
+            ++state.request_generation;
+            state.replacement_pending = false;
+            state.pending = false;
+            state.refresh_again = false;
+            state.restart_media = true;
+            state.active->store(true);
+            if (result.recovered.ok) {
+                if (result.recovered.revision > state.snapshot.revision) {
+                    state.invitation_token.clear();
+                }
+                state.snapshot = result.recovered;
+            }
+            guard->setEnabled(true);
+            state.show_error(text(result.error_message));
+            state.poll.start();
+            guard->refresh();
+        }, Qt::QueuedConnection);
+        return backend::AckResult{result.ok, result.error_code, result.error_message};
+    };
 }
 
 void ConferenceWindow::update_invitation(const backend::ConferenceResult& invitation) {
@@ -464,7 +538,7 @@ void ConferenceWindow::refresh() {
         close();
         return;
     }
-    if (state.snapshot.conference_id.empty()) {
+    if (state.snapshot.conference_id.empty() || state.replacement_pending) {
         return;
     }
     if (state.pending) {
@@ -481,8 +555,9 @@ void ConferenceWindow::refresh() {
     const auto active = state.active;
     const auto local_membership_id = state.local_membership_id;
     const auto session = state.session_id;
+    const auto generation = state.request_generation;
     const QPointer guard(this);
-    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session] {
+    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session, generation] {
         std::lock_guard lock(*request_lock);
         if (!active->load() || provider->session_id() != session || provider->user_id() != actor) {
             return;
@@ -493,8 +568,9 @@ void ConferenceWindow::refresh() {
             snapshot = provider->join_conference(id, token);
         }
         if (snapshot.ok && !snapshot.ended) {
-            const auto joined = std::any_of(snapshot.participants.begin(), snapshot.participants.end(),
-                [&](const auto& member) { return member.user_id == actor; });
+            const auto joined = snapshot.membership_known ? snapshot.member_here
+                : std::any_of(snapshot.participants.begin(), snapshot.participants.end(),
+                    [&](const auto& member) { return member.user_id == actor; });
             if (!joined || (!local_membership_id->load() && !snapshot.local_membership_id)) {
                 snapshot = provider->join_conference(id, token);
             }
@@ -508,8 +584,9 @@ void ConferenceWindow::refresh() {
                 routes = provider->conference_media_rendezvous(id, restart);
             }
         }
-        QMetaObject::invokeMethod(qApp, [guard, snapshot = std::move(snapshot), routes = std::move(routes)] {
-            if (!guard || !guard->state_->valid()) {
+        QMetaObject::invokeMethod(qApp, [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation] {
+            if (!guard || !guard->state_->valid() || guard->state_->replacement_pending
+                    || guard->state_->request_generation != generation) {
                 return;
             }
             auto& state = *guard->state_;

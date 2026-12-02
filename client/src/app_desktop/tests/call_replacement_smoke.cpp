@@ -1,8 +1,11 @@
 #include "app_desktop/tests/call_replacement_smoke.h"
 
 #include "calls/conference_link.h"
+#include "app_desktop/native_conference_media.h"
 
 #include <QApplication>
+#include <QColor>
+#include <QImage>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QLabel>
@@ -40,6 +43,91 @@ void wait_until(Condition ready, const char* message) {
         QThread::msleep(2);
     }
     require(ready(), message);
+}
+
+NativeConferenceMedia* conference_media(QWidget* window) {
+    if (window) {
+        for (auto* child : window->children()) {
+            if (auto* media = dynamic_cast<NativeConferenceMedia*>(child)) {
+                return media;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void verify_conference_switch(const CallReplacementSmokeActions& actions, const backend::ConferenceResult& origin) {
+    const QPointer old_window(visible_window("conferenceWindow"));
+    require(old_window, "The old conference window is missing before switching");
+    const auto owner_joined = actions.peer->join_conference(origin.conference_id, origin.link_token);
+    require(owner_joined.ok, "The old conference owner could not join its peer");
+    bool peer_ready = false;
+    QByteArray received_by_peer;
+    NativeConferenceMedia peer_media;
+    peer_media.peer_status_changed = [&](const std::string&, const QString& status) { peer_ready = status == "Connected"; };
+    peer_media.audio_received = [&](const std::string&, QByteArray bytes) { received_by_peer = std::move(bytes); };
+    const auto routes = actions.peer->conference_media_rendezvous(origin.conference_id);
+    require(routes.ok && peer_media.start(routes, {}, {}, true), "The real old conference peer media did not start");
+    peer_media.set_camera(true);
+    const auto ready = [&] {
+        const auto current = actions.peer->conference_media_rendezvous(origin.conference_id);
+        return current.ok && peer_media.update_peers(current) && peer_ready && old_window
+            && old_window->property("conferenceConnectedPeers").toInt() == 1 && conference_media(old_window);
+    };
+    wait_until(ready, "The old conference media did not connect");
+    QImage frame(64, 48, QImage::Format_RGB32);
+    frame.fill(QColor("#287ecc"));
+    require(peer_media.send_video_frame(frame), "The old conference peer could not send video");
+    wait_until([&] { return old_window->findChild<QLabel*>("conferenceVideo"); }, "The old conference video did not render");
+    const auto revoked = actions.peer->revoke_conference_link(origin.conference_id, owner_joined.revision);
+    require(revoked.ok && !revoked.link_available, "The old guest invitation could not revoke");
+    const auto destination = actions.peer->create_conference_link("Conference switch destination fixture");
+    require(destination.ok, "The next conference link could not create");
+    const auto url = telegram_like::client::calls::conference_invitation_url(
+        {destination.conference_id, destination.link_token});
+    require(url.has_value(), "The next conference has no valid link");
+    actions.open_invitation(QString::fromStdString(*url));
+    wait_until([] { return visible_window("conferenceJoinBox"); }, "The conference switch confirmation did not open");
+    const QPointer confirmation(visible_window("conferenceJoinBox"));
+    auto* join = confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+    auto* status = confirmation->findChild<QLabel*>("conferenceJoinStatus");
+    require(join && status, "The next conference confirmation has no join action");
+    wait_until([&] { return join->isEnabled(); }, "The next conference preview did not load");
+    join->click();
+    wait_until([&] { return old_window && old_window->isEnabled() && join->isEnabled() && status->isVisible(); },
+               "Failed conference departure did not restore its old window and join retry");
+    require(actions.peer->get_conference(destination.conference_id).participants.empty(),
+            "Failed departure joined the next conference anyway");
+    wait_until(ready, "The old conference did not reconnect after failed departure");
+    require(!old_window->findChild<QLabel*>("conferenceVideo"), "Failed conference switching retained a stale video frame");
+    received_by_peer.clear();
+    const QByteArray after_failure(960, 'g');
+    require(conference_media(old_window)->send_audio_frame(after_failure), "Recovered conference microphone could not send");
+    wait_until([&] { return received_by_peer == after_failure; }, "Recovered conference audio did not cross the real relay");
+    frame.fill(QColor("#dd9922"));
+    require(peer_media.send_video_frame(frame), "Recovered conference video could not send");
+    wait_until([&] { return old_window->findChild<QLabel*>("conferenceVideo"); }, "Recovered conference video did not render");
+    if (!actions.evidence_dir.isEmpty()) {
+        require(confirmation->grab().save(QDir(actions.evidence_dir).filePath("real-conference-switch-retry.png")),
+                "Conference switch retry render failed");
+    }
+    join->click();
+    wait_until([&] {
+        return !old_window && visible_window("conferenceWindow")
+            && actions.peer->get_conference(destination.conference_id).participants.size() == 1;
+    }, "The checked conference switch did not present its destination");
+    QElapsedTimer elapsed;
+    elapsed.start();
+    wait_until([&] { return elapsed.elapsed() >= 1200; }, "The stale refresh observation interval did not elapse");
+    const auto old = actions.peer->get_conference(origin.conference_id);
+    require(old.ok && !old.ended && old.participants.size() == 1
+                && old.participants.front().user_id == actions.peer->user_id(),
+            "The old window rejoined after switching or ended another participant's call");
+    require(actions.peer->end_conference(origin.conference_id, old.revision).ok
+                && actions.peer->end_conference(destination.conference_id, destination.revision).ok,
+            "The switched conference fixtures could not end");
+    wait_until([] { return !visible_window("conferenceWindow"); }, "The destination conference did not close");
+    std::cout << "[ok ] Calls restored real conference media after failed leave and switched without stale rejoin\n";
 }
 
 } // namespace
@@ -93,9 +181,7 @@ void verify_call_replacement_workflow(const CallReplacementSmokeActions& actions
     require(old_call.ok && old_call.state == "ended" && joined.ok && joined.participants.size() == 1
                 && joined.participants.front().user_id == actions.actor,
             "The desktop did not end the old call before joining its new conference");
-    require(actions.peer->end_conference(invitation.conference_id, joined.revision).ok,
-            "The replacement fixture could not end");
-    wait_until([] { return !visible_window("conferenceWindow"); }, "The ended replacement conference remained open");
+    verify_conference_switch(actions, invitation);
     std::cout << "[ok ] Calls retained live media after failed replacement and recovered a lost end reply before joining\n";
 }
 

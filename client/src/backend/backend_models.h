@@ -1200,6 +1200,11 @@ struct ConferenceInvitationsResult : AckResult {
     std::vector<ConferenceCallInvitation> invitations;
 };
 
+struct ConferenceMembershipResult : AckResult {
+    std::string conference_id;
+    bool member_here = false;
+};
+
 struct ConferenceResult {
     bool ok = false;
     std::string conference_id;
@@ -1218,6 +1223,8 @@ struct ConferenceResult {
     std::uint64_t local_membership_id = 0;
     std::string error_code;
     std::string error_message;
+    bool member_here = false;
+    bool membership_known = false;
 };
 
 struct ConferenceMediaPeer {

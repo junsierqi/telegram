@@ -10805,6 +10805,13 @@ private:
                 std::shared_ptr<PendingConferenceJoin> pending;
             };
             const auto reservation = std::make_shared<Reservation>(pending);
+            if (auto* previous = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
+                const auto leave = previous->prepare_replacement();
+                return std::function<backend::AckResult()>([reservation, leave] {
+                    static_cast<void>(reservation);
+                    return leave();
+                });
+            }
             const auto call = guard->has_active_phone_call() ? guard->native_call_session_ : nullptr;
             const auto window = guard->native_call_window_;
             const telegram_like::client::calls::CallReplacement replacement{
@@ -10874,12 +10881,10 @@ private:
         if (!invitation || !client_) {
             return;
         }
-        if (auto* window = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
+        if (auto* window = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"));
+                window && window->conference_id() == invitation->conference_id) {
             window->show();
             window->raise();
-            if (window->conference_id() != invitation->conference_id) {
-                show_native_toast("Leave the current call before joining another.");
-            }
             return;
         }
         if (auto* existing = first_top_level("conferenceJoinBox")) {
@@ -10982,19 +10987,6 @@ private:
                                   std::vector<std::string> video_users = {}) {
         if (picker && picker->property("conferenceCreating").toBool()) {
             return;
-        }
-        if (!link_only) {
-            if (auto* existing = first_top_level("conferenceWindow")) {
-                if (picker) {
-                    picker->accept();
-                }
-                if (history) {
-                    history->accept();
-                }
-                existing->show();
-                existing->raise();
-                return;
-            }
         }
         const auto options = conference_window_options();
         const auto provider = options.provider;

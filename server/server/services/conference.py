@@ -86,7 +86,7 @@ class ConferenceService:
         session = self._session(actor_user_id, session_id)
         self.invitations.expire()
         record = self._lookup(conference_id)
-        room = self._require_join_access(record, actor_user_id, link_token)
+        room = self._require_join_access(record, actor_user_id, link_token, session_id=session_id)
         current = room.members.get(actor_user_id)
         if current is not None and current.session_id != session_id:
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED, "Leave the call on your other device first.")
@@ -120,12 +120,14 @@ class ConferenceService:
         }
 
     def _require_join_access(self, record: ConferenceRecord, actor_user_id: str,
-                             link_token: str) -> ConferenceRoom:
+                             link_token: str, *, session_id: str = "") -> ConferenceRoom:
         invited = actor_user_id == record.owner_user_id or actor_user_id in record.invited_user_ids
         if (not isinstance(link_token, str) or len(link_token) > 128
                 or not link_token.isascii()):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if not invited and (not link_token or not record.link_hash or not compare_digest(
+        current = self._room(record).members.get(actor_user_id) if session_id else None
+        joined_here = current is not None and current.session_id == session_id
+        if not invited and not joined_here and (not link_token or not record.link_hash or not compare_digest(
                 record.link_hash, self._hash_token(link_token))):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.ended:
@@ -308,6 +310,21 @@ class ConferenceService:
             return False
         member = self._room(record).members.get(user_id)
         return member is not None and member.session_id == session_id
+
+    def membership(self, user_id: str, session_id: str, conference_id: str) -> dict:
+        self._session(user_id, session_id)
+        if not isinstance(conference_id, str) or not conference_id or len(conference_id) > 128:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return {
+            "conference_id": conference_id,
+            "member_here": self.member_session_active(conference_id, user_id, session_id),
+        }
+
+    def state_for_session(self, payload: dict, user_id: str, session_id: str) -> dict:
+        return {
+            **payload,
+            "member_here": self.member_session_active(payload["conference_id"], user_id, session_id),
+        }
 
     def _require_visible(self, record: ConferenceRecord, user_id: str) -> None:
         if (user_id != record.owner_user_id and user_id not in record.invited_user_ids

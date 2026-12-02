@@ -568,6 +568,86 @@ void verify_call_busy(unsigned short port) {
     std::cout << "[ok] typed busy signaling and compatible durable decline history\n";
 }
 
+void verify_conference_replacement(unsigned short port, bool fail_leave) {
+    Client alice, bob, mirror;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
+                && mirror.api->connect("127.0.0.1", port), "Conference departure clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "departure-owner").ok
+                && bob.api->login("bob", "bob_pw", "departure-guest").ok
+                && mirror.api->login("bob", "bob_pw", "departure-guest").ok,
+            "Conference departure clients could not authenticate");
+    const auto room = alice.api->create_conference("Conference replacement fixture", {});
+    require(room.ok, "The old conference could not create");
+    const auto joined = bob.api->join_conference(room.conference_id, room.link_token);
+    require(joined.ok && joined.local_membership_id, "The old guest view did not join");
+    const auto revoked = alice.api->revoke_conference_link(room.conference_id, room.revision);
+    require(revoked.ok, "The old invitation could not revoke");
+    namespace calls = telegram_like::client::calls;
+    require(!calls::finish_conference_for_replacement(*bob.api,
+                {room.conference_id, room.link_token, mirror.api->session_id()}).ok
+                && bob.api->get_conference_membership(room.conference_id).member_here,
+            "A stale UI login departed the current conference");
+    const auto result = calls::finish_conference_for_replacement(*bob.api,
+        {room.conference_id, {}, bob.api->session_id()});
+    if (fail_leave) {
+        require(!result.ok && result.recovered.ok && result.recovered.member_here
+                    && result.recovered.local_membership_id
+                    && result.recovered.local_membership_id != joined.local_membership_id
+                    && bob.api->get_conference_membership(room.conference_id).member_here,
+                "A failed departure did not recover the old view claim after token revocation");
+        require(bob.api->release_conference_membership(room.conference_id,
+                    result.recovered.local_membership_id).ok,
+                "The recovered old view could not release its own claim");
+    } else {
+        require(result.ok && !bob.api->get_conference_membership(room.conference_id).member_here
+                    && bob.api->get_conference(room.conference_id).error_code == "call_participant_denied",
+                "Lost departure ACK recovery depended on reading revoked guest metadata");
+    }
+    require(!bob.api->get_conference_membership(room.conference_id).member_here,
+            "The old guest retained live membership");
+    require(alice.api->end_conference(room.conference_id, revoked.revision).ok,
+            "The departure fixture could not end");
+    std::cout << "[ok] checked conference departure, private status recovery and revoked-link view restoration\n";
+}
+
+void verify_conference_session_membership(unsigned short port) {
+    Client alice, bob, mirror;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port)
+                && mirror.api->connect("127.0.0.1", port), "Conference membership clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "conference-owner").ok
+                && bob.api->login("bob", "bob_pw", "conference-guest").ok
+                && mirror.api->login("bob", "bob_pw", "conference-guest").ok,
+            "Conference membership clients could not authenticate");
+    const auto room = alice.api->create_conference("Typed exact membership", {});
+    require(room.ok && room.membership_known && room.member_here, "Conference creation lost exact membership");
+    const auto joined = bob.api->join_conference(room.conference_id, room.link_token);
+    require(joined.ok && joined.membership_known && joined.member_here,
+            "The joining login did not acquire membership");
+    const auto own_membership = bob.api->get_conference_membership(room.conference_id);
+    const auto other_membership = mirror.api->get_conference_membership(room.conference_id);
+    require(own_membership.ok && own_membership.member_here && other_membership.ok && !other_membership.member_here,
+            "The typed own-membership query confused exact sessions");
+    const auto elsewhere = mirror.api->get_conference(room.conference_id);
+    require(elsewhere.ok && elsewhere.membership_known && !elsewhere.member_here,
+            "A shared device ID was mistaken for the participating login");
+    const auto revoked = alice.api->revoke_conference_link(room.conference_id, room.revision);
+    require(revoked.ok && !revoked.link_available, "The owner could not revoke its invitation");
+    const auto recovered = bob.api->join_conference(room.conference_id, room.link_token);
+    require(recovered.ok && recovered.member_here && recovered.participants.size() == 2,
+            "An existing exact member could not restore its view after link revocation");
+    require(mirror.api->join_conference(room.conference_id, room.link_token).error_code == "call_participant_denied",
+            "Another login reused a revoked link to acquire membership");
+    require(!bob.api->leave_conference(room.conference_id).member_here,
+            "A successful leave kept its exact membership flag");
+    const auto absent = bob.api->get_conference_membership(room.conference_id);
+    require(absent.ok && !absent.member_here, "The departed link guest could not verify its own absence");
+    require(bob.api->join_conference(room.conference_id, room.link_token).error_code == "call_participant_denied",
+            "Leaving retained a right to rejoin through the revoked link");
+    require(alice.api->end_conference(room.conference_id, revoked.revision).ok,
+            "The typed membership fixture could not end");
+    std::cout << "[ok] typed conference session ownership and live-member recovery after link revocation\n";
+}
+
 void verify_conference_invitations(unsigned short port) {
     Client alice, bob, mirror;
     for (auto* client : {&alice, &bob, &mirror}) {
@@ -688,6 +768,15 @@ int main(int argc, char** argv) {
         }
         if (argc == 3 && std::string(argv[1]) == "--call-busy") {
             verify_call_busy(port_number(argv[2]));
+            return 0;
+        }
+        if (argc == 3 && (std::string(argv[1]) == "--conference-replacement"
+                || std::string(argv[1]) == "--conference-replacement-failure")) {
+            verify_conference_replacement(port_number(argv[2]), std::string(argv[1]) == "--conference-replacement-failure");
+            return 0;
+        }
+        if (argc == 3 && std::string(argv[1]) == "--conference-session-membership") {
+            verify_conference_session_membership(port_number(argv[2]));
             return 0;
         }
         if (argc == 3 && std::string(argv[1]) == "--conference-invitations") {

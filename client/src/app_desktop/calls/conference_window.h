@@ -40,6 +40,7 @@ public:
     void refresh();
     void update_invitation(const backend::ConferenceResult& invitation);
     const std::string& conference_id() const;
+    ConferenceWindowOptions::CallReplacementOperation prepare_replacement();
 
     std::function<void(std::string, std::string, long long)> invite_requested;
 

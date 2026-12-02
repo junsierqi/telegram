@@ -2,6 +2,8 @@
 
 #include "backend/chat_backend.h"
 
+#include <algorithm>
+
 namespace telegram_like::client::calls {
 namespace {
 
@@ -75,6 +77,68 @@ CallReplacementResult finish_call_for_replacement(backend::ChatBackend& provider
         return result;
     }
     return fail(state.error_code, state.error_message);
+}
+
+ConferenceReplacementResult finish_conference_for_replacement(
+        backend::ChatBackend& provider, const ConferenceReplacement& call) {
+    ConferenceReplacementResult result;
+    const auto actor = provider.user_id();
+    const auto valid_session = [&] {
+        return !call.session_id.empty() && provider.session_id() == call.session_id
+            && !actor.empty() && provider.user_id() == actor;
+    };
+    if (!valid_session()) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    if (call.conference_id.empty()) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto left = provider.leave_conference(call.conference_id);
+    if (!valid_session()) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    if (left.ok && left.conference_id == call.conference_id && (!left.membership_known || !left.member_here)) {
+        result.ok = true;
+        return result;
+    }
+    const auto membership = provider.get_conference_membership(call.conference_id);
+    if (!valid_session()) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    if (membership.ok && !membership.member_here) {
+        result.ok = true;
+        return result;
+    }
+    if (membership.error_code == "unsupported_provider" || membership.error_code == "unsupported_message_type"
+            || membership.error_code == "unknown_message_type") {
+        const auto observed = provider.get_conference(call.conference_id);
+        if (!valid_session()) {
+            result.error_code = "invalid_session";
+            return result;
+        }
+        const bool absent = std::none_of(observed.participants.begin(), observed.participants.end(),
+            [&](const auto& member) { return member.user_id == actor; });
+        if (observed.ok && (observed.ended || absent || (observed.membership_known && !observed.member_here))) {
+            result.ok = true;
+            return result;
+        }
+    }
+    // Explicit leave clears the old local claims. Restore a usable view when
+    // the service did not confirm departure; never continue to the new call.
+    result.recovered = provider.join_conference(call.conference_id, call.invitation_token);
+    if (!valid_session()) {
+        result.recovered = {};
+        result.error_code = "invalid_session";
+        return result;
+    }
+    result.error_code = left.error_code.empty() ? "bad_response" : left.error_code;
+    result.error_message = left.error_message.empty()
+        ? "Could not leave the current call. Try again." : left.error_message;
+    return result;
 }
 
 } // namespace telegram_like::client::calls
