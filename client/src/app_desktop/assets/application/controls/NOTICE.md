@@ -2,6 +2,7 @@
 
 Original Telegram Desktop resources at bf4f714036f21c750d535dab199c811b3f9bfdd4; GPL-3.0-or-later.
 Original Open Sans fonts from lib_ui caaa3f1eb20bab7ef838c6aea35db2397e8f3f07; Apache-2.0.
+Conference join confirmations retain the original calls/group_call_logo masks at all three scales; conference.json records their upstream paths and SHA-256 hashes.
 Masks and fonts are unchanged upstream bytes. The older reference resource archive is preserved separately.
 Peer QR fee star/reset/timer-off vectors retain original bytes; boxes.style consumes them at11px/24px, including each device pixel ratio.
 QR image sharing uses the unchanged menu/send_when_online masks at all three device pixel ratios, consumed by menuIconWhenOnline and the native ShareBox send menu.

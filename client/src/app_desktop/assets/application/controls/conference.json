@@ -1,0 +1,21 @@
+{
+  "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "license": "GPL-3.0-or-later",
+  "assets": [
+    {
+      "path": "group_call_logo.png",
+      "source": "Telegram/Resources/icons/calls/group_call_logo.png",
+      "sha256": "e1820b650e99f4e297df4a646e5056ab557436afbce1cc938676e4ce623fefb8"
+    },
+    {
+      "path": "group_call_logo@2x.png",
+      "source": "Telegram/Resources/icons/calls/group_call_logo@2x.png",
+      "sha256": "94b91dbe9f80babc14433abedb7ec80ed7993f7027da8b8f4093898c5c37687f"
+    },
+    {
+      "path": "group_call_logo@3x.png",
+      "source": "Telegram/Resources/icons/calls/group_call_logo@3x.png",
+      "sha256": "851430ebe50add6d2529f70a0a5d3551b7871b13f58ab05dd00bb238e9383332"
+    }
+  ]
+}

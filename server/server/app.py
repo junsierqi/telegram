@@ -3192,6 +3192,7 @@ class ServerApplication:
             MessageType.CONFERENCE_CREATE_REQUEST,
             MessageType.CONFERENCE_JOIN_REQUEST,
             MessageType.CONFERENCE_GET_REQUEST,
+            MessageType.CONFERENCE_PREVIEW_REQUEST,
             MessageType.CONFERENCE_LEAVE_REQUEST,
             MessageType.CONFERENCE_END_REQUEST,
             MessageType.CONFERENCE_REVOKE_LINK_REQUEST,
@@ -3217,6 +3218,8 @@ class ServerApplication:
                         )
                     elif message_type == MessageType.CONFERENCE_GET_REQUEST:
                         result = service.get(session.user_id, payload.conference_id, session_id=session_id)
+                    elif message_type == MessageType.CONFERENCE_PREVIEW_REQUEST:
+                        result = service.preview(session.user_id, payload.conference_id, payload.link_token)
                     elif message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
                         result = service.rendezvous(
                             session.user_id, session_id, payload.conference_id,
@@ -3230,7 +3233,9 @@ class ServerApplication:
                             end=message_type == MessageType.CONFERENCE_END_REQUEST,
                             rotate_link=message_type == MessageType.CONFERENCE_ROTATE_LINK_REQUEST,
                         )
-                    notify = message_type != MessageType.CONFERENCE_GET_REQUEST and (
+                    notify = message_type not in (
+                        MessageType.CONFERENCE_GET_REQUEST, MessageType.CONFERENCE_PREVIEW_REQUEST,
+                    ) and (
                         message_type != MessageType.CONFERENCE_RENDEZVOUS_REQUEST or payload.restart_media
                     )
                     if notify:
@@ -3250,9 +3255,13 @@ class ServerApplication:
                             payload=public_state,
                             correlation_id=f"push_conference_{correlation_id}",
                         )
+                response_type = MessageType.CONFERENCE_STATE
+                if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST:
+                    response_type = MessageType.CONFERENCE_RENDEZVOUS_INFO
+                elif message_type == MessageType.CONFERENCE_PREVIEW_REQUEST:
+                    response_type = MessageType.CONFERENCE_PREVIEW
                 return make_response(
-                    MessageType.CONFERENCE_RENDEZVOUS_INFO
-                    if message_type == MessageType.CONFERENCE_RENDEZVOUS_REQUEST else MessageType.CONFERENCE_STATE,
+                    response_type,
                     correlation_id=correlation_id,
                     session_id=session_id, actor_user_id=session.user_id, payload=result,
                 ).to_dict()

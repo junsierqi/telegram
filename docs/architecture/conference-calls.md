@@ -3,8 +3,9 @@
 The desktop New Call dialog supports real one-to-one calls. The Windows desktop
 now routes multiple-contact or empty selections to a real conference window;
 single-contact selections keep the one-to-one flow. Create Call Link uses the
-real service through a separate copy/share/rotate/join dialog. Incoming
-conference invitations and opening received call URLs still need integration.
+real service through a separate copy/share/rotate/join dialog. Received standalone
+call URLs open a summary and an explicit join confirmation. Incoming conference
+invitation notifications and call-action timeline cards still need integration.
 Wallet remains stage four.
 
 ## Control plane
@@ -18,12 +19,14 @@ Wallet remains stage four.
 | `conference_create_request` | Create a titled call with selected invitees; join the creator's current session |
 | `conference_join_request` | Join as an invitee, owner, or holder of the invitation secret |
 | `conference_get_request` | Read the visible roster and durable invitation state |
+| `conference_preview_request` | Read a bounded invitation summary without joining |
 | `conference_leave_request` | Leave from the session that joined |
 | `conference_revoke_link_request` | Owner revokes the link using the current durable revision |
 | `conference_rotate_link_request` | Owner replaces the invitation secret while keeping current participants |
 | `conference_end_request` | Owner ends the call using the current durable revision |
 
-Responses and notifications use `conference_state`. Creation returns a random
+Control responses and notifications use `conference_state`; preview replies use
+`conference_preview`. Creation returns a random
 43-character `link_token` only to the requester. Other responses and pushes omit
 it. Storage retains its SHA-256 hash. These are invitation credentials, separate
 from media encryption keys and relay registration credentials.
@@ -57,6 +60,33 @@ invited conference metadata without invitation hashes or live session IDs.
 It does not report a completed handshake or working capture/playback device.
 Creation/joining alone must not make the UI report an established audio/video
 connection.
+
+## Received invitation links
+
+The authenticated preview request accepts the conference ID and invitation
+token. Owner/invitee access and valid guest-link access follow the same block
+checks as joining. The response contains the title, public owner identity,
+participant count, at most three participant names/IDs and relay configuration.
+It excludes device IDs, login sessions, invitation hashes, link secrets and
+media credentials. Preview does not join, allocate an empty live room, renew
+membership or write durable state. Token rotation/revocation affects previews
+immediately. The portable `ConferencePreview` codec validates the identity,
+types, count bounds and unique preview participants.
+
+The main timeline recognizes unformatted messages containing a complete valid
+application invitation URL. Clicking its text opens `ConferenceJoinBox`, which
+loads the service summary and waits for explicit consent. Press/release must
+remain on the same live message and respect drag distance and selection mode.
+It does not launch an external browser or silently accept a call. Formatted or
+embedded links and external application URL dispatch still need their common
+text-link integration; they are not counted as supported by this entry.
+
+The confirmation follows the pinned `ConferenceCallJoinConfirm` structure and
+364px width, using its original 48px logo mask with 8px padding and three-scale
+resources. Participant names and counts come from the service. Mask coverage
+uses the same grayscale decoder as other desktop icons. Its standalone Qt test
+checks actual rendered ink, service-backed consent and late join cleanup after
+closing. This is functional coverage, not whole-page pixel-parity acceptance.
 
 ## Media negotiation
 

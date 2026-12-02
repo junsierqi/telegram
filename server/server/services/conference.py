@@ -76,6 +76,40 @@ class ConferenceService:
              link_token: str) -> dict:
         session = self._session(actor_user_id, session_id)
         record = self._lookup(conference_id)
+        room = self._require_join_access(record, actor_user_id, link_token)
+        current = room.members.get(actor_user_id)
+        if current is not None and current.session_id != session_id:
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED, "Leave the call on your other device first.")
+        if current is None and len(room.members) >= MAX_CONFERENCE_PARTICIPANTS:
+            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE, "This call is full.")
+        if not room.members:
+            self._require_room_capacity(record.owner_user_id)
+        if current is None:
+            room.members[actor_user_id] = ConferenceMember(
+                actor_user_id, session.device_id, session_id, self._now_ms(),
+            )
+        room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
+        self._state.conference_rooms[conference_id] = room
+        return self._view(record)
+
+    def preview(self, actor_user_id: str, conference_id: str, link_token: str) -> dict:
+        record = self._lookup(conference_id)
+        room = self._require_join_access(record, actor_user_id, link_token)
+        return {
+            "conference_id": record.conference_id, "title": record.title,
+            "owner_user_id": record.owner_user_id,
+            "owner_display_name": self._state.users[record.owner_user_id].display_name,
+            "participant_count": len(room.members),
+            "participants": [
+                {"user_id": member.user_id,
+                 "display_name": self._state.users[member.user_id].display_name}
+                for member in list(room.members.values())[:3]
+            ],
+            "media_available": bool(self._relay_endpoint),
+        }
+
+    def _require_join_access(self, record: ConferenceRecord, actor_user_id: str,
+                             link_token: str) -> ConferenceRoom:
         invited = actor_user_id == record.owner_user_id or actor_user_id in record.invited_user_ids
         if (not isinstance(link_token, str) or len(link_token) > 128
                 or not link_token.isascii()):
@@ -93,20 +127,7 @@ class ConferenceService:
         for user_id in room.members:
             if user_id != actor_user_id:
                 self._require_unblocked(user_id, actor_user_id)
-        current = room.members.get(actor_user_id)
-        if current is not None and current.session_id != session_id:
-            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED, "Leave the call on your other device first.")
-        if current is None and len(room.members) >= MAX_CONFERENCE_PARTICIPANTS:
-            raise ServiceError(ErrorCode.CALL_NOT_ACTIVE, "This call is full.")
-        if not room.members:
-            self._require_room_capacity(record.owner_user_id)
-        if current is None:
-            room.members[actor_user_id] = ConferenceMember(
-                actor_user_id, session.device_id, session_id, self._now_ms(),
-            )
-        room.member_deadlines_ms[actor_user_id] = self._deadline_ms()
-        self._state.conference_rooms[conference_id] = room
-        return self._view(record)
+        return room
 
     def get(self, actor_user_id: str, conference_id: str, *, session_id: str = "") -> dict:
         record = self._lookup(conference_id)

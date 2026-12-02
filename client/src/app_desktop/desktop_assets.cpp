@@ -3,6 +3,7 @@
 // Copyright (c) 2014-2026 The Desktop App Toolkit Authors, GPL-3.0-or-later.
 // Pinned sources, license texts and adaptation details: assets/native/NOTICE.md.
 #include "desktop_assets.h"
+#include "app_desktop/desktop_icon_mask.h"
 
 #include <QCache>
 #include <QFile>
@@ -151,20 +152,7 @@ QImage qr_share_source_tint(QImage mask,const QColor& color) {
 }
 
 QImage icon_alpha_mask(const QImage& encoded) {
-    // Telegram PNG icons encode coverage as grayscale (white ink on opaque
-    // black), including files whose PNG container has an all-255 alpha channel.
-    // Their container alpha alone would turn every icon into a solid rectangle.
-    const auto source = encoded.convertToFormat(QImage::Format_ARGB32);
-    QImage result(source.size(), QImage::Format_ARGB32_Premultiplied);
-    for (int y = 0; y != source.height(); ++y) {
-        const auto input = reinterpret_cast<const QRgb*>(source.constScanLine(y));
-        auto output = reinterpret_cast<QRgb*>(result.scanLine(y));
-        for (int x = 0; x != source.width(); ++x) {
-            const auto alpha = (qGray(input[x]) * qAlpha(input[x]) + 127) / 255;
-            output[x] = qRgba(alpha, alpha, alpha, alpha);
-        }
-    }
-    return result;
+    return grayscale_icon_coverage(encoded);
 }
 
 QRect ink_bounds(const QImage& mask) {

@@ -324,6 +324,15 @@ void verify_conference_media_contract(unsigned short port) {
     }
     const auto conference = alice.api->create_conference("Core media", {users[1]});
     require(conference.ok && conference.media_available, "Conference media capability missing");
+    require(guest.api->preview_conference(conference.conference_id, "wrong").error_code == "call_participant_denied",
+            "The core preview bypassed invitation access");
+    const auto preview = guest.api->preview_conference(conference.conference_id, conference.link_token);
+    require(preview.ok && preview.conference_id == conference.conference_id && preview.owner_user_id == users[0]
+                && preview.title == "Core media" && !preview.owner_display_name.empty()
+                && preview.participant_count == 1 && preview.media_available,
+            "The portable core lost the invitation summary");
+    require(alice.api->get_conference(conference.conference_id).participants.size() == 1,
+            "Reading the invitation summary joined the guest");
     require(bob.api->conference_media_rendezvous(conference.conference_id).error_code == "call_participant_denied",
             "An unjoined invitee obtained media credentials");
     require(bob.api->join_conference(conference.conference_id, {}).ok

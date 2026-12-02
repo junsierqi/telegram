@@ -1,6 +1,7 @@
 #include "app_desktop/native_conference_media.h"
 #include "app_desktop/calls/conference_window.h"
 #include "app_desktop/calls/conference_link_box.h"
+#include "app_desktop/calls/conference_join_box.h"
 #include "calls/conference_link.h"
 #include "media/pcm_audio.h"
 #include "transport/control_plane_client.h"
@@ -19,6 +20,7 @@
 #include <QThread>
 
 #include <array>
+#include <atomic>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -82,6 +84,83 @@ int main(int argc, char** argv) {
             require(login.ok, "Login failed");
             users[index] = login.user_id;
         }
+        desktop::ConferenceWindowOptions confirmation_options;
+        confirmation_options.provider = clients[2];
+        confirmation_options.actor_user_id = users[2];
+        confirmation_options.background = Qt::white;
+        confirmation_options.text = QColor("#222222");
+        confirmation_options.muted = QColor("#888888");
+        confirmation_options.button_background = QColor("#eeeeee");
+        const auto confirmation_call = clients[0]->create_conference("Link confirmation", {});
+        require(confirmation_call.ok, "Confirmation fixture creation failed");
+        QPointer confirmation = new desktop::ConferenceJoinBox(confirmation_options,
+            {confirmation_call.conference_id, confirmation_call.link_token});
+        backend::ConferenceResult confirmed;
+        confirmation->joined = [&](backend::ConferenceResult result, std::string token) {
+            require(token == confirmation_call.link_token, "Confirmation changed the invitation credential");
+            confirmed = std::move(result);
+        };
+        confirmation->show();
+        auto* join_confirmation = confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+        wait_until([&] { return join_confirmation->isEnabled(); }, "The invitation summary did not load");
+        const auto confirmation_logo = confirmation->findChild<QLabel*>("conferenceJoinLogo")->pixmap().toImage();
+        const int logo_scale = qRound(confirmation_logo.devicePixelRatio());
+        int white_pixels = 0;
+        for (int y = 8 * logo_scale; y < 56 * logo_scale; ++y) {
+            for (int x = 8 * logo_scale; x < 56 * logo_scale; ++x) {
+                const auto color = confirmation_logo.pixelColor(x, y);
+                if (color.red() > 240 && color.green() > 240 && color.blue() > 240) {
+                    ++white_pixels;
+                }
+            }
+        }
+        require(white_pixels > 100 * logo_scale * logo_scale && white_pixels < 1600 * logo_scale * logo_scale,
+                "The conference logo was missing or rendered as an opaque square");
+        require(clients[0]->get_conference(confirmation_call.conference_id).participants.size() == 1,
+                "The confirmation joined before consent");
+        const auto preview_evidence = qEnvironmentVariable("TELEGRAM_CONFERENCE_PREVIEW_EVIDENCE");
+        if (!preview_evidence.isEmpty()) {
+            require(confirmation->grab().save(preview_evidence), "Confirmation screenshot failed");
+        }
+        join_confirmation->click();
+        wait_until([&] { return confirmed.ok && !confirmation; }, "Explicit confirmation did not join");
+        require(confirmed.participants.size() == 2, "Confirmed membership was not returned");
+        require(clients[2]->leave_conference(confirmation_call.conference_id).ok,
+                "Confirmed participant could not leave");
+        require(clients[0]->end_conference(confirmation_call.conference_id, confirmation_call.revision).ok,
+                "The confirmed call did not end");
+        const auto cancelled_confirmation_call = clients[0]->create_conference_link("Cancelled confirmation");
+        auto cancellation_state = std::make_shared<std::atomic<int>>(0);
+        clients[0]->set_push_handler([cancellation_state, id = cancelled_confirmation_call.conference_id](
+                const std::string&, const std::string& event) {
+            const auto update = transport::parse_conference_state_event(event);
+            if (!update.ok || update.conference_id != id) {
+                return;
+            }
+            if (!update.participants.empty()) {
+                cancellation_state->store(1);
+            } else if (cancellation_state->load() == 1) {
+                cancellation_state->store(2);
+            }
+        });
+        QPointer cancelled_confirmation = new desktop::ConferenceJoinBox(confirmation_options,
+            {cancelled_confirmation_call.conference_id, cancelled_confirmation_call.link_token});
+        bool cancelled_callback = false;
+        cancelled_confirmation->joined = [&](backend::ConferenceResult, std::string) { cancelled_callback = true; };
+        cancelled_confirmation->show();
+        auto* cancelled_submit = cancelled_confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+        wait_until([&] { return cancelled_submit->isEnabled(); }, "Cancellation summary did not load");
+        cancelled_submit->click();
+        cancelled_confirmation->reject();
+        wait_until([&] { return !cancelled_confirmation && cancellation_state->load() == 2; },
+                   "Closing a submitted confirmation left live membership");
+        require(!cancelled_callback, "A canceled confirmation opened a late call");
+        require(clients[0]->get_conference(cancelled_confirmation_call.conference_id).participants.empty(),
+                "The canceled confirmation retained a participant");
+        clients[0]->set_push_handler({});
+        require(clients[0]->end_conference(cancelled_confirmation_call.conference_id,
+                    cancelled_confirmation_call.revision).ok, "The canceled confirmation fixture did not end");
+        std::cout << "[ok] invitation preview, explicit consent and canceled join cleanup\n";
         const auto conference = clients[0]->create_conference("Native media fixture", {users[1]});
         require(conference.ok && conference.media_available, "Native conference creation failed");
         require(clients[1]->join_conference(conference.conference_id, {}).ok

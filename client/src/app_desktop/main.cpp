@@ -32,6 +32,7 @@
 #include "app_desktop/native_call_audio.h"
 #include "app_desktop/calls/conference_window.h"
 #include "app_desktop/calls/conference_link_box.h"
+#include "app_desktop/calls/conference_join_box.h"
 #include "calls/conference_link.h"
 #include <QtMultimedia/QWindowCapture>
 #endif
@@ -9916,6 +9917,23 @@ public:
         QObject::connect(forward_, &QPushButton::clicked, [this] { forward_message(); });
         QObject::connect(react_, &QPushButton::clicked, [this] { react_to_message(); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::messageReactionRequested,this,[this](const QString& message,const QString& token) { react_to_message(message,token); });
+        QObject::connect(messages_, &desktop_ui::BubbleListView::conferenceInvitationRequested, this,
+                         [this](const QString& message_id) {
+            const auto* conversation = store_.selected_conversation();
+            if (!conversation) {
+                return;
+            }
+            const auto message = std::find_if(conversation->messages.begin(), conversation->messages.end(),
+                [&](const auto& value) { return qstr(value.message_id) == message_id && !value.deleted; });
+            if (message == conversation->messages.end() || !message->formatting.empty() || scheduled_history_active()) {
+                return;
+            }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            show_conference_invitation(qstr(message->text).trimmed());
+#else
+            show_native_toast("Conference calling is unavailable on this device.");
+#endif
+        });
         QObject::connect(pin_, &QPushButton::clicked, [this] { pin_message(true); });
         QObject::connect(unpin_, &QPushButton::clicked, [this] { pin_message(false); });
         QObject::connect(edit_, &QPushButton::clicked, [this] { edit_message_action(); });
@@ -10763,6 +10781,40 @@ private:
             return desktop_assets::native_icon(key, size, color);
         };
         return options;
+    }
+
+    void show_conference_invitation(const QString& url) {
+        const auto invitation = telegram_like::client::calls::parse_conference_invitation(str(url));
+        if (!invitation || !client_) {
+            return;
+        }
+        if (auto* window = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
+            window->show();
+            window->raise();
+            if (window->conference_id() != invitation->conference_id) {
+                show_native_toast("Leave the current call before joining another.");
+            }
+            return;
+        }
+        if (auto* existing = first_top_level("conferenceJoinBox")) {
+            existing->raise();
+            return;
+        }
+        auto options = conference_window_options();
+        options.background = native_resolved_color("boxBg", Qt::white);
+        options.text = native_settings_body_ink();
+        options.muted = native_settings_muted_ink();
+        options.button_background = QColor(desktop_ui::design::native_settings_colors().divider);
+        const auto valid = options.account_valid;
+        const QPointer guard(this);
+        auto* box = new desktop_ui::ConferenceJoinBox(std::move(options), *invitation, this);
+        box->joined = [guard, valid](auto result, const auto& token) {
+            if (valid()) {
+                result.link_token = token;
+                guard->open_native_conference(std::move(result));
+            }
+        };
+        present_dialog(box);
     }
 
     void show_conference_link_box(backend::ConferenceResult result,
@@ -37688,6 +37740,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([] { return !first_top_level("newCallModal"); }),
                         "Closing a pending call creation kept the selector open");
                 std::cout << "[ok ] Calls closed a pending creation without opening a late call dialog\n";
+                const auto received_call = remote->create_conference_link("Received call fixture");
+                const auto received_url = telegram_like::client::calls::conference_invitation_url(
+                    {received_call.conference_id, received_call.link_token});
+                require(received_call.ok && received_url, "The peer could not create its invitation");
+                const auto received_message = remote->send_message("conv_conference_workflow", *received_url);
+                require(received_message.ok, "The peer could not send its call invitation");
+                const auto previous_conversation = conversation_->text();
+                store_.set_selected_conversation("conv_conference_workflow");
+                conversation_->setText("conv_conference_workflow");
+                render_store();
+                QModelIndex invitation_index;
+                require(wait_for([&] {
+                    for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                        const auto index = messages_->model()->index(row, 0);
+                        if (index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()
+                                == qstr(received_message.message_id)) {
+                            invitation_index = index;
+                            return true;
+                        }
+                    }
+                    return false;
+                }), "The received invitation did not reach the chat timeline");
+                messages_->scrollTo(invitation_index);
+                QApplication::processEvents();
+                auto* invitation_delegate = dynamic_cast<desktop_ui::BubbleDelegate*>(messages_->itemDelegate());
+                QStyleOptionViewItem invitation_option;
+                invitation_option.widget = messages_;
+                invitation_option.rect = messages_->visualRect(invitation_index);
+                const auto invitation_rect = invitation_delegate
+                    ? invitation_delegate->conference_link_rect(invitation_option, invitation_index) : QRect();
+                require(!invitation_rect.isEmpty(), "The received invitation has no clickable text area");
+                const auto invitation_point = invitation_rect.center();
+                for (const auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent event(type, invitation_point, messages_->viewport()->mapToGlobal(invitation_point),
+                        Qt::LeftButton, type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(messages_->viewport(), &event);
+                }
+                require(wait_for([] { return first_top_level("conferenceJoinBox") != nullptr; }),
+                        "Clicking a received invitation did not open its confirmation");
+                auto* received_confirmation = first_top_level("conferenceJoinBox");
+                auto* received_join = received_confirmation->findChild<QPushButton*>("conferenceJoinSubmit");
+                require(received_join && wait_for([&] { return received_join->isEnabled(); }),
+                        "The received invitation summary did not load");
+                require(remote->get_conference(received_call.conference_id).participants.empty(),
+                        "Opening a received invitation joined without consent");
+                if (!args_.smoke_save_dir.empty()) {
+                    require(received_confirmation->grab().save(QDir(qstr(args_.smoke_save_dir))
+                            .filePath("real-received-call-link.png")), "The received invitation render failed");
+                }
+                received_join->click();
+                require(wait_for([] { return first_top_level("conferenceWindow") != nullptr; }),
+                        "Explicitly joining the received invitation did not open the call");
+                require(remote->get_conference(received_call.conference_id).participants.size() == 1,
+                        "The receiver did not join its authenticated session");
+                require(remote->end_conference(received_call.conference_id, received_call.revision).ok,
+                        "The remote owner could not end the received call");
+                require(wait_for([] { return !first_top_level("conferenceWindow"); }),
+                        "Ending the received call left its window open");
+                store_.set_selected_conversation(str(previous_conversation));
+                conversation_->setText(previous_conversation);
+                render_store();
+                std::cout << "[ok ] Calls opened a received invitation from its chat text and joined only after consent\n";
 #endif
 
             }

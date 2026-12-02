@@ -6,6 +6,7 @@
 #include "app_desktop/desktop_history_navigation.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_widgets.h"
+#include "calls/conference_link.h"
 
 #include <QContextMenuEvent>
 #include <QHelpEvent>
@@ -57,6 +58,16 @@ namespace telegram_like::client::app_desktop {
 static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
+
+bool is_conference_invitation(const QModelIndex& index) {
+    if (!index.isValid() || index.data(BubbleMessageModel::DeletedRole).toBool()
+            || index.data(BubbleMessageModel::TextFormattingRole).isValid()
+            || !index.data(BubbleMessageModel::AttachmentIdRole).toString().isEmpty()) {
+        return false;
+    }
+    return calls::parse_conference_invitation(
+        index.data(BubbleMessageModel::TextRole).toString().trimmed().toStdString()).has_value();
+}
 
 void prepare_formatted_body(QTextDocument& document,const QString& text,const backend::TextFormatting& formatting,
                             const QFont& font,int width,const QColor& accent,bool reveal) {
@@ -1064,6 +1075,24 @@ QRect BubbleDelegate::linkPreviewRect(const QStyleOptionViewItem& option,const Q
     return QRect(left+kBubblePaddingX,option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.fileCardHeight+layout.pollCardHeight+layout.systemHeight+layout.textHeight+kLinkPreviewSkip,layout.bubbleSize.width()-2*kBubblePaddingX,layout.linkPreviewHeight-kLinkPreviewSkip);
 }
 
+QRect BubbleDelegate::conference_link_rect(const QStyleOptionViewItem& original, const QModelIndex& index) const {
+    if (!is_conference_invitation(index)) {
+        return {};
+    }
+    auto option = original;
+    option.rect.setTop(option.rect.top() + topPadding(original, index));
+    const auto layout = measure(index, option.rect.width());
+    const bool outgoing = index.data(BubbleMessageModel::OutgoingRole).toBool();
+    int left = outgoing ? option.rect.right() - kSideMargin - layout.bubbleSize.width()
+        : option.rect.left() + kSideMargin
+            + (index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty() ? 0 : kAvatarSize + kAvatarBubbleGap - 1);
+    const int right = left + layout.bubbleSize.width() - 1;
+    left += qRound(selection_progress_ * std::clamp(qreal(option.rect.right() - right - 11 - 30), -30., 0.));
+    const int top = option.rect.top() + message_top_padding(index) + kBubblePaddingY
+        + layout.senderHeight + layout.forwardedHeight + layout.replyHeight + layout.pinnedHeight;
+    return QRect(left + kBubblePaddingX, top, layout.bubbleSize.width() - 2 * kBubblePaddingX, layout.textHeight);
+}
+
 void BubbleDelegate::setInteractionRows(int hovered_row, int pressed_row) {
     hovered_row_ = hovered_row;
     pressed_row_ = pressed_row;
@@ -1793,7 +1822,7 @@ void BubbleDelegate::paint(QPainter* painter,
     {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         if (systemMessage || dateChipMessage || pollMessage) shownText.clear();
-        painter->setPen(failed ? QColor("#0f1419") : primaryText);
+        painter->setPen(failed ? QColor("#0f1419") : is_conference_invitation(index) ? accentText : primaryText);
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);
         const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);
@@ -2398,6 +2427,10 @@ void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
     if(!selected_ids_.isEmpty() || (selection_click_ms_>0 && QDateTime::currentMSecsSinceEpoch()-selection_click_ms_<QApplication::doubleClickInterval())) { selection_pressed_id_.clear(); selection_press_consumed_=true; event->accept(); return; }
     const auto idx = indexAt(event->pos());
     QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(idx);
+    if (event->button() == Qt::LeftButton && delegate_->conference_link_rect(option, idx).contains(event->pos())) {
+        event->accept();
+        return;
+    }
     if(event->button()==Qt::LeftButton && delegate_->photoRect(option,idx).contains(event->pos())) { event->accept(); return; }
     if(event->button()==Qt::LeftButton && !scheduled_mode_) for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) { mousePressEvent(event); return; }
     if (event->button() == Qt::LeftButton && idx.isValid()
@@ -2417,6 +2450,7 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         QStyleOptionViewItem option;
         initViewItemOption(&option);
         option.rect = visualRect(idx);
+        overAction = delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
         overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos()) || delegate_->contactCardRect(option,idx).contains(event->pos());
     }
@@ -2430,6 +2464,17 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mousePressEvent(QMouseEvent* event) {
+    pressed_invitation_id_.clear();
+    if (event->button() == Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
+        const auto index = indexAt(event->pos());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        option.rect = visualRect(index);
+        if (delegate_->conference_link_rect(option, index).contains(event->pos())) {
+            pressed_invitation_id_ = model_->messageIdAt(index.row());
+            pressed_invitation_position_ = event->pos();
+        }
+    }
     reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
     if(event->button()==Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
         const auto index=indexAt(event->pos()); QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(index);
@@ -2445,6 +2490,21 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
+    const auto invitation = std::exchange(pressed_invitation_id_, {});
+    if (event->button() == Qt::LeftButton && !invitation.isEmpty() && selected_ids_.isEmpty() && !scheduled_mode_) {
+        const auto index = indexAt(event->pos());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        option.rect = visualRect(index);
+        if (index.isValid() && model_->messageIdAt(index.row()) == invitation
+                && (event->pos() - pressed_invitation_position_).manhattanLength() < QApplication::startDragDistance()
+                && delegate_->conference_link_rect(option, index).contains(event->pos())) {
+            setInteractionRows(index.row(), -1);
+            emit conferenceInvitationRequested(invitation);
+            event->accept();
+            return;
+        }
+    }
     if(event->button()==Qt::LeftButton && !reaction_pressed_id_.isEmpty()) {
         const auto id=std::exchange(reaction_pressed_id_,{}),token=std::exchange(reaction_pressed_token_,{});
         const auto index=indexAt(event->pos()); QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(index);

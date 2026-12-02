@@ -708,6 +708,8 @@ class MessageType(StrEnum):
     CONFERENCE_CREATE_REQUEST = "conference_create_request"
     CONFERENCE_JOIN_REQUEST = "conference_join_request"
     CONFERENCE_GET_REQUEST = "conference_get_request"
+    CONFERENCE_PREVIEW_REQUEST = "conference_preview_request"
+    CONFERENCE_PREVIEW = "conference_preview"
     CONFERENCE_LEAVE_REQUEST = "conference_leave_request"
     CONFERENCE_END_REQUEST = "conference_end_request"
     CONFERENCE_REVOKE_LINK_REQUEST = "conference_revoke_link_request"
@@ -3072,6 +3074,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.CONFERENCE_CREATE_REQUEST,
         MessageType.CONFERENCE_JOIN_REQUEST,
         MessageType.CONFERENCE_GET_REQUEST,
+        MessageType.CONFERENCE_PREVIEW_REQUEST,
         MessageType.CONFERENCE_LEAVE_REQUEST,
         MessageType.CONFERENCE_END_REQUEST,
         MessageType.CONFERENCE_REVOKE_LINK_REQUEST,

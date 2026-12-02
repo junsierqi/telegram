@@ -17,11 +17,20 @@ if(WIN32 AND TARGET Qt6::Multimedia)
             app_desktop/calls/conference_window.h
             app_desktop/calls/conference_link_box.cpp
             app_desktop/calls/conference_link_box.h
+            app_desktop/calls/conference_join_box.cpp
+            app_desktop/calls/conference_join_box.h
         )
         target_link_libraries(chat_desktop_conference PUBLIC client_core Qt6::Widgets PRIVATE chat_desktop_call_audio)
         target_link_libraries(app_desktop PRIVATE chat_desktop_conference)
         add_executable(conference_media_test app_desktop/tests/conference_media_test.cpp)
         target_link_libraries(conference_media_test PRIVATE client_core chat_desktop_call_audio Qt6::Network Qt6::Multimedia)
         target_link_libraries(conference_media_test PRIVATE chat_desktop_conference)
+        qt_add_resources(conference_media_test conference_preview_test_assets PREFIX "/controls"
+            BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/controls"
+            FILES
+                app_desktop/assets/application/controls/group_call_logo.png
+                app_desktop/assets/application/controls/group_call_logo@2x.png
+                app_desktop/assets/application/controls/group_call_logo@3x.png
+        )
     endif()
 endif()

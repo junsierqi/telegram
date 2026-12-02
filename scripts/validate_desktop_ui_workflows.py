@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -278,6 +279,9 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             (Path(tmp) / "workflow-song.wav").write_bytes(audio_bytes)
             env = os.environ.copy()
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
+            if env["QT_QPA_PLATFORM"] == "offscreen":
+                env["QT_SCALE_FACTOR"] = "1"
+                env.pop("QT_SCREEN_SCALE_FACTORS", None)
             qt_bin = args.qt_bin or Path("C:/Qt/6.11.0/msvc2022_64/bin")
             if qt_bin.is_dir():
                 env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
@@ -310,7 +314,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
-                for name in ("profile-photo-history.png", "profile-photo-delete.png",
+                for name in ("real-received-call-link.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
                     source = Path(tmp) / name
                     if source.is_file():
@@ -481,15 +485,26 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             conference_create = "Calls created and ended a conference through its normal selector" in result.stdout
             conference_retry = "Calls retained selected contacts after creation failure and allowed retry" in result.stdout
             conference_cancel = "Calls closed a pending creation without opening a late call dialog" in result.stdout
+            conference_receive = "Calls opened a received invitation from its chat text and joined only after consent" in result.stdout
             if conference_links and conference_create:
                 conferences = [record for record in app.state.conferences.values() if record.owner_user_id == "u_alice"]
                 assert conference_retry and conference_cancel
-                assert conference_create_attempts == [False, False, True, False], conference_create_attempts
+                assert conference_receive
+                received_render = (Path(tmp) / "real-received-call-link.png").read_bytes()
+                assert received_render.startswith(b"\x89PNG\r\n\x1a\n")
+                if env["QT_QPA_PLATFORM"] == "offscreen":
+                    width, height = struct.unpack(">II", received_render[16:24])
+                    assert width == 364 and height >= 200, (width, height)
+                assert conference_create_attempts == [False, False, True, False, False], conference_create_attempts
                 assert len(conferences) == 3 and all(record.ended for record in conferences)
                 assert not app.state.conference_rooms and not app.state.conference_media_routes
                 shared_links = app.state.conversations["conv_conference_workflow"].messages
-                assert len(shared_links) == 1 and shared_links[0]["sender_user_id"] == "u_alice"
-                assert shared_links[0]["text"].startswith("telegram-like://call/")
+                assert len(shared_links) == 2
+                assert {message["sender_user_id"] for message in shared_links} == {"u_alice", "u_bob"}
+                assert all(message["text"].startswith("telegram-like://call/") for message in shared_links)
+                received_call, = [record for record in app.state.conferences.values()
+                                  if record.title == "Received call fixture"]
+                assert received_call.owner_user_id == "u_bob" and received_call.ended
             native_audio = "desktop and peer exchanged encrypted audio and honored microphone mute" in result.stdout
             native_video = "desktop and peer exchanged video and removed the remote frame on camera-off" in result.stdout
             native_share = "desktop confirmed, cancelled and stopped screen sharing through the call relay" in result.stdout
@@ -784,7 +799,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel)
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive)
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

@@ -1144,6 +1144,21 @@ struct ConferenceParticipant {
     long long joined_at_ms = 0;
 };
 
+struct ConferencePreviewParticipant {
+    std::string user_id;
+    std::string display_name;
+};
+
+struct ConferencePreview : AckResult {
+    std::string conference_id;
+    std::string owner_user_id;
+    std::string owner_display_name;
+    std::string title;
+    int participant_count = 0;
+    std::vector<ConferencePreviewParticipant> participants;
+    bool media_available = false;
+};
+
 struct ConferenceResult {
     bool ok = false;
     std::string conference_id;

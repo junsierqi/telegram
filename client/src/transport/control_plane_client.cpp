@@ -4093,10 +4093,71 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
 
 } // namespace
 
+backend::ConferenceResult parse_conference_state_event(const std::string& envelope) {
+    return parse_conference_response(envelope);
+}
+
 backend::ConferenceResult ControlPlaneClient::create_conference(
         const std::string& title, const std::vector<std::string>& invited_user_ids) {
     return parse_conference_response(send_and_wait("conference_create_request",
         "{\"title\":" + quote(title) + ",\"invited_user_ids\":" + quote_string_array(invited_user_ids) + "}"));
+}
+
+backend::ConferencePreview ControlPlaneClient::preview_conference(
+        const std::string& conference_id, const std::string& link_token) {
+    backend::ConferencePreview result;
+    const auto body = parse_domain_response(send_and_wait("conference_preview_request",
+        "{\"conference_id\":" + quote(conference_id) + ",\"link_token\":" + quote(link_token) + "}"),
+        "conference_preview", result);
+    if (!body) {
+        return result;
+    }
+    result.error_code = "bad_response";
+    for (const auto* name : {"conference_id", "owner_user_id", "owner_display_name", "title"}) {
+        const auto* value = find_member(*body, name);
+        if (!value || !value->is_string()) {
+            return result;
+        }
+    }
+    const auto* count = find_member(*body, "participant_count");
+    const auto* number = count ? std::get_if<double>(&count->storage) : nullptr;
+    const auto* available = find_member(*body, "media_available");
+    const auto* participants = find_member(*body, "participants");
+    if (!number || !std::isfinite(*number) || *number < 0 || *number > 16
+            || std::floor(*number) != *number || !available
+            || !std::holds_alternative<bool>(available->storage)
+            || !participants || !participants->is_array()
+            || participants->as_array()->size() != (std::min)(static_cast<std::size_t>(*number), std::size_t(3))) {
+        return result;
+    }
+    result.conference_id = extract_string(*body, "conference_id");
+    result.owner_user_id = extract_string(*body, "owner_user_id");
+    result.owner_display_name = extract_string(*body, "owner_display_name");
+    result.title = extract_string(*body, "title");
+    if (result.conference_id != conference_id || result.owner_user_id.empty()
+            || result.owner_display_name.size() > 1024 || result.title.size() > 512) {
+        return result;
+    }
+    result.participant_count = static_cast<int>(*number);
+    std::set<std::string> users;
+    for (const auto& value : *participants->as_array()) {
+        const auto* participant = value.as_object();
+        if (!participant) {
+            return result;
+        }
+        const auto* user_id = find_member(*participant, "user_id");
+        const auto* display_name = find_member(*participant, "display_name");
+        if (!user_id || !user_id->is_string() || user_id->as_string()->empty()
+                || !display_name || !display_name->is_string() || display_name->as_string()->size() > 1024
+                || !users.insert(*user_id->as_string()).second) {
+            return result;
+        }
+        result.participants.push_back({*user_id->as_string(), *display_name->as_string()});
+    }
+    result.media_available = extract_bool(*body, "media_available");
+    result.error_code.clear();
+    result.ok = true;
+    return result;
 }
 
 backend::ConferenceResult ControlPlaneClient::join_conference(

@@ -200,6 +200,7 @@ public:
     // UI metadata supplied by the host; no network fetch or message-text tags.
     void setLinkPreviews(QHash<QString,BubbleLinkPreview> previews);
     QRect linkPreviewRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect conference_link_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
@@ -295,6 +296,7 @@ signals:
     void readingPositionChanged();
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
+    void conferenceInvitationRequested(const QString& message_id);
     void messageReactionRequested(const QString& message_id,const QString& token);
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
@@ -336,6 +338,8 @@ private:
     qreal selection_progress_=0.,selection_start_=0.,selection_end_=0.;
     QString selection_pressed_id_,selection_anchor_;
     QString reaction_pressed_id_,reaction_pressed_token_;
+    QString pressed_invitation_id_;
+    QPoint pressed_invitation_position_;
     bool selection_press_consumed_=false;
     qint64 selection_click_ms_=0;
     bool scheduled_mode_=false;
