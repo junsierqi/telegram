@@ -212,6 +212,14 @@ struct ConferenceWindow::State {
         peer_routes = std::move(next_routes);
         owner->setProperty("conferenceConnectedPeers", static_cast<int>(connected.size()));
         if (!media) {
+            if (options.prepare_media_capture) {
+                const auto prepare = options.prepare_media_capture;
+                const QPointer guard(owner);
+                prepare();
+                if (!guard || !guard->state_->valid()) {
+                    return;
+                }
+            }
             media = new NativeConferenceMedia(owner);
             const QPointer guard(owner);
             media->peer_status_changed = [guard](std::string user_id, const QString& status) {

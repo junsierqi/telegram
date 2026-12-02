@@ -859,61 +859,90 @@ qint64 previewWaveDuration(const QByteArray& bytes) {
 }
 
 class CaptureBuffer final : public QIODevice {
-public:
-    CaptureBuffer(VoiceCapture* owner, int rate, int channels, int bytes, bool floating)
+  public:
+    CaptureBuffer(VoiceCapture* owner, int rate, int channels, int bytes, bool floating, bool retainAudio = true)
         : owner_(owner), sample_bytes_(bytes), floating_(floating), frame_bytes_(channels * bytes),
+          retain_audio_(retainAudio),
           limit_(std::min<qint64>(24 * 1024 * 1024, qint64(rate) * channels * bytes * 300)) {
         limit_ -= limit_ % frame_bytes_;
         // Avoid geometric QByteArray growth exceeding the memory budget.
         // Capture plus finalized WAV coexist only while encoding (<48 MiB).
-        data_.reserve(qsizetype(limit_));
+        if (retain_audio_) {
+            data_.reserve(qsizetype(limit_));
+        }
         open(QIODevice::WriteOnly);
     }
-    bool isSequential() const override { return true; }
+    bool isSequential() const override {
+        return true;
+    }
     QByteArray take() {
         const QMutexLocker guard(&mutex_);
         data_.truncate(data_.size() - data_.size() % frame_bytes_);
         return std::move(data_);
     }
-    float takeLevel() { return peak_.exchange(0.f, std::memory_order_relaxed); }
-protected:
-    qint64 readData(char*, qint64) override { return -1; }
+    float takeLevel() {
+        return peak_.exchange(0.f, std::memory_order_relaxed);
+    }
+
+  protected:
+    qint64 readData(char*, qint64) override {
+        return -1;
+    }
     qint64 writeData(const char* data, qint64 length) override {
         bool limitReached = false;
-        {
+        if (retain_audio_) {
             const QMutexLocker guard(&mutex_);
             const qint64 accepted = std::min(length, limit_ - data_.size());
-            if (accepted > 0) data_.append(data, qsizetype(accepted));
+            if (accepted > 0) {
+                data_.append(data, qsizetype(accepted));
+            }
             limitReached = data_.size() >= limit_;
         }
         float peak = 0.f;
         for (qint64 offset = 0; offset + sample_bytes_ <= length; offset += sample_bytes_) {
             float sample = 0.f;
-            if (floating_) std::memcpy(&sample, data + offset, sizeof(float));
-            else if (sample_bytes_ == 1) sample = (quint8(data[offset]) - 128.f) / 128.f;
-            else if (sample_bytes_ == 2) sample = qFromLittleEndian<qint16>(data + offset) / 32768.f;
-            else if (sample_bytes_ == 4) sample = float(qFromLittleEndian<qint32>(data + offset) / 2147483648.);
-            if (std::isfinite(sample)) peak = std::max(peak, std::min(1.f, std::abs(sample)));
+            if (floating_) {
+                std::memcpy(&sample, data + offset, sizeof(float));
+            } else if (sample_bytes_ == 1) {
+                sample = (quint8(data[offset]) - 128.f) / 128.f;
+            } else if (sample_bytes_ == 2) {
+                sample = qFromLittleEndian<qint16>(data + offset) / 32768.f;
+            } else if (sample_bytes_ == 4) {
+                sample = float(qFromLittleEndian<qint32>(data + offset) / 2147483648.);
+            }
+            if (std::isfinite(sample)) {
+                peak = std::max(peak, std::min(1.f, std::abs(sample)));
+            }
         }
         auto previous = peak_.load(std::memory_order_relaxed);
-        while (previous < peak && !peak_.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {}
+        while (previous < peak && !peak_.compare_exchange_weak(previous, peak, std::memory_order_relaxed)) {
+        }
         if (limitReached && !limit_announced_.exchange(true)) {
             const auto owner = owner_;
-            if (owner) QMetaObject::invokeMethod(owner, [owner] {
-                if (owner && owner->active()) owner->stop(false);
-            }, Qt::QueuedConnection);
+            if (owner) {
+                QMetaObject::invokeMethod(
+                    owner,
+                    [owner] {
+                        if (owner && owner->active()) {
+                            owner->stop(false);
+                        }
+                    },
+                    Qt::QueuedConnection);
+            }
         }
         return length;
     }
-private:
+
+  private:
     QPointer<VoiceCapture> owner_;
     QMutex mutex_;
     QByteArray data_;
-    std::atomic<float> peak_ {0.f};
-    std::atomic<bool> limit_announced_ {false};
+    std::atomic<float> peak_{0.f};
+    std::atomic<bool> limit_announced_{false};
     int sample_bytes_;
     bool floating_;
     int frame_bytes_;
+    bool retain_audio_ = true;
     qint64 limit_;
 };
 
@@ -2177,6 +2206,7 @@ struct VoiceCapture::Impl {
     bool active = false;
     bool announced = false;
     bool preview = false;
+    bool level_only = false;
     QString error;
     QElapsedTimer elapsed;
     int seconds = 0;
@@ -2196,7 +2226,9 @@ struct VoiceCapture::Impl {
 VoiceCapture::VoiceCapture(QObject* parent) : QObject(parent), impl_(std::make_unique<Impl>()) {
     impl_->timer = new QTimer(this);
     impl_->timer->setSingleShot(true);
-    connect(impl_->timer, &QTimer::timeout, this, [this] { stop(false); });
+    connect(impl_->timer, &QTimer::timeout, this, [this] {
+        stop(false);
+    });
 }
 
 VoiceCapture::~VoiceCapture() {
@@ -2207,48 +2239,88 @@ VoiceCapture::~VoiceCapture() {
 }
 
 bool VoiceCapture::start(bool preview) {
+    return start_impl(preview, false);
+}
+
+bool VoiceCapture::start_level_monitor(bool preview) {
+    return start_impl(preview, true);
+}
+
+bool VoiceCapture::start_impl(bool preview, bool level_only) {
     auto& state = *impl_;
-    if (state.active) return true;
-    state.error.clear(); state.completed.clear(); state.seconds = 0;
+    if (state.active) {
+        if (state.preview == preview && state.level_only == level_only) {
+            return true;
+        }
+        const QPointer guard(this);
+        stop(true);
+        if (!guard) {
+            return false;
+        }
+    }
+    state.error.clear();
+    state.completed.clear();
+    state.seconds = 0;
     state.completed_duration_ms = 0;
     state.preview = preview;
-    state.rate = 16000; state.channels = 1; state.sample_bytes = 2; state.floating = false;
+    state.level_only = level_only;
+    state.rate = 16000;
+    state.channels = 1;
+    state.sample_bytes = 2;
+    state.floating = false;
     // This branch precedes all QMediaDevices/QAudioSource construction. UI
     // preview never enumerates hardware or requests microphone permission.
     if (preview) {
+        if (level_only) {
+            state.buffer = std::make_unique<CaptureBuffer>(this, 16000, 1, 4, true, false);
+        }
         state.active = true;
         state.announced = true;
         state.elapsed.start();
-        state.timer->start(300000);
+        if (!state.level_only) {
+            state.timer->start(300000);
+        }
         emit activeChanged(true);
         return true;
     }
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     const auto device = selected_audio_device(true);
-    if (device.isNull()) state.error = tr("No microphone is available.");
-    else {
+    if (device.isNull()) {
+        state.error = tr("No microphone is available.");
+    } else {
         QAudioFormat format;
-        format.setSampleRate(16000); format.setChannelCount(1);
+        format.setSampleRate(16000);
+        format.setChannelCount(1);
         format.setSampleFormat(QAudioFormat::Int16);
-        if (!device.isFormatSupported(format)) format = device.preferredFormat();
-        if (!format.isValid() || format.bytesPerSample() <= 0 || format.channelCount() > 8
-            || format.sampleRate() > 384000) state.error = tr("The microphone format is unsupported.");
-        else {
-            state.rate = format.sampleRate(); state.channels = format.channelCount();
+        if (!device.isFormatSupported(format)) {
+            format = device.preferredFormat();
+        }
+        if (!format.isValid() || format.bytesPerSample() <= 0 || format.channelCount() > 8 ||
+            format.sampleRate() > 384000) {
+            state.error = tr("The microphone format is unsupported.");
+        } else {
+            state.rate = format.sampleRate();
+            state.channels = format.channelCount();
             state.sample_bytes = format.bytesPerSample();
             state.floating = format.sampleFormat() == QAudioFormat::Float;
-            state.buffer = std::make_unique<CaptureBuffer>(this, state.rate, state.channels,
-                                                         state.sample_bytes, state.floating);
+            state.buffer = std::make_unique<CaptureBuffer>(this, state.rate, state.channels, state.sample_bytes,
+                                                           state.floating, !state.level_only);
             state.source = new QAudioSource(device, format, this);
             connect(state.source, &QAudioSource::stateChanged, this, [this](QtAudio::State) {
-                if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) return;
+                if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) {
+                    return;
+                }
                 QTimer::singleShot(0, this, [this] {
-                    if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) return;
+                    if (!impl_->active || !impl_->source || impl_->source->error() == QtAudio::NoError) {
+                        return;
+                    }
                     impl_->error = tr("Microphone capture failed. Check microphone access and device availability.");
                     const auto message = impl_->error;
                     const QPointer<VoiceCapture> guard(this);
                     stop(true);
-                    if (guard) emit guard->errorOccurred(message);
+                    if (guard) {
+                        emit guard->errorOccurred(message);
+                    }
                 });
             });
             state.active = true;
@@ -2258,7 +2330,9 @@ bool VoiceCapture::start(bool preview) {
                 state.error = tr("Microphone capture could not start. Check microphone access.");
                 stop(true);
             } else {
-                state.timer->start(300000);
+                if (!state.level_only) {
+                    state.timer->start(300000);
+                }
                 state.announced = true;
                 emit activeChanged(true);
                 return true;
@@ -2272,9 +2346,34 @@ bool VoiceCapture::start(bool preview) {
     return false;
 }
 
-bool VoiceCapture::active() const { return impl_->active; }
-QString VoiceCapture::error() const { return impl_->error; }
-float VoiceCapture::takeLevel() { return impl_->buffer ? impl_->buffer->takeLevel() : 0.f; }
+bool VoiceCapture::active() const {
+    return impl_->active;
+}
+QString VoiceCapture::error() const {
+    return impl_->error;
+}
+float VoiceCapture::takeLevel() {
+    return impl_->buffer ? impl_->buffer->takeLevel() : 0.f;
+}
+bool VoiceCapture::setPreviewLevel(float value) {
+    if (!impl_->preview || !impl_->level_only || !impl_->active || !std::isfinite(value)) {
+        return false;
+    }
+    value = std::clamp(value, 0.f, 1.f);
+    return impl_->buffer && impl_->buffer->write(reinterpret_cast<const char*>(&value), sizeof(value)) == sizeof(value);
+}
+bool VoiceCapture::failPreviewMonitor(QString message) {
+    if (!impl_->preview || !impl_->level_only || !impl_->active) {
+        return false;
+    }
+    impl_->error = message;
+    const QPointer guard(this);
+    stop(true);
+    if (guard) {
+        emit guard->errorOccurred(message);
+    }
+    return true;
+}
 int VoiceCapture::elapsedSeconds() const {
     return impl_->active ? std::min(300, int(impl_->elapsed.elapsed() / 1000)) : impl_->seconds;
 }
@@ -2306,17 +2405,23 @@ QByteArray VoiceCapture::stop(bool discard) {
     }
 #endif
     QByteArray pcm;
-    if (!discard) {
-        if (state.preview) pcm = QByteArray(std::max(1, state.seconds) * 16000 * 2, '\0');
-        else if (state.buffer) pcm = state.buffer->take();
+    if (!discard && !state.level_only) {
+        if (state.preview) {
+            pcm = QByteArray(std::max(1, state.seconds) * 16000 * 2, '\0');
+        } else if (state.buffer) {
+            pcm = state.buffer->take();
+        }
     }
     state.buffer.reset();
     const auto bytes_per_second = qint64(state.rate) * state.channels * state.sample_bytes;
     state.completed_duration_ms = bytes_per_second > 0 ? qint64(pcm.size()) * 1000 / bytes_per_second : 0;
-    state.completed = pcm.isEmpty() ? QByteArray()
-        : waveBytes(std::move(pcm), state.rate, state.channels, state.sample_bytes, state.floating);
+    state.completed = pcm.isEmpty()
+                          ? QByteArray()
+                          : waveBytes(std::move(pcm), state.rate, state.channels, state.sample_bytes, state.floating);
     const auto result = state.completed;
-    if (announced) emit activeChanged(false);
+    if (announced) {
+        emit activeChanged(false);
+    }
     return result;
 }
 
@@ -2523,6 +2628,225 @@ void VideoNoteCapture::completeRecording() {
     }
     emit finished(content);
 #endif
+}
+
+struct NativeCameraPreview::Impl {
+    bool preview = false, active = false;
+    QByteArray device;
+    QString error;
+    QImage frame;
+    quint64 revision = 0;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    QCamera* camera = nullptr;
+    QMediaCaptureSession* session = nullptr;
+    QVideoSink* sink = nullptr;
+#endif
+};
+NativeCameraPreview::NativeCameraPreview(bool preview, QWidget* parent)
+    : QWidget(parent), impl_(std::make_unique<Impl>()) {
+    impl_->preview = preview;
+    setObjectName("nativeCameraPreview");
+    setAccessibleName("Camera preview");
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    setFixedHeight(0);
+}
+NativeCameraPreview::~NativeCameraPreview() {
+    blockSignals(true);
+    stop();
+}
+bool NativeCameraPreview::active() const {
+    return impl_->active;
+}
+QString NativeCameraPreview::error() const {
+    return impl_->error;
+}
+QByteArray NativeCameraPreview::deviceId() const {
+    return impl_->device;
+}
+QImage NativeCameraPreview::frame() const {
+    return impl_->frame;
+}
+bool NativeCameraPreview::start(QByteArray id) {
+    if (impl_->active && impl_->device == id) {
+        return true;
+    }
+    const QPointer guard(this);
+    stop();
+    if (!guard) {
+        return false;
+    }
+    auto& state = *impl_;
+    state.device = std::move(id);
+    state.error.clear();
+    // Before every QCamera/QMediaDevices call: no hardware in UI fixtures.
+    if (state.preview) {
+        state.active = true;
+        emit activeChanged(true);
+        return true;
+    }
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    QCameraDevice device;
+    if (state.device.isEmpty() || state.device == "default") {
+        device = QMediaDevices::defaultVideoInput();
+    } else {
+        for (const auto& value : QMediaDevices::videoInputs()) {
+            if (value.id() == state.device) {
+                device = value;
+                break;
+            }
+        }
+    }
+    if (device.isNull()) {
+        state.error = tr("No selected camera is available. Choose another camera.");
+    } else {
+        state.camera = new QCamera(device, this);
+        state.session = new QMediaCaptureSession(this);
+        state.sink = new QVideoSink(this);
+        state.session->setCamera(state.camera);
+        state.session->setVideoSink(state.sink);
+        const auto revision = state.revision;
+        connect(state.sink, &QVideoSink::videoFrameChanged, this, [this, revision](const QVideoFrame& frame) {
+            if (impl_->active && impl_->revision == revision) {
+                acceptFrame(native_video_frame_image(frame));
+            }
+        });
+        connect(state.camera, &QCamera::errorOccurred, this,
+                [this, revision](QCamera::Error error, const QString& message) {
+                    if (error == QCamera::NoError) {
+                        return;
+                    }
+                    QTimer::singleShot(0, this, [this, revision, message] {
+                        if (impl_->revision != revision || !impl_->active) {
+                            return;
+                        }
+                        impl_->error = message.isEmpty()
+                                           ? tr("Camera access failed. Check camera access and device availability.")
+                                           : message;
+                        const auto error = impl_->error;
+                        const QPointer guard(this);
+                        stop();
+                        if (guard) {
+                            emit guard->errorOccurred(error);
+                        }
+                    });
+                });
+        state.active = true;
+        state.camera->start();
+        emit activeChanged(true);
+        return true;
+    }
+#else
+    state.error = tr("Camera capture is unavailable in this build.");
+#endif
+    emit errorOccurred(state.error);
+    return false;
+}
+void NativeCameraPreview::stop() {
+    auto& state = *impl_;
+    const bool was = state.active;
+    state.active = false;
+    ++state.revision;
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    if (state.camera) {
+        disconnect(state.camera, nullptr, this, nullptr);
+        state.camera->stop();
+    }
+    if (state.sink) {
+        disconnect(state.sink, nullptr, this, nullptr);
+    }
+    if (state.session) {
+        state.session->setCamera(nullptr);
+        state.session->setVideoSink(nullptr);
+    }
+    delete state.camera;
+    state.camera = nullptr;
+    delete state.session;
+    state.session = nullptr;
+    delete state.sink;
+    state.sink = nullptr;
+#endif
+    state.frame = {};
+    setFixedHeight(0);
+    updateGeometry();
+    update();
+    if (was) {
+        emit activeChanged(false);
+    }
+}
+void NativeCameraPreview::acceptFrame(QImage image) {
+    if (!impl_->active || image.isNull() || qint64(image.width()) * image.height() > 64 * 1024 * 1024) {
+        return;
+    }
+    const auto previousSize = impl_->frame.size();
+    impl_->frame = std::move(image);
+    const int wanted = heightForWidth(width());
+    if (height() != wanted) {
+        setFixedHeight(wanted);
+    }
+    if (previousSize != impl_->frame.size()) {
+        updateGeometry();
+    }
+    update();
+    emit frameChanged();
+}
+bool NativeCameraPreview::setPreviewFrame(QImage image) {
+    if (!impl_->preview || !impl_->active || image.isNull() ||
+        qint64(image.width()) * image.height() > 64 * 1024 * 1024) {
+        return false;
+    }
+    const QPointer guard(this);
+    acceptFrame(std::move(image));
+    return guard && !guard->impl_->frame.isNull();
+}
+bool NativeCameraPreview::failPreview(QString error) {
+    if (!impl_->preview || !impl_->active) {
+        return false;
+    }
+    impl_->error = error;
+    const QPointer guard(this);
+    stop();
+    if (guard) {
+        emit guard->errorOccurred(error);
+    }
+    return true;
+}
+QSize NativeCameraPreview::sizeHint() const {
+    return QSize(320, heightForWidth(320));
+}
+bool NativeCameraPreview::hasHeightForWidth() const {
+    return true;
+}
+int NativeCameraPreview::heightForWidth(int width) const {
+    const auto size = impl_->frame.size();
+    return size.isEmpty() ? 0
+                          : std::min(int(qint64(std::max(0, width)) * size.height() / size.width()),
+                                     int(qint64(std::max(0, width)) * 480 / 640));
+}
+void NativeCameraPreview::paintEvent(QPaintEvent*) {
+    QPainter painter(this);
+    painter.fillRect(rect(), Qt::black);
+    if (impl_->frame.isNull()) {
+        return;
+    }
+    const auto size = impl_->frame.size().scaled(this->size(), Qt::KeepAspectRatio);
+    const QRect target((width() - size.width()) / 2, (height() - size.height()) / 2, size.width(), size.height());
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawImage(target, impl_->frame);
+}
+void NativeCameraPreview::resizeEvent(QResizeEvent* event) {
+    QWidget::resizeEvent(event);
+    const int wanted = heightForWidth(width());
+    if (height() != wanted) {
+        setFixedHeight(wanted);
+        emit frameChanged();
+    }
+}
+void NativeCameraPreview::hideEvent(QHideEvent* event) {
+    const QPointer guard(this);
+    stop();
+    if (guard) {
+        QWidget::hideEvent(event);
+    }
 }
 
 // Source EmojiColorPicker geometry/picking:10px shadow margins,8px padding,

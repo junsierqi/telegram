@@ -558,3 +558,29 @@ obsolete video tiles, rather than leaving a blank region until the next roster
 poll. Native integration requires both stale tiles and their empty area to be
 gone. The bottom controls reserve sufficient width for the active Stop Video
 label; mute/camera accessible names and tooltips follow their current action.
+
+
+## Media preference probes and call capture priority
+
+The Speakers and Camera page uses a level-only microphone listener and a camera
+preview while visible and idle. `VoiceCapture::start(bool)` retains its original
+recording interface; `start_level_monitor(bool)` shares the existing sample parser
+without retaining PCM or producing WAV data. Fixture levels, frames and failures
+are explicit inputs, and fixture setup returns before enumerating hardware.
+
+Phone calls, conferences, a pending conference join and voice recording suspend
+these probes. The conference window invokes its scoped prepare-capture callback
+before creating its media engine, stopping already active Settings probes before
+opening the call's devices. A hidden, closed or expired account page stops its
+probes; an idle visible page can resume. Device changes reset the relevant probe,
+and failures stay visible until retry. Camera frames and callbacks are revision
+scoped. Error, mode-change and frame callbacks may destroy their owner; QPointer
+guards avoid accessing the destroyed capture/preview afterward.
+
+The focused media frontend test exercises nonretention, legacy recording,
+level consumption/reset, frames, device changes, failure/retry, call/voice
+suspension, hiding, close and stale-account cleanup. It also destroys capture and
+camera objects from their callbacks. The real conference workflow opens the
+actual preference page and verifies that neither probe competes with call media.
+These are fixture and real transport checks; physical microphone/camera access,
+permissions, hotplug and output quality remain external acceptance requirements.

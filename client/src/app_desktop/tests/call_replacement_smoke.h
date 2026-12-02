@@ -17,6 +17,7 @@ struct CallReplacementSmokeActions {
     QPointer<QWidget> phone_window;
     std::function<void(const QString&)> open_invitation;
     std::function<void()> verify_old_media;
+    std::function<void()> verify_media_probes;
     QString evidence_dir;
 };
 

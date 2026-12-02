@@ -618,6 +618,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop account deletion confirmed, rejected invalid credentials, and signed out after service success" in result.stdout
             assert "desktop signed out on live device revocation and kept the controlling device active" in result.stdout
             call_replacement = "Calls retained live media after failed replacement and recovered a lost end reply before joining" in result.stdout
+            media_probe_gate = "Calls suspended settings microphone and camera probes during a real conference" in result.stdout
             invitation_switch = "Calls retained failed incoming conference declines and recovered lost replies before switching" in result.stdout
             conference_switch = "Calls restored real conference media after failed leave and switched without stale rejoin" in result.stdout
             hidden_call_connected = "desktop connected call media while its panel was hidden before remote acceptance" in result.stdout
@@ -638,6 +639,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert replacement_room.owner_user_id == "u_bob" and replacement_room.ended
                 assert deferred_join_replies == [replacement_room.conference_id]
                 assert conference_switch
+                assert media_probe_gate
                 assert invitation_switch
                 assert invitation_decline_failures == dropped_invitation_declines and len(dropped_invitation_declines) == 1
                 replaced_invitation = app.state.conference_invitations[dropped_invitation_declines[0]]
@@ -949,7 +951,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert report["message_ids"] == [reported_post["message_id"]]
         print("[ok ] SQLite reload retained desktop channel edits, posts, departures and verified email")
         print("[ok ] server observed offsets 0/30/60, selected members, and no Close refresh")
-        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + int(call_replacement) + int(conference_switch) + int(invitation_switch) + 2
+        scenarios = 108 + int(native_audio) + int(native_video) + int(native_share) + int(round_video) + int(native_passcode) + int(conference_links) + int(conference_create) + int(conference_share) + int(conference_retry) + int(conference_cancel) + int(conference_receive) + int(conference_incoming) + int(call_admission) + int(call_membership) + int(call_login_ownership) + int(hidden_call_connected) + int(call_replacement) + int(conference_switch) + int(invitation_switch) + int(media_probe_gate) + 2
         print(f"passed {scenarios}/{scenarios} desktop UI workflow scenarios")
         return 0
     finally:

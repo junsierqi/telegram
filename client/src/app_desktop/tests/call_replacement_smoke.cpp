@@ -118,6 +118,10 @@ void verify_conference_switch(const CallReplacementSmokeActions& actions, const 
             && old_window->property("conferenceConnectedPeers").toInt() == 1 && conference_media(old_window);
     };
     wait_until(ready, "The old conference media did not connect");
+    if (actions.verify_media_probes) {
+        actions.verify_media_probes();
+        std::cout << "[ok ] Calls suspended settings microphone and camera probes during a real conference\n";
+    }
     QImage frame(64, 48, QImage::Format_RGB32);
     frame.fill(QColor("#287ecc"));
     require(peer_media.send_video_frame(frame), "The old conference peer could not send video");

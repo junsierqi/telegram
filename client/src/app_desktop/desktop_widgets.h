@@ -566,20 +566,25 @@ private:
 
 class VoiceCapture final : public QObject {
     Q_OBJECT
-public:
+  public:
     explicit VoiceCapture(QObject* parent = nullptr);
     ~VoiceCapture() override;
     bool start(bool preview = false);
+    bool start_level_monitor(bool preview = false);
+    bool setPreviewLevel(float level);
+    bool failPreviewMonitor(QString error);
     [[nodiscard]] bool active() const;
     [[nodiscard]] QString error() const;
     float takeLevel();
     [[nodiscard]] int elapsedSeconds() const;
     [[nodiscard]] qint64 recorded_duration_ms() const;
     QByteArray stop(bool discard = false);
-signals:
+  signals:
     void errorOccurred(QString error);
     void activeChanged(bool active);
-private:
+
+  private:
+    bool start_impl(bool preview, bool level_only);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
@@ -606,6 +611,38 @@ private:
     std::unique_ptr<Recording> recording_;
     QTimer* frames_;
     quint64 revision_ = 0;
+};
+
+class NativeCameraPreview final : public QWidget {
+    Q_OBJECT
+  public:
+    explicit NativeCameraPreview(bool preview, QWidget* parent = nullptr);
+    ~NativeCameraPreview() override;
+    bool start(QByteArray deviceId = {});
+    void stop();
+    bool active() const;
+    QString error() const;
+    QByteArray deviceId() const;
+    QImage frame() const;
+    bool setPreviewFrame(QImage frame);
+    bool failPreview(QString error);
+    QSize sizeHint() const override;
+    bool hasHeightForWidth() const override;
+    int heightForWidth(int width) const override;
+  signals:
+    void activeChanged(bool active);
+    void errorOccurred(QString error);
+    void frameChanged();
+
+  protected:
+    void paintEvent(QPaintEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
+    void hideEvent(QHideEvent*) override;
+
+  private:
+    void acceptFrame(QImage frame);
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 class NativeEmojiVariantPicker;

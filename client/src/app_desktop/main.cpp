@@ -10765,6 +10765,22 @@ private:
     }
 
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
+    void suspend_media_previews() {
+        for (auto* page : findChildren<QDialog*>("mediaPreferencesModal")) {
+            if (auto* microphone = page->findChild<VoiceCapture*>("mediaMicrophoneMonitor")) {
+                microphone->stop(true);
+            }
+            if (auto* camera = page->findChild<desktop_ui::NativeCameraPreview*>("mediaCameraPreview")) {
+                camera->stop();
+            }
+            if (auto* meter = dynamic_cast<NativeSettingsLevelMeter*>(page->findChild<QWidget*>("mediaMicrophoneLevel"))) {
+                meter->setLevel(0);
+            }
+            page->setProperty("mediaMicrophoneActive", false);
+            page->setProperty("mediaCameraActive", false);
+        }
+    }
+
     desktop_ui::ConferenceWindowOptions conference_window_options() {
         desktop_ui::ConferenceWindowOptions options;
         const auto provider = client_;
@@ -10778,6 +10794,11 @@ private:
             return guard && !guard->shutting_down_ && guard->client_ == provider
                 && guard->store_.current_user_id() == actor && guard->store_.account_scope() == scope
                 && guard->session_generation_ == generation;
+        };
+        options.prepare_media_capture = [guard] {
+            if (guard) {
+                guard->suspend_media_previews();
+            }
         };
         options.prepare_call_replacement = [guard, provider] {
             if (!guard || !provider) {
@@ -25254,100 +25275,453 @@ protected:
         return "Default";
     }
 
-    void show_media_device_picker(desktop_ui::NativeMediaDeviceKind kind,const QString& key,const QString& title,QPointer<NativeSettingsRow> owner) {
-        auto* dialog=new QDialog(this); dialog->setObjectName("mediaDevicePickerModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,240);
-        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
-        auto* heading=new NativeSettingsTitle(title); heading->setFixedHeight(48); heading->setContentsMargins(24,0,24,0); root->addWidget(heading);
-        auto* scroll=new NativeSettingsScrollArea(); root->addWidget(scroll,1); auto* body=new QWidget(); auto* options=new QVBoxLayout(body); options->setContentsMargins(0,8,0,0); options->setSpacing(0); scroll->setWidget(body);
-        auto* model=media_device_model();
-        const auto render=[this,dialog,owner,key,kind,options,body] {
-            while(auto* item=options->takeAt(0)) { delete item->widget(); delete item; }
-            for(auto* old:body->findChildren<QButtonGroup*>(QString(),Qt::FindDirectChildrenOnly)) delete old;
-            auto* group=new QButtonGroup(body); auto* inactive_group=new QButtonGroup(body);
-            auto selected=media_device_id(key); const auto devices=media_device_model()->devices(kind);
-            const bool found=std::any_of(devices.cbegin(),devices.cend(),[&](const auto& device) { return device.id==selected && !device.inactive; });
-            const auto effective=found ? selected : QByteArray();
-            auto add=[&](const QString& name,const QByteArray& id,bool inactive) {
-                auto* radio=new NativeRadioButton(QString(name).replace('&',"&&")); radio->setAccessibleName(name); radio->setObjectName("mediaDeviceOption"); radio->setProperty("mediaDeviceId",id); radio->setProperty("mediaDeviceInactive",inactive); radio->setFixedHeight(36); radio->setContentsMargins(32,8,32,8); radio->setStyleSheet("font-size:14px;background:transparent;");
-                (inactive ? inactive_group : group)->addButton(radio); radio->setChecked(inactive || id==effective); radio->setEnabled(!inactive); radio->setAttribute(Qt::WA_TransparentForMouseEvents,inactive); options->addWidget(radio); options->addSpacing(20); radio->show();
-                if(inactive) return;
-                QObject::connect(radio,&QRadioButton::clicked,dialog,[this,dialog,owner,key,name,id] {
-                    if(!owner) { dialog->reject(); return; }
-                    QSettings().setValue(key,id.isEmpty() && key.startsWith("media/call_") ? QByteArray("default") : id);
-                    QWidget* page=owner; while(page && !qobject_cast<QDialog*>(page)) page=page->parentWidget();
-                    if(page) {
-                        for(auto* row:page->findChildren<NativeSettingsRow*>()) { const auto route=row->property("mediaDeviceKey").toString(); if(!route.isEmpty()) row->setValue(media_device_name(static_cast<desktop_ui::NativeMediaDeviceKind>(row->property("mediaDeviceKind").toInt()),media_device_id(route))); }
-                    } else owner->setValue(name);
+    void show_media_device_picker(desktop_ui::NativeMediaDeviceKind kind, const QString& key, const QString& title,
+                                  QPointer<NativeSettingsRow> owner) {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("mediaDevicePickerModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->resize(320, 240);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        const auto valid = [this, page = QPointer<QDialog>(dialog), owner, provider, generation, actor, scope] {
+            const bool ok = page && owner && provider == client_ && generation == session_generation_ &&
+                            actor == store_.current_user_id() && scope == store_.account_scope();
+            if (!ok && page) {
+                page->reject();
+            }
+            return ok;
+        };
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* heading = new NativeSettingsTitle(title);
+        heading->setFixedHeight(48);
+        heading->setContentsMargins(24, 0, 24, 0);
+        root->addWidget(heading);
+        auto* scroll = new NativeSettingsScrollArea();
+        root->addWidget(scroll, 1);
+        auto* body = new QWidget();
+        auto* options = new QVBoxLayout(body);
+        options->setContentsMargins(0, 8, 0, 0);
+        options->setSpacing(0);
+        scroll->setWidget(body);
+        auto* model = media_device_model();
+        const auto render = [this, dialog, owner, key, kind, options, body, valid] {
+            if (!valid()) {
+                return;
+            }
+            while (auto* item = options->takeAt(0)) {
+                delete item->widget();
+                delete item;
+            }
+            for (auto* old : body->findChildren<QButtonGroup*>(QString(), Qt::FindDirectChildrenOnly)) {
+                delete old;
+            }
+            auto* group = new QButtonGroup(body);
+            auto* inactive_group = new QButtonGroup(body);
+            auto selected = media_device_id(key);
+            const auto devices = media_device_model()->devices(kind);
+            const bool found = std::any_of(devices.cbegin(), devices.cend(), [&](const auto& device) {
+                return device.id == selected && !device.inactive;
+            });
+            const auto effective = found ? selected : QByteArray();
+            auto add = [&](const QString& name, const QByteArray& id, bool inactive) {
+                auto* radio = new NativeRadioButton(QString(name).replace('&', "&&"));
+                radio->setAccessibleName(name);
+                radio->setObjectName("mediaDeviceOption");
+                radio->setProperty("mediaDeviceId", id);
+                radio->setProperty("mediaDeviceInactive", inactive);
+                radio->setFixedHeight(36);
+                radio->setContentsMargins(32, 8, 32, 8);
+                radio->setStyleSheet("font-size:14px;background:transparent;");
+                (inactive ? inactive_group : group)->addButton(radio);
+                radio->setChecked(inactive || id == effective);
+                radio->setEnabled(!inactive);
+                radio->setAttribute(Qt::WA_TransparentForMouseEvents, inactive);
+                options->addWidget(radio);
+                options->addSpacing(20);
+                radio->show();
+                if (inactive) {
+                    return;
+                }
+                QObject::connect(radio, &QRadioButton::clicked, dialog, [this, dialog, owner, key, name, id, valid] {
+                    if (!valid()) {
+                        return;
+                    }
+                    if (!owner) {
+                        dialog->reject();
+                        return;
+                    }
+                    QSettings().setValue(key,
+                                         id.isEmpty() && key.startsWith("media/call_") ? QByteArray("default") : id);
+                    QWidget* page = owner;
+                    while (page && !qobject_cast<QDialog*>(page)) {
+                        page = page->parentWidget();
+                    }
+                    if (page) {
+                        for (auto* row : page->findChildren<NativeSettingsRow*>()) {
+                            const auto route = row->property("mediaDeviceKey").toString();
+                            if (!route.isEmpty()) {
+                                row->setValue(media_device_name(static_cast<desktop_ui::NativeMediaDeviceKind>(
+                                                                    row->property("mediaDeviceKind").toInt()),
+                                                                media_device_id(route)));
+                            }
+                        }
+                    } else {
+                        owner->setValue(name);
+                    }
                     dialog->accept();
                 });
             };
-            add("Default",{},false); for(const auto& device:devices) if(!device.inactive) add(device.name,device.id,false);
-            for(const auto& device:devices) if(device.inactive && device.id==selected) {
-                auto* section=new QWidget(); auto* title_layout=new QVBoxLayout(section); title_layout->setContentsMargins(22,13,10,9); title_layout->setSpacing(0);
-                auto* heading=new QLabel("Unavailable"); heading->setObjectName("mediaDeviceUnavailable"); heading->setTextFormat(Qt::PlainText); heading->setStyleSheet(QString("font-size:14px;font-weight:600;color:%1;padding:0;margin:0;background:transparent;").arg(desktop_ui::design::native_settings_colors().active_text)); title_layout->addWidget(heading); options->addWidget(section); section->show(); heading->show();
-                add(device.name,device.id,true); break;
+            add("Default", {}, false);
+            for (const auto& device : devices) {
+                if (!device.inactive) {
+                    add(device.name, device.id, false);
+                }
             }
-            options->invalidate(); options->activate(); body->setMinimumHeight(options->sizeHint().height());
-            dialog->resize(320,48+options->sizeHint().height()+54);
+            for (const auto& device : devices) {
+                if (device.inactive && device.id == selected) {
+                    auto* section = new QWidget();
+                    auto* title_layout = new QVBoxLayout(section);
+                    title_layout->setContentsMargins(22, 13, 10, 9);
+                    title_layout->setSpacing(0);
+                    auto* heading = new QLabel("Unavailable");
+                    heading->setObjectName("mediaDeviceUnavailable");
+                    heading->setTextFormat(Qt::PlainText);
+                    heading->setStyleSheet(
+                        QString("font-size:14px;font-weight:600;color:%1;padding:0;margin:0;background:transparent;")
+                            .arg(desktop_ui::design::native_settings_colors().active_text));
+                    title_layout->addWidget(heading);
+                    options->addWidget(section);
+                    section->show();
+                    heading->show();
+                    add(device.name, device.id, true);
+                    break;
+                }
+            }
+            options->invalidate();
+            options->activate();
+            body->setMinimumHeight(options->sizeHint().height());
+            dialog->resize(320, 48 + options->sizeHint().height() + 54);
         };
-        QObject::connect(model,&desktop_ui::NativeMediaDevices::devicesChanged,dialog,render); render();
-        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* ok=new QPushButton("OK"); ok->setObjectName("ghost"); ok->setAutoDefault(false); ok->setFixedHeight(34); actions->addWidget(ok); root->addLayout(actions); QObject::connect(ok,&QPushButton::clicked,dialog,&QDialog::accept);
-        body->setMinimumHeight(options->sizeHint().height()); dialog->resize(320,48+options->sizeHint().height()+54); present_dialog(dialog);
+        QObject::connect(model, &desktop_ui::NativeMediaDevices::devicesChanged, dialog, render);
+        render();
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(6, 10, 10, 10);
+        actions->addStretch();
+        auto* ok = new QPushButton("OK");
+        ok->setObjectName("ghost");
+        ok->setAutoDefault(false);
+        ok->setFixedHeight(34);
+        actions->addWidget(ok);
+        root->addLayout(actions);
+        QObject::connect(ok, &QPushButton::clicked, dialog, &QDialog::accept);
+        body->setMinimumHeight(options->sizeHint().height());
+        dialog->resize(320, 48 + options->sizeHint().height() + 54);
+        present_dialog(dialog);
     }
 
     void show_media_preferences_dialog() {
-        using Kind=desktop_ui::NativeMediaDeviceKind;
-        const bool fixture=media_preferences_fixture(); const bool audio=fixture || desktop_ui::native_audio_devices_supported();
-        auto sheet=native_settings_sheet("Speakers and Camera","mediaPreferencesModal",600);
-        sheet.dialog->setAccessibleDescription("Camera preview, microphone testing and call-engine integration are unverified; no capture starts when this page opens.");
-        QObject::connect(media_device_model(),&desktop_ui::NativeMediaDevices::devicesChanged,sheet.dialog,[this,page=sheet.dialog] {
-            for(auto* row:page->findChildren<NativeSettingsRow*>()) { const auto key=row->property("mediaDeviceKey").toString(); if(!key.isEmpty()) row->setValue(media_device_name(static_cast<Kind>(row->property("mediaDeviceKind").toInt()),media_device_id(key))); }
-        });
-        auto section=[&](const QString& label,bool divider) {
-            sheet.body->addSpacing(6); if(divider) { sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6); }
-            auto* title=new QLabel(label); title->setTextFormat(Qt::PlainText); title->setStyleSheet(QString("font-size:14px;font-weight:600;color:%1;padding:7px 10px 9px 22px;").arg(desktop_ui::design::native_settings_colors().active_text)); sheet.body->addWidget(title);
+        using Kind = desktop_ui::NativeMediaDeviceKind;
+        const bool fixture = media_preferences_fixture();
+        const bool audio = fixture || desktop_ui::native_audio_devices_supported();
+        auto sheet = native_settings_sheet("Speakers and Camera", "mediaPreferencesModal", 600);
+        sheet.body->setSizeConstraint(QLayout::SetMinimumSize);
+        const QPointer<QDialog> page(sheet.dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        const auto valid = [this, page, provider, generation, actor, scope] {
+            return page && provider == client_ && generation == session_generation_ &&
+                   actor == store_.current_user_id() && scope == store_.account_scope();
         };
-        auto device_row=[&](QVBoxLayout* body,const QString& label,Kind kind,const QString& key,bool enabled) {
-            auto* row=new NativeSettingsRow(label,media_device_name(kind,media_device_id(key))); row->setProperty("mediaDeviceKey",key); row->setProperty("mediaDeviceKind",static_cast<int>(kind)); row->setEnabled(enabled); body->addWidget(row);
-            if(!enabled) row->setToolTip("Not connected to this build's media engine.");
-            QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),kind,key,label] { if(row) show_media_device_picker(kind,key,label,row); });
+        sheet.dialog->setAccessibleDescription(
+            fixture ? "Explicit fixture microphone levels and camera frames; no hardware access. Real hardware and "
+                      "call-engine integration remain unverified."
+                    : "Local microphone level and camera preview. Hardware permission and call-engine integration "
+                      "require runtime acceptance.");
+        QObject::connect(media_device_model(), &desktop_ui::NativeMediaDevices::devicesChanged, sheet.dialog,
+                         [this, page = sheet.dialog, valid] {
+                             if (!valid()) {
+                                 return;
+                             }
+                             for (auto* row : page->findChildren<NativeSettingsRow*>()) {
+                                 const auto key = row->property("mediaDeviceKey").toString();
+                                 if (!key.isEmpty()) {
+                                     row->setValue(
+                                         media_device_name(static_cast<Kind>(row->property("mediaDeviceKind").toInt()),
+                                                           media_device_id(key)));
+                                 }
+                             }
+                         });
+        auto section = [&](const QString& label, bool divider) {
+            sheet.body->addSpacing(6);
+            if (divider) {
+                sheet.body->addWidget(new NativeSettingsDivider());
+                sheet.body->addSpacing(6);
+            }
+            auto* title = new QLabel(label);
+            title->setTextFormat(Qt::PlainText);
+            title->setStyleSheet(QString("font-size:14px;font-weight:600;color:%1;padding:7px 10px 9px 22px;")
+                                     .arg(desktop_ui::design::native_settings_colors().active_text));
+            sheet.body->addWidget(title);
+        };
+        auto device_row = [&](QVBoxLayout* body, const QString& label, Kind kind, const QString& key, bool enabled) {
+            auto* row = new NativeSettingsRow(label, media_device_name(kind, media_device_id(key)));
+            row->setProperty("mediaDeviceKey", key);
+            row->setProperty("mediaDeviceKind", static_cast<int>(kind));
+            row->setEnabled(enabled);
+            body->addWidget(row);
+            if (!enabled) {
+                row->setToolTip("Not connected to this build's media engine.");
+            }
+            QObject::connect(row, &QPushButton::clicked, sheet.dialog,
+                             [this, row = QPointer<NativeSettingsRow>(row), kind, key, label, valid] {
+                                 if (valid() && row) {
+                                     show_media_device_picker(kind, key, label, row);
+                                 }
+                             });
             return row;
         };
-        section("Speakers and headphones",false); device_row(sheet.body,"Output device",Kind::Playback,"media/playback_device",audio)->setObjectName("mediaPlaybackDevice");
-        section("Microphone",true); device_row(sheet.body,"Input device",Kind::Capture,"media/capture_device",audio)->setObjectName("mediaCaptureDevice");
-        auto* levelWrap=new QWidget(); auto* levelLayout=new QHBoxLayout(levelWrap); levelLayout->setContentsMargins(22,10,20,10); auto* meter=new NativeSettingsLevelMeter(); meter->setObjectName("mediaMicrophoneLevel"); meter->setToolTip("Microphone testing is not connected. No microphone is active."); levelLayout->addWidget(meter); sheet.body->addWidget(levelWrap);
-        section("Calls and video chats",true);
-        auto* sameRow=new NativeSettingsRow("Use the same devices for calls"); sameRow->setObjectName("mediaSameDevicesRow"); sheet.body->addWidget(sameRow);
-        auto* same=new NightModeToggle(); same->setObjectName("mediaSameDevicesToggle"); same->setAccessibleName("Use the same devices for calls"); same->setEnabled(fixture); sameRow->setEnabled(fixture);
-        same->setChecked(QSettings().value("media/call_playback_device").toByteArray().isEmpty() && QSettings().value("media/call_capture_device").toByteArray().isEmpty());
-        auto* sameLayout=new QHBoxLayout(sameRow); sameLayout->setContentsMargins(0,0,22,0); sameLayout->addStretch(); sameLayout->addWidget(same); QObject::connect(sameRow,&QPushButton::clicked,same,&QPushButton::toggle);
-        auto* overrides=new QWidget(); overrides->setObjectName("mediaCallOverrides"); auto* overrideLayout=new QVBoxLayout(overrides); overrideLayout->setContentsMargins(0,0,0,0); overrideLayout->setSpacing(0);
-        auto* callPlayback=device_row(overrideLayout,"Output device",Kind::Playback,"media/call_playback_device",fixture); auto* callCapture=device_row(overrideLayout,"Input device",Kind::Capture,"media/call_capture_device",fixture); sheet.body->addWidget(overrides); overrides->setFixedHeight(same->isChecked() ? 0 : 76);
-        auto* motion=new NativeVariantAnimation(sheet.dialog); motion->setDuration(150); motion->setStartValue(0.); motion->setEndValue(76.); QObject::connect(motion,&QVariantAnimation::valueChanged,sheet.dialog,[overrides](const QVariant& value) { overrides->setFixedHeight(qRound(value.toDouble())); });
-        QObject::connect(same,&QPushButton::toggled,sheet.dialog,[this,motion,callPlayback,callCapture](bool inherit) {
-            QSettings settings;
-            for(const auto& entry:{std::pair{"media/call_playback_device","media/playback_device"},std::pair{"media/call_capture_device","media/capture_device"}}) {
-                const auto base=settings.value(entry.second).toByteArray(); settings.setValue(entry.first,inherit ? QByteArray{} : base.isEmpty() ? QByteArray("default") : base);
-            }
-            callPlayback->setValue(media_device_name(Kind::Playback,media_device_id("media/call_playback_device"))); callCapture->setValue(media_device_name(Kind::Capture,media_device_id("media/call_capture_device")));
-            motion->setDirection(inherit ? QAbstractAnimation::Backward : QAbstractAnimation::Forward); motion->start();
+        section("Speakers and headphones", false);
+        device_row(sheet.body, "Output device", Kind::Playback, "media/playback_device", audio)
+            ->setObjectName("mediaPlaybackDevice");
+        section("Microphone", true);
+        device_row(sheet.body, "Input device", Kind::Capture, "media/capture_device", audio)
+            ->setObjectName("mediaCaptureDevice");
+        auto* levelWrap = new QWidget();
+        auto* levelLayout = new QHBoxLayout(levelWrap);
+        levelLayout->setContentsMargins(22, 10, 20, 10);
+        auto* meter = new NativeSettingsLevelMeter();
+        meter->setObjectName("mediaMicrophoneLevel");
+        meter->setToolTip(fixture ? "Fixture microphone level; no microphone is active."
+                                  : "Microphone input level; no audio is retained.");
+        levelLayout->addWidget(meter);
+        sheet.body->addWidget(levelWrap);
+        section("Calls and video chats", true);
+        auto* sameRow = new NativeSettingsRow("Use the same devices for calls");
+        sameRow->setObjectName("mediaSameDevicesRow");
+        sheet.body->addWidget(sameRow);
+        auto* same = new NightModeToggle();
+        same->setObjectName("mediaSameDevicesToggle");
+        same->setAccessibleName("Use the same devices for calls");
+        same->setEnabled(audio);
+        sameRow->setEnabled(audio);
+        same->setChecked(QSettings().value("media/call_playback_device").toByteArray().isEmpty() &&
+                         QSettings().value("media/call_capture_device").toByteArray().isEmpty());
+        auto* sameLayout = new QHBoxLayout(sameRow);
+        sameLayout->setContentsMargins(0, 0, 22, 0);
+        sameLayout->addStretch();
+        sameLayout->addWidget(same);
+        QObject::connect(sameRow, &QPushButton::clicked, same, &QPushButton::toggle);
+        auto* overrides = new QWidget();
+        overrides->setObjectName("mediaCallOverrides");
+        auto* overrideLayout = new QVBoxLayout(overrides);
+        overrideLayout->setContentsMargins(0, 0, 0, 0);
+        overrideLayout->setSpacing(0);
+        auto* callPlayback =
+            device_row(overrideLayout, "Output device", Kind::Playback, "media/call_playback_device", audio);
+        auto* callCapture =
+            device_row(overrideLayout, "Input device", Kind::Capture, "media/call_capture_device", audio);
+        sheet.body->addWidget(overrides);
+        overrides->setFixedHeight(same->isChecked() ? 0 : 76);
+        auto* motion = new NativeVariantAnimation(sheet.dialog);
+        motion->setDuration(150);
+        motion->setStartValue(0.);
+        motion->setEndValue(76.);
+        QObject::connect(motion, &QVariantAnimation::valueChanged, sheet.dialog, [overrides](const QVariant& value) {
+            overrides->setFixedHeight(qRound(value.toDouble()));
         });
-        if(fixture) { section("Camera",true); device_row(sheet.body,"Input device",Kind::Camera,"media/camera_device",true)->setObjectName("mediaCameraDevice"); }
-        section("Other settings",true);
-        add_native_accept_calls_row(sheet.body,false);
-        auto* system=new NativeSettingsRow("Open system sound preferences"); system->setObjectName("mediaSystemSoundPreferences"); sheet.body->addWidget(system);
-        QObject::connect(system,&QPushButton::clicked,sheet.dialog,[this] {
-            if(args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke) return;
+        QObject::connect(
+            same, &QPushButton::toggled, sheet.dialog, [this, motion, callPlayback, callCapture, valid](bool inherit) {
+                if (!valid()) {
+                    return;
+                }
+                QSettings settings;
+                for (const auto& entry : {std::pair{"media/call_playback_device", "media/playback_device"},
+                                          std::pair{"media/call_capture_device", "media/capture_device"}}) {
+                    const auto base = settings.value(entry.second).toByteArray();
+                    settings.setValue(entry.first, inherit          ? QByteArray{}
+                                                   : base.isEmpty() ? QByteArray("default")
+                                                                    : base);
+                }
+                callPlayback->setValue(
+                    media_device_name(Kind::Playback, media_device_id("media/call_playback_device")));
+                callCapture->setValue(media_device_name(Kind::Capture, media_device_id("media/call_capture_device")));
+                motion->setDirection(inherit ? QAbstractAnimation::Backward : QAbstractAnimation::Forward);
+                motion->start();
+            });
+        desktop_ui::NativeCameraPreview* camera = nullptr;
+        if (audio) {
+            section("Camera", true);
+            device_row(sheet.body, "Input device", Kind::Camera, "media/camera_device", true)
+                ->setObjectName("mediaCameraDevice");
+            camera = new desktop_ui::NativeCameraPreview(fixture);
+            camera->setObjectName("mediaCameraPreview");
+            auto* container = new QWidget();
+            container->setObjectName("mediaCameraPreviewWrap");
+            container->setFixedHeight(0);
+            auto* wrap = new QHBoxLayout(container);
+            wrap->setContentsMargins(22, 0, 22, 0);
+            wrap->addWidget(camera);
+            sheet.body->addWidget(container);
+            const auto syncHeight = [camera, container, wrap, body = sheet.body] {
+                const int wanted = camera->heightForWidth(std::max(0, container->width() - 44));
+                if (container->height() == wanted) {
+                    return;
+                }
+                container->setFixedHeight(wanted);
+                wrap->invalidate();
+                body->invalidate();
+                body->activate();
+            };
+            QObject::connect(camera, &desktop_ui::NativeCameraPreview::frameChanged, page, syncHeight);
+            QObject::connect(camera, &desktop_ui::NativeCameraPreview::activeChanged, page, [syncHeight](bool) {
+                syncHeight();
+            });
+        }
+        auto* status = new QLabel();
+        status->setObjectName("mediaProbeStatus");
+        status->setWordWrap(true);
+        status->setContentsMargins(22, 6, 22, 6);
+        status->hide();
+        sheet.body->addWidget(status);
+        auto* retry = new QPushButton("Retry");
+        retry->setObjectName("mediaProbeRetry");
+        retry->hide();
+        sheet.body->addWidget(retry);
+        auto* microphone = new VoiceCapture(sheet.dialog);
+        microphone->setObjectName("mediaMicrophoneMonitor");
+        struct ProbeState {
+            bool closed = false, microphoneFailed = false, cameraFailed = false, devicesChanged = false;
+            QByteArray microphoneId, cameraId;
+            QString microphoneError, cameraError;
+        };
+        auto state = std::make_shared<ProbeState>();
+        auto* timer = new QTimer(sheet.dialog);
+        timer->setObjectName("mediaProbeTimer");
+        timer->setInterval(100);
+        const auto stop = [microphone, camera, meter, page] {
+            microphone->stop(true);
+            if (camera) {
+                camera->stop();
+            }
+            meter->setLevel(0);
+            if (page) {
+                page->setProperty("mediaMicrophoneActive", false);
+                page->setProperty("mediaCameraActive", false);
+            }
+        };
+        const auto errors = [state, status, retry] {
+            status->setText((state->microphoneError + "\n" + state->cameraError).trimmed());
+            status->setVisible(!status->text().isEmpty());
+            retry->setVisible(state->microphoneFailed || state->cameraFailed);
+        };
+        QObject::connect(microphone, &VoiceCapture::errorOccurred, page, [state, errors](const QString& error) {
+            state->microphoneFailed = true;
+            state->microphoneError = error;
+            errors();
+        });
+        if (camera) {
+            QObject::connect(camera, &desktop_ui::NativeCameraPreview::errorOccurred, page,
+                             [state, errors](const QString& error) {
+                                 state->cameraFailed = true;
+                                 state->cameraError = error;
+                                 errors();
+                             });
+        }
+        QObject::connect(media_device_model(), &desktop_ui::NativeMediaDevices::devicesChanged, page, [state] {
+            state->devicesChanged = true;
+        });
+        const auto tick = [this, page, valid, fixture, audio, state, microphone, camera, meter, stop, errors] {
+            if (state->closed) {
+                return;
+            }
+            if (!valid()) {
+                stop();
+                state->closed = true;
+                if (page) {
+                    page->reject();
+                }
+                return;
+            }
+            const bool occupied = native_call_window_ || first_top_level("conferenceWindow") ||
+                                  conference_join_pending() || (voice_capture_ && voice_capture_->active());
+            if (!page->isVisible() || occupied || !audio) {
+                stop();
+                return;
+            }
+            const auto micId = media_device_id("media/capture_device"), camId = media_device_id("media/camera_device");
+            if (state->devicesChanged || state->microphoneId != micId) {
+                microphone->stop(true);
+                state->microphoneId = micId;
+                state->microphoneFailed = false;
+                state->microphoneError.clear();
+            }
+            if (camera && (state->devicesChanged || state->cameraId != camId)) {
+                camera->stop();
+                state->cameraId = camId;
+                state->cameraFailed = false;
+                state->cameraError.clear();
+            }
+            state->devicesChanged = false;
+            if (!microphone->active() && !state->microphoneFailed && !microphone->start_level_monitor(fixture)) {
+                state->microphoneFailed = true;
+                state->microphoneError = microphone->error();
+            }
+            if (camera && !camera->active() && !state->cameraFailed && !camera->start(camId)) {
+                state->cameraFailed = true;
+                state->cameraError = camera->error();
+            }
+            meter->setLevel(microphone->takeLevel());
+            page->setProperty("mediaMicrophoneActive", microphone->active());
+            page->setProperty("mediaCameraActive", camera && camera->active());
+            errors();
+        };
+        QObject::connect(timer, &QTimer::timeout, page, tick);
+        QObject::connect(retry, &QPushButton::clicked, page, [state, tick] {
+            state->microphoneFailed = state->cameraFailed = false;
+            state->microphoneError.clear();
+            state->cameraError.clear();
+            tick();
+        });
+        QObject::connect(page, &QDialog::finished, page, [state, stop, timer](int) {
+            state->closed = true;
+            timer->stop();
+            stop();
+        });
+
+        section("Other settings", true);
+        add_native_accept_calls_row(sheet.body, false);
+        auto* system = new NativeSettingsRow("Open system sound preferences");
+        system->setObjectName("mediaSystemSoundPreferences");
+        sheet.body->addWidget(system);
+        QObject::connect(system, &QPushButton::clicked, sheet.dialog, [this, valid] {
+            if (!valid()) {
+                return;
+            }
+            if (args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke) {
+                return;
+            }
 #ifdef Q_OS_WIN
-            if(!QDesktopServices::openUrl(QUrl("ms-settings:sound"))) show_native_toast("System sound preferences could not be opened.");
+            if (!QDesktopServices::openUrl(QUrl("ms-settings:sound")))
+                show_native_toast("System sound preferences could not be opened.");
 #else
             show_native_toast("System sound preferences are unavailable on this platform.");
 #endif
         });
-        sheet.body->addSpacing(6); present_dialog(sheet.dialog);
+        sheet.body->addSpacing(6);
+        present_dialog(sheet.dialog);
+        timer->start();
+        QTimer::singleShot(0, sheet.dialog, tick);
         // Suppress Qt's initial automatic header focus for mouse navigation;
         // Tab still reaches the header and Escape retains native Back behavior.
-        for(auto* action:sheet.dialog->findChildren<QToolButton*>()) if(action->hasFocus()) action->clearFocus();
+        for (auto* action : sheet.dialog->findChildren<QToolButton*>()) {
+            if (action->hasFocus()) {
+                action->clearFocus();
+            }
+        }
     }
 
     void show_power_usage_dialog() {
@@ -29635,6 +30009,321 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout<<"[ok] actual automatic-media-download source rows/toggles/320box/limits/Save-Cancel/hidden-types/exceptions/sourcefilter/keyboard-search/stale-session-account/newer-settings guards\n";
     }
 
+    void check_preview_media_probes() {
+        const auto require = [](bool ok, const char* message) {
+            if (!ok) {
+                throw std::runtime_error(message);
+            }
+        };
+        const auto settle = [] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            qApp->processEvents();
+        };
+        VoiceCapture recorder;
+        require(recorder.start(true) && !recorder.setPreviewLevel(.5f),
+                "Ordinary recording accepted monitor fixture input");
+        const auto wave = recorder.stop(false);
+        require(wave.startsWith("RIFF") && wave.mid(8, 4) == "WAVE", "Default voice recording behavior changed");
+        require(recorder.start_level_monitor(true), "Level-only monitor failed to start");
+        for (int i = 0; i < 10000; ++i) {
+            require(recorder.setPreviewLevel(.75f), "Level-only sample rejected");
+        }
+        require(std::abs(recorder.takeLevel() - .75f) < .0001f && recorder.takeLevel() == 0.f,
+                "Shared audio parser peak/reset failed");
+        require(!recorder.setPreviewLevel(std::numeric_limits<float>::quiet_NaN()), "NaN microphone fixture accepted");
+        require(recorder.stop(false).isEmpty(), "Level-only monitor retained audio/WAV");
+        require(recorder.start(true) && recorder.start_level_monitor(true) && recorder.stop(false).isEmpty(),
+                "Monitor mode switch retained recording");
+        require(recorder.start_level_monitor(true) && recorder.failPreviewMonitor("Fixture microphone denied") &&
+                    !recorder.active() && recorder.error() == "Fixture microphone denied",
+                "Monitor error cleanup failed");
+        require(recorder.start_level_monitor(true) && recorder.error().isEmpty(), "Monitor error retry failed");
+        recorder.stop(true);
+        QPointer<VoiceCapture> destroyed_monitor = new VoiceCapture(this);
+        require(destroyed_monitor->start_level_monitor(true), "The destruction monitor could not start");
+        QObject::connect(destroyed_monitor, &VoiceCapture::activeChanged, this, [&destroyed_monitor](bool active) {
+            if (!active) {
+                delete destroyed_monitor.data();
+            }
+        });
+        require(destroyed_monitor->failPreviewMonitor("Fixture capture failure") && !destroyed_monitor,
+                "Monitor error cleanup retained a destroyed owner");
+        QPointer<VoiceCapture> destroyed_recording = new VoiceCapture(this);
+        require(destroyed_recording->start(true), "The mode-change destruction fixture could not start");
+        QObject::connect(destroyed_recording, &VoiceCapture::activeChanged, this, [&destroyed_recording](bool active) {
+            if (!active) {
+                delete destroyed_recording.data();
+            }
+        });
+        require(!destroyed_recording->start_level_monitor(true) && !destroyed_recording,
+                "Monitor mode change used a destroyed recording owner");
+        QPointer<desktop_ui::NativeCameraPreview> destroyed_camera = new desktop_ui::NativeCameraPreview(true, this);
+        require(destroyed_camera->start("preview-camera"), "The destruction camera could not start");
+        QObject::connect(destroyed_camera, &desktop_ui::NativeCameraPreview::activeChanged, this,
+                         [&destroyed_camera](bool active) {
+                             if (!active) {
+                                 delete destroyed_camera.data();
+                             }
+                         });
+        require(destroyed_camera->failPreview("Fixture camera failure") && !destroyed_camera,
+                "Camera error cleanup used a destroyed owner");
+        QPointer<desktop_ui::NativeCameraPreview> destroyed_frame = new desktop_ui::NativeCameraPreview(true, this);
+        require(destroyed_frame->start("preview-camera"), "The frame destruction fixture could not start");
+        QObject::connect(destroyed_frame, &desktop_ui::NativeCameraPreview::frameChanged, this, [&destroyed_frame] {
+            delete destroyed_frame.data();
+        });
+        QImage destruction_frame(16, 16, QImage::Format_RGB32);
+        destruction_frame.fill(Qt::blue);
+        require(!destroyed_frame->setPreviewFrame(destruction_frame) && !destroyed_frame,
+                "A delivered camera frame used a destroyed preview owner");
+        desktop_ui::NativeCameraPreview realCamera(false);
+        QImage frame(640, 480, QImage::Format_RGB32);
+        frame.fill(QColor("#2266aa"));
+        {
+            QPainter painter(&frame);
+            painter.fillRect(320, 0, 320, 480, QColor("#aa4422"));
+        }
+        require(!realCamera.setPreviewFrame(frame) && !realCamera.failPreview("Denied"),
+                "Fixture hooks accepted a real camera context");
+        const auto originalProvider = client_;
+        const auto originalGeneration = session_generation_;
+        const auto originalCall = native_call_window_;
+        auto* originalVoice = voice_capture_;
+        const QStringList keys = {"media/playback_device", "media/capture_device", "media/call_playback_device",
+                                  "media/call_capture_device", "media/camera_device"};
+        QMap<QString, QVariant> previous;
+        for (const auto& key : keys) {
+            previous[key] = QSettings().value(key);
+            QSettings().remove(key);
+        }
+        using Kind = desktop_ui::NativeMediaDeviceKind;
+        auto* model = media_device_model();
+        const auto inputs = model->devices(Kind::Capture), cameras = model->devices(Kind::Camera);
+        const auto restore = qScopeGuard([&] {
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+            native_call_window_ = originalCall;
+            voice_capture_ = originalVoice;
+            model->setPreviewDevices(Kind::Capture, inputs);
+            model->setPreviewDevices(Kind::Camera, cameras);
+            for (auto it = previous.begin(); it != previous.end(); ++it) {
+                if (it.value().isValid()) {
+                    QSettings().setValue(it.key(), it.value());
+                } else {
+                    QSettings().remove(it.key());
+                }
+            }
+            client_ = originalProvider;
+            session_generation_ = originalGeneration;
+        });
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
+        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), store_.current_user_id());
+        ++session_generation_;
+        const auto page = [&] {
+            auto* active = modal_host_->activeDialog();
+            require(active && active->objectName() == "mediaPreferencesModal", "Active media sheet missing");
+            return active;
+        };
+        const auto tick = [&] {
+            auto* timer = page()->findChild<QTimer*>("mediaProbeTimer");
+            require(timer, "Media probe timer missing");
+            require(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
+                    "Media probe timer did not execute");
+        };
+        show_media_preferences_dialog();
+        settle();
+        tick();
+        auto* sheet = page();
+        auto* microphone = sheet->findChild<VoiceCapture*>("mediaMicrophoneMonitor");
+        auto* camera = sheet->findChild<desktop_ui::NativeCameraPreview*>("mediaCameraPreview");
+        auto* meter = static_cast<NativeSettingsLevelMeter*>(sheet->findChild<QWidget*>("mediaMicrophoneLevel"));
+        require(microphone && camera && microphone->active() && camera->active() && meter && meter->level() == 0,
+                "Media local probes not connected");
+        require(microphone->setPreviewLevel(.625f), "Media monitor fixture sample rejected");
+        tick();
+        require(std::abs(meter->level() - .625) < .0001 && sheet->property("mediaMicrophoneActive").toBool(),
+                "Actual meter did not consume microphone level");
+        require(camera->setPreviewFrame(frame) && camera->frame() == frame && camera->heightForWidth(320) == 240,
+                "Camera frame or source preview geometry missing");
+        const auto image = camera->grab().toImage();
+        require(!image.isNull() && image.pixelColor(image.width() * 3 / 4, image.height() / 2).red() >
+                                       image.pixelColor(image.width() / 4, image.height() / 2).red(),
+                "Actual camera widget did not paint frame");
+        settle();
+        QLabel* otherSection = nullptr;
+        for (auto* label : sheet->findChildren<QLabel*>()) {
+            if (label->text() == "Other settings") {
+                otherSection = label;
+            }
+        }
+        require(otherSection, "Media Other settings section locator missing");
+        if (auto* container = sheet->findChild<QWidget*>("mediaCameraPreviewWrap")) {
+            std::cerr << "[camera-layout] camera_y=" << camera->mapTo(sheet, QPoint()).y()
+                      << " camera_h=" << camera->height() << " camera_w=" << camera->width()
+                      << " wrap_y=" << container->mapTo(sheet, QPoint()).y() << " wrap_h=" << container->height()
+                      << " other_y=" << (otherSection ? otherSection->mapTo(sheet, QPoint()).y() : -1)
+                      << " body_h=" << container->parentWidget()->height()
+                      << " body_min=" << container->parentWidget()->minimumHeight()
+                      << " body_hint=" << container->parentWidget()->minimumSizeHint().height() << std::endl;
+        }
+        if (!args_.smoke_save_dir.empty()) {
+            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-layout-diagnostic-runtime.png"));
+        }
+        require(otherSection &&
+                    otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y(),
+                "Camera frame overlaps subsequent settings after layout settled");
+        const auto sectionY = otherSection->mapTo(sheet, QPoint()).y();
+        require(camera->setPreviewFrame(frame), "Repeated camera frame rejected");
+        settle();
+        require(otherSection->mapTo(sheet, QPoint()).y() == sectionY, "Same-size camera frame changed page geometry");
+        sheet->resize(360, sheet->height());
+        settle();
+        require(otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y() &&
+                    camera->height() == camera->heightForWidth(camera->width()),
+                "Narrow camera preview overlaps settings or has wrong source height");
+        sheet->resize(392, sheet->height());
+        settle();
+        for (auto* scroll : sheet->findChildren<QScrollArea*>()) {
+            if (scroll->widget() && scroll->widget()->isAncestorOf(camera)) {
+                scroll->ensureWidgetVisible(camera, 0, 0);
+            }
+        }
+        settle();
+        if (!args_.smoke_save_dir.empty()) {
+            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-probes-runtime.png"));
+        }
+        const auto choose = [&](const char* rowName, const QByteArray& id) {
+            page()->findChild<QPushButton*>(rowName)->click();
+            auto* picker = modal_host_->activeDialog();
+            require(picker && picker->objectName() == "mediaDevicePickerModal", "Probe device picker missing");
+            QRadioButton* choice = nullptr;
+            for (auto* radio : picker->findChildren<QRadioButton*>("mediaDeviceOption")) {
+                if (radio->property("mediaDeviceId").toByteArray() == id &&
+                    !radio->property("mediaDeviceInactive").toBool()) {
+                    choice = radio;
+                }
+            }
+            require(choice, "Probe device option missing");
+            choice->click();
+            settle();
+            tick();
+        };
+        choose("mediaCaptureDevice", "preview-usb-microphone");
+        require(QSettings().value("media/capture_device").toByteArray() == "preview-usb-microphone" &&
+                    microphone->active(),
+                "Mic device selection not consumed by monitor");
+        choose("mediaCameraDevice", "preview-usb-camera");
+        require(camera->deviceId() == "preview-usb-camera" && camera->frame().isNull() && camera->active(),
+                "Camera did not retarget and discard previous device frame");
+        require(camera->setPreviewFrame(frame), "Retargeted camera rejected fixture frame");
+        require(microphone->failPreviewMonitor("Fixture microphone denied"), "Mic failure fixture rejected");
+        tick();
+        require(!microphone->active() &&
+                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("microphone denied"),
+                "Microphone denial not visible/stopped");
+        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
+        require(microphone->active() && sheet->findChild<QLabel*>("mediaProbeStatus")->text().isEmpty(),
+                "Microphone Retry failed");
+        require(camera->failPreview("Fixture camera busy"), "Camera failure fixture rejected");
+        tick();
+        require(!camera->active() && camera->frame().isNull() &&
+                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("camera busy"),
+                "Camera error leaked old frame or not visible");
+        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
+        require(camera->active() && camera->error().isEmpty(), "Camera Retry failed");
+        model->setPreviewDevices(Kind::Capture, {{"preview-microphone", "Built-in Microphone"}});
+        tick();
+        require(microphone->active() &&
+                    page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "Default",
+                "Microphone hotplug not reflected");
+        model->setPreviewDevices(Kind::Capture, inputs);
+        tick();
+        require(page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "USB Microphone",
+                "Microphone reconnect selection lost");
+        {
+            QMainWindow occupancy;
+            native_call_window_ = &occupancy;
+            tick();
+            require(!microphone->active() && !camera->active() && camera->frame().isNull() && meter->level() == 0,
+                    "Call occupancy did not suspend previews");
+            native_call_window_ = originalCall;
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Preview did not resume after call occupancy");
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        const auto capture_options = conference_window_options();
+        require(bool(capture_options.prepare_media_capture), "Conference capture preparation is missing");
+        capture_options.prepare_media_capture();
+        require(!microphone->active() && !camera->active() && meter->level() == 0,
+                "Conference capture preparation did not stop existing Settings probes");
+        tick();
+        require(microphone->active() && camera->active(), "Idle probes could not resume after capture preparation");
+#endif
+        {
+            QMainWindow conference;
+            conference.setObjectName("conferenceWindow");
+            conference.show();
+            tick();
+            require(!microphone->active() && !camera->active(), "Conference occupancy did not suspend Settings probes");
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Settings probes did not resume after the conference closed");
+        {
+            VoiceCapture occupancy;
+            require(occupancy.start(true), "Voice occupancy fixture failed");
+            voice_capture_ = &occupancy;
+            tick();
+            require(!microphone->active() && !camera->active(), "Voice recording did not suspend probes");
+            voice_capture_ = originalVoice;
+            occupancy.stop(true);
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Probe resume after voice recording failed");
+        sheet->hide();
+        tick();
+        require(!microphone->active() && !camera->active(), "Hidden sheet kept capture active");
+        sheet->show();
+        tick();
+        require(microphone->active() && camera->active(), "Visible sheet did not resume probes");
+        const QPointer<VoiceCapture> closedMicrophone(microphone);
+        const QPointer<desktop_ui::NativeCameraPreview> closedCamera(camera);
+        sheet->reject();
+        settle();
+        require((!closedMicrophone || !closedMicrophone->active()) && (!closedCamera || !closedCamera->active()),
+                "Closed media sheet leaked capture");
+        show_media_preferences_dialog();
+        settle();
+        tick();
+        sheet = page();
+        sheet->findChild<QPushButton*>("mediaCaptureDevice")->click();
+        auto* stale = modal_host_->activeDialog();
+        require(stale && stale->objectName() == "mediaDevicePickerModal", "Stale media picker missing");
+        const auto before = QSettings().value("media/capture_device");
+        ++session_generation_;
+        for (auto* radio : stale->findChildren<QRadioButton*>("mediaDeviceOption")) {
+            if (radio->property("mediaDeviceId").toByteArray() == "preview-microphone") {
+                radio->click();
+                break;
+            }
+        }
+        settle();
+        require(QSettings().value("media/capture_device") == before && !first_top_level("mediaDevicePickerModal"),
+                "Stale media picker changed new account preferences");
+        if (auto* oldPage = qobject_cast<QDialog*>(first_top_level("mediaPreferencesModal"))) {
+            auto* timer = oldPage->findChild<QTimer*>("mediaProbeTimer");
+            QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+        }
+        settle();
+        require(!first_top_level("mediaPreferencesModal"), "Stale media page kept capture context alive");
+        std::cout << "[ok] actual local media nonretaining shared-parser "
+                     "levels/reset/no-WAV/default-recording/mode/error; camera fixture isolation/frame paint/source "
+                     "bound/retarget/error-retry; sheet device/hotplug/call-voice suspension/hide-resume/close/stale "
+                     "picker-owner cleanup; no physical hardware or RTC acceptance\n";
+    }
+
     void check_preview_media_preferences() {
         check_preview_auto_download();
         std::cerr << "[stage] media preferences entered" << std::endl;
@@ -29683,7 +30372,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         NativeSettingsRow* callPlayback=nullptr; for(auto* row:overrides->findChildren<NativeSettingsRow*>()) if(row->property("mediaDeviceKey").toString()=="media/call_playback_device") callPlayback=row; require(callPlayback,"call output override missing"); choose(callPlayback,{}); require(settings.value("media/call_playback_device").toByteArray()=="default","call default was confused with inherited empty ID");
         same->click(); require(callPlayback->value()=="USB Headphones","call device label flashes Default during inheritance collapse"); require(wait([overrides] { return overrides->height()==0; }) && settings.value("media/call_playback_device").toByteArray().isEmpty() && settings.value("media/call_capture_device").toByteArray().isEmpty(),"re-enabling shared devices did not clear explicit call overrides");
         choose(camera,"preview-usb-camera"); require(camera->value()=="USB Camera" && settings.value("media/camera_device").toByteArray()=="preview-usb-camera","camera preview-model choice lost its device ID");
-        auto* meter=static_cast<NativeSettingsLevelMeter*>(form->findChild<QWidget*>("mediaMicrophoneLevel")); require(meter && meter->height()==18 && meter->width()>=347 && meter->level()==0,"native microphone meter dimensions/quiet state changed"); meter->setLevel(.5); qApp->processEvents(); const auto image=meter->grab().toImage(); const auto dpr=image.devicePixelRatio(); require(image.pixelColor(qRound(1*dpr),qRound(9*dpr)).rgb()!=image.pixelColor(qRound(177*dpr),qRound(9*dpr)).rgb(),"native microphone meter does not separate active/inactive bars"); capture(form,"media-level-fixture-runtime"); meter->setLevel(0);
+        auto* meter=static_cast<NativeSettingsLevelMeter*>(form->findChild<QWidget*>("mediaMicrophoneLevel")); require(meter && meter->height()==18 && meter->width()>=347 && meter->level()==0,"native microphone meter dimensions/quiet state changed"); auto* monitor=form->findChild<VoiceCapture*>("mediaMicrophoneMonitor"); require(monitor && monitor->active() && monitor->setPreviewLevel(.5f),"microphone fixture monitor not active"); QMetaObject::invokeMethod(form->findChild<QTimer*>("mediaProbeTimer"),"timeout",Qt::DirectConnection); const auto image=meter->grab().toImage(); const auto dpr=image.devicePixelRatio(); require(image.pixelColor(qRound(1*dpr),qRound(9*dpr)).rgb()!=image.pixelColor(qRound(177*dpr),qRound(9*dpr)).rgb(),"native microphone meter does not separate active/inactive bars"); capture(form,"media-level-fixture-runtime"); meter->setLevel(0);
         require(form->findChild<QPushButton*>("mediaAcceptCalls")->isEnabled(),"preview call authorization UI remained disabled");
         {
             const auto original=geometry(); const auto restoreGeometry=qScopeGuard([this,original] { setGeometry(original); qApp->processEvents(); }); resize(width(),480); qApp->processEvents();
@@ -33418,7 +34107,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (args_.preview_menus) {
                 check_preview_archive_placement();
             }
-            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) check_preview_media_preferences(); else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) { check_preview_media_preferences(); check_preview_media_probes(); } else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -38141,6 +38830,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 replacement.phone_window = native_call_window_;
                 replacement.evidence_dir = qstr(args_.smoke_save_dir);
                 replacement.open_invitation = [this](const QString& url) { show_conference_invitation(url); };
+                replacement.verify_media_probes = [&] {
+                    show_media_preferences_dialog();
+                    const QPointer<QDialog> page(dynamic_cast<QDialog*>(first_top_level("mediaPreferencesModal")));
+                    require(page && wait_for([page] { return page->isVisible(); }),
+                            "The media probe page did not open during the real conference");
+                    auto* timer = page->findChild<QTimer*>("mediaProbeTimer");
+                    auto* microphone = page->findChild<VoiceCapture*>("mediaMicrophoneMonitor");
+                    auto* camera = page->findChild<desktop_ui::NativeCameraPreview*>("mediaCameraPreview");
+                    require(timer && microphone && camera && QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
+                            "The actual media probe controls are missing");
+                    require(!microphone->active() && !camera->active()
+                                && !page->property("mediaMicrophoneActive").toBool()
+                                && !page->property("mediaCameraActive").toBool(),
+                            "Settings probes competed with a real conference microphone or camera");
+                    page->reject();
+                    qApp->processEvents();
+                };
                 replacement.verify_old_media = [&] {
                     heardByPeer.clear();
                     const QByteArray after_failure(960, 'r');

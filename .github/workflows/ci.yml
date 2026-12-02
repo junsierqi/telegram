@@ -291,6 +291,12 @@ jobs:
           python scripts\validate_conference_invitation_replacement.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_incoming_calls.py --binary build\client\src\Release\core_service_chain_test.exe --qt-binary build\client\src\Release\call_control_test.exe || exit /b 1
 
+      - name: Check local media previews and conference capture priority
+        shell: cmd
+        run: |
+          set QT_QPA_PLATFORM=offscreen
+          build\client\src\Release\app_desktop.exe --ui-preview-media-smoke || exit /b 1
+
       - name: Run download policy and history tests
         shell: cmd
         run: |
