@@ -385,10 +385,52 @@ void verify_conference_media_contract(unsigned short port) {
             "An ended conference still issued media credentials");
     std::cout << "[ok] portable conference media assignments and participant cleanup" << std::endl;
 }
+void verify_account_call_cleanup(unsigned short port) {
+    Client alice, bob;
+    require(alice.api->connect("127.0.0.1", port) && bob.api->connect("127.0.0.1", port),
+            "Account call cleanup clients could not connect");
+    require(alice.api->login("alice", "alice_pw", "account-call-alice").ok
+                && bob.api->login("bob", "bob_pw", "account-call-bob").ok,
+            "Account call cleanup clients could not authenticate");
+    const auto completed = alice.api->call_invite("u_bob", {}, "audio");
+    require(completed.ok && bob.api->call_accept(completed.call_id).ok
+                && alice.api->call_end(completed.call_id).ok,
+            "The completed call fixture did not persist");
+    const auto active = alice.api->call_invite("u_bob", {}, "audio");
+    require(active.ok && bob.api->call_accept(active.call_id).ok,
+            "The active call fixture did not connect");
+    require(alice.api->account_delete("alice_pw").ok, "The caller account did not delete");
+    bool ended = false;
+    bool history_changed = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    while (!ended || !history_changed) {
+        std::unique_lock lock(bob.mutex);
+        require(bob.ready.wait_until(lock, deadline, [&] { return !bob.events.empty(); }),
+                "Account removal did not notify the surviving C++ client");
+        auto event = std::move(bob.events.front());
+        bob.events.pop_front();
+        lock.unlock();
+        if (event.first == "call_state") {
+            const auto state = telegram_like::client::transport::parse_call_state_event(event.second);
+            if (state.ok && state.call_id == active.call_id && state.state == "ended") {
+                ended = true;
+            }
+        } else if (event.first == "call_history_changed") {
+            history_changed = true;
+        }
+    }
+    const auto history = bob.api->list_call_history({}, 20);
+    require(history.ok && history.entries.empty(), "The C++ peer retained deleted-account call history");
+    std::cout << "[ok] typed account removal ended the peer call and invalidated its history\n";
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--account-call-cleanup") {
+            verify_account_call_cleanup(port_number(argv[2]));
+            return 0;
+        }
         if (argc == 3 && std::string(argv[1]) == "--conference-media") {
             verify_conference_media_contract(port_number(argv[2]));
             return 0;

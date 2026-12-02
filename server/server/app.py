@@ -392,7 +392,7 @@ class ServerApplication:
                 expired = self.account_lifecycle_service.expire_inactive_accounts()
             for sessions, summary in expired:
                 self._forget_revoked_sessions(sessions, summary["user_id"], "account_expired")
-                self._notify_account_history_changes(summary["affected_conversations"])
+                self._notify_account_removal(summary)
 
     def dispatch(self, message: dict[str, Any], *,
                  business_replies: list[MessageDeliverPayload] | None = None) -> dict[str, Any]:
@@ -3588,7 +3588,7 @@ class ServerApplication:
                     two_fa_code=payload.two_fa_code,
                 )
                 self._forget_revoked_sessions(revoked, target_user_id, "account_deleted", origin=session_id)
-                self._notify_account_history_changes(summary["affected_conversations"])
+                self._notify_account_removal(summary)
                 return make_response(
                     MessageType.ACCOUNT_DELETE_RESPONSE,
                     correlation_id=correlation_id,
@@ -4031,6 +4031,28 @@ class ServerApplication:
             message_type=MessageType.CONVERSATION_UPDATED, payload=descriptor,
             correlation_id=f"push_history_reopened_{descriptor.conversation_id}",
         )
+
+    def _notify_account_removal(self, summary: dict) -> None:
+        actor = summary["user_id"]
+        # The lifecycle service returns these only after committing its staged
+        # snapshot. Publishing while storage can still roll back would falsely
+        # hang up healthy calls.
+        for payload, devices in summary.get("terminated_calls", []):
+            users = [user_id for user_id in devices if user_id != actor and user_id in self.state.users]
+            self._fanout_to_users(
+                user_ids=users, origin_session_id="", actor_user_id=actor,
+                message_type=MessageType.CALL_STATE, payload=payload, devices=devices,
+                correlation_id=f"push_account_removed_{payload.call_id}",
+            )
+        for user_id, removed in summary.get("call_history_changes", {}).items():
+            if user_id in self.state.users:
+                self._fanout_to_users(
+                    user_ids=[user_id], origin_session_id="", actor_user_id=actor,
+                    message_type=MessageType.CALL_HISTORY_CHANGED,
+                    payload=CallHistoryChangedPayload(removed),
+                    correlation_id=f"push_account_removed_history_{user_id}",
+                )
+        self._notify_account_history_changes(summary["affected_conversations"])
 
     def _notify_account_history_changes(self, conversation_ids: list[str]) -> None:
         online_users = {

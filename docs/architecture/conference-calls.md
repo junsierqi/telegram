@@ -61,6 +61,24 @@ It does not report a completed handshake or working capture/playback device.
 Creation/joining alone must not make the UI report an established audio/video
 connection.
 
+## Account removal and existing one-to-one calls
+
+Account deletion and inactivity expiry retain the established call-record removal
+policy. The lifecycle service captures terminal call notices and visible history
+removals in its staged snapshot. The application publishes them only after the
+snapshot commits: accepted calls end, unanswered calls cancel, and surviving
+devices reload removed history. Routing follows the original targeted-device or
+all-callee-devices policy. Hidden history IDs are not broadcast. No call history
+is recreated for the removed account, and no private cleanup fields are added to
+the public deletion response. Failed persistence leaves calls, media grants and
+history intact and emits no terminal notification.
+
+`scripts/validate_account_call_cleanup.py` covers both removal paths with real
+TCP and encrypted UDP, device routing, hidden history, staged-write failures and
+JSON/SQLite restart. Its optional `--binary` (or the standard
+`TELEGRAM_CORE_SERVICE_CHAIN_BINARY`) verifies the surviving C++ client's typed
+terminal event and history refresh. PostgreSQL uses the same validator entry.
+
 ## Received invitation links
 
 The authenticated preview request accepts the conference ID and invitation

@@ -24,7 +24,7 @@ from dataclasses import asdict, replace
 from typing import Callable, Optional
 
 from ..crypto import verify_password
-from ..protocol import AccountInactivityResponsePayload, ErrorCode, ServiceError
+from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets
 from .attachment_store import message_attachment_ids
@@ -332,7 +332,38 @@ class AccountLifecycleService:
         return summary
 
     @staticmethod
+    def _call_removal_notifications(
+        state: InMemoryState, user_id: str,
+    ) -> tuple[list[tuple[CallStatePayload, dict[str, str]]], dict[str, list[str]]]:
+        terminated: list[tuple[CallStatePayload, dict[str, str]]] = []
+        history_changes: dict[str, list[str]] = {}
+        for call in state.calls.values():
+            if user_id not in (call.caller_user_id, call.callee_user_id) or call.state not in ("ringing", "accepted"):
+                continue
+            payload = CallStatePayload(
+                call_id=call.call_id, caller_user_id=call.caller_user_id,
+                caller_device_id=call.caller_device_id, callee_user_id=call.callee_user_id,
+                callee_device_id=call.callee_device_id, kind=call.kind,
+                state="ended" if call.state == "accepted" else "canceled",
+                detail="participant_account_removed",
+            )
+            devices = {
+                call.caller_user_id: call.caller_device_id,
+                call.callee_user_id: "" if call.ring_all_devices else call.callee_device_id,
+            }
+            terminated.append((payload, devices))
+        for call in state.call_history.values():
+            participants = (call.caller_user_id, call.callee_user_id)
+            if user_id not in participants:
+                continue
+            for viewer in participants:
+                if viewer != user_id and viewer not in call.hidden_for_user_ids:
+                    history_changes.setdefault(viewer, []).append(call.call_id)
+        return terminated, history_changes
+
+    @staticmethod
     def _remove_account(state: InMemoryState, user_id: str) -> tuple[dict, list[str]]:
+        terminated_calls, call_history_changes = AccountLifecycleService._call_removal_notifications(state, user_id)
         sessions_revoked = 0
         for sid in list(state.sessions):
             if state.sessions[sid].user_id == user_id:
@@ -535,6 +566,8 @@ class AccountLifecycleService:
             "messages_tombstoned": messages_tombstoned,
             "contacts_removed": contacts_removed,
             "affected_conversations": affected_conversations,
+            "terminated_calls": terminated_calls,
+            "call_history_changes": call_history_changes,
         }, orphaned_media
 
     def describe(self) -> str:
