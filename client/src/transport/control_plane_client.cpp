@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <iostream>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -462,14 +464,36 @@ std::string ControlPlaneClient::compose_envelope(const std::string& type,
     return os.str();
 }
 
-std::optional<std::string> ControlPlaneClient::send_and_wait(const std::string& type,
-                                                             const std::string& payload_body) {
+std::optional<std::string> ControlPlaneClient::send_and_wait(const std::string& type, const std::string& payload_body) {
     const std::string corr = next_correlation_id();
     const std::string line = compose_envelope(type, corr, payload_body);
-    if (!tcp_.send_line(line)) {
-        return std::nullopt;
+    const auto started = std::chrono::steady_clock::now();
+    const auto response = tcp_.send_line(line)
+                              ? tcp_.wait_for(net::TcpLineClient::match_correlation_id(corr), rpc_timeout_ms_)
+                              : std::nullopt;
+    const auto* diagnostics = std::getenv("TELEGRAM_BUSINESS_HOURS_DIAGNOSTICS");
+    if (diagnostics && std::string_view(diagnostics) == "1" &&
+        (type.starts_with("business_hours_") || type == "business_timezones_request" ||
+         type == "peer_business_hours_request")) {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        const auto body = response ? parse_payload(*response) : std::nullopt;
+        std::ostringstream message;
+        message << "[business-hours-rpc] operation=" << type << " correlation=" << corr << " elapsed_ms=" << elapsed
+                << " response=" << (response ? extract_type(*response) : "missing");
+        if (body) {
+            message << " code=" << extract_string(*body, "code") << " premium=" << extract_bool(*body, "premium")
+                    << " enabled=" << extract_bool(*body, "enabled")
+                    << " available=" << extract_bool(*body, "available");
+            if (const auto* zones = find_member(*body, "timezones"); zones && zones->is_array()) {
+                message << " timezone_count=" << zones->as_array()->size();
+            }
+        }
+        static std::mutex diagnostic_mutex;
+        const std::lock_guard lock(diagnostic_mutex);
+        std::clog << message.str() << '\n';
     }
-    return tcp_.wait_for(net::TcpLineClient::match_correlation_id(corr), rpc_timeout_ms_);
+    return response;
 }
 
 LoginResult ControlPlaneClient::login(const std::string& username,

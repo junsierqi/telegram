@@ -27,3 +27,17 @@ Later diagnostic evidence:
 The original notes in this file contained literal question marks in place of
 non-ASCII text. This revision restores readable descriptions in UTF-8. None of
 the failures above is marked fixed merely because another run passed.
+
+## Scoped RPC diagnostics
+
+For a local diagnostic run, set `TELEGRAM_BUSINESS_HOURS_DIAGNOSTICS=1`.
+The C++ client writes the operation, client correlation number, elapsed time,
+response type, error code, entitlement/availability flags and timezone count.
+It does not dump request/response payloads, identities, credentials or schedules.
+The diagnostic flag is disabled by default and does not retry or change RPC results.
+
+`artifacts/business-hours-load-worktree-diagnostic.log` records a subsequent
+130/130 working-tree run with client and service diagnostics. Business Hours
+reads succeeded; the first timezone load took about 375 ms. The page implementation
+also matches the committed implementation. This run did not reproduce the earlier
+failure and does not establish its cause. Keep all three issues above open.
