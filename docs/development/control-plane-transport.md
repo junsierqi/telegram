@@ -43,3 +43,18 @@ Windows native C++ TLS login/sync, conference media/fault-injection integration,
 and the desktop workflow suite against both the isolated commit candidate and
 actual working tree. A passing run does not resolve the separately recorded
 intermittent desktop integration failures without causal evidence.
+
+## TLS handshake isolation
+
+The accept loop hands raw connections to the existing per-connection worker.
+TLS negotiation runs inside that worker with a five-second deadline. Incomplete
+or invalid handshakes close only their own connection. A successful handshake
+restores the original socket timeout before entering the authenticated handler.
+An idle established TLS connection is not subject to that handshake deadline.
+
+`python scripts/validate_tls_accept_isolation.py` leaves one accepted client
+without a TLS greeting while another completes TLS login. It requires the first
+connection to expire and the authenticated connection to synchronize successfully
+after being idle longer than five seconds. The original accept-loop negotiation
+failed the healthy client's handshake. This does not impose a total connection
+or TLS-worker limit; deployment resource limits remain separate.

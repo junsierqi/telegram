@@ -115,11 +115,19 @@ class ThreadedControlPlaneServer(socketserver.ThreadingTCPServer):
         self._ssl_context = context
         self.tls_enabled = context is not None
 
-    def get_request(self) -> tuple[Any, Any]:
-        sock, addr = super().get_request()
-        if self._ssl_context is None:
-            return sock, addr
-        return self._ssl_context.wrap_socket(sock, server_side=True), addr
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        if self._ssl_context is not None:
+            try:
+                timeout = request.gettimeout()
+                request.settimeout(5.0)
+                request = self._ssl_context.wrap_socket(request, server_side=True)
+                request.settimeout(timeout)
+            except OSError:
+                # An incomplete or invalid handshake belongs to this connection,
+                # never to the accept loop or an authenticated service session.
+                request.close()
+                return
+        super().process_request_thread(request, client_address)
 
     def service_actions(self) -> None:
         self.app.maintain()

@@ -41,3 +41,24 @@ The diagnostic flag is disabled by default and does not retry or change RPC resu
 reads succeeded; the first timezone load took about 375 ms. The page implementation
 also matches the committed implementation. This run did not reproduce the earlier
 failure and does not establish its cause. Keep all three issues above open.
+
+## Repeated candidate observation during TLS isolation verification
+
+After refreshing the entire isolated candidate to the actual staged source
+snapshot, its desktop regression again failed `Business Hours opened without its
+live schedule or time zones`. Evidence remains in
+`artifacts/tls-isolation-candidate-final-workflows.log`. The working-tree run
+passed 130 scenarios. A later diagnostic run of the same refreshed candidate
+also passed 130; the first timezone RPC returned 555 entries in about 423 ms and
+the schedule reads reported Premium entitlement. See
+`artifacts/tls-isolation-candidate-business-hours-diagnostic.log`. The failed
+operation has not yet been isolated; this remains unresolved. TLS handshake
+isolation and outbound backpressure have independent reproductions and tests,
+and are not claimed to fix this issue.
+
+A separate candidate-source check detected stale tracked files in the previously
+reused validation directory, including `chat_store.cpp` and validator scripts.
+The directory was refreshed from the full Git index, rebuilt, and checked with
+`verify_commit_candidate.py`; both refreshed cache tests and native TLS checks
+passed. The full-source procedure is documented in
+[commit candidate verification](commit-candidate-verification.md).
