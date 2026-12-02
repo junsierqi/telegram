@@ -166,6 +166,13 @@ jobs:
           ./build-linux/client/src/download_history_test "$RUNNER_TEMP"
           ./build-linux/client/src/download_tasks_test
 
+      - name: Verify desktop message anchor navigation
+        run: |
+          python -m pip install cryptography
+          cmake --build build-linux --target message_anchor_navigator_test
+          ./build-linux/client/src/message_anchor_navigator_test
+          QT_QPA_PLATFORM=offscreen python scripts/validate_desktop_message_anchor.py --binary build-linux/client/src/app_desktop --evidence-dir "$RUNNER_TEMP/message-anchor"
+
       - name: Verify mobile request lifetime with actual Qt bridge
         run: python scripts/validate_mobile_request_lifecycle.py --binary build-linux/client/src/mobile_request_lifecycle_test
 
@@ -215,7 +222,8 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-macos --target core_service_chain_test mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
+          cmake --build build-macos --target core_service_chain_test mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
+          ./build-macos/client/src/message_anchor_navigator_test
           ./build-macos/client/src/core/mutation_request_cache_test
           ./build-macos/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-macos/client/src/core_service_chain_test
@@ -289,7 +297,8 @@ jobs:
       - name: Check conference audio and encrypted native media
         shell: cmd
         run: |
-          cmake --build build --config Release --target mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test global_shortcut_test || exit /b 1
+          cmake --build build --config Release --target mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test global_shortcut_test || exit /b 1
+          build\client\src\Release\message_anchor_navigator_test.exe || exit /b 1
           build\client\src\core\Release\mutation_request_cache_test.exe || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

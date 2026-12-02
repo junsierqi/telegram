@@ -30,6 +30,8 @@
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
 #include "calls/call_history_groups.h"
+#include "app_desktop/history/message_anchor_navigator.h"
+#include "app_desktop/tests/message_anchor_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -374,6 +376,7 @@ struct Args {
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
     bool ui_call_history_smoke = false;
+    bool ui_message_anchor_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -3424,6 +3427,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-message-anchor-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_message_anchor_smoke = true;
         } else if (arg == "--ui-call-history-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_call_history_smoke = true;
@@ -9816,7 +9822,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_call_history_smoke) {
+                if (args_.ui_message_anchor_smoke) {
+                    run_message_anchor_workflow_smoke();
+                } else if (args_.ui_call_history_smoke) {
                     run_call_history_workflow_smoke();
                 } else {
                     run_ui_workflow_smoke();
@@ -10722,11 +10730,11 @@ private:
             conversation="preview_call_"+str(entry.peer);
             store_.ensure_local_conversation(conversation,str(entry.name),{store_.current_user_id(),str(entry.peer)});
         }
-        modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(conversation); conversation_->setText(qstr(conversation)); render_store();
-        if(!entry.message.isEmpty()) for(int row=0;row<messages_->model()->rowCount();++row) {
-            const auto index=messages_->model()->index(row,0);
-            if(index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==entry.message) { messages_->setCurrentIndex(index); messages_->scrollTo(index,QAbstractItemView::PositionAtCenter); break; }
+        if (!entry.message.isEmpty()) {
+            navigate_to_message(conversation, entry.message);
+            return;
         }
+        modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(conversation); conversation_->setText(qstr(conversation)); render_store();
         request_open_chat_focus();
     }
 
@@ -22365,14 +22373,7 @@ protected:
         }
         const auto peer = str(row->file.latest.key.peer);
         const auto message = row->file.latest.details.message_id;
-        modal_host_->dismissAll();
-        narrow_show_list_ = false;
-        store_.set_selected_conversation(peer);
-        conversation_->setText(qstr(peer));
-        render_store();
-        messages_->focusMessage(message);
-        messages_->setSearchHighlight(QString(), message);
-        messages_->setFocus();
+        navigate_to_message(peer, message);
     }
 
     void forward_download_history_rows(const std::shared_ptr<DownloadHistoryPage>& state, const QStringList& ids) {
@@ -37128,18 +37129,95 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
+    void connect_for_direct_workflow_smoke() {
+        connect_and_sync();
+        QElapsedTimer timer;
+        timer.start();
+        while (connecting_ && timer.elapsed() < 8000) {
+            qApp->processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(5);
+        }
+        if (!logged_in_ || !client_) {
+            throw std::runtime_error("The desktop workflow could not sign in.");
+        }
+    }
+
+    void run_message_anchor_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            const auto scope = store_.account_scope();
+            const auto actor = store_.current_user_id();
+            desktop_ui::MessageAnchorSmokeActions actions;
+            actions.host = this;
+            actions.timeline = messages_;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.prepare_viewer = [this, scope, actor] {
+                const auto sync = client_->conversation_sync();
+                if (!sync.ok) {
+                    return false;
+                }
+                store_.set_account_scope(scope);
+                store_.set_current_user(actor);
+                store_.apply_sync(sync);
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                return open_photo_viewer("anchor_message_0000", "conv_alice_bob");
+            };
+            actions.viewer_ready = [this] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); };
+            actions.trim_history = [this] {
+                const auto page = client_->conversation_history_page("conv_alice_bob", {}, 25);
+                if (!page.ok || page.conversations.size() != 1) {
+                    return false;
+                }
+                auto snapshot = client_->conversation_sync();
+                if (!snapshot.ok) {
+                    return false;
+                }
+                const auto room = std::find_if(snapshot.conversations.begin(), snapshot.conversations.end(),
+                    [](const auto& item) { return item.conversation_id == "conv_alice_bob"; });
+                if (room == snapshot.conversations.end()) {
+                    return false;
+                }
+                *room = page.conversations.front();
+                store_.apply_sync(snapshot);
+                store_.set_selected_conversation("conv_alice_bob");
+                render_store();
+                return store_.history_has_more("conv_alice_bob");
+            };
+            actions.navigation_active = [this] {
+                return message_anchor_navigator_ && message_anchor_navigator_->active();
+            };
+            actions.history_idle = [this] { return history_loading_.empty(); };
+            actions.change_context = [this, scope](bool account) {
+                if (account) {
+                    ++session_generation_;
+                    store_.set_account_scope(scope + "/anchor-other-account");
+                    store_.set_current_user("u_bob");
+                    conversation_->clear();
+                } else {
+                    store_.set_selected_conversation("anchor_other");
+                    conversation_->setText("anchor_other");
+                }
+                render_store();
+            };
+            actions.context_preserved = [this, scope](bool account) {
+                return account ? store_.account_scope() == scope + "/anchor-other-account" &&
+                                     store_.current_user_id() == "u_bob" && store_.conversations().empty()
+                               : store_.selected_conversation_id() == "anchor_other";
+            };
+            desktop_ui::verify_message_anchor_navigation(actions);
+            std::cout << "[ok] actual viewer loaded an evicted anchor and guarded errors, deletion and stale replies\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Message anchor workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_call_history_workflow_smoke() {
         try {
-            connect_and_sync();
-            QElapsedTimer timer;
-            timer.start();
-            while (connecting_ && timer.elapsed() < 8000) {
-                qApp->processEvents(QEventLoop::AllEvents, 20);
-                QThread::msleep(5);
-            }
-            if (!logged_in_ || !client_) {
-                throw std::runtime_error("The Calls workflow could not sign in.");
-            }
+            connect_for_direct_workflow_smoke();
             desktop_ui::CallHistoryWorkflowActions actions;
             actions.provider = client_;
             actions.output = qstr(args_.smoke_save_dir);
@@ -46596,6 +46674,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+        const MessageNavigationContext navigation_context{
+            store_.account_scope(), store_.selected_conversation_id(), scheduled_history_active()};
+        if (navigation_context != message_navigation_context_) {
+            message_navigation_context_ = navigation_context;
+            ++message_navigation_route_;
+            if (message_anchor_navigator_) {
+                message_anchor_navigator_->cancel();
+            }
+            if (statusBar()->currentMessage() == "Loading message...") {
+                statusBar()->clearMessage();
+            }
+        }
         ensure_incoming_call_controller();
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
         ensure_conference_invitation_controller();
@@ -47187,46 +47277,152 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         search_status_->setText(qstr(std::to_string(visible_index) + "/" + std::to_string(results.size())));
     }
 
-    void load_older_history() {
-        if(scheduled_history_active()) return;
-        if (!client_) return;
-        const auto conversation_id = str(conversation_->text().trimmed());
-        if (conversation_id.empty()) return;
-        const auto pending = history_loading_.find(conversation_id);
-        if (pending != history_loading_.end() && pending->second.provider.lock() == client_
-            && pending->second.generation == session_generation_) {
+    void navigate_to_message(std::string conversation, QString message) {
+        if (!client_ || conversation.empty() || message.isEmpty()) {
             return;
         }
-        history_loading_[conversation_id] = {client_, session_generation_};
+        if (scheduled_history_active()) {
+            leave_scheduled_history();
+        }
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
+        narrow_show_list_ = false;
+        store_.set_selected_conversation(conversation);
+        conversation_->setText(qstr(conversation));
+        attachment_id_->setText(qstr(store_.latest_attachment_id(conversation)));
+        message_action_id_->setText(message);
+        render_store();
+        if (!message_anchor_navigator_) {
+            message_anchor_navigator_ = new desktop_ui::MessageAnchorNavigator(this);
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto route = message_navigation_route_;
+        const auto epoch = cleared_history_epochs_.value(qstr(conversation));
+        const QPointer guard(this);
+        const auto valid = [guard, provider, generation, actor, scope, conversation, route, epoch] {
+            return guard && !guard->shutting_down_ && guard->client_ == provider &&
+                   guard->session_generation_ == generation && guard->store_.current_user_id() == actor &&
+                   guard->store_.account_scope() == scope && guard->message_navigation_route_ == route &&
+                   guard->store_.selected_conversation_id() == conversation && !guard->scheduled_history_active() &&
+                   guard->cleared_history_epochs_.value(qstr(conversation)) == epoch;
+        };
+        desktop_ui::MessageAnchorActions actions;
+        actions.valid = valid;
+        actions.focus = [guard, message] {
+            const auto* peer = guard->store_.selected_conversation();
+            if (!peer ||
+                std::none_of(peer->messages.begin(), peer->messages.end(),
+                             [&](const auto& item) {
+                                 return qstr(item.message_id) == message && !item.deleted && !item.scheduled;
+                             }) ||
+                !guard->messages_->focusMessage(message)) {
+                return false;
+            }
+            guard->messages_->setSearchHighlight(QString(), message);
+            guard->messages_->setFocus();
+            guard->statusBar()->clearMessage();
+            return true;
+        };
+        actions.cursor = [guard, conversation] {
+            return desktop_ui::MessageAnchorCursor{guard->store_.history_has_more(conversation),
+                                                   guard->store_.history_next_before_message_id(conversation)};
+        };
+        actions.load_page = [guard, valid](std::function<void(bool)> completed) {
+            if (!valid()) {
+                completed(false);
+                return;
+            }
+            guard->load_older_history(std::move(completed));
+        };
+        actions.failed = [guard, valid](desktop_ui::MessageAnchorFailure failure) {
+            if (!valid()) {
+                return;
+            }
+            guard->statusBar()->clearMessage();
+            guard->show_native_toast(failure == desktop_ui::MessageAnchorFailure::Unavailable
+                                         ? "This message is no longer available."
+                                         : "Could not load this message. Try again.");
+        };
+        message_anchor_navigator_->navigate(std::move(actions));
+        if (message_anchor_navigator_->active()) {
+            statusBar()->showMessage("Loading message...");
+        }
+    }
+
+    void load_older_history(std::function<void(bool)> completed = {}) {
+        const auto conversation_id = str(conversation_->text().trimmed());
+        if (scheduled_history_active() || !client_ || conversation_id.empty()) {
+            if (completed) {
+                completed(false);
+            }
+            return;
+        }
+        const auto pending = history_loading_.find(conversation_id);
+        if (pending != history_loading_.end() && pending->second.provider.lock() == client_ &&
+            pending->second.generation == session_generation_ && pending->second.scope == store_.account_scope() &&
+            pending->second.actor == store_.current_user_id()) {
+            if (completed && pending->second.completions) {
+                pending->second.completions->push_back(std::move(completed));
+            }
+            return;
+        }
+        const auto completions = std::make_shared<std::vector<std::function<void(bool)>>>();
+        if (completed) {
+            completions->push_back(std::move(completed));
+        }
+        const auto scope = store_.account_scope();
+        const auto actor = store_.current_user_id();
+        history_loading_[conversation_id] = {client_, session_generation_, completions, scope, actor};
         const auto before = store_.history_next_before_message_id(conversation_id);
-        const auto historyEpoch = cleared_history_epochs_.value(qstr(conversation_id));
+        const auto history_epoch = cleared_history_epochs_.value(qstr(conversation_id));
         const auto generation = session_generation_;
         load_older_->setEnabled(false);
         auto client = client_;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, conversation_id, before, historyEpoch, generation] {
+        std::thread([guard = QPointer<DesktopWindow>(this), this, client, conversation_id, before, history_epoch,
+                     generation, completions, scope, actor] {
             const auto page = client->conversation_history_page(conversation_id, before, 25);
-            QMetaObject::invokeMethod(qApp, [this, conversation_id, page, window_guard, client, historyEpoch, generation] {
-                if (!window_guard) return;
-                const auto pending = history_loading_.find(conversation_id);
-                if (pending != history_loading_.end() && pending->second.provider.lock() == client
-                    && pending->second.generation == generation
-                    && historyEpoch == cleared_history_epochs_.value(qstr(conversation_id))) {
-                    history_loading_.erase(pending);
-                }
-                if (session_generation_ != generation
-                    || historyEpoch != cleared_history_epochs_.value(qstr(conversation_id))) return;
-                if(client_ != client) return;
-                if (shutting_down_) return;
-                load_older_->setEnabled(true);
-                if (!page.ok) {
-                    append_line("[error] history page failed: " + qstr(page.error_code + " " + page.error_message));
-                    return;
-                }
-                store_.apply_history_page(page);
-                save_cache();
-                render_store();
-                if(store_.selected_conversation_id()==conversation_id) statusBar()->showMessage("Earlier messages loaded",3000);
-            }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                qApp,
+                [this, guard, conversation_id, page, client, history_epoch, generation, completions, scope, actor] {
+                    if (!guard) {
+                        return;
+                    }
+                    const auto finish = [completions](bool ok) {
+                        auto callbacks = std::move(*completions);
+                        for (const auto& callback : callbacks) {
+                            callback(ok);
+                        }
+                    };
+                    const auto pending = history_loading_.find(conversation_id);
+                    if (pending != history_loading_.end() && pending->second.provider.lock() == client &&
+                        pending->second.generation == generation && pending->second.completions == completions) {
+                        history_loading_.erase(pending);
+                    }
+                    if (shutting_down_ || client_ != client || session_generation_ != generation ||
+                        store_.account_scope() != scope || store_.current_user_id() != actor ||
+                        history_epoch != cleared_history_epochs_.value(qstr(conversation_id))) {
+                        finish(false);
+                        return;
+                    }
+                    load_older_->setEnabled(true);
+                    if (!page.ok) {
+                        append_line("[error] history page failed: " + qstr(page.error_code + " " + page.error_message));
+                        finish(false);
+                        return;
+                    }
+                    store_.apply_history_page(page);
+                    save_cache();
+                    render_store();
+                    if (store_.selected_conversation_id() == conversation_id) {
+                        statusBar()->showMessage("Earlier messages loaded", 3000);
+                    }
+                    finish(true);
+                },
+                Qt::QueuedConnection);
         }).detach();
     }
 
@@ -50423,8 +50619,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         viewer->showInChatRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem()) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow();
-            modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
-            messages_->focusMessage(id); messages_->setSearchHighlight(QString(),id); messages_->setFocus();
+            navigate_to_message(source, id);
         };
         const auto canDraw=[this,source] { return client_ && desktop_ui::preview_peer_details(*client_,source).can_send_files.value_or(false); };
         viewer->drawAllowed=[page,valid,canDraw](int) { return valid() && page->currentItem() && !page->streamingMode() && canDraw(); };
@@ -52101,9 +52296,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPushButton* advanced_poll_vote_ {nullptr};
     QPushButton* advanced_poll_close_ {nullptr};
     QPlainTextEdit* advanced_log_ {nullptr};
+    struct MessageNavigationContext {
+        std::string scope;
+        std::string conversation;
+        bool scheduled = false;
+        bool operator==(const MessageNavigationContext&) const = default;
+    };
+    MessageNavigationContext message_navigation_context_;
+    quint64 message_navigation_route_ = 0;
+    desktop_ui::MessageAnchorNavigator* message_anchor_navigator_ = nullptr;
     struct HistoryLoadRequest {
         std::weak_ptr<backend::ChatBackend> provider;
         quint64 generation = 0;
+        std::shared_ptr<std::vector<std::function<void(bool)>>> completions;
+        std::string scope;
+        std::string actor;
     };
     std::map<std::string, HistoryLoadRequest> history_loading_;
     std::shared_ptr<backend::ChatBackend> client_;

@@ -340,3 +340,15 @@ file(GLOB TELEGRAM_DOCUMENT_UI_ASSETS CONFIGURE_DEPENDS
 qt_add_resources(app_desktop desktop_document_ui_assets PREFIX "/application/documents"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents"
     FILES ${TELEGRAM_DOCUMENT_UI_ASSETS})
+
+target_sources(app_desktop PRIVATE
+    app_desktop/history/message_anchor_navigator.cpp
+    app_desktop/history/message_anchor_navigator.h
+    app_desktop/tests/message_anchor_smoke.cpp
+    app_desktop/tests/message_anchor_smoke.h)
+add_executable(message_anchor_navigator_test
+    app_desktop/history/message_anchor_navigator.cpp
+    app_desktop/history/message_anchor_navigator_test.cpp)
+target_include_directories(message_anchor_navigator_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(message_anchor_navigator_test PRIVATE Qt6::Core)
+target_compile_features(message_anchor_navigator_test PRIVATE cxx_std_20)
