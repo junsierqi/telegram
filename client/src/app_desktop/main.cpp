@@ -9,6 +9,8 @@
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/tests/real_sticker_workflow.h"
+#include "app_desktop/tests/real_media_workflow.h"
+#include "presentation/message_media_summary.h"
 #include "app_desktop/settings/account_inactivity_pane.h"
 #include "downloads/download_preferences.h"
 #include "downloads/local_download_index.h"
@@ -278,6 +280,7 @@ namespace client_downloads = telegram_like::client::downloads;
 namespace privacy = telegram_like::client::privacy;
 namespace client_media = telegram_like::client::media;
 namespace client_animation = telegram_like::client::animation;
+namespace client_presentation = telegram_like::client::presentation;
 
 QList<QPushButton*> native_emoji_section_cells(QWidget* panel,int section) {
     QList<QPushButton*> result;for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSection").toInt()==section)result.push_back(cell);return result;
@@ -9010,9 +9013,19 @@ public:
         detail_voice_list_->setFrameShape(QFrame::NoFrame);
         detail_voice_list_->setSelectionMode(QAbstractItemView::NoSelection);
         detail_media_tabs_->addTab(detail_voice_list_, "Voice");
+        detail_music_list_ = new QListWidget();
+        detail_music_list_->setObjectName("detailMusicRows");
+        detail_music_list_->setFrameShape(QFrame::NoFrame);
+        detail_music_list_->setSelectionMode(QAbstractItemView::NoSelection);
+        detail_media_tabs_->addTab(detail_music_list_, "Music");
+        detail_gifs_list_ = new QListWidget();
+        detail_gifs_list_->setObjectName("detailGifRows");
+        detail_gifs_list_->setFrameShape(QFrame::NoFrame);
+        detail_gifs_list_->setSelectionMode(QAbstractItemView::NoSelection);
+        detail_media_tabs_->addTab(detail_gifs_list_, "GIFs");
         detail_media_layout->addWidget(detail_media_tabs_);
         info_layout->addWidget(detail_media);
-        for (auto* list : {detail_media_list_, detail_files_list_, detail_links_list_, detail_voice_list_}) {
+        for (auto* list : {detail_media_list_, detail_files_list_, detail_links_list_, detail_voice_list_, detail_music_list_, detail_gifs_list_}) {
             list->setContextMenuPolicy(Qt::CustomContextMenu);
             QObject::connect(list, &QListWidget::itemClicked,
                              [this](QListWidgetItem* item) { handle_detail_row_activated(item); });
@@ -10184,7 +10197,7 @@ private:
             const bool channel=conversation.peer_kind=="channel"; auto* type=notice->findChild<QLabel*>("notificationChatType"); if(!type) { type=new QLabel(notice); type->setObjectName("notificationChatType"); } type->show(); type->setGeometry(titleLeft+(channel ? 3 : 1),11,channel ? 12 : 16,channel ? 11 : 10); type->setAttribute(Qt::WA_TransparentForMouseEvents); type->setPixmap(QPixmap::fromImage(desktop_assets::native_mask_image(channel ? "notify_channel_type" : "notify_group_type",std::clamp(qCeil(notice->devicePixelRatioF()),1,3),QColor(theme.text_primary)))); titleLeft+=(channel ? 15 : 17)+3;
         }
         auto* title=notice->findChild<QLabel*>("notificationTitle"); if(!title) { title=new QLabel(notice); title->setObjectName("notificationTitle"); } title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
-        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(text.isEmpty()) text=message.inline_mime().rfind("image/",0)==0 ? "Photo" : message.inline_mime().rfind("video/",0)==0 ? "Video" : message.inline_mime().rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
+        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(previews&&!is_sample_message_prefix(message.text,"[system]"))if(const auto summary=client_presentation::message_media_summary(message))text=*summary; if(text.isEmpty()) text=message.document_media&&message.document_media->kind==client_media::DocumentMediaKind::Animation ? "GIF" : message.inline_mime().rfind("image/",0)==0 ? "Photo" : message.inline_mime().rfind("video/",0)==0 ? "Video" : message.inline_mime().rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
         if(previews && message.formatting.has_spoilers()) text=QStringLiteral("Spoiler");
         if(previews && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
         auto* body=notice->findChild<QLabel*>("notificationBody"); if(!body) { body=new QLabel(notice); body->setObjectName("notificationBody"); } body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
@@ -10478,10 +10491,13 @@ private:
                 const auto pending = store_.add_pending_message(conversation, "[Video message]");
                 page->accept();
                 render_store();
+                const client_media::DocumentMedia document{
+                    client_media::DocumentMediaKind::VideoNote, 0, 0, 0, std::nullopt};
                 std::thread([this, guard = QPointer<DesktopWindow>(this), conversation, provider, generation, scope,
-                             pending, bytes = content.toStdString()] {
-                    const auto result = provider->send_attachment_chunked(conversation, "", "video-message.mp4",
-                        "video/mp4", bytes);
+                             pending, document, bytes = content.toStdString()] {
+                    const auto result = provider->send_attachment_chunked_with_document_media(
+                        conversation, "", "video-message.mp4", "video/mp4", bytes,
+                        document);
                     QMetaObject::invokeMethod(qApp, [this, guard, conversation, provider, generation, scope, pending, result] {
                         if (!guard || shutting_down_ || provider != client_ || generation != session_generation_
                             || scope != store_.account_scope()) return;
@@ -10499,29 +10515,76 @@ private:
     }
 
     void start_voice_capture() {
-        if(scheduled_history_active()) { show_native_toast("Scheduling voice messages isn't available for this account yet."); return; }
-        if(!client_ || store_.selected_conversation_id().empty() || selected_peer_read_only()) return;
-        voice_target_=store_.selected_conversation_id(); voice_client_=client_;
-        if(!voice_capture_->start(args_.ui_preview)) { statusBar()->showMessage(voice_capture_->error(),5000); return; }
-        voice_waveform_->clear(); composer_wrap_->hide(); voice_recording_bar_->show(); voice_recording_bar_->setFocus(Qt::OtherFocusReason); voice_timer_->start();
+        if (scheduled_history_active()) {
+            show_native_toast("Scheduling voice messages isn't available for this account yet.");
+            return;
+        }
+        if (!client_ || store_.selected_conversation_id().empty() || selected_peer_read_only()) {
+            return;
+        }
+        voice_target_ = store_.selected_conversation_id();
+        voice_client_ = client_;
+        voice_capture_generation_ = session_generation_;
+        voice_capture_scope_ = store_.account_scope();
+        voice_capture_actor_ = store_.current_user_id();
+        if (!voice_capture_->start(args_.ui_preview)) {
+            statusBar()->showMessage(voice_capture_->error(), 5000);
+            return;
+        }
+        voice_waveform_->clear();
+        composer_wrap_->hide();
+        voice_recording_bar_->show();
+        voice_recording_bar_->setFocus(Qt::OtherFocusReason);
+        voice_timer_->start();
         refresh_compose_stash();
     }
     void finish_voice_capture(bool send) {
-        if(!voice_capture_ || !voice_recording_bar_->isVisible()) return;
-        const auto wave=voice_capture_->stop(!send); voice_timer_->stop(); voice_recording_bar_->hide(); composer_wrap_->show(); composer_->setFocus();
+        if (!voice_capture_ || !voice_recording_bar_->isVisible()) {
+            return;
+        }
+        const QPointer<DesktopWindow> owner(this);
+        const auto wave = voice_capture_->stop(!send);
+        if (!owner) {
+            return;
+        }
+        voice_timer_->stop();
+        voice_recording_bar_->hide();
+        composer_wrap_->show();
+        composer_->setFocus();
         refresh_compose_stash();
-        if(!send || wave.isEmpty() || !voice_client_ || voice_client_!=client_) return;
-        const auto conversation=voice_target_; const auto client=voice_client_;
-        const auto pending=store_.add_pending_message(conversation,"[Voice message]"); render_store();
-        const std::string bytes(wave.constData(),static_cast<std::size_t>(wave.size()));
-        std::thread([this,guard=QPointer<DesktopWindow>(this),client,conversation,pending,bytes] {
-            const auto result=client->send_attachment(conversation,"","voice-message.wav","audio/wav",bytes);
-            QMetaObject::invokeMethod(qApp,[this,guard,client,conversation,pending,result] {
-                if(!guard || client_!=client || shutting_down_) return;
-                if(result.ok) store_.resolve_pending_message(conversation,pending,result);
-                else store_.fail_pending_message(conversation,pending,result.error_message);
-                save_cache(); render_store(); statusBar()->showMessage(result.ok ? "Voice message sent" : "Voice message could not be sent",3000);
-            },Qt::QueuedConnection);
+        if (!send || wave.isEmpty() || !voice_client_ || voice_client_ != client_
+            || voice_capture_generation_ != session_generation_ || voice_capture_scope_ != store_.account_scope()
+            || voice_capture_actor_ != store_.current_user_id()) {
+            return;
+        }
+        const auto conversation = voice_target_;
+        const auto client = voice_client_;
+        const auto generation = voice_capture_generation_;
+        const auto scope = voice_capture_scope_;
+        const auto actor = voice_capture_actor_;
+        const auto pending = store_.add_pending_message(conversation, "[Voice message]");
+        render_store();
+        const std::string bytes(wave.constData(), static_cast<std::size_t>(wave.size()));
+        const client_media::DocumentMedia document{
+            client_media::DocumentMediaKind::Voice, 0, 0, voice_capture_->recorded_duration_ms(), std::nullopt};
+        std::thread([this, guard = QPointer<DesktopWindow>(this), client, conversation, generation,
+                     scope, actor, pending, document, bytes] {
+            const auto result = client->send_attachment_with_document_media(conversation, "", "voice-message.wav",
+                "audio/wav", bytes, document);
+            QMetaObject::invokeMethod(qApp, [this, guard, client, conversation, generation, scope, actor, pending, result] {
+                if (!guard || client_ != client || shutting_down_ || generation != session_generation_
+                    || scope != store_.account_scope() || actor != store_.current_user_id()) {
+                    return;
+                }
+                if (result.ok) {
+                    store_.resolve_pending_message(conversation, pending, result);
+                } else {
+                    store_.fail_pending_message(conversation, pending, result.error_message);
+                }
+                save_cache();
+                render_store();
+                statusBar()->showMessage(result.ok ? "Voice message sent" : "Voice message could not be sent", 3000);
+            }, Qt::QueuedConnection);
         }).detach();
     }
 
@@ -12681,7 +12744,7 @@ private:
             QWidget#detailToggleRow { background:{surface}; }
             QLabel#detailToggleText { color:{text_primary}; font-size:14px; background:transparent; }
             QPushButton#detailNotificationToggle { border:none; background:transparent; min-width:34px; min-height:20px; max-width:34px; max-height:20px; }
-            QListWidget#detailFilesRows, QListWidget#detailLinksRows, QListWidget#detailVoiceRows { background:{surface}; border:none; outline:0; color:{text_primary}; }
+            QListWidget#detailFilesRows, QListWidget#detailLinksRows, QListWidget#detailVoiceRows, QListWidget#detailMusicRows, QListWidget#detailGifRows { background:{surface}; border:none; outline:0; color:{text_primary}; }
             QToolButton#detailAction { background:{profile_card}; border:none; border-radius:8px; color:{text_primary}; padding:4px 2px; font-size:11px; }
             QToolButton#detailAction:hover { background:{hover}; }
             QPushButton#detailFlatAction { background:transparent; border:none; text-align:left; color:{text_primary}; padding:10px 2px; }
@@ -35906,6 +35969,45 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 desktop_ui::run_real_sticker_workflow(actions);
                 std::cout << "[ok ] desktop searched, installed, favorited, synchronized and sent real service stickers\n";
+                desktop_ui::RealMediaWorkflow media_actions;
+                media_actions.service = client_;
+                media_actions.actor = store_.current_user_id();
+                media_actions.peer = "conv_media_workflow";
+                store_.set_selected_conversation(media_actions.peer);
+                conversation_->setText(qstr(media_actions.peer));
+                render_store();
+                media_actions.output_directory = qstr(args_.smoke_save_dir);
+                media_actions.uploads_idle = [this] { return attachment_uploads_ == 0; };
+                media_actions.open_profile = [this] {
+                    open_info_loaded_peer("conv_media_workflow");
+                    set_right_info_mode(RightInfoMode::Profile);
+                    return details_panel_;
+                };
+                media_actions.close_profile = [this] { set_details_panel_visible(false); };
+                media_actions.open_music_sender = [this](const QString& path) -> QDialog* {
+                    const auto prepared = prepare_desktop_file(path);
+                    if (!prepared) {
+                        return nullptr;
+                    }
+                    return show_prepared_files({*prepared}).data();
+                };
+                media_actions.send_voice_capture = [this](bool stale) {
+                    const bool previous_preview = args_.ui_preview;
+                    args_.ui_preview = true;
+                    start_voice_capture();
+                    args_.ui_preview = previous_preview;
+                    if (!voice_recording_bar_->isVisible()) {
+                        return false;
+                    }
+                    const auto generation = session_generation_;
+                    if (stale) {
+                        ++session_generation_;
+                    }
+                    finish_voice_capture(true);
+                    session_generation_ = generation;
+                    return true;
+                };
+                desktop_ui::run_real_media_workflow(media_actions);
             }
             show_native_privacy_page();
             auto* privacy = first_top_level("privacySettingsModal");
@@ -41673,10 +41775,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void open_info_loaded_peer(const std::string& id) {
         sync_info_owner();
         const auto* peer=loaded_info_conversation(id); if(!peer) return;
-        if(right_info_peer_id()==id && right_info_mode_==RightInfoMode::Profile) return;
+        if (details_panel_->isHidden()) {
+            set_details_panel_visible(true);
+        }
+        if (right_info_peer_id() == id && right_info_mode_ == RightInfoMode::Profile) {
+            return;
+        }
         InfoSubject subject; subject.loaded_id=id; subject.fallback.conversation_id=id;
         subject.fallback.peer_kind=peer->peer_kind; subject.fallback.title=peer->title;
-        if(details_panel_->isHidden()) set_details_panel_visible(true);
         info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value(),info_profile_scroll_});
         info_subject_=std::move(subject); right_info_mode_=RightInfoMode::Profile; info_profile_scroll_=0;
         ++info_context_generation_; ++media_view_generation_; detail_member_search_shown_=false;
@@ -41688,8 +41794,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         sync_info_owner();
         std::string id=str(requested);
         if(client_) { const auto details=desktop_ui::preview_peer_details(*client_,id); if(!details.user_id.empty()) id=details.user_id; }
-        if(info_subject_ && info_subject_->user_id==id && right_info_mode_==RightInfoMode::Profile) return;
-        if(details_panel_->isHidden()) set_details_panel_visible(true);
+        if (details_panel_->isHidden()) {
+            set_details_panel_visible(true);
+        }
+        if (info_subject_ && info_subject_->user_id == id && right_info_mode_ == RightInfoMode::Profile) {
+            return;
+        }
         info_back_stack_.push_back({info_subject_,right_info_mode_,detail_member_search_->text(),detail_member_search_shown_,details_panel_->verticalScrollBar()->value(),info_profile_scroll_});
         InfoSubject subject; subject.user_id=id; auto& fallback=subject.fallback;
         fallback.conversation_id=id; fallback.peer_kind="user";
@@ -42308,6 +42418,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const QSignalBlocker block(detail_member_search_); detail_member_search_->clear();
         }
         right_info_mode_ = mode;
+        if (mode == RightInfoMode::Profile) {
+            right_info_media_kind_ = "media";
+        }
         update_details_profile_panel();
         if(changed) restore_info_scroll(mode==RightInfoMode::Profile ? info_profile_scroll_ : 0);
     }
@@ -42474,7 +42587,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (detail_section_title_ != nullptr) {
             detail_section_title_->setText(profile
                 ? right_profile_label_
-                : (right_info_mode_==RightInfoMode::Requests ? QStringLiteral("Join Requests") : media ? right_media_label_ : right_members_label_));
+                : (right_info_mode_==RightInfoMode::Requests ? QStringLiteral("Join Requests")
+                    : media ? shared_media_title_for_kind(right_info_media_kind_) : right_members_label_));
         }
         detail_link_label_->setVisible(!detail_link_label_->text().isEmpty());
         detail_description_label_->setVisible(!detail_description_label_->text().isEmpty());
@@ -43050,6 +43164,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             enabled ? 0 : -1);
     }
 
+    QListWidget* shared_media_list_for_kind(const QString& kind) const {
+        if (kind == "files" || kind == "file") {
+            return detail_files_list_;
+        }
+        if (kind == "links" || kind == "link") {
+            return detail_links_list_;
+        }
+        if (kind == "voice" || kind == "audio") {
+            return detail_voice_list_;
+        }
+        if (kind == "music") {
+            return detail_music_list_;
+        }
+        if (kind == "gifs" || kind == "gif") {
+            return detail_gifs_list_;
+        }
+        return detail_media_list_;
+    }
+
+    QString shared_media_title_for_kind(const QString& kind) const {
+        if (kind == "files" || kind == "file") {
+            return "Files";
+        }
+        if (kind == "links" || kind == "link") {
+            return "Shared Links";
+        }
+        if (kind == "voice" || kind == "audio") {
+            return "Voice Messages";
+        }
+        if (kind == "music") {
+            return "Music";
+        }
+        if (kind == "gifs" || kind == "gif") {
+            return "GIFs";
+        }
+        return right_media_label_;
+    }
+
     void handle_detail_row_activated(QListWidgetItem* item) {
         if (item == nullptr) return;
         const QString kind = item->data(DetailRowKindRole).toString();
@@ -43063,8 +43215,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         if (kind == QLatin1String("right_info_mode_media")) {
-            if(!info_context_valid()) return;
+            if (!info_context_valid()) {
+                return;
+            }
+            const auto category = command.isEmpty() ? QStringLiteral("media") : command;
+            right_info_media_kind_ = category;
             set_right_info_mode(RightInfoMode::Media);
+            if (auto* list = shared_media_list_for_kind(category)) {
+                detail_media_tabs_->setCurrentWidget(list);
+                load_shared_media_page(category, 0);
+            }
             return;
         }
         if (kind == QLatin1String("right_info_security")) {
@@ -43089,7 +43249,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             run_service_command(command);
             return;
         }
-        if(kind==QLatin1String("media") && !message_id.isEmpty() && !attachment_id.isEmpty()
+        if((kind==QLatin1String("media") || kind == "gif") && !message_id.isEmpty() && !attachment_id.isEmpty()
             && open_photo_viewer(message_id,right_info_peer_id())) return;
         if (!message_id.isEmpty()) {
             if(info_subject_ && right_info_peer_id()!=store_.selected_conversation_id() && !open_info_chat()) return;
@@ -43097,8 +43257,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             messages_->setSearchHighlight(QString(), message_id);
         }
         if ((kind == QLatin1String("file") || kind == QLatin1String("media")
-             || kind == QLatin1String("voice")) && !attachment_id.isEmpty()) {
+             || kind == QLatin1String("voice") || kind == "music" || kind == "gif") && !attachment_id.isEmpty()) {
             attachment_id_->setText(attachment_id);
+            if (kind == "music") {
+                toggle_voice_playback(message_id, 0);
+                return;
+            }
             statusBar()->showMessage("Attachment selected", 1800);
             return;
         }
@@ -43370,6 +43534,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         clear_detail_list(detail_files_list_);
         clear_detail_list(detail_links_list_);
         clear_detail_list(detail_voice_list_);
+        clear_detail_list(detail_music_list_);
+        clear_detail_list(detail_gifs_list_);
         const QString media_label = is_channel
             ? QStringLiteral("Shared Media, Gifts and Links")
             : (is_group ? QStringLiteral("Shared Media") : QStringLiteral("Shared Media"));
@@ -43387,11 +43553,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
         const bool detail_mode = right_info_mode_ == RightInfoMode::Media;
         if(!detail_mode && detail_media_tabs_) detail_media_tabs_->setCurrentWidget(detail_media_list_);
+        if (detail_mode && detail_media_tabs_) {
+            detail_media_tabs_->setCurrentWidget(shared_media_list_for_kind(right_info_media_kind_));
+        }
         if(detail_media_tabs_ && detail_mode) { detail_media_tabs_->setMinimumHeight(0); detail_media_tabs_->setMaximumHeight(QWIDGETSIZE_MAX); }
         int media_count = 0;
         int file_count = 0;
         int link_count = 0;
         int voice_count = 0;
+        int music_count = 0;
+        int gif_count = 0;
         int poll_count = 0;
         for (const auto& message : conversation.messages) {
             if (message.deleted) continue;
@@ -43408,8 +43579,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
             }
             if (message.attachment_id.empty()) continue;
-            if (message.inline_mime().starts_with("image/")
-                || message.inline_mime().starts_with("video/")) {
+            const auto category = client_media::shared_media_category(message.document_media, message.mime_type);
+            if (category == client_media::SharedMediaCategory::PhotoVideo) {
                 ++media_count;
                 if (detail_mode) {
                     add_detail_row(detail_media_list_, QStringLiteral("photo"),
@@ -43418,7 +43589,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                    qstr(message.message_id),
                                    qstr(message.attachment_id));
                 }
-            } else if (message.inline_mime().starts_with("audio/")) {
+            } else if (category == client_media::SharedMediaCategory::Audio
+                || category == client_media::SharedMediaCategory::Voice
+                || category == client_media::SharedMediaCategory::VideoNote) {
                 ++voice_count;
                 if (detail_mode) {
                     add_detail_row(detail_voice_list_, QStringLiteral("voice"),
@@ -43427,7 +43600,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                    qstr(message.message_id),
                                    qstr(message.attachment_id));
                 }
-            } else {
+            } else if (category == client_media::SharedMediaCategory::Music) {
+                ++music_count;
+                if (detail_mode) {
+                    add_detail_row(detail_music_list_, "music", message_row_label(message, "Music"),
+                        "music", qstr(message.message_id), qstr(message.attachment_id));
+                }
+            } else if (category == client_media::SharedMediaCategory::Animation) {
+                ++gif_count;
+                if (detail_mode) {
+                    add_detail_row(detail_gifs_list_, "gifs", message_row_label(message, "GIF"),
+                        "gif", qstr(message.message_id), qstr(message.attachment_id));
+                }
+            } else if (category == client_media::SharedMediaCategory::File) {
                 ++file_count;
                 if (detail_mode) {
                     add_detail_row(detail_files_list_, QStringLiteral("files"),
@@ -43442,32 +43627,39 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             auto add_count_row = [this](const QString& icon_key,
                                         int count,
                                         const QString& singular,
-                                        const QString& plural) {
+                                        const QString& plural,
+                                        const QString& category = {}) {
                 if (count <= 0) return;
                 add_detail_row(detail_media_list_, icon_key,
                                QStringLiteral("%1 %2").arg(count).arg(count == 1 ? singular : plural),
-                               QStringLiteral("right_info_mode_media"));
+                               QStringLiteral("right_info_mode_media"), {}, {}, {}, category);
             };
             add_count_row(QStringLiteral("photo"), media_count,
-                          QStringLiteral("photo"), QStringLiteral("photos"));
+                          QStringLiteral("photo"), QStringLiteral("photos"), "media");
             add_count_row(QStringLiteral("files"), file_count,
-                          QStringLiteral("file"), QStringLiteral("files"));
+                          QStringLiteral("file"), QStringLiteral("files"), "files");
             add_count_row(QStringLiteral("link"), link_count,
-                          QStringLiteral("shared link"), QStringLiteral("shared links"));
+                          QStringLiteral("shared link"), QStringLiteral("shared links"), "links");
             add_count_row(QStringLiteral("voice"), voice_count,
-                          QStringLiteral("voice message"), QStringLiteral("voice messages"));
+                          QStringLiteral("voice message"), QStringLiteral("voice messages"), "voice");
+            add_count_row("music", music_count, "music file", "music files", "music");
+            add_count_row("gifs", gif_count, "GIF", "GIFs", "gifs");
             add_count_row(QStringLiteral("poll"), poll_count,
                           QStringLiteral("poll"), QStringLiteral("polls"));
             fit_detail_list(detail_media_list_);
             fit_detail_list(detail_files_list_);
             fit_detail_list(detail_links_list_);
             fit_detail_list(detail_voice_list_);
+            fit_detail_list(detail_music_list_);
+            fit_detail_list(detail_gifs_list_);
             return;
         }
         if (media_count == 0) add_detail_row(detail_media_list_, QStringLiteral("photo"), QStringLiteral("No media yet"));
         if (file_count == 0) add_detail_row(detail_files_list_, QStringLiteral("files"), QStringLiteral("No files yet"));
         if (link_count == 0) add_detail_row(detail_links_list_, QStringLiteral("link"), QStringLiteral("No links yet"));
         if (voice_count == 0) add_detail_row(detail_voice_list_, QStringLiteral("voice"), QStringLiteral("No voice messages yet"));
+        if (music_count == 0) add_detail_row(detail_music_list_, "music", "No music yet");
+        if (gif_count == 0) add_detail_row(detail_gifs_list_, "gifs", "No GIFs yet");
         if (poll_count > 0) {
             add_detail_row(detail_media_list_, QStringLiteral("poll"),
                            QStringLiteral("%1 poll%2")
@@ -43491,11 +43683,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                            QStringLiteral("Load voice from server"),
                            QStringLiteral("shared_media_more"),
                            {}, {}, {}, QStringLiteral("voice"));
+            add_detail_row(detail_music_list_, "download", "Load music from server", "shared_media_more",
+                {}, {}, {}, "music");
+            add_detail_row(detail_gifs_list_, "download", "Load GIFs from server", "shared_media_more",
+                {}, {}, {}, "gifs");
         }
         fit_detail_list(detail_media_list_);
         fit_detail_list(detail_files_list_);
         fit_detail_list(detail_links_list_);
         fit_detail_list(detail_voice_list_);
+        fit_detail_list(detail_music_list_);
+        fit_detail_list(detail_gifs_list_);
     }
 
     void load_shared_media_page(const QString& kind, int offset) {
@@ -43535,6 +43733,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     target = detail_links_list_;
                     icon = QStringLiteral("link");
                     row_kind = QStringLiteral("link");
+                } else if (result.kind == "music") {
+                    target = detail_music_list_;
+                    icon = "music";
+                    row_kind = "music";
+                } else if (result.kind == "gifs" || result.kind == "gif") {
+                    target = detail_gifs_list_;
+                    icon = "gifs";
+                    row_kind = "gif";
                 } else if (result.kind == "voice" || result.kind == "audio") {
                     target = detail_voice_list_;
                     icon = QStringLiteral("voice");
@@ -43602,6 +43808,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             target = detail_links_list_;
             icon = QStringLiteral("link");
             row_kind = QStringLiteral("link");
+        } else if (normalized == "music") {
+            target = detail_music_list_;
+            icon = "music";
+            row_kind = "music";
+        } else if (normalized == "gif" || normalized == "gifs") {
+            target = detail_gifs_list_;
+            icon = "gifs";
+            row_kind = "gif";
         } else if (normalized == QLatin1String("voice") || normalized == QLatin1String("audio")) {
             target = detail_voice_list_;
             icon = QStringLiteral("voice");
@@ -43626,6 +43840,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 matches = !message.attachment_id.empty()
                     && client_media::shared_media_category(message.document_media, message.mime_type)
                         == client_media::SharedMediaCategory::Audio;
+                const auto category = client_media::shared_media_category(message.document_media, message.mime_type);
+                matches = matches || (!message.attachment_id.empty()
+                    && (category == client_media::SharedMediaCategory::Voice
+                        || category == client_media::SharedMediaCategory::VideoNote));
+            } else if (row_kind == "music") {
+                matches = !message.attachment_id.empty()
+                    && client_media::shared_media_category(message.document_media, message.mime_type)
+                        == client_media::SharedMediaCategory::Music;
+            } else if (row_kind == "gif") {
+                matches = !message.attachment_id.empty()
+                    && client_media::shared_media_category(message.document_media, message.mime_type)
+                        == client_media::SharedMediaCategory::Animation;
             } else {
                 matches = !message.attachment_id.empty()
                     && client_media::shared_media_category(message.document_media, message.mime_type)
@@ -44724,7 +44950,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     : qstr(last.text);
                 const bool service_text=is_sample_message_prefix(last.text,"[system]");
                 const auto clean_text=last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
-                    : service_text ? text.mid(8).trimmed() : text;
+                    : service_text ? text.mid(8).trimmed() : client_presentation::message_media_summary(last).value_or(text);
                 snippet = !service_text && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup") && !sender.isEmpty() ? sender + QStringLiteral(": ") + clean_text : clean_text;
                 if (last.created_at_ms > 0) {
                     const auto dt = QDateTime::fromMSecsSinceEpoch(last.created_at_ms);
@@ -45424,6 +45650,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QString text = message.text.empty()
                 ? (message.filename.empty() ? QStringLiteral("Message") : qstr(message.filename))
                 : qstr(message.text);
+            if(const auto summary=client_presentation::message_media_summary(message))text=*summary;
             text.replace(QLatin1Char('\n'), QLatin1Char(' '));
             return text.left(96);
         }
@@ -46009,6 +46236,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto author=message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id;
                 title=sender_names_.value(qstr(author),author==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
                 preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
+                if(const auto summary=client_presentation::message_media_summary(message))preview=*summary;
                 if(message.formatting.has_spoilers()) preview=QStringLiteral("Spoiler");
                 if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id));
             }
@@ -48135,13 +48363,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto remaining=std::make_shared<std::vector<PreparedDesktopFile>>(); const auto retainedCaption=std::make_shared<QString>(captionText); const auto outstanding=std::make_shared<int>(int(files.size()));
         namespace media = ::telegram_like::client::media;
         std::vector<std::optional<media::DocumentMedia>> document_media(files.size());
-        if (live && owner->capabilities().document_media_upload) {
+        if (owner->capabilities().document_media_upload) {
             for (size_t i = 0; i < files.size(); ++i) {
                 const auto& file = files[i];
-                if (file.document_media && media::valid_document_media_for_mime(*file.document_media, str(file.mime))) {
-                    document_media[i] = file.document_media;
-                } else if (file.as_document && prepared_desktop_compressible_media(file)) {
+                if (file.as_document && prepared_desktop_compressible_media(file)) {
                     document_media[i] = media::DocumentMedia{media::DocumentMediaKind::File};
+                } else if (file.document_media && media::valid_document_media_for_mime(*file.document_media, str(file.mime))) {
+                    document_media[i] = file.document_media;
+                } else if (file.mime.startsWith("audio/")) {
+                    document_media[i] = media::DocumentMedia{media::DocumentMediaKind::Music};
                 } else if (file.video_gifv && !file.as_document && file.mime == "video/mp4") {
                     document_media[i] = media::normalized_document_media(media::DocumentMedia{
                         media::DocumentMediaKind::Animation, file.dimensions.width(),
@@ -49591,6 +49821,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QTimer* voice_timer_=nullptr;
     std::string voice_target_;
     std::shared_ptr<backend::ChatBackend> voice_client_;
+    quint64 voice_capture_generation_ = 0;
+    std::string voice_capture_scope_;
+    std::string voice_capture_actor_;
     QPointer<NativeEmojiPanel> native_emoji_popup_;
     std::function<bool()> native_emoji_actor_valid_;
     bool emoji_dock_enabled_=false,emoji_dock_switching_=false;
@@ -49888,6 +50121,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     QString right_profile_label_ {QStringLiteral("Info")};
     QString right_media_label_ {QStringLiteral("Shared Media")};
+    QString right_info_media_kind_ {QStringLiteral("media")};
     QString right_members_label_ {QStringLiteral("Members")};
     QLabel* detail_avatar_label_ {nullptr};
     NativePeerTitle* detail_title_label_ {nullptr};
@@ -49928,6 +50162,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QListWidget* detail_files_list_ {nullptr};
     QListWidget* detail_links_list_ {nullptr};
     QListWidget* detail_voice_list_ {nullptr};
+    QListWidget* detail_music_list_ {nullptr};
+    QListWidget* detail_gifs_list_ {nullptr};
     QWidget* detail_members_section_ {nullptr};
     QWidget* detail_members_header_=nullptr;
     QWidget* detail_requests_section_=nullptr;

@@ -63,6 +63,7 @@ int main(int argc, char** argv) {
             && media::is_music(music, "audio/wav", "voice-message.wav")
             && media::is_video_note(video_note, "video/mp4", "clip.mp4")
             && media::is_voice_message({}, "audio/wav", "voice-message.wav")
+            && media::is_video_note({}, "video/mp4", "VIDEO-MESSAGE.MP4")
             && !media::is_voice_message({}, "audio/wav", "track.wav"),
             "Normalized media type lost precedence over legacy filename conventions");
         require(media::shared_media_category(voice, "audio/wav") == media::SharedMediaCategory::Voice

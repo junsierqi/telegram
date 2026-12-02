@@ -84,16 +84,29 @@ normalized_document_media(std::optional<DocumentMedia> value) {
            mime == "video/mp4";
 }
 
+[[nodiscard]] constexpr bool legacy_recording_filename(std::string_view filename, std::string_view prefix) {
+    if (filename.size() < prefix.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < prefix.size(); ++i) {
+        const char character = filename[i] >= 'A' && filename[i] <= 'Z' ? filename[i] + ('a' - 'A') : filename[i];
+        if (character != prefix[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] inline bool is_voice_message(const std::optional<DocumentMedia>& value,
     std::string_view mime, std::string_view filename = {}) {
     return value ? value->kind == DocumentMediaKind::Voice && valid_document_media_for_mime(*value, mime)
-                 : mime.starts_with("audio/") && filename.starts_with("voice-message.");
+                 : mime.starts_with("audio/") && legacy_recording_filename(filename, "voice-message.");
 }
 
 [[nodiscard]] inline bool is_video_note(const std::optional<DocumentMedia>& value,
     std::string_view mime, std::string_view filename = {}) {
     return value ? value->kind == DocumentMediaKind::VideoNote && valid_document_media_for_mime(*value, mime)
-                 : mime.starts_with("video/") && filename.starts_with("video-message.");
+                 : mime.starts_with("video/") && legacy_recording_filename(filename, "video-message.");
 }
 
 [[nodiscard]] inline bool is_music(const std::optional<DocumentMedia>& value,

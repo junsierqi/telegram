@@ -598,6 +598,7 @@ public:
     [[nodiscard]] QString error() const;
     float takeLevel();
     [[nodiscard]] int elapsedSeconds() const;
+    [[nodiscard]] qint64 recorded_duration_ms() const;
     QByteArray stop(bool discard = false);
 signals:
     void errorOccurred(QString error);

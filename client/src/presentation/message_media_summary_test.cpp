@@ -39,5 +39,17 @@ int main(int argc,char** argv){
     SummaryTranslation translator;check(QCoreApplication::installTranslator(&translator));check(presentation::message_media_summary(m)=="Eliminado");m.deleted=false;m.attachment_id="opaque";m.mime_type="image/webp";m.document_media->sticker->alt=emoji.toStdString();
     check(presentation::message_media_summary(m)=="Pegatina ("+emoji+")");m.document_media->sticker->alt.clear();check(presentation::message_media_summary(m)=="Pegatina");
     m.document_media.reset();m.mime_type="image/gif";m.text="caption";check(presentation::message_media_summary(m)=="caption :: GIF");QCoreApplication::removeTranslator(&translator);
-    std::cout<<"[ok] shared QtCore known document summaries/source sticker-alt/GIF-caption-hide/no MIME promotion/literal/deleted/owned values/dynamic translation\n";
+    m.text.clear();
+    m.mime_type = "audio/wav";
+    m.filename = "recording.wav";
+    m.document_media = media::DocumentMedia{media::DocumentMediaKind::Voice};
+    check(presentation::message_media_summary(m) == "Voice message");
+    m.filename = "voice-message.wav";
+    m.document_media = media::DocumentMedia{media::DocumentMediaKind::Music};
+    check(presentation::message_media_summary(m) == "voice-message.wav");
+    m.mime_type = "video/mp4";
+    m.filename = "clip.mp4";
+    m.document_media = media::DocumentMedia{media::DocumentMediaKind::VideoNote};
+    check(presentation::message_media_summary(m) == "Video message");
+    std::cout<<"[ok] shared QtCore known document summaries/voice-music-video-note/source sticker-alt/GIF-caption-hide/no MIME promotion/literal/deleted/owned values/dynamic translation\n";
 }

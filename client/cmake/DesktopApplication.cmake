@@ -58,6 +58,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
     app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
     app_desktop/tests/real_sticker_workflow.cpp app_desktop/tests/real_sticker_workflow.h
+    app_desktop/tests/real_media_workflow.cpp app_desktop/tests/real_media_workflow.h
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
     app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
     app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h
@@ -98,6 +99,16 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_template_history.cpp app_desktop/desktop_template_history.h
     app_desktop/desktop_rich_markdown.cpp app_desktop/desktop_rich_html.cpp
     app_desktop/preview_backend.cpp app_desktop/preview_backend.h)
+qt_add_resources(app_desktop desktop_shared_media_assets
+    PREFIX "/application/shared_media"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/shared_media"
+    FILES
+        app_desktop/assets/application/shared_media/music.png
+        app_desktop/assets/application/shared_media/music@2x.png
+        app_desktop/assets/application/shared_media/music@3x.png
+        app_desktop/assets/application/shared_media/gifs.png
+        app_desktop/assets/application/shared_media/gifs@2x.png
+        app_desktop/assets/application/shared_media/gifs@3x.png)
 qt_add_resources(app_desktop desktop_sticker_assets
     PREFIX "/application/stickers"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/stickers"
@@ -108,7 +119,7 @@ qt_add_resources(app_desktop desktop_sticker_assets
         app_desktop/assets/application/stickers/unfavorite.png
         app_desktop/assets/application/stickers/unfavorite@2x.png
         app_desktop/assets/application/stickers/unfavorite@3x.png)
-target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_sticker_playback)
+target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_sticker_playback chat_client_presentation)
 find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
 target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
 add_executable(app_desktop_animation_policy_test

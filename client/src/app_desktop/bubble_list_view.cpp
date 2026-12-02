@@ -1,3 +1,4 @@
+#include "presentation/message_media_summary.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/bubble_list_view.h"
@@ -127,8 +128,7 @@ bool native_video(const QModelIndex& index) {
 }
 
 bool native_video_note(const QModelIndex& index) {
-    return native_video(index) && index.data(BubbleMessageModel::FilenameRole).toString()
-        .startsWith(QStringLiteral("video-message."), Qt::CaseInsensitive);
+    return native_video(index) && index.data(BubbleMessageModel::VideoNoteDocumentRole).toBool();
 }
 
 bool native_gif(const QModelIndex& index) {
@@ -850,6 +850,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             const auto& other=messages_[target];
             if(other.deleted) return QStringLiteral("Deleted message");
             if(other.formatting.has_spoilers()) return QStringLiteral("Spoiler");
+            if(const auto summary=presentation::message_media_summary(other))return *summary;
             if(other.text.empty() && !other.attachment_id.empty()) return other.inline_mime().rfind("audio/",0)==0 ? QStringLiteral("Voice message") : other.inline_mime().rfind("image/",0)==0 ? QStringLiteral("Photo") : QString::fromStdString(other.filename);
             return QString::fromStdString(other.text);
         }
@@ -896,7 +897,21 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case BottomForwardsRole: return sample_metadata_enabled_ ? parsed_meta_count(QString::fromStdString(m.text), QStringLiteral("forwards")) : 0;
         case VoicePlayingRole: return active_voice_id_==QString::fromStdString(m.message_id) && voice_playing_;
         case VoicePositionRole: return active_voice_id_==QString::fromStdString(m.message_id) ? voice_position_ : qint64(0);
-        case VoiceDurationRole: return voice_durations_.value(QString::fromStdString(conversation_id_+"/"+m.message_id));
+        case VoiceDurationRole: {
+            const auto cached = voice_durations_.value(QString::fromStdString(conversation_id_ + "/" + m.message_id), -1);
+            if (cached >= 0) {
+                return cached;
+            }
+            return m.document_media && (media::is_voice_message(m.document_media, m.mime_type, m.filename)
+                || media::is_music(m.document_media, m.mime_type, m.filename))
+                ? qint64(m.document_media->duration_ms) : qint64(0);
+        }
+        case VoiceDocumentRole:
+            return !m.deleted && media::is_voice_message(m.document_media, m.mime_type, m.filename);
+        case MusicDocumentRole:
+            return !m.deleted && media::is_music(m.document_media, m.mime_type, m.filename);
+        case VideoNoteDocumentRole:
+            return !m.deleted && media::is_video_note(m.document_media, m.mime_type, m.filename);
         case AnimatedDocumentRole: return !m.deleted&&media::is_animation(m.document_media,m.mime_type);
         case StickerDocumentRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type);
         case StickerLoadedRole:return !m.deleted&&media::is_sticker(m.document_media,m.mime_type)&&!sticker_frames_.value(QString::fromStdString(m.message_id)).image.isNull();
@@ -966,6 +981,8 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {VideoDurationRole, "videoDuration"},
         {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},{AnimatedDocumentRole,"animatedDocument"},
         {StickerDocumentRole,"stickerDocument"},{StickerLoadedRole,"stickerLoaded"},{StickerErrorRole,"stickerError"},{StickerAltRole,"stickerAlt"},{StickerSetIdRole,"stickerSetId"},
+        {VoiceDocumentRole, "voiceDocument"}, {MusicDocumentRole, "musicDocument"},
+        {VideoNoteDocumentRole, "videoNoteDocument"},
         {SizeBytesRole,     "sizeBytes"},
         {BottomViewsRole,   "bottomViews"},
         {BottomRepliesRole, "bottomReplies"},
@@ -1729,7 +1746,7 @@ void BubbleDelegate::paint(QPainter* painter,
     if(layout.fileCardHeight>0) {
         const int documentTopMinus=native_document(index)&&layout.senderHeight+layout.forwardedHeight+layout.replyHeight>0?6:0;
         y-=documentTopMinus;
-        const QRect card(content.left(),y,content.width(),44); const QRect circle(card.left()+1,card.top(),44,44); const bool audio=mimeType.startsWith("audio/"); const bool voice=audio && (filename.startsWith("voice") || text.startsWith("[Voice message]"));
+        const QRect card(content.left(),y,content.width(),44); const QRect circle(card.left()+1,card.top(),44,44); const bool audio=mimeType.startsWith("audio/"); const bool voice=index.data(BubbleMessageModel::VoiceDocumentRole).toBool();
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }

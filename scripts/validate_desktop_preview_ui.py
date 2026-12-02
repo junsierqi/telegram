@@ -58,8 +58,9 @@ def main() -> int:
     parser.add_argument('--theme', choices=('light', 'dark'), default='light')
     parser.add_argument('--platform', choices=('offscreen', 'windows'), default='offscreen', help='Qt platform for isolated native frontend checks')
     parser.add_argument('--scale-factor', type=float, default=1, help='Qt scale for actual high-DPR controls and screenshots')
-    parser.add_argument("--timeout", type=int, default=720,
-                        help="Time limit in seconds for the multi-page Qt interaction suite")
+    # The expanded photo/language suite completed in301.7s in pass176.
+    # Keep a bounded margin without dropping checks or changing pixel limits.
+    parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     parser.add_argument('--video-fixture', type=Path, help='Additional local video for sustained files/editor lifecycle regression; recorded by content hash')
@@ -81,14 +82,21 @@ def main() -> int:
         raise SystemExit('Build app_desktop first.')
     suffix = '-quotes' if args.quotes else '-polls' if args.polls else '-gifts' if args.gifts else '-format' if args.format else '-timeline' if args.timeline else '-shortcuts' if args.shortcuts else ('-tray' if args.tray else '-boost' if args.boost else '-checklist' if args.checklist else '-manage' if args.manage else '-sharing' if args.sharing else '-notifications' if args.notifications else '-calls' if args.calls else '-colors' if args.colors else '-proxy' if args.proxy else '-login' if args.login else '-profile' if args.profile else '-contacts' if args.contacts else '-mime' if args.mime else '-covers' if args.covers else '-typing' if args.typing else '-power' if args.power else '-media' if args.media else '-birthday' if args.birthday else '-group' if args.group else '-photo' if args.photo else '-language' if args.language else '-channel' if args.channel else '') + ('-dark' if args.theme == 'dark' else '')
     args.output_dir = args.output_dir or REPO / ('artifacts/desktop-ui5-preview' + suffix + ('-windows' if args.platform == 'windows' else ''))
-    inputs = [REPO / 'client/src/CMakeLists.txt',
+    code_extensions = {'.cpp', '.cc', '.c', '.h', '.hpp', '.inc', '.qml', '.qrc'}
+    inputs = [REPO / 'CMakeLists.txt', REPO / 'client/src/CMakeLists.txt',
+              REPO / 'client/core/CMakeLists.txt',
+              *sorted((REPO / 'client/cmake').rglob('*.cmake')),
+              *sorted((REPO / 'third_party/qrcodegen').glob('*')),
+              *sorted(path for path in (REPO / 'third_party/tlottie').rglob('*')
+                      if path.suffix in {'.rs', '.h'} or path.name == 'UPSTREAM.json'),
+              *sorted(path for path in (REPO / 'third_party/ffmpeg').rglob('*')
+                      if path.suffix == '.h' or path.name == 'UPSTREAM.json'),
               REPO / 'scripts/validate_desktop_prepared_archive.py',
               REPO / 'client/src/app_desktop/native_media_layout_cases.json',
-              *sorted((REPO / 'client/src/app_desktop').glob('*.cpp')),
-              *sorted((REPO / 'client/src/app_desktop').glob('*.h')),
-              *sorted((REPO / 'client/src/backend').glob('*.h')),
+              *sorted(path for path in (REPO / 'client/src').rglob('*') if path.suffix in code_extensions),
+              *sorted((REPO / 'client/src/animation/tests/fixtures').rglob('*')),
               *sorted((REPO / 'client/src/app_desktop/assets').rglob('*'))]
-    inputs = [path for path in inputs if path.is_file()]
+    inputs = sorted({path for path in inputs if path.is_file()})
     stale = [str(path.relative_to(REPO)) for path in inputs if path.stat().st_mtime_ns > args.binary.stat().st_mtime_ns]
     if stale:
         print('[FAIL] preview binary predates source inputs: ' + ', '.join(stale))

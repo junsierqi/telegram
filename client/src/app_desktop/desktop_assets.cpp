@@ -80,6 +80,8 @@ const QHash<QString, QString>& icon_paths() {
 }
 
 QString icon_resource_base(const QString& key) {
+    if (key == QLatin1String("music")) return QStringLiteral(":/application/shared_media/music");
+    if (key == QLatin1String("gifs")) return QStringLiteral(":/application/shared_media/gifs");
     if(key==QLatin1String("story_video_pause")) return QStringLiteral(":/controls/story_video_pause");
     if(key==QLatin1String("story_volume_off")) return QStringLiteral(":/controls/story_volume_off");
     if(key==QLatin1String("story_volume_small")) return QStringLiteral(":/controls/story_volume_small");

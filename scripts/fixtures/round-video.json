@@ -1,0 +1,26 @@
+{
+  "purpose": "Synthetic square video-note fixture; no camera or user content",
+  "command": [
+    "ffmpeg",
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    "color=c=0x0088ff:s=64x64:r=4:d=1",
+    "-an",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-movflags",
+    "+faststart",
+    "scripts\\fixtures\\round-video.mp4"
+  ],
+  "width": 64,
+  "height": 64,
+  "duration_ms": 1000,
+  "sha256": "71d1600a660fb26fe4a88286f3450c4705b7cf2a0994b00d2b7fe09af1a03e2d"
+}

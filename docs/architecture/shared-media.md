@@ -28,8 +28,10 @@ document kinds. Voice/music accept audio MIME types and no image dimensions;
 video notes accept MP4 and square or unknown dimensions. They retain the existing
 duration bounds. Explicit types take precedence over legacy filename conventions
 in group rights and voice privacy. Legacy audio without attributes remains in
-the existing aggregate group. Desktop recording, presentation and media navigation
-integration are still being completed; these contracts do not certify all UI.
+the existing aggregate group. Desktop recording, message roles, shared summaries, export filters and Music/Voice/GIF
+profile navigation now consume these attributes. Both the working tree and the
+isolated candidate passed 113 real desktop workflows on Qt 6.11.3; this does not
+certify every native layout or playback feature.
 
 Real C++/Python tests cover category queries before process shutdown and file
 classification after service restart. The desktop sticker workflow also checks
@@ -51,3 +53,38 @@ Legacy voice and round-video classification still uses the existing filename
 convention when attributes are absent. The real C++ service chain additionally
 checks normalized upload replies, push delivery, shared-media membership, local
 cache reload and file bytes after Python process restart.
+
+Desktop voice capture snapshots the backend, account, actor and session generation
+at recording start and rejects stale sends and replies. Its duration is derived
+from captured PCM bytes, sample rate and sample format; an empty recording is
+not sent. The integration fixture checks the returned duration against the actual
+WAV header. Round-video capture sends the normalized kind with unknown dimensions
+and duration until that data is available; it does not infer them from wall time.
+
+Profile counts use the normalized categories, and the Music/Voice/GIF entries
+select their own list and request the matching service category. Closing and
+reopening the same peer now shows the profile before the already-loaded shortcut.
+Native music and GIF masks were imported byte-for-byte at 1x/2x/3x from the pinned
+reference, with a reproducible import/verification script. Media source fixtures
+use a separate conversation so normal attachment sends cannot consume the draft
+reserved for the existing draft-recovery regression.
+
+Chat-history archives retain normalized document attributes using the shared
+codec and honor voice, file/music and round-video selections independently of
+filenames. Original bytes are checked in the real desktop integration. SQLite,
+JSON and an owned temporary PostgreSQL instance passed media permissions,
+forwarding, voice privacy, rejected-write cleanup, delivery revalidation and
+restart checks. Linux core compilation was not repeated locally because CMake
+is absent in WSL; remote CI remains unverified.
+
+Still open: persisted waveform/title/performer attributes, the full music player
+and playlist behavior, native media grids/row layouts, and whole-page/high-DPI
+acceptance. Existing legacy MIME-only audio remains in the compatibility group;
+these changes do not rewrite historical media or certify the full desktop UI.
+
+The affected working-tree desktop also passed the full preview regression in
+443 seconds on Qt 6.11.3 with source/binary coherence checks. This covers runtime
+regression and component interactions; the recorded result explicitly leaves
+pixel parity unaccepted. The source guard now includes shared core sources,
+nested UI/test modules and pinned renderer sources instead of only top-level
+desktop files. It was checked to reject a binary predating portable media edits.

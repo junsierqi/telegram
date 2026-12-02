@@ -1,6 +1,7 @@
 #include "app_desktop/desktop_chat_export.h"
 
 #include "backend/chat_backend.h"
+#include "transport/document_media_codec.h"
 
 #include <QDir>
 #include <QFile>
@@ -25,9 +26,14 @@ namespace {
 // browser-recognized suffix. Arbitrary files are saved as opaque downloads.
 std::pair<int, QString> attachment_type(const backend::SyncedMessage& message) {
     const auto mime = QString::fromStdString(message.mime_type).toLower();
-    const auto name = QString::fromStdString(message.filename).toLower();
     if (media::is_sent_as_file(message.document_media)) {
         return {6, ".bin"};
+    }
+    if (media::is_voice_message(message.document_media, message.mime_type, message.filename)) {
+        return {2, mime == "audio/wav" ? ".wav" : mime == "audio/ogg" ? ".ogg" : ".bin"};
+    }
+    if (media::is_video_note(message.document_media, message.mime_type, message.filename)) {
+        return {3, mime == "video/mp4" ? ".mp4" : ".bin"};
     }
     if (media::is_sticker(message.document_media, message.mime_type)) {
         return {4, mime == "image/webp" ? ".webp" : mime == "video/webm" ? ".webm" : ".tgs"};
@@ -43,11 +49,7 @@ std::pair<int, QString> attachment_type(const backend::SyncedMessage& message) {
     if (mime == "image/png") return {0, ".png"};
     if (mime == "image/webp") return {0, ".webp"};
     if (mime.startsWith("image/")) return {0, ".bin"};
-    if (mime.startsWith("video/") && name.startsWith("video-message."))
-        return {3, mime == "video/mp4" ? ".mp4" : ".bin"};
     if (mime.startsWith("video/")) return {1, mime == "video/mp4" ? ".mp4" : ".bin"};
-    if (mime.startsWith("audio/") && name.startsWith("voice-message."))
-        return {2, mime == "audio/wav" ? ".wav" : ".bin"};
     return {6, ".bin"};
 }
 
@@ -95,9 +97,17 @@ QJsonObject message_json(const backend::SyncedMessage& message, const ExportedAt
             {"conversation_id", from_string(message.forwarded_from_conversation_id)}});
     }
     if (!message.attachment_id.empty()) {
-        row.insert("attachment", QJsonObject{{"name", from_string(message.filename)},
+        QJsonObject attachment{{"name", from_string(message.filename)},
             {"mime_type", from_string(message.mime_type)}, {"size_bytes", static_cast<qint64>(message.size_bytes)},
-            {"file", attachments.file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(attachments.file)}});
+            {"file", attachments.file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(attachments.file)}};
+        if (message.document_media) {
+            const auto attributes = QJsonDocument::fromJson(QByteArray::fromStdString(
+                transport::document_media_json(*message.document_media)));
+            if (attributes.isObject()) {
+                attachment.insert("document_media", attributes.object());
+            }
+        }
+        row.insert("attachment", attachment);
     }
     if (const auto& poll = message.poll) {
         QJsonArray choices;

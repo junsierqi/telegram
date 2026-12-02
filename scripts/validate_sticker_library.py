@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_channel_service import error
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType, ServiceError
 from server.server.services.attachment_store import AttachmentBlobStore
@@ -39,20 +40,8 @@ def upload_sticker(
     bob: Peer, *, filename: str = "smile.webp", mime_type: str = "image/webp",
     contents: bytes = WEBP, document: dict | None = None,
 ) -> dict:
-    initialized = bob.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
-        "conversation_id": "conv_alice_bob", "filename": filename,
-        "mime_type": mime_type, "total_size_bytes": len(contents),
-        "options": {"document_media": document if document is not None else DOCUMENT},
-    })
-    assert initialized["type"] == "attachment_upload_init_response", initialized["payload"]
-    upload_id = initialized["payload"]["upload_id"]
-    chunk = bob.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST, {
-        "upload_id": upload_id, "sequence": 0, "content_b64": base64.b64encode(contents).decode(),
-    })
-    assert chunk["type"] == "attachment_upload_chunk_ack", chunk["payload"]
-    sent = bob.request(MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {"upload_id": upload_id, "caption": ""})
-    assert sent["type"] == "message_deliver", sent["payload"]
-    return sent["payload"]
+    return upload_document(bob, conversation_id="conv_alice_bob", filename=filename,
+        mime_type=mime_type, contents=contents, document=document if document is not None else DOCUMENT)
 
 
 def verify(attachment_dir: str, **storage: str) -> None:

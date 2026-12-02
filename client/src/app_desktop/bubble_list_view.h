@@ -108,6 +108,9 @@ public:
         StickerErrorRole,
         StickerAltRole,
         StickerSetIdRole,
+        VoiceDocumentRole,
+        MusicDocumentRole,
+        VideoNoteDocumentRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);

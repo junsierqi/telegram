@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/telegramdesktop/tdesktop",
+  "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "consumer": "desktop shared-media profile rows",
+  "files": {
+    "music.png": {
+      "source": "Telegram/Resources/icons/info/info_media_audio.png",
+      "sha256": "9e329178a8437fa1cbaa534d177dd692a39df9a00c8bc1a0cbd4f4c595b3471b"
+    },
+    "music@2x.png": {
+      "source": "Telegram/Resources/icons/info/info_media_audio@2x.png",
+      "sha256": "c9a003b05f386e96f9caae400d69c324d5864fd88e37533859c6afec48ebee60"
+    },
+    "music@3x.png": {
+      "source": "Telegram/Resources/icons/info/info_media_audio@3x.png",
+      "sha256": "75a6ec413436e6f8234ef0aa66ef8b29aed20930f7e7bc4bc6be11ddfd72dc58"
+    },
+    "gifs.png": {
+      "source": "Telegram/Resources/icons/info/info_media_gif.png",
+      "sha256": "693298e4abff01ceae779c0b0cc1fa0f24ebb871efd9c465fa30ad3dfdaa0e34"
+    },
+    "gifs@2x.png": {
+      "source": "Telegram/Resources/icons/info/info_media_gif@2x.png",
+      "sha256": "01b3770c57254bf7ef00e7a82270cdc65fe4f1cd8ef9bcae884930d2e84e0f80"
+    },
+    "gifs@3x.png": {
+      "source": "Telegram/Resources/icons/info/info_media_gif@3x.png",
+      "sha256": "d383ad4d3118e1b93d58d967062cfee92cd64927fda62f6a34ee09917cb84413"
+    }
+  }
+}

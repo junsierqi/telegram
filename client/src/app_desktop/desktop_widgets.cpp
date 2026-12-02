@@ -2249,6 +2249,7 @@ struct VoiceCapture::Impl {
     QString error;
     QElapsedTimer elapsed;
     int seconds = 0;
+    qint64 completed_duration_ms = 0;
     int rate = 16000;
     int channels = 1;
     int sample_bytes = 2;
@@ -2278,6 +2279,7 @@ bool VoiceCapture::start(bool preview) {
     auto& state = *impl_;
     if (state.active) return true;
     state.error.clear(); state.completed.clear(); state.seconds = 0;
+    state.completed_duration_ms = 0;
     state.preview = preview;
     state.rate = 16000; state.channels = 1; state.sample_bytes = 2; state.floating = false;
     // This branch precedes all QMediaDevices/QAudioSource construction. UI
@@ -2346,11 +2348,18 @@ int VoiceCapture::elapsedSeconds() const {
     return impl_->active ? std::min(300, int(impl_->elapsed.elapsed() / 1000)) : impl_->seconds;
 }
 
+qint64 VoiceCapture::recorded_duration_ms() const {
+    return impl_->completed_duration_ms;
+}
+
 QByteArray VoiceCapture::stop(bool discard) {
     auto& state = *impl_;
     state.timer->stop();
     if (!state.active) {
-        if (discard) state.completed.clear();
+        if (discard) {
+            state.completed.clear();
+            state.completed_duration_ms = 0;
+        }
         return state.completed;
     }
     state.seconds = elapsedSeconds();
@@ -2371,7 +2380,9 @@ QByteArray VoiceCapture::stop(bool discard) {
         else if (state.buffer) pcm = state.buffer->take();
     }
     state.buffer.reset();
-    state.completed = discard ? QByteArray()
+    const auto bytes_per_second = qint64(state.rate) * state.channels * state.sample_bytes;
+    state.completed_duration_ms = bytes_per_second > 0 ? qint64(pcm.size()) * 1000 / bytes_per_second : 0;
+    state.completed = pcm.isEmpty() ? QByteArray()
         : waveBytes(std::move(pcm), state.rate, state.channels, state.sample_bytes, state.floating);
     const auto result = state.completed;
     if (announced) emit activeChanged(false);
