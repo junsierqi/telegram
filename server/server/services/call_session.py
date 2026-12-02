@@ -61,6 +61,17 @@ def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
     return ""
 
 
+def call_sessions_active(state: InMemoryState, record: CallRecord) -> bool:
+    participants = [(record.caller_user_id, record.caller_device_id, record.caller_session_id)]
+    if record.state == _ACCEPTED:
+        participants.append((record.callee_user_id, record.callee_device_id, record.callee_session_id))
+    for user_id, device_id, session_id in participants:
+        session = state.sessions.get(session_id)
+        if session is None or session.user_id != user_id or session.device_id != device_id:
+            return False
+    return True
+
+
 class CallSessionService:
     def __init__(self, state: InMemoryState, *, default_relay: str = "",
                  clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000) -> None:
@@ -84,6 +95,7 @@ class CallSessionService:
         callee_user_id: str,
         callee_device_id: str,
         kind: str,
+        caller_session_id: str = "",
     ) -> CallStatePayload:
         if not isinstance(kind, str) or kind not in _SUPPORTED_KINDS:
             raise ServiceError(ErrorCode.CALL_INVALID_KIND)
@@ -113,35 +125,44 @@ class CallSessionService:
             started_at_ms=self._now_ms(),
             relay_endpoint=self._default_relay,
             relay_region="dev",
+            caller_session_id=self._require_session(caller_user_id, caller_device_id, caller_session_id),
         )
         self._state.calls[call_id] = record
         return self._to_state_payload(record, detail="ringing")
 
-    def accept(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
+    def accept(self, call_id: str, actor_user_id: str, device_id: str,
+               *, session_id: str = "") -> CallStatePayload:
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _RINGING or self._ring_expired(record, self._now_ms()):
+        if (record.state != _RINGING or self._ring_expired(record, self._now_ms())
+                or not call_sessions_active(self._state, record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
+        accepted_session_id = self._require_session(actor_user_id, device_id, session_id)
+        accepted_key = record.relay_key_b64 or generate_key_b64()
+        accepted_at_ms = max(record.started_at_ms, self._now_ms())
         record.state = _ACCEPTED
-        if not record.relay_key_b64:
-            record.relay_key_b64 = generate_key_b64()
+        record.callee_session_id = accepted_session_id
+        record.relay_key_b64 = accepted_key
         record.callee_device_id = device_id
-        record.accepted_at_ms = max(record.started_at_ms, self._now_ms())
+        record.accepted_at_ms = accepted_at_ms
         return self._to_state_payload(record, detail="accepted")
 
-    def decline(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
+    def decline(self, call_id: str, actor_user_id: str, device_id: str,
+                *, session_id: str = "") -> CallStatePayload:
         record = self._lookup(call_id)
         if actor_user_id != record.callee_user_id or (record.callee_device_id and record.callee_device_id != device_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _RINGING or self._ring_expired(record, self._now_ms()):
+        if (record.state != _RINGING or self._ring_expired(record, self._now_ms())
+                or not call_sessions_active(self._state, record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         self._finish(record, _DECLINED)
         return self._to_state_payload(record, detail="declined_by_callee")
 
-    def end(self, call_id: str, actor_user_id: str, device_id: str) -> CallStatePayload:
+    def end(self, call_id: str, actor_user_id: str, device_id: str,
+            *, session_id: str = "") -> CallStatePayload:
         record = self._lookup(call_id)
-        if not self._matches_device(record, actor_user_id, device_id):
+        if not self._matches_device(record, actor_user_id, device_id, session_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         if record.state in _TERMINAL:
             raise ServiceError(ErrorCode.CALL_ALREADY_TERMINAL)
@@ -159,11 +180,12 @@ class CallSessionService:
             detail = f"ended_by_{role}"
         return self._to_state_payload(record, detail=detail)
 
-    def rendezvous(self, call_id: str, actor_user_id: str, device_id: str) -> CallRendezvousInfoPayload:
+    def rendezvous(self, call_id: str, actor_user_id: str, device_id: str,
+                   *, session_id: str = "") -> CallRendezvousInfoPayload:
         record = self._lookup(call_id)
-        if not self._matches_device(record, actor_user_id, device_id):
+        if not self._matches_device(record, actor_user_id, device_id, session_id):
             raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
-        if record.state != _ACCEPTED:
+        if record.state != _ACCEPTED or not call_sessions_active(self._state, record):
             raise ServiceError(ErrorCode.CALL_NOT_ACTIVE)
         if not record.relay_endpoint:
             raise ServiceError(ErrorCode.CALL_MEDIA_UNAVAILABLE)
@@ -211,6 +233,12 @@ class CallSessionService:
         for record in list(self._state.calls.values()):
             if record.state in _TERMINAL and now - record.finished_at_ms >= 300_000:
                 self._state.calls.pop(record.call_id, None)
+            elif record.state in _ACTIVE and not call_sessions_active(self._state, record):
+                try:
+                    self._finish(record, _ENDED if record.state == _ACCEPTED else _CANCELED)
+                except ServiceError:
+                    continue
+                expired.append(self._to_state_payload(record, detail="participant_session_ended"))
             elif record.state == _RINGING and self._ring_expired(record, now):
                 try:
                     self._finish(record, _MISSED)
@@ -302,10 +330,21 @@ class CallSessionService:
         }
 
     @staticmethod
-    def _matches_device(record: CallRecord, user_id: str, device_id: str) -> bool:
+    def _matches_device(record: CallRecord, user_id: str, device_id: str, session_id: str = "") -> bool:
         if user_id == record.caller_user_id:
-            return record.caller_device_id == device_id
-        return user_id == record.callee_user_id and (not record.callee_device_id or record.callee_device_id == device_id)
+            return record.caller_device_id == device_id and (not session_id or record.caller_session_id == session_id)
+        return (user_id == record.callee_user_id
+                and (not record.callee_device_id or record.callee_device_id == device_id)
+                and (not session_id or not record.callee_session_id or record.callee_session_id == session_id))
+
+    def _require_session(self, user_id: str, device_id: str, session_id: str) -> str:
+        if not session_id:
+            session_id = next((key for key, session in self._state.sessions.items()
+                               if session.user_id == user_id and session.device_id == device_id), "")
+        session = self._state.sessions.get(session_id)
+        if session is None or session.user_id != user_id or session.device_id != device_id:
+            raise ServiceError(ErrorCode.INVALID_SESSION)
+        return session_id
 
     def _lookup(self, call_id: str) -> CallRecord:
         record = self._state.calls.get(call_id)

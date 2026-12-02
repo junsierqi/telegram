@@ -196,6 +196,8 @@ class CallRecord:
     finished_at_ms: int = 0
     caller_media_registration: str = ""
     callee_media_registration: str = ""
+    caller_session_id: str = ""
+    callee_session_id: str = ""
 
 
 @dataclass(slots=True)

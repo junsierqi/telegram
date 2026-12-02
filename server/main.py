@@ -11,6 +11,7 @@ from .server.screen_source import make_test_pattern_source
 from .server.services.phone_otp import configured_sender
 from .server.services.email_registration import configured_email_sender
 from .server.services.conference import conference_media_grant
+from .server.services.call_session import call_sessions_active
 from .server.state import InMemoryState
 from .server.web_bridge import serve_web_bridge_in_thread
 
@@ -44,7 +45,7 @@ def _build_call_media_grant(state: InMemoryState):
             if call_id.startswith("conference_"):
                 return conference_media_grant(state, call_id, side)
             call = state.calls.get(call_id)
-            if call is None or call.state != "accepted":
+            if call is None or call.state != "accepted" or not call_sessions_active(state, call):
                 return None
             if side == "a":
                 return f"{CALL_MEDIA_PREFIX}{call_id}-b", call.caller_media_registration

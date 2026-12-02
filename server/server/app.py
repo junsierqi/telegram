@@ -3270,6 +3270,7 @@ class ServerApplication:
                         callee_user_id=payload.callee_user_id,
                         callee_device_id=payload.callee_device_id,
                         kind=payload.kind,
+                        caller_session_id=session_id,
                     )
                     self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
@@ -3301,7 +3302,9 @@ class ServerApplication:
                         MessageType.CALL_DECLINE_REQUEST: self.call_session_service.decline,
                         MessageType.CALL_END_REQUEST: self.call_session_service.end,
                     }[message_type]
-                    state_payload = operation(payload.call_id, session.user_id, session.device_id)
+                    state_payload = operation(
+                        payload.call_id, session.user_id, session.device_id, session_id=session_id,
+                    )
                     self._notify_call_state(state_payload, session_id, session.user_id)
                 return make_response(
                     MessageType.CALL_STATE,
@@ -3322,7 +3325,9 @@ class ServerApplication:
             try:
                 assert isinstance(payload, CallActionRequestPayload)
                 with self.call_session_service.signaling_lock:
-                    rv_payload = self.call_session_service.rendezvous(payload.call_id, session.user_id, session.device_id)
+                    rv_payload = self.call_session_service.rendezvous(
+                        payload.call_id, session.user_id, session.device_id, session_id=session_id,
+                    )
                 return make_response(
                     MessageType.CALL_RENDEZVOUS_INFO,
                     correlation_id=correlation_id,

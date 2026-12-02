@@ -60,6 +60,23 @@ connection.
 
 ## Media negotiation
 
+One-to-one call records also bind the exact inviting and accepting login
+sessions. Device IDs alone are insufficient: another session can legitimately
+use the same device ID. Media authorization checks both bound session records
+on each datagram; revoking either session stops both directions immediately.
+Logging in again on that device does not restore an old call's authorization.
+The periodic sweep cancels a ringing call whose caller session is gone and ends
+accepted calls after a participant session is removed. History is saved before
+the terminal notification. A failed history write leaves cleanup retryable but
+does not reopen media access. Device revocation and its rollback hold the call
+lock so the sweep cannot publish a false hangup from an uncommitted revocation.
+Acceptance prepares its key and timestamp before transitioning from ringing.
+
+`scripts/validate_call_session_revocation.py` checks these rules with real TCP
+and encrypted UDP, including simultaneous cleanup during a failed revocation,
+same-device alternate sessions, re-login, caller removal and storage failures.
+It runs JSON and SQLite by default; its `verify` function accepts PostgreSQL.
+
 `conference_rendezvous_request` requires membership from the exact session that
 joined. `conference_rendezvous_info` returns the caller's current peer routes.
 The Qt-free provider exposes these through `conference_media_rendezvous`.

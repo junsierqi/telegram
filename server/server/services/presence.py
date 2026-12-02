@@ -213,6 +213,12 @@ class PresenceService:
         return devices
 
     def revoke_device(self, user_id: str, current_session_id: str, device_id: str) -> list[DeviceDescriptor]:
+        # Call grants and expiration must observe the committed revocation or
+        # its rollback, never the temporary removal while storage is writing.
+        with self._state.calls_lock:
+            return self._revoke_device(user_id, current_session_id, device_id)
+
+    def _revoke_device(self, user_id: str, current_session_id: str, device_id: str) -> list[DeviceDescriptor]:
         device = self._state.devices.get(device_id)
         if device is None or device.user_id != user_id:
             raise ServiceError(ErrorCode.UNKNOWN_REQUESTER_DEVICE)
