@@ -1044,6 +1044,7 @@ class CallHistoryDeleteRequestPayload:
     call_id: str
     delete_all: bool
     for_everyone: bool
+    call_ids: list[str] | None = None
 
 
 @dataclass(slots=True)
@@ -3151,7 +3152,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.CALL_HISTORY_DELETE_REQUEST:
         return CallHistoryDeleteRequestPayload(
             call_id=payload.get("call_id", ""), delete_all=payload.get("delete_all", False),
-            for_everyone=payload.get("for_everyone", False),
+            for_everyone=payload.get("for_everyone", False), call_ids=payload.get("call_ids"),
         )
     if message_type == MessageType.CALL_PENDING_REQUEST:
         return {}

@@ -1,0 +1,112 @@
+"""Real desktop Calls controls over an owned durable history fixture."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.validate_connection_resume import local_server
+from server.server.app import ServerApplication
+from server.server.state import CallHistoryRecord
+
+
+def verify_desktop(binary: Path, evidence: Path, qt_bin: Path | None, **storage) -> None:
+    app = ServerApplication(**storage)
+    base = 1_700_000_000_000
+    grouped = []
+    # UI fixture records exercise one row across a page boundary and older rows
+    # that require scrolling. The lifecycle itself is covered by call validators.
+    for index in range(130):
+        outgoing = index < 110 or index % 2 == 0
+        identifier = f"history_fixture_{index:04d}"
+        started = base if index < 110 else base - 86_400_000
+        app.state.call_history[identifier] = CallHistoryRecord(
+            call_id=identifier,
+            caller_user_id="u_alice" if outgoing else "u_bob",
+            callee_user_id="u_bob" if outgoing else "u_alice",
+            kind="video" if index % 2 else "audio", outcome="ended",
+            started_at_ms=started, accepted_at_ms=started,
+            ended_at_ms=base + (130 - index) * 1000,
+        )
+        if index < 110:
+            grouped.append(identifier)
+    app.state.save_runtime_state()
+    pages = []
+    attempts = []
+    list_history = app.call_session_service.list_history
+    delete_batch = app.call_session_service.delete_history_batch
+
+    def observed_history(user_id, before, limit):
+        pages.append((before, limit))
+        return list_history(user_id, before, limit)
+
+    def interrupted_delete(user_id, call_ids, for_everyone):
+        assert user_id == "u_alice" and call_ids == grouped and not for_everyone
+        attempts.append(list(call_ids))
+        if len(attempts) == 1:
+            with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned grouped deletion failure")):
+                return delete_batch(user_id, call_ids, for_everyone)
+        return delete_batch(user_id, call_ids, for_everyone)
+
+    app.call_session_service.list_history = observed_history
+    app.call_session_service.delete_history_batch = interrupted_delete
+    dispatch = app.dispatch
+
+    def observed_dispatch(message, **options):
+        response = dispatch(message, **options)
+        if message.get("type") == "call_history_delete_request":
+            body = response.get("payload", {})
+            print("[call-history-response]", response.get("type"), body.get("code", ""),
+                  "removed", len(body.get("removed_call_ids", [])), flush=True)
+        return response
+
+    app.dispatch = observed_dispatch
+    env = os.environ.copy()
+    env.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if qt_bin:
+        env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+        env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+        env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    evidence.mkdir(parents=True, exist_ok=True)
+    with local_server(app) as address:
+        result = subprocess.run([
+            str(binary.resolve()), "--ui-call-history-smoke", "--host", address[0],
+            "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
+            "--device", "call-history-ui-fixture", "--cache-file", "",
+            "--smoke-save-dir", str(evidence.resolve()),
+        ], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+        if result.returncode:
+            print("[call-history-fixture] attempt sizes", [len(ids) for ids in attempts],
+                  "page limits", [limit for _, limit in pages],
+                  "remaining", len(list_history("u_alice", "", 100).entries), flush=True)
+            print(re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>", result.stdout))
+        assert result.returncode == 0, "The actual Calls workflow failed"
+        assert [limit for _, limit in pages[:3]] == [100, 20, 20], "Calls requested different source page sizes"
+        assert len(attempts) == 2, "Cancellation/account guard/retry changed the deletion request count"
+        assert len(list_history("u_alice", "", 100).entries) == 20
+        assert len(list_history("u_bob", "", 100).entries) == 100
+    restored = ServerApplication(**storage)
+    assert len(restored.call_session_service.list_history("u_alice", "", 100).entries) == 20
+    bob = restored.call_session_service.list_history("u_bob", "", 100)
+    assert len(bob.entries) == 100 and bob.next_before
+    assert len(restored.call_session_service.list_history("u_bob", bob.next_before, 100).entries) == 30
+    print("[ok] actual Calls grouping/paging, cancel, account guard, failed save/retry and durable private deletion")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--qt-bin", type=Path, default=os.environ.get("TELEGRAM_QT_BIN"))
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    if not args.binary.is_file():
+        parser.error("--binary must be a built desktop executable")
+    with tempfile.TemporaryDirectory(prefix="desktop-call-history-") as directory:
+        verify_desktop(args.binary, args.evidence_dir or Path(directory) / "renders", args.qt_bin,
+                       db_file=str(Path(directory) / "service.sqlite3"))

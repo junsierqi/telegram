@@ -29,6 +29,8 @@
 #include "app_desktop/desktop_stories_viewer.h"
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
+#include "calls/call_history_groups.h"
+#include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -371,6 +373,7 @@ struct Args {
     bool preview_selector = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
+    bool ui_call_history_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -3421,6 +3424,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-call-history-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_call_history_smoke = true;
         } else if (arg == "--smoke-attachment") {
             out.smoke = true;
             out.smoke_attachment = true;
@@ -9809,7 +9815,13 @@ public:
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
-            QTimer::singleShot(250, this, [this] { run_ui_workflow_smoke(); });
+            QTimer::singleShot(250, this, [this] {
+                if (args_.ui_call_history_smoke) {
+                    run_call_history_workflow_smoke();
+                } else {
+                    run_ui_workflow_smoke();
+                }
+            });
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
             QTimer::singleShot(150, this, [this] { connect_and_sync(); });
         } else if (!args_.gui_smoke) {
@@ -10648,6 +10660,7 @@ private:
         QDateTime time;
         int direction=0,count=1; // In, Out, Missed; grouped calls on the same day.
         bool video=false;
+        std::vector<std::string> call_ids;
     };
 
     void prepare_preview_call_history() {
@@ -10717,7 +10730,8 @@ private:
         request_open_chat_focus();
     }
 
-    void show_clear_calls_dialog(QPointer<QDialog> history,std::function<void()> refresh,const QString& entryId={}) {
+    void show_clear_calls_dialog(QPointer<QDialog> history, std::function<void()> refresh,
+                                 const QString& entryId = {}, std::vector<std::string> entry_ids = {}) {
         if(!history || !client_) return;
         const bool preview = desktop_ui::is_preview_backend(*client_);
         const bool project = has_project_direct_chat_service();
@@ -10733,7 +10747,7 @@ private:
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         const auto confirmation_valid = account_dialog_context(dialog);
         const auto history_valid = account_dialog_context(history);
-        QObject::connect(clear,&QPushButton::clicked,dialog,[this,confirmation_valid,history_valid,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId,preview,clear,everyone] {
+        QObject::connect(clear,&QPushButton::clicked,dialog,[this,confirmation_valid,history_valid,page=QPointer<QDialog>(dialog),history,owner=client_,generation=session_generation_,refresh,entryId,entry_ids=std::move(entry_ids),preview,clear,everyone] {
             if (!confirmation_valid() || !history_valid() || !page || !history
                 || owner != client_ || generation != session_generation_) {
                 return;
@@ -10746,7 +10760,10 @@ private:
                 return;
             }
             clear->setEnabled(false);
-            run_project_invite_task(page, [id=str(entryId), shared=everyone->isChecked()](auto& backend) {
+            run_project_invite_task(page, [id=str(entryId), entry_ids, shared=everyone->isChecked()](auto& backend) {
+                if (entry_ids.size() > 1) {
+                    return backend.delete_call_history_entries(entry_ids, shared);
+                }
                 return backend.delete_call_history(id, id.empty(), shared);
             }, [this, page, history, clear, refresh, confirmation_valid](const auto& result) {
                 if (!confirmation_valid()) {
@@ -11241,30 +11258,66 @@ private:
         const auto valid = account_dialog_context(dialog);
         struct HistoryView {
             std::vector<CallHistoryEntry> entries;
+            std::vector<CallHistoryEntry> records;
             std::string next;
             unsigned revision = 0;
+            bool loading = false;
+            bool failed = false;
         };
         const auto view = std::make_shared<HistoryView>();
         const auto draw = [this, list, view, preview] {
             list->clear();
+            if (!preview) {
+                std::vector<telegram_like::client::calls::CallHistoryEntryKey> keys;
+                std::map<std::string, const CallHistoryEntry*> records;
+                for (const auto& record : view->records) {
+                    const auto id = str(record.id);
+                    keys.push_back({id, str(record.peer), record.time.date().toJulianDay(),
+                                    static_cast<telegram_like::client::calls::CallHistoryDirection>(record.direction)});
+                    records.emplace(id, &record);
+                }
+                const auto groups = telegram_like::client::calls::group_call_history(keys);
+                view->entries.clear();
+                if (!groups) {
+                    list->setStatus("The server returned inconsistent call history.");
+                    return;
+                }
+                for (const auto& group : *groups) {
+                    auto entry = *records.at(group.call_ids.front());
+                    entry.count = static_cast<int>(group.call_ids.size());
+                    entry.call_ids = group.call_ids;
+                    view->entries.push_back(std::move(entry));
+                }
+            }
             for(const auto& entry:view->entries) {
                 auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(str(entry.peer),entry.name,42)),entry.name+"\n"+call_history_status(entry),list);
                 item->setData(Qt::UserRole,entry.id); item->setData(Qt::UserRole+1,entry.peer); item->setData(Qt::UserRole+10,entry.direction); item->setData(Qt::UserRole+11,entry.video);
+                QStringList identifiers;
+                for (const auto& identifier : entry.call_ids) {
+                    identifiers.push_back(qstr(identifier));
+                }
+                item->setData(Qt::UserRole + 12, identifiers);
             }
             list->setStatus(list->count() ? QString() : preview ? QString("You haven't made any Telegram calls yet.") : QString("No calls yet."));
         };
         const auto request = [this, page=QPointer<QDialog>(dialog), list, more, view, valid, draw](const std::string& before) {
-            if (!page || !valid()) return;
+            if (!page || !valid() || (view->loading && !before.empty())) return;
             if (!list->count()) list->setStatus("Loading...");
             more->setEnabled(false);
+            view->loading = true;
+            view->failed = false;
             const auto revision = ++view->revision;
-            run_project_invite_task(page, [before](auto& backend) { return backend.list_call_history(before, 50); },
+            run_project_invite_task(page, [before](auto& backend) {
+                return backend.list_call_history(before, before.empty() ? 100 : 20);
+            },
                 [this, page, list, more, view, draw, valid, before, revision](const auto& result) {
                     if (!valid() || revision != view->revision) {
                         return;
                     }
+                    view->loading = false;
                     more->setEnabled(true);
                     if (!result.ok) {
+                        view->failed = true;
                         const auto message = result.error_message.empty() ? QString("Could not load call history.") : qstr(result.error_message);
                         if (list->count()) show_native_toast(message, page);
                         else list->setStatus(message);
@@ -11272,7 +11325,7 @@ private:
                         more->setText("Retry"); more->show();
                         return;
                     }
-                    if (before.empty()) view->entries.clear();
+                    if (before.empty()) view->records.clear();
                     for (const auto& row : result.entries) {
                         CallHistoryEntry entry;
                         entry.id = qstr(row.call_id);
@@ -11281,13 +11334,19 @@ private:
                         entry.time = QDateTime::fromMSecsSinceEpoch(row.started_at_ms);
                         entry.direction = row.outgoing ? 1 : row.outcome == "ended" ? 0 : 2;
                         entry.video = row.kind == "video";
-                        view->entries.push_back(std::move(entry));
+                        view->records.push_back(std::move(entry));
                     }
                     view->next = result.next_before;
                     const int scroll = before.empty() ? 0 : list->verticalScrollBar()->value();
                     draw();
                     if (!before.empty()) list->verticalScrollBar()->setValue(scroll);
-                    more->setText("Load More"); more->setVisible(!view->next.empty());
+                    more->hide();
+                    QTimer::singleShot(0, page, [list, more, view, valid] {
+                        if (valid() && !view->loading && !view->failed && !view->next.empty()
+                            && list->verticalScrollBar()->maximum() == 0) {
+                            more->click();
+                        }
+                    });
                 }, false);
         };
         const bool project = has_project_direct_chat_service();
@@ -11299,6 +11358,13 @@ private:
             draw();
         };
         QObject::connect(more, &QPushButton::clicked, dialog, [view, request] { request(view->next); });
+        QObject::connect(list->verticalScrollBar(), &QScrollBar::valueChanged, dialog,
+                         [list, view, request](int value) {
+            const auto maximum = list->verticalScrollBar()->maximum();
+            if (maximum > 0 && value == maximum && !view->loading && !view->failed && !view->next.empty()) {
+                request(view->next);
+            }
+        });
         if (project) {
             auto* reload = new QAction(dialog);
             reload->setObjectName("callsReloadFromService");
@@ -11322,7 +11388,13 @@ private:
         QObject::connect(list,&QListWidget::customContextMenuRequested,dialog,[this,page=QPointer<QDialog>(dialog),list,valid,render,findEntry](QPoint point) {
             if(!page || !valid()) return; const auto* item=list->itemAt(point); if(!item) return;
             const auto id=item->data(Qt::UserRole).toString(); QMenu actions(page); configure_native_icon_menu(&actions);
-            add_native_icon_menu_action(&actions,"Delete","delete",[this,page,valid,render,id] { if(page && valid()) show_clear_calls_dialog(page,render,id); });
+            add_native_icon_menu_action(&actions,"Delete","delete",[this,page,valid,render,id,findEntry] {
+                if (page && valid()) {
+                    if (const auto entry = findEntry(id)) {
+                        show_clear_calls_dialog(page, render, id, entry->call_ids);
+                    }
+                }
+            });
             add_native_icon_menu_action(&actions,"Show in Chat","call_show_in_chat",[this,page,valid,id,findEntry] { if(page && valid()) if(const auto entry=findEntry(id)) open_call_history_peer(*entry); });
             actions.exec(list->viewport()->mapToGlobal(point));
         });
@@ -37056,6 +37128,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
+    void run_call_history_workflow_smoke() {
+        try {
+            connect_and_sync();
+            QElapsedTimer timer;
+            timer.start();
+            while (connecting_ && timer.elapsed() < 8000) {
+                qApp->processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+            if (!logged_in_ || !client_) {
+                throw std::runtime_error("The Calls workflow could not sign in.");
+            }
+            desktop_ui::CallHistoryWorkflowActions actions;
+            actions.provider = client_;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.open = [this] {
+                show_calls_dialog();
+                return qobject_cast<QDialog*>(first_top_level("callsModal"));
+            };
+            const auto saved_store = store_;
+            const auto scope = saved_store.account_scope();
+            actions.invalidate = [this, scope] { store_.set_account_scope(scope + "/stale-call-history"); };
+            actions.restore = [this, saved_store] { store_ = saved_store; };
+            desktop_ui::verify_call_history_workflow(actions);
+            std::cout << "[ok] real Calls grouping, scroll pagination, cancellation, account guard and atomic retry\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Calls workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_ui_workflow_smoke() {
         auto require = [](bool condition, const char* message) {
             if (!condition) throw std::runtime_error(message);
@@ -38865,12 +38969,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const QPointer<QWidget> history(first_top_level("callsModal"));
                 auto* log = history ? history->findChild<QListWidget*>("callsHistoryList") : nullptr;
                 auto* menuButton = history ? history->findChild<QToolButton*>("callsMore") : nullptr;
-                require(log && menuButton && wait_for([log] { return log->count() == 3; }),
-                    "Calls did not show the three real completed calls");
+                const auto visible_calls = [log] {
+                    int count = 0;
+                    if (log) {
+                        for (int row = 0; row < log->count(); ++row) {
+                            count += log->item(row)->data(Qt::UserRole + 12).toStringList().size();
+                        }
+                    }
+                    return count;
+                };
+                const bool history_ready = log && menuButton && wait_for([&] { return visible_calls() == 3; });
+                if (!history_ready) {
+                    std::cerr << "[calls-history] rows=" << (log ? log->count() : -1)
+                              << " records=" << visible_calls() << '\n';
+                }
+                require(history_ready, "Calls did not retain the three real completed call identifiers");
+                const auto history_row_count = log->count();
+                QListWidgetItem* incoming_row = nullptr;
+                for (int row = 0; row < log->count(); ++row) {
+                    if (log->item(row)->data(Qt::UserRole + 12).toStringList().contains(qstr(incoming.call_id))) {
+                        incoming_row = log->item(row);
+                    }
+                }
                 require(log->item(0)->data(Qt::UserRole).toString() == qstr(dialed)
-                    && log->item(0)->data(Qt::UserRole + 10).toInt() == 1
-                    && log->item(1)->data(Qt::UserRole).toString() == qstr(incoming.call_id)
-                    && log->item(1)->data(Qt::UserRole + 11).toBool(), "call history lost ordering, direction or video");
+                            && log->item(0)->data(Qt::UserRole + 10).toInt() == 1
+                            && incoming_row && incoming_row->data(Qt::UserRole + 10).toInt() == 0,
+                        "Grouped call history lost ordering or the real incoming call");
+                if (incoming_row->data(Qt::UserRole).toString() == qstr(incoming.call_id)) {
+                    require(incoming_row->data(Qt::UserRole + 11).toBool(), "The newest incoming video call lost its icon");
+                }
+                std::cout << "[ok ] Calls retained three real call identifiers in " << history_row_count << " rows\n";
                 {
                     show_new_call_dialog(qobject_cast<QDialog*>(history.data()));
                     const auto picker = QPointer<QDialog>(qobject_cast<QDialog*>(first_top_level("newCallModal")));
@@ -38916,7 +39044,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 std::cout << "[ok ] Calls rejected stale-account dialing and history deletion\n";
                 cancelClear->reject();
-                require(wait_for([&] { return !first_top_level("clearCallsModal") && log->count() == 3; }),
+                require(wait_for([&] { return !first_top_level("clearCallsModal") && log->count() == history_row_count && visible_calls() == 3; }),
                     "canceling Clear All changed the call list");
                 clearPage = openClear();
                 auto* confirm = clearPage ? clearPage->findChild<QPushButton*>("callsClearConfirm") : nullptr;

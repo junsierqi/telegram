@@ -355,6 +355,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
             (Path(tmp) / "workflow-song.wav").write_bytes(audio_bytes)
             env = os.environ.copy()
+            env.setdefault("TELEGRAM_BUSINESS_HOURS_DIAGNOSTICS", "1")
             env["TELEGRAM_WORKFLOW_CONFERENCE_PEER"] = summary_guest
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
             if env["QT_QPA_PLATFORM"] == "offscreen":

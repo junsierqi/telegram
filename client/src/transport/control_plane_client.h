@@ -462,6 +462,8 @@ public:
     [[nodiscard]] backend::ConferenceResult revoke_conference_link(
         const std::string& conference_id, long long revision) override;
     [[nodiscard]] AckResult delete_call_history(const std::string& call_id, bool delete_all, bool for_everyone) override;
+    [[nodiscard]] AckResult delete_call_history_entries(
+        const std::vector<std::string>& call_ids, bool for_everyone) override;
     [[nodiscard]] backend::ChatFoldersResult get_chat_folders() override;
     [[nodiscard]] backend::ChatFoldersResult set_chat_folders(long long revision, const std::vector<backend::ChatFolder>& folders) override;
     [[nodiscard]] backend::ArchiveSettingsResult get_archive_settings() override;

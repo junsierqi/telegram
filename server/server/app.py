@@ -3173,9 +3173,17 @@ class ServerApplication:
                             session_id=session_id, actor_user_id=session.user_id, payload=result,
                         ).to_dict()
                     assert isinstance(payload, CallHistoryDeleteRequestPayload)
-                    changes = self.call_session_service.delete_history(
-                        session.user_id, payload.call_id, payload.delete_all, payload.for_everyone,
-                    )
+                    if payload.call_ids is not None:
+                        if (not isinstance(payload.call_id, str) or payload.call_id
+                                or type(payload.delete_all) is not bool or payload.delete_all):
+                            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose which calls to delete.")
+                        changes = self.call_session_service.delete_history_batch(
+                            session.user_id, payload.call_ids, payload.for_everyone,
+                        )
+                    else:
+                        changes = self.call_session_service.delete_history(
+                            session.user_id, payload.call_id, payload.delete_all, payload.for_everyone,
+                        )
                     for user_id, removed in changes.items():
                         if removed:
                             self._fanout_to_users(

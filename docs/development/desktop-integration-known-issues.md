@@ -62,3 +62,9 @@ The directory was refreshed from the full Git index, rebuilt, and checked with
 `verify_commit_candidate.py`; both refreshed cache tests and native TLS checks
 passed. The full-source procedure is documented in
 [commit candidate verification](commit-candidate-verification.md).
+
+The desktop workflow harness now enables the existing scoped RPC diagnostics by
+default so a future failure includes client operation, correlation, elapsed time,
+response type/code, entitlement and timezone count. An explicit environment
+value still overrides this test default. Normal program launches keep diagnostics
+disabled. This improves failure evidence and is not a Business Hours fix.

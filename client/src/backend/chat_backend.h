@@ -622,6 +622,9 @@ public:
     virtual AckResult delete_call_history(const std::string&, bool, bool) {
         return {false, "unsupported_provider", {}};
     }
+    virtual AckResult delete_call_history_entries(const std::vector<std::string>&, bool) {
+        return {false, "unsupported_provider", {}};
+    }
     virtual ChatFoldersResult get_chat_folders() {
         return {false, 0, {}, "unsupported_provider", {}};
     }

@@ -52,6 +52,15 @@ CALL_MEMBERSHIP_TTL_MS = 45_000
 MAX_PENDING_CALLS = 32
 
 
+def _valid_history_identifier(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        return len(value.encode("utf-8")) <= 128
+    except UnicodeError:
+        return False
+
+
 def _resolve_user_id_for_device(state: InMemoryState, device_id: str) -> str:
     """Return the owning user_id for a device, or "" if unknown."""
     record = state.devices.get(device_id) if hasattr(state, "devices") else None
@@ -402,16 +411,32 @@ class CallSessionService:
 
     def delete_history(self, user_id: str, call_id: str, delete_all: bool,
                        for_everyone: bool) -> dict[str, list[str]]:
+        return self._delete_history_selection(user_id, call_id, delete_all, for_everyone)
+
+    def delete_history_batch(self, user_id: str, call_ids: list[str],
+                             for_everyone: bool) -> dict[str, list[str]]:
+        return self._delete_history_selection(user_id, "", False, for_everyone, call_ids)
+
+    def _delete_history_selection(self, user_id: str, call_id: str, delete_all: bool,
+                                  for_everyone: bool,
+                                  call_ids: list[str] | None = None) -> dict[str, list[str]]:
+        selected = [] if call_ids is None else call_ids
         if (not isinstance(call_id, str) or type(delete_all) is not bool or type(for_everyone) is not bool
-                or bool(call_id) == delete_all):
+                or not isinstance(selected, list) or len(selected) > 10_000
+                or any(not _valid_history_identifier(value) for value in selected)
+                or len(set(selected)) != len(selected)
+                or sum((bool(call_id), delete_all, bool(selected))) != 1):
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose which calls to delete.")
         if delete_all:
             records = [record for record in self._state.call_history.values() if self._history_visible(record, user_id)]
         else:
-            record = self._state.call_history.get(call_id)
-            if record is None or not self._history_visible(record, user_id):
-                raise ServiceError(ErrorCode.UNKNOWN_CALL)
-            records = [record]
+            records = []
+            # Authorize the whole selection before changing any record.
+            for identifier in selected or [call_id]:
+                record = self._state.call_history.get(identifier)
+                if record is None or not self._history_visible(record, user_id):
+                    raise ServiceError(ErrorCode.UNKNOWN_CALL)
+                records.append(record)
         changes: dict[str, list[str]] = {user_id: []}
         for record in records:
             participants = [record.caller_user_id, record.callee_user_id]

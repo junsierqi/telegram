@@ -41,6 +41,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_smoke.py": "app_desktop",
     "validate_desktop_two_client_flow.py": "app_desktop",
     "validate_desktop_ui_workflows.py": "app_desktop",
+    "validate_desktop_call_history.py": "app_desktop",
     "validate_mobile_request_lifecycle.py": "mobile_request_lifecycle_test",
 }
 

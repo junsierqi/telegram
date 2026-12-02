@@ -56,3 +56,6 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../audio" "${CMAKE_CURRENT_BINARY_
 
 add_executable(push_to_talk_test "${core_sources}/calls/push_to_talk_test.cpp")
 target_link_libraries(push_to_talk_test PRIVATE client_core)
+
+add_executable(call_history_groups_test "${core_sources}/calls/call_history_groups_test.cpp")
+target_link_libraries(call_history_groups_test PRIVATE client_core)

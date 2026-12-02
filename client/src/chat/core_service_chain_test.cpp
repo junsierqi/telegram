@@ -841,6 +841,27 @@ void verify_account_call_cleanup(unsigned short port) {
 
 int main(int argc, char** argv) {
     try {
+        if (argc == 3 && std::string(argv[1]) == "--call-history-batch") {
+            Client alice;
+            const auto port = port_number(argv[2]);
+            require(alice.api->connect("127.0.0.1", port)
+                        && alice.api->login("alice", "alice_pw", "typed-call-history").ok,
+                    "The typed history client could not sign in");
+            const auto before = alice.api->list_call_history({}, 100);
+            require(before.ok && before.entries.size() == 3, "The typed history fixture is incomplete");
+            const std::vector<std::string> selected{before.entries[0].call_id, before.entries[1].call_id};
+            const auto incomplete = alice.api->delete_call_history_entries(selected, false);
+            require(!incomplete.ok && incomplete.error_code == "bad_response",
+                    "The shared provider accepted an incomplete delete acknowledgement");
+            require(alice.api->list_call_history({}, 100).entries.size() == 3,
+                    "The malformed-reply fixture changed durable data");
+            require(alice.api->delete_call_history_entries(selected, false).ok,
+                    "The shared provider could not delete the complete selection");
+            const auto after = alice.api->list_call_history({}, 100);
+            require(after.ok && after.entries.size() == 1, "The shared provider left part of the selection visible");
+            std::cout << "[ok] typed batch deletion rejected partial ACK and applied the complete durable selection\n";
+            return 0;
+        }
         if (argc == 3 && (std::string(argv[1]) == "--call-replacement"
                 || std::string(argv[1]) == "--call-replacement-failure")) {
             verify_call_replacement(port_number(argv[2]), std::string(argv[1]) == "--call-replacement-failure");

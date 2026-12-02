@@ -4770,6 +4770,39 @@ AckResult ControlPlaneClient::delete_call_history(const std::string& call_id, bo
     return parse_ack_response(send_and_wait("call_history_delete_request", payload), "call_history_changed");
 }
 
+AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std::string>& call_ids,
+                                                          bool for_everyone) {
+    const std::set<std::string> expected(call_ids.begin(), call_ids.end());
+    if (call_ids.empty() || call_ids.size() > 10'000 || expected.size() != call_ids.size()
+        || std::any_of(call_ids.begin(), call_ids.end(), [](const auto& id) {
+               return id.empty() || id.size() > 128;
+           })) {
+        return {false, "invalid_registration_payload", "Choose valid call history entries."};
+    }
+    const auto response = send_and_wait("call_history_delete_request",
+        "{\"call_ids\":" + quote_string_array(call_ids)
+        + ",\"for_everyone\":" + (for_everyone ? "true}" : "false}"));
+    auto result = parse_ack_response(response, "call_history_changed");
+    if (!result.ok) {
+        return result;
+    }
+    const auto body = response ? parse_payload(*response) : std::nullopt;
+    const auto* removed = body ? find_member(*body, "removed_call_ids") : nullptr;
+    if (!removed || !removed->is_array()) {
+        return {false, "bad_response", "The server did not confirm the selected calls."};
+    }
+    std::set<std::string> actual;
+    for (const auto& value : *removed->as_array()) {
+        if (!value.is_string() || !actual.insert(*value.as_string()).second) {
+            return {false, "bad_response", "The server returned invalid call identifiers."};
+        }
+    }
+    if (actual != expected) {
+        return {false, "bad_response", "The server did not confirm the complete selection."};
+    }
+    return result;
+}
+
 backend::ChatFoldersResult parse_chat_folders_event(const std::string& response) {
     backend::ChatFoldersResult result;
     const auto payload = parse_payload(response);
