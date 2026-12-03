@@ -13,6 +13,7 @@ from typing import Any, Callable
 from .protocol import (
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
+    ReactionNotificationSettingsUpdateRequestPayload,
     NotificationToneUploadRequestPayload,
     NotificationToneRequestPayload,
     NotificationToneSaveRequestPayload,
@@ -205,6 +206,7 @@ from .services.business_intro import BusinessIntroService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
+from .services.reaction_notifications import ReactionNotificationSettingsService
 from .services.notification_tones import NotificationTonesService
 from .services.notification_audio import NotificationAudioDecoder
 from .notification_tones import NotificationToneLimits
@@ -277,6 +279,7 @@ class ServerApplication:
         attachments = AttachmentBlobStore(attachment_dir)
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
+        self.reaction_notification_settings = ReactionNotificationSettingsService(self.state)
         self.emoji_status = EmojiStatusService(self.state)
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
@@ -1445,6 +1448,36 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type in (
+            MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST,
+            MessageType.REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST,
+        ):
+            try:
+                with self.state.account_settings_lock:
+                    if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST:
+                        result = self.reaction_notification_settings.get(session.user_id)
+                    else:
+                        assert isinstance(payload, ReactionNotificationSettingsUpdateRequestPayload)
+                        result, changed = self.reaction_notification_settings.update(
+                            session.user_id, payload.revision, messages_from=payload.messages_from,
+                            poll_votes_from=payload.poll_votes_from, show_previews=payload.show_previews,
+                        )
+                        if changed:
+                            self._fanout_to_users(
+                                user_ids=[session.user_id], origin_session_id="", actor_user_id=session.user_id,
+                                message_type=MessageType.REACTION_NOTIFICATION_SETTINGS_CHANGED, payload=result,
+                                correlation_id=f"push_reaction_notification_settings_{result['revision']}",
+                            )
+                return make_response(
+                    MessageType.REACTION_NOTIFICATION_SETTINGS_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type in (
             MessageType.NOTIFICATION_TONES_LIST_REQUEST, MessageType.NOTIFICATION_TONE_UPLOAD_REQUEST,
@@ -3766,10 +3799,13 @@ class ServerApplication:
                     saved_gifs=export["saved_gifs"],
                     sticker_library=export["sticker_library"],
                     notification_tones=export.get("notification_tones", []),
+                    reaction_notification_settings=export.get("reaction_notification_settings", {}),
                 ),
             ).to_dict()
             if not result["payload"]["notification_tones"]:
                 result["payload"].pop("notification_tones")
+            if not result["payload"]["reaction_notification_settings"]:
+                result["payload"].pop("reaction_notification_settings")
             return result
 
         if message_type == MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST:
@@ -3794,6 +3830,8 @@ class ServerApplication:
                 metadata["exported_at_ms"] = snapshot["exported_at_ms"]
                 if "other" in payload.sections and snapshot.get("notification_tones"):
                     metadata["notification_tones"] = snapshot["notification_tones"]
+                if "other" in payload.sections and snapshot.get("reaction_notification_settings"):
+                    metadata["reaction_notification_settings"] = snapshot["reaction_notification_settings"]
                 avatar = snapshot["profile"]["avatar_attachment_id"]
                 if "profile" in metadata:
                     metadata["profile"].pop("avatar_attachment_id")

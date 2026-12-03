@@ -43,6 +43,8 @@
 #include "app_desktop/tests/custom_notification_tones_smoke.h"
 #include "app_desktop/tests/notification_volume_smoke.h"
 #include "app_desktop/notifications/notification_sound_player.h"
+#include "app_desktop/notifications/reaction_settings_controller.h"
+#include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
@@ -402,6 +404,7 @@ struct Args {
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
+    bool ui_reaction_settings_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3496,6 +3499,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-reaction-settings-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_reaction_settings_smoke = true;
         } else if (arg == "--ui-notification-volume-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_volume_smoke = true;
@@ -9922,7 +9928,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
+                if (args_.ui_reaction_settings_smoke) {
+                    run_reaction_settings_workflow_smoke();
+                } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                     run_notification_tones_workflow_smoke();
                 } else if (args_.ui_notification_rules_smoke) {
                     run_notification_rules_workflow_smoke();
@@ -10244,6 +10252,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if (reaction_settings_controller_) reaction_settings_controller_->reset();
         desktop_ui::clear_local_passcode_key(local_cache_key_);
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
@@ -14691,6 +14700,12 @@ private:
                         envelope, client_->session_id(), store_.current_user_id())) {
                     accept_notification_tone_catalog(*catalog);
                 }
+            }
+            return;
+        }
+        if (type == "reaction_notification_settings_changed") {
+            if (client_ && uses_project_backend()) {
+                reaction_settings_controller().handle_push(envelope);
             }
             return;
         }
@@ -24716,6 +24731,101 @@ protected:
         body->addWidget(row); return row;
     }
 
+    desktop_ui::ReactionSettingsController& reaction_settings_controller() {
+        if (!reaction_settings_controller_) {
+            desktop_ui::ReactionSettingsUi ui;
+            ui.window = this;
+            ui.create_page = [this] {
+                auto sheet = native_settings_sheet("Notifications for reactions", "projectReactionSettings", 580);
+                return desktop_ui::ReactionSettingsPage{sheet.dialog, sheet.body};
+            };
+            ui.add_section = [](QVBoxLayout* body, const QString& title) {
+                const bool first = body->count() == 0;
+                if (!first) {
+                    body->addSpacing(12);
+                    body->addWidget(new NativeSettingsDivider());
+                }
+                body->addSpacing(first ? 14 : 12);
+                native_notification_section_title(body, title);
+            };
+            ui.add_source_row = [](QVBoxLayout* body, const QString& label, const QString& key) {
+                auto* toggle = new NightModeToggle();
+                toggle->setAccessibleName(label);
+                auto* row = new desktop_ui::NativeNotificationTypeRow(
+                    label, line_icon(key == "polls" ? "notify_poll_votes" : "notify_message_reactions",
+                                     24, native_settings_muted_ink()), toggle);
+                row->setObjectName("notificationReaction_" + key);
+                body->addWidget(row);
+                return row;
+            };
+            ui.add_sender_row = [](QVBoxLayout* body) {
+                auto* row = new NativeSettingsToggleRow("Show sender's name");
+                row->setObjectName("notificationReactionSender");
+                body->addWidget(row);
+                return desktop_ui::ReactionSettingsToggle{row, row->toggleButton()};
+            };
+            ui.create_picker = [this](backend::ReactionNotificationSource selected) {
+                auto* box = new QDialog(this);
+                box->setObjectName("notificationReactionFromModal");
+                box->setAttribute(Qt::WA_DeleteOnClose);
+                box->resize(320, 186);
+                auto* body = new QVBoxLayout(box);
+                body->setContentsMargins(0, 0, 0, 0);
+                body->setSpacing(0);
+                auto* heading = new NativeSettingsTitle("Notify about reactions from");
+                heading->setFixedHeight(48);
+                heading->setContentsMargins(24, 0, 24, 0);
+                body->addWidget(heading);
+                auto* group = new QButtonGroup(box);
+                for (int from : {2, 1}) {
+                    auto* radio = new NativeRadioButton(from == 2 ? "From everyone" : "From my contacts");
+                    radio->setFixedHeight(42);
+                    radio->setContentsMargins(24, 0, 24, 20);
+                    radio->setProperty("nativeIndicatorTop", 0);
+                    radio->setProperty("nativeIndicatorTextSkip", 12);
+                    radio->setProperty("nativeIndicatorTextTop", 1);
+                    radio->setStyleSheet("background:transparent;font-size:14px;");
+                    radio->setChecked(static_cast<int>(selected) == from);
+                    group->addButton(radio, from);
+                    body->addWidget(radio);
+                }
+                auto* actions = new QHBoxLayout();
+                actions->setContentsMargins(6, 10, 10, 10);
+                actions->setSpacing(0);
+                actions->addStretch();
+                auto* cancel = new NativeBoxButton("Cancel");
+                auto* save = new NativeBoxButton("OK");
+                for (auto* button : {cancel, save}) {
+                    button->setProperty("nativeCallFooter", true);
+                    button->setAutoDefault(false);
+                    button->setFixedHeight(34);
+                    actions->addWidget(button);
+                }
+                body->addLayout(actions);
+                connect(cancel, &QPushButton::clicked, box, &QDialog::reject);
+                return desktop_ui::ReactionSettingsPicker{box, body, group, save};
+            };
+            ui.present = [this](QDialog* dialog) {
+                refresh_calls_dialog_palette(dialog);
+                present_dialog(dialog);
+                refresh_calls_dialog_palette(dialog);
+            };
+            ui.active = [this](QDialog* dialog) {
+                return !shutting_down_ && modal_host_ && modal_host_->activeDialog() == dialog;
+            };
+            reaction_settings_controller_ = std::make_unique<desktop_ui::ReactionSettingsController>(std::move(ui));
+        }
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto generation = session_generation_;
+        reaction_settings_controller_->set_account({provider, actor, generation,
+            [this, provider, actor, generation] {
+                return !shutting_down_ && client_ == provider && session_generation_ == generation
+                    && store_.current_user_id() == actor && uses_project_backend();
+            }});
+        return *reaction_settings_controller_;
+    }
+
     void show_native_notifications_page() {
         refresh_project_notification_rules();
         using desktop_ui::NativeNotificationPreview; using desktop_ui::NativeNotificationTypeRow;
@@ -24802,6 +24912,10 @@ protected:
             const QString key=spec[1]=="Reactions" ? QStringLiteral("preview/notifications/Reactions") : "notifications/"+spec[1];
             auto* check=new NightModeToggle(); check->setChecked(spec[1]=="Reactions" ? QSettings().value(key,true).toBool() : notification_category_enabled(spec[1])); check->setAccessibleName(spec[0]);
             auto* row=new NativeNotificationTypeRow(spec[0],line_icon(spec[2],24,native_settings_muted_ink()),check); row->setObjectName("notificationType_"+spec[1]); row->setDetails("Click here to change"); sheet.body->addWidget(row);
+            if (uses_project_backend() && spec[1] == "Reactions") {
+                reaction_settings_controller().bind_parent(sheet.dialog, row);
+                continue;
+            }
             if(spec[1]=="Reactions") { QStringList details; if(QSettings().value("preview/notifications/reactions/messages",2).toInt()) details<<"Messages"; if(QSettings().value("preview/notifications/reactions/polls",2).toInt()) details<<"Poll votes"; if(!details.isEmpty()) row->setDetails(details.join(", ")); check->setChecked(!details.isEmpty()); }
             if(spec[1]=="Reactions" && !fixture) { row->toggleArea()->setEnabled(false); row->setToolTip("Reaction notification preferences are unavailable from your account service."); }
             if (uses_project_backend() && spec[1] != "Reactions") {
@@ -38622,6 +38736,45 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke);
         }
         return *notification_sound_player_;
+    }
+
+    void run_reaction_settings_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Reaction settings require the actual project service");
+            }
+            desktop_ui::ReactionSettingsSmokeActions actions;
+            actions.host = this;
+            actions.controller = &reaction_settings_controller();
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.close_all = [this] {
+                if (modal_host_) modal_host_->dismissAll();
+                qApp->processEvents();
+            };
+            actions.open_parent = [this, close = actions.close_all] {
+                close();
+                show_native_notifications_page();
+                return qobject_cast<QDialog*>(first_top_level("notificationSettingsModal"));
+            };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            desktop_ui::verify_reaction_settings(actions);
+            std::cout << "[ok] actual desktop reaction settings\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            QFile failed(QDir(qstr(args_.smoke_save_dir)).filePath("ui-failed"));
+            if (failed.open(QIODevice::WriteOnly)) failed.write("failed");
+            std::cerr << "Desktop reaction settings failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
     }
 
     void run_notification_tones_workflow_smoke() {
@@ -54017,6 +54170,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QVBoxLayout* detail_header_layout_=nullptr;
     QWidget* detail_cover_controls_=nullptr;
     std::unique_ptr<desktop_ui::NotificationSoundPlayer> notification_sound_player_;
+    std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
     bool notification_seeded_=false;

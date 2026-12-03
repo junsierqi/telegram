@@ -43,7 +43,8 @@ enum class ErrorCode : std::uint16_t {
     kNotificationToneTooLong,
     kNotificationToneLimit,
     kNotificationToneUnavailable,
-    kNotificationToneNotFound
+    kNotificationToneNotFound,
+    kReactionNotificationSettingsConflict
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
@@ -60,6 +61,8 @@ enum class ErrorCode : std::uint16_t {
         return "notification_tone_unavailable";
     case ErrorCode::kNotificationToneNotFound:
         return "notification_tone_not_found";
+    case ErrorCode::kReactionNotificationSettingsConflict:
+        return "reaction_notification_settings_conflict";
     case ErrorCode::kSupportUnavailable:
         return "support_unavailable";
     case ErrorCode::kStickerLibraryConflict: return "sticker_library_conflict";
@@ -142,6 +145,9 @@ enum class ErrorCode : std::uint16_t {
     }
     if (wire == "notification_tone_not_found") {
         return ErrorCode::kNotificationToneNotFound;
+    }
+    if (wire == "reaction_notification_settings_conflict") {
+        return ErrorCode::kReactionNotificationSettingsConflict;
     }
     return ErrorCode::kUnknown;
 }

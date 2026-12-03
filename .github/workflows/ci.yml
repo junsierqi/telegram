@@ -91,6 +91,7 @@ jobs:
             chat_store_core_test \
             call_message_test \
             notification_tones_test \
+            reaction_notifications_test \
             gif_catalog_test \
             sticker_catalog_test \
             json_parser_test \
@@ -106,6 +107,7 @@ jobs:
           ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
           ./build-linux/client/src/core/call_message_test
           ./build-linux/client/src/core/notification_tones_test
+          ./build-linux/client/src/core/reaction_notifications_test
 
       - name: Re-run validator sweep with built C++ binaries
         env:
@@ -114,6 +116,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install cryptography "tzdata>=2024.1"
           python scripts/validate_control_plane_errors.py --binary build-linux/client/src/app_chat
+          python scripts/validate_reaction_notification_settings.py --binary build-linux/client/src/core/reaction_notifications_test --sdk-only
           python scripts/_sweep_validators.py
 
   # 3. Linux desktop build — pulls Qt 6 from apt and builds app_desktop
@@ -327,7 +330,7 @@ jobs:
       - name: Build all targets
         shell: cmd
         run: >-
-          cmake --build build --config Release --target client_core notification_tones_test json_parser_test app_desktop_store_test
+          cmake --build build --config Release --target client_core notification_tones_test reaction_notifications_test json_parser_test app_desktop_store_test
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
 
@@ -337,6 +340,7 @@ jobs:
           build\client\src\Release\json_parser_test.exe
           build\client\src\Release\app_desktop_store_test.exe
           build\client\src\core\Release\notification_tones_test.exe || exit /b 1
+          build\client\src\core\Release\reaction_notifications_test.exe || exit /b 1
 
       - name: Check shared sticker playback callback lifetimes
         shell: cmd
@@ -353,6 +357,7 @@ jobs:
           build\client\src\core\Release\call_message_test.exe || exit /b 1
           python scripts\validate_call_messages.py --binary build\client\src\core\Release\call_message_test.exe || exit /b 1
           python scripts\validate_control_plane_errors.py --binary build\client\src\Release\app_chat.exe || exit /b 1
+          python scripts\validate_reaction_notification_settings.py --binary build\client\src\core\Release\reaction_notifications_test.exe --sdk-only || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_history_page_scope.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

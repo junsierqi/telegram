@@ -794,6 +794,26 @@ struct StoryAlbumMutation {
     std::vector<std::string> story_ids;
 };
 
+enum class ReactionNotificationSource { Nobody = 0, Contacts = 1, Everyone = 2 };
+
+struct ReactionNotificationSettings : AckResult {
+    int revision = 0;
+    ReactionNotificationSource messages_from = ReactionNotificationSource::Everyone;
+    ReactionNotificationSource poll_votes_from = ReactionNotificationSource::Everyone;
+    bool show_previews = true;
+
+    [[nodiscard]] bool enabled() const {
+        return messages_from != ReactionNotificationSource::Nobody || poll_votes_from != ReactionNotificationSource::Nobody;
+    }
+};
+
+struct ReactionNotificationSettingsUpdate {
+    int revision = 0;
+    std::optional<ReactionNotificationSource> messages_from;
+    std::optional<ReactionNotificationSource> poll_votes_from;
+    std::optional<bool> show_previews;
+};
+
 struct NotificationToneLimits {
     int max_size_bytes = 100 * 1024;
     int max_duration_ms = 5000;

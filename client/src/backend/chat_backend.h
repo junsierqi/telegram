@@ -389,6 +389,12 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual ReactionNotificationSettings reaction_notification_settings(
+        const std::optional<ReactionNotificationSettingsUpdate>& = {}) {
+        ReactionNotificationSettings result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual NotificationRules notification_rules(const std::optional<NotificationRulesUpdate>& = {}) {
         NotificationRules result;
         result.error_code = "unsupported_message_type";

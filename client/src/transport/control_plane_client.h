@@ -37,6 +37,8 @@ class MutationRequestCache;
 [[nodiscard]] std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope);
 [[nodiscard]] std::optional<backend::NotificationRules> parse_notification_rules_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
+[[nodiscard]] std::optional<backend::ReactionNotificationSettings> parse_reaction_notification_settings_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::NotificationToneCatalog> parse_notification_tones_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 enum class SessionEndReason { DeviceRevoked, PasswordReset, AccountDeleted };
@@ -330,6 +332,8 @@ public:
     [[nodiscard]] backend::StoryResult set_story_like(const std::string& id, bool liked) override;
     [[nodiscard]] backend::StoryViewers story_viewers(const std::string& id, bool liked_only,
                                                        const std::string& before = {}) override;
+    [[nodiscard]] backend::ReactionNotificationSettings reaction_notification_settings(
+        const std::optional<backend::ReactionNotificationSettingsUpdate>& update = {}) override;
     [[nodiscard]] backend::NotificationToneCatalog notification_tones() override;
     [[nodiscard]] backend::NotificationToneResult upload_notification_tone(
         const std::string& file_name, const std::string& mime_type, const std::string& contents) override;

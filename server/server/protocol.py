@@ -87,6 +87,7 @@ class ErrorCode(StrEnum):
     NOTIFICATION_TONE_LIMIT = "notification_tone_limit"
     NOTIFICATION_TONE_UNAVAILABLE = "notification_tone_unavailable"
     NOTIFICATION_TONE_NOT_FOUND = "notification_tone_not_found"
+    REACTION_NOTIFICATION_SETTINGS_CONFLICT = "reaction_notification_settings_conflict"
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
     QUICK_REPLY_CONFLICT = "quick_reply_conflict"
     QUICK_REPLY_NOT_FOUND = "quick_reply_not_found"
@@ -250,6 +251,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.NOTIFICATION_TONE_LIMIT: "Your saved notification sound limit has been reached.",
     ErrorCode.NOTIFICATION_TONE_UNAVAILABLE: "Custom notification sounds are unavailable on this service.",
     ErrorCode.NOTIFICATION_TONE_NOT_FOUND: "That notification sound is unavailable.",
+    ErrorCode.REACTION_NOTIFICATION_SETTINGS_CONFLICT: "Notification preferences changed on another device. Reload and try again.",
     ErrorCode.EMOJI_STATUS_CONFLICT: "The status changed on another device. Reload and try again.",
     ErrorCode.BIRTHDAY_CONFLICT: "Your birthday settings changed on another device. Reload and try again.",
     ErrorCode.PRESENCE_PRIVACY_CONFLICT: "Your last seen and online settings changed on another device. Reload and try again.",
@@ -497,6 +499,10 @@ class MessageType(StrEnum):
     NOTIFICATION_TONES_RESPONSE = "notification_tones_response"
     NOTIFICATION_TONE_RESPONSE = "notification_tone_response"
     NOTIFICATION_TONES_CHANGED = "notification_tones_changed"
+    REACTION_NOTIFICATION_SETTINGS_GET_REQUEST = "reaction_notification_settings_get_request"
+    REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST = "reaction_notification_settings_update_request"
+    REACTION_NOTIFICATION_SETTINGS_RESPONSE = "reaction_notification_settings_response"
+    REACTION_NOTIFICATION_SETTINGS_CHANGED = "reaction_notification_settings_changed"
     ARCHIVE_SETTINGS_UPDATE_REQUEST = "archive_settings_update_request"
     ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
@@ -1269,6 +1275,14 @@ class NotificationRulesUpdateRequestPayload:
     clear_exceptions: bool
     category_sound_enabled: bool | None = None
     category_tone_id: str | None = None
+
+
+@dataclass(slots=True)
+class ReactionNotificationSettingsUpdateRequestPayload:
+    revision: int
+    messages_from: int | None = None
+    poll_votes_from: int | None = None
+    show_previews: bool | None = None
 
 
 @dataclass(slots=True)
@@ -2285,6 +2299,7 @@ class AccountExportResponsePayload:
     saved_gifs: list[dict[str, Any]] = field(default_factory=list)
     sticker_library: dict[str, Any] = field(default_factory=dict)
     notification_tones: list[dict[str, Any]] = field(default_factory=list)
+    reaction_notification_settings: dict[str, Any] = field(default_factory=dict)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:
@@ -2887,6 +2902,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
         return EmojiStatusSetRequestPayload(
             payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),
+        )
+    if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST:
+        return {}
+    if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST:
+        return ReactionNotificationSettingsUpdateRequestPayload(
+            payload.get("revision", -1), payload.get("messages_from"),
+            payload.get("poll_votes_from"), payload.get("show_previews"),
         )
     if message_type == MessageType.NOTIFICATION_TONES_LIST_REQUEST:
         return {}

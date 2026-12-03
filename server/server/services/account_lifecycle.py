@@ -245,6 +245,8 @@ class AccountLifecycleService:
                 and call_history_message_visible(self._state, call, user_id, message_index)
             ]
         with self._state.account_settings_lock:
+            reaction_settings = deepcopy(self._state.account_settings.get(user_id, {}).get(
+                "reaction_notification_settings", {}))
             notification_tones = [tone.descriptor() for tone in self._state.notification_tones.values()
                                   if tone.user_id == user_id]
         with self._state.gif_libraries_lock:
@@ -289,6 +291,7 @@ class AccountLifecycleService:
         return {
             "exported_at_ms": int(self._clock() * 1000),
             **({"notification_tones": notification_tones} if notification_tones else {}),
+            **({"reaction_notification_settings": reaction_settings} if reaction_settings else {}),
             "user_id": user_id,
             "profile": profile,
             "devices": devices,

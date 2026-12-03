@@ -2966,6 +2966,74 @@ backend::NotificationToneResult ControlPlaneClient::save_notification_tone(
     return body ? read_notification_tone_result(*body, false) : result;
 }
 
+static backend::ReactionNotificationSettings read_reaction_notification_settings(const JsonObject& body) {
+    backend::ReactionNotificationSettings result;
+    const auto integer = [](const JsonValue* value, int maximum) {
+        if (!value || !std::holds_alternative<double>(value->storage)) {
+            return false;
+        }
+        const auto number = std::get<double>(value->storage);
+        return std::isfinite(number) && number == std::floor(number) && number >= 0 && number <= maximum;
+    };
+    const auto* previews = find_member(body, "show_previews");
+    if (!integer(find_member(body, "revision"), (std::numeric_limits<int>::max)()) ||
+        !integer(find_member(body, "messages_from"), 2) || !integer(find_member(body, "poll_votes_from"), 2) ||
+        !previews || !std::holds_alternative<bool>(previews->storage)) {
+        result.error_code = "bad_response";
+        result.error_message = "The service returned invalid notification preferences.";
+        return result;
+    }
+    result.revision = int(extract_number(body, "revision"));
+    result.messages_from = static_cast<backend::ReactionNotificationSource>(int(extract_number(body, "messages_from")));
+    result.poll_votes_from = static_cast<backend::ReactionNotificationSource>(int(extract_number(body, "poll_votes_from")));
+    result.show_previews = std::get<bool>(previews->storage);
+    result.ok = true;
+    return result;
+}
+
+std::optional<backend::ReactionNotificationSettings> parse_reaction_notification_settings_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    JsonValue value;
+    if (session_id.empty() || user_id.empty() || !JsonParser(envelope).parse(value) || !value.is_object()) {
+        return std::nullopt;
+    }
+    const auto& event = *value.as_object();
+    if (extract_string(event, "type") != "reaction_notification_settings_changed" ||
+        extract_string(event, "session_id") != session_id || extract_string(event, "actor_user_id") != user_id) {
+        return std::nullopt;
+    }
+    const auto* payload = find_member(event, "payload");
+    if (!payload || !payload->is_object()) {
+        return std::nullopt;
+    }
+    auto settings = read_reaction_notification_settings(*payload->as_object());
+    return settings.ok ? std::optional(std::move(settings)) : std::nullopt;
+}
+
+backend::ReactionNotificationSettings ControlPlaneClient::reaction_notification_settings(
+    const std::optional<backend::ReactionNotificationSettingsUpdate>& update) {
+    std::string payload = "{}";
+    if (update) {
+        payload = "{\"revision\":" + std::to_string(update->revision);
+        if (update->messages_from.has_value()) {
+            payload += ",\"messages_from\":" + std::to_string(static_cast<int>(*update->messages_from));
+        }
+        if (update->poll_votes_from.has_value()) {
+            payload += ",\"poll_votes_from\":" + std::to_string(static_cast<int>(*update->poll_votes_from));
+        }
+        if (update->show_previews.has_value()) {
+            payload += ",\"show_previews\":";
+            payload += *update->show_previews ? "true" : "false";
+        }
+        payload += '}';
+    }
+    backend::ReactionNotificationSettings result;
+    const auto response = send_and_wait(update ? "reaction_notification_settings_update_request"
+                                               : "reaction_notification_settings_get_request", payload);
+    const auto body = parse_domain_response(response, "reaction_notification_settings_response", result);
+    return body ? read_reaction_notification_settings(*body) : result;
+}
+
 static backend::NotificationRules read_notification_rules(const JsonObject& body) {
     backend::NotificationRules result;
     const auto fail = [&] {
