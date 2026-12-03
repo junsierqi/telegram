@@ -668,6 +668,9 @@ public:
     virtual RemoteInputAckResult remote_input_event(const std::string& remote_session_id, const std::string& kind, const std::string& data_json) = 0;
     virtual const std::string& session_id() const noexcept = 0;
     virtual const std::string& user_id() const noexcept = 0;
+    virtual AckResult delete_messages(const std::string&, const std::vector<std::string>&, bool) {
+        return {false, "unsupported_provider", "Message batch deletion is unavailable for this provider."};
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

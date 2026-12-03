@@ -426,6 +426,8 @@ class MessageType(StrEnum):
     MESSAGE_EDITED = "message_edited"
     MESSAGE_DELETE = "message_delete"
     MESSAGE_DELETED = "message_deleted"
+    MESSAGE_DELETE_BATCH_REQUEST = "message_delete_batch_request"
+    MESSAGE_DELETE_BATCH_RESPONSE = "message_delete_batch_response"
     MESSAGE_FORWARD = "message_forward"
     MESSAGE_REACTION = "message_reaction"
     MESSAGE_REACTION_UPDATED = "message_reaction_updated"
@@ -1739,6 +1741,22 @@ class MessageDeleteRequestPayload:
 
 
 @dataclass(slots=True)
+class MessageDeleteBatchRequestPayload:
+    conversation_id: str
+    message_ids: list[str]
+    for_everyone: bool
+    request_id: str
+
+
+@dataclass(slots=True)
+class MessageDeleteBatchResponsePayload:
+    conversation_id: str
+    deleted_message_ids: list[str]
+    for_everyone: bool
+    request_id: str
+
+
+@dataclass(slots=True)
 class MessageDeletedPayload:
     conversation_id: str
     message_id: str
@@ -2912,6 +2930,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             message_id=payload["message_id"],
             text=payload["text"],
             formatting=payload["formatting"] if message_type == MessageType.MESSAGE_EDIT_FORMATTED else None,
+        )
+    if message_type == MessageType.MESSAGE_DELETE_BATCH_REQUEST:
+        return MessageDeleteBatchRequestPayload(
+            conversation_id=payload["conversation_id"], message_ids=payload["message_ids"],
+            for_everyone=payload["for_everyone"], request_id=payload["request_id"],
         )
     if message_type in (MessageType.MESSAGE_DELETE, MessageType.SCHEDULED_MESSAGE_SEND_NOW_REQUEST):
         return MessageDeleteRequestPayload(

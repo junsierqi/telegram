@@ -202,6 +202,9 @@ public:
         const std::string& text, const backend::TextFormatting& formatting) override;
     [[nodiscard]] AckResult delete_message(const std::string& conversation_id,
                                            const std::string& message_id);
+    [[nodiscard]] AckResult delete_messages(const std::string& conversation_id,
+                                            const std::vector<std::string>& message_ids,
+                                            bool for_everyone) override;
     [[nodiscard]] ContactListResult list_contacts();
     [[nodiscard]] ContactListResult add_contact(const std::string& target_user_id);
     [[nodiscard]] ContactListResult add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) override;
@@ -521,7 +524,7 @@ private:
                                                            const std::string& payload_body);
 
     net::TcpLineClient tcp_;
-    std::unique_ptr<MutationRequestCache> history_delete_requests_;
+    std::unique_ptr<MutationRequestCache> mutation_requests_;
     struct LocalConferenceMembership {
         std::string session_id;
         std::set<std::uint64_t> claims;

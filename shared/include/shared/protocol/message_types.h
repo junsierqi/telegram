@@ -59,7 +59,9 @@ enum class MessageType : std::uint16_t {
     kStickerSetPublishRequest = 51,
     kStickerSetPublishResponse = 52,
     kStickerSetWithdrawRequest = 53,
-    kStickerSetWithdrawResponse = 54
+    kStickerSetWithdrawResponse = 54,
+    kMessageDeleteBatchRequest = 55,
+    kMessageDeleteBatchResponse = 56
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
@@ -172,6 +174,10 @@ enum class MessageType : std::uint16_t {
         return "sticker_set_withdraw_response";
     case MessageType::kServiceCommand:
         return "service_command";
+    case MessageType::kMessageDeleteBatchRequest:
+        return "message_delete_batch_request";
+    case MessageType::kMessageDeleteBatchResponse:
+        return "message_delete_batch_response";
     }
 
     return "unknown";

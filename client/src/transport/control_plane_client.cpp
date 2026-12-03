@@ -7,6 +7,7 @@
 #include "transport/document_media_codec.h"
 
 #include "transport/json_value.h"
+#include "shared/protocol/message_types.h"
 
 #include <algorithm>
 #include <chrono>
@@ -377,7 +378,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
 }  // namespace
 
 ControlPlaneClient::ControlPlaneClient()
-    : history_delete_requests_(std::make_unique<MutationRequestCache>()) {
+    : mutation_requests_(std::make_unique<MutationRequestCache>()) {
 }
 
 ControlPlaneClient::~ControlPlaneClient() {
@@ -1274,6 +1275,67 @@ AckResult ControlPlaneClient::delete_message(const std::string& conversation_id,
             result.error_code = "bad_response";
         }
     }
+    return result;
+}
+
+AckResult ControlPlaneClient::delete_messages(const std::string& conversation_id,
+                                             const std::vector<std::string>& message_ids,
+                                             bool for_everyone) {
+    const auto valid_identifier = [](const std::string& value) {
+        return !value.empty() && value.size() <= 256 && value.find('\0') == std::string::npos;
+    };
+    if (!valid_identifier(conversation_id) || message_ids.empty() || message_ids.size() > 100
+        || !std::all_of(message_ids.begin(), message_ids.end(), valid_identifier)) {
+        return {false, "invalid_input_payload", "Choose valid messages to delete."};
+    }
+    const std::set<std::string> expected(message_ids.begin(), message_ids.end());
+    if (expected.size() != message_ids.size()) {
+        return {false, "invalid_input_payload", "Choose unique messages to delete."};
+    }
+    const std::vector<std::string> canonical(expected.begin(), expected.end());
+    const auto key = quote(user_id_) + ":message_delete:" + quote(conversation_id)
+        + ":" + quote_string_array(canonical) + (for_everyone ? ":everyone" : ":account");
+    const auto request_id = mutation_requests_->acquire(key);
+    if (!request_id) {
+        return {false, "rate_limited", "Could not start another pending deletion. Try again later."};
+    }
+    using WireType = telegram_like::shared::protocol::MessageType;
+    const auto response = send_and_wait(
+        std::string(telegram_like::shared::protocol::to_string(WireType::kMessageDeleteBatchRequest)),
+        "{\"conversation_id\":" + quote(conversation_id)
+            + ",\"message_ids\":" + quote_string_array(message_ids)
+            + ",\"for_everyone\":" + (for_everyone ? "true" : "false")
+            + ",\"request_id\":" + quote(*request_id) + "}");
+    auto result = parse_ack_response(response, std::string(
+        telegram_like::shared::protocol::to_string(WireType::kMessageDeleteBatchResponse)));
+    if (!result.ok) {
+        if (result.error_code == "invalid_input_payload" || result.error_code == "unknown_conversation"
+            || result.error_code == "conversation_access_denied" || result.error_code == "message_delete_denied"
+            || result.error_code == "conversation_permission_denied" || result.error_code == "unknown_message"
+            || result.error_code == "unsupported_provider") {
+            mutation_requests_->complete(key, *request_id);
+        }
+        return result;
+    }
+    const auto body = response ? parse_payload(*response) : std::nullopt;
+    const auto* removed = body ? find_member(*body, "deleted_message_ids") : nullptr;
+    const auto* everyone = body ? find_member(*body, "for_everyone") : nullptr;
+    const auto* scope = everyone ? std::get_if<bool>(&everyone->storage) : nullptr;
+    if (!body || !removed || !removed->is_array() || !scope || *scope != for_everyone
+        || extract_string(*body, "conversation_id") != conversation_id
+        || extract_string(*body, "request_id") != *request_id) {
+        return {false, "bad_response", "The server did not confirm this deletion request."};
+    }
+    std::set<std::string> actual;
+    for (const auto& value : *removed->as_array()) {
+        if (!value.is_string() || !actual.insert(*value.as_string()).second) {
+            return {false, "bad_response", "The server returned invalid message identifiers."};
+        }
+    }
+    if (actual != expected) {
+        return {false, "bad_response", "The server did not confirm the complete selection."};
+    }
+    mutation_requests_->complete(key, *request_id);
     return result;
 }
 
@@ -4806,7 +4868,7 @@ AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std:
     const std::vector<std::string> canonical(expected.begin(), expected.end());
     const auto key = quote(user_id_) + ":call_history_delete:" + quote_string_array(canonical)
         + (for_everyone ? ":everyone" : ":account");
-    const auto request_id = history_delete_requests_->acquire(key);
+    const auto request_id = mutation_requests_->acquire(key);
     if (!request_id) {
         return {false, "rate_limited", "Could not start another pending deletion. Try again later."};
     }
@@ -4817,7 +4879,7 @@ AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std:
     if (!result.ok) {
         if (result.error_code == "unknown_call" || result.error_code == "invalid_input_payload"
             || result.error_code == "invalid_registration_payload" || result.error_code == "conversation_permission_denied") {
-            history_delete_requests_->complete(key, *request_id);
+            mutation_requests_->complete(key, *request_id);
         }
         return result;
     }
@@ -4839,7 +4901,7 @@ AckResult ControlPlaneClient::delete_call_history_entries(const std::vector<std:
     if (echoed && (!echoed->is_string() || *echoed->as_string() != *request_id)) {
         return {false, "bad_response", "The server confirmed a different deletion request."};
     }
-    history_delete_requests_->complete(key, *request_id);
+    mutation_requests_->complete(key, *request_id);
     return result;
 }
 

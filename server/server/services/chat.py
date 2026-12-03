@@ -32,6 +32,7 @@ from ..protocol import (
     JoinRequestDescriptor,
     JoinRequestListResponsePayload,
     MessageDeletedPayload,
+    MessageDeleteBatchResponsePayload,
     MessageDeliverPayload,
     MessageDescriptor,
     MessageEditedPayload,
@@ -59,6 +60,7 @@ from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
 from .message_privacy import MessagePrivacy
+from .message_deletion_receipts import MessageDeletionReceipts
 from .polls import PollsService
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
@@ -141,6 +143,7 @@ class ChatService:
         self._uploads: dict[str, _UploadSession] = {}
         self._membership_lock = threading.Lock()
         self._delivery_lock = threading.RLock()
+        self._deletion_receipts = MessageDeletionReceipts(state)
         self._schedule_revision = 0
         self._scheduled = [
             (int(message.get("scheduled_at_ms", 0) or 0), conversation.conversation_id, message["message_id"])
@@ -2629,6 +2632,120 @@ class ChatService:
                 sender_user_id=actor_user_id,
                 scheduled=scheduled,
             )
+
+    def delete_messages(self, *, conversation_id: str, actor_user_id: str,
+                        message_ids: list[str], for_everyone: bool,
+                        request_id: str) -> MessageDeleteBatchResponsePayload:
+        def valid_identifier(value: object) -> bool:
+            if not isinstance(value, str) or not value or "\0" in value:
+                return False
+            try:
+                return len(value.encode("utf-8")) <= 256
+            except UnicodeError:
+                return False
+
+        if (not valid_identifier(conversation_id) or type(for_everyone) is not bool
+                or not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
+                or any(not valid_identifier(value) for value in message_ids)
+                or len(set(message_ids)) != len(message_ids)
+                or not isinstance(request_id, str)
+                or re.fullmatch(r"[0-9a-f]{32}", request_id) is None):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose valid messages to delete.")
+        fingerprint = self._deletion_receipts.fingerprint(conversation_id, message_ids, for_everyone)
+        result = MessageDeleteBatchResponsePayload(
+            conversation_id, list(message_ids), for_everyone, request_id,
+        )
+        # Keep the same ordering as other chat mutations. Account-owned receipts
+        # share the existing account-settings lock; all durable snapshots wait
+        # until the message/view/receipt transaction has saved or rolled back.
+        with self._membership_lock, self._delivery_lock, self._state.account_settings_lock:
+            with self._state.persistence_guard():
+                conversation = self._require_participant(conversation_id, actor_user_id)
+                now_ms = self._now_ms()
+                if self._deletion_receipts.replayed(actor_user_id, request_id, fingerprint, now_ms):
+                    return result
+                if for_everyone:
+                    self.require_post_management(conversation_id, actor_user_id)
+                elif conversation.effective_peer_kind not in ("user", "group"):
+                    raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+                messages = [self._find_message(conversation, identifier) for identifier in message_ids]
+                for message in messages:
+                    if message.get("scheduled"):
+                        raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                    if (for_everyone and message["sender_user_id"] != actor_user_id
+                            and conversation.effective_peer_kind != "channel"):
+                        raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
+                receipt = self._deletion_receipts.prepare(
+                    actor_user_id, request_id, fingerprint, now_ms,
+                )
+                sequence, changes = conversation.change_seq, list(conversation.changes)
+                previous_messages = [(message, dict(message)) for message in messages]
+                key = (actor_user_id, conversation_id)
+                previous_view = self._state.history_views.get(key)
+                attachment_ids = {
+                    identifier for message in messages for identifier in message_attachment_ids(message)
+                } if for_everyone else set()
+                previous_attachments = {
+                    identifier: self._state.attachments[identifier]
+                    for identifier in attachment_ids if identifier in self._state.attachments
+                }
+                orphaned = []
+                try:
+                    if for_everyone:
+                        selected_ids = set(message_ids)
+                        conversation.changes = [
+                            change for change in conversation.changes
+                            if change.get("message_id") not in selected_ids
+                        ]
+                        for message in messages:
+                            identifier = message["message_id"]
+                            sender = message["sender_user_id"]
+                            created_at_ms = message.get("created_at_ms", 0)
+                            message.clear()
+                            message.update(
+                                message_id=identifier, sender_user_id=sender,
+                                created_at_ms=created_at_ms, text="", deleted=True,
+                            )
+                            self._record_change(
+                                conversation, kind="message_deleted",
+                                message_id=message["message_id"], sender_user_id=actor_user_id,
+                            )
+                        locations = self._retained_attachment_locations(attachment_ids)
+                        for identifier, record in previous_attachments.items():
+                            if identifier not in locations:
+                                self._state.attachments.pop(identifier, None)
+                                orphaned.append(record.storage_key)
+                            elif record.conversation_id not in locations[identifier]:
+                                self._state.attachments[identifier] = replace(
+                                    record, conversation_id=min(locations[identifier]),
+                                )
+                    else:
+                        hidden = previous_view.hidden_message_ids if previous_view else set()
+                        self._state.history_views[key] = ConversationHistoryView(
+                            actor_user_id, conversation_id, conversation.change_seq + 1,
+                            bool(previous_view and previous_view.hidden_from_list),
+                            hidden | set(message_ids),
+                        )
+                        self._record_change(conversation, kind="conversation_updated")
+                    self._deletion_receipts.apply(actor_user_id, receipt)
+                    self._state.save_runtime_state()
+                except Exception:
+                    for message, previous in previous_messages:
+                        message.clear()
+                        message.update(previous)
+                    conversation.change_seq, conversation.changes = sequence, changes
+                    if previous_view is None:
+                        self._state.history_views.pop(key, None)
+                    else:
+                        self._state.history_views[key] = previous_view
+                    self._state.attachments.update(previous_attachments)
+                    self._deletion_receipts.rollback(actor_user_id, receipt)
+                    raise ServiceError(
+                        ErrorCode.UNKNOWN, "Could not delete the selected messages. Try again.",
+                    ) from None
+        for storage_key in orphaned:
+            self._discard_attachment_blob(storage_key)
+        return result
 
     @contextmanager
     def _save_message_mutation(self, conversation: ConversationRecord, message: dict):

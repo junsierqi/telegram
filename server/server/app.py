@@ -87,6 +87,7 @@ from .protocol import (
     ProfileBioUpdateRequestPayload,
     ProfileUsernamePayload,
     MessageDeleteRequestPayload,
+    MessageDeleteBatchRequestPayload,
     MessageDeletedPayload,
     MessageDeliverPayload,
     MessageEditRequestPayload,
@@ -1659,31 +1660,44 @@ class ServerApplication:
 
         if message_type == MessageType.ACCOUNT_FEATURES_UPDATE_REQUEST:
             assert isinstance(payload, AccountFeaturesUpdateRequestPayload)
-            features = dict(self.state.account_features.get(session.user_id, {}))
-            emoji_status = payload.emoji_status.strip()
-            if emoji_status:
-                features["emoji_status"] = emoji_status[:32]
-            if payload.story_title.strip() or payload.story_text.strip():
-                features["stories_count"] = int(features.get("stories_count", 0)) + 1
-                features["last_story_title"] = payload.story_title.strip()[:80] or "Story"
-                features["last_story_text"] = payload.story_text.strip()[:280]
-            if payload.gift_title.strip():
-                features["gifts_available"] = max(0, int(features.get("gifts_available", 1)) - 1)
-                features["last_gift_title"] = payload.gift_title.strip()[:80]
-                features["last_gift_recipient_user_id"] = payload.gift_recipient_user_id.strip()[:64]
-            features.setdefault("premium", False)
-            features.setdefault("stars_balance", 0)
-            features.setdefault("wallet_balance", 0)
-            features.setdefault("gifts_available", 0)
-            self.state.account_features[session.user_id] = features
-            self.state.save_runtime_state()
-            return make_response(
-                MessageType.ACCOUNT_FEATURES_RESPONSE,
-                correlation_id=correlation_id,
-                session_id=session_id,
-                actor_user_id=session.user_id,
-                payload=self._account_features_payload(session.user_id),
-            ).to_dict()
+            with self.state.account_settings_lock, self.state.persistence_guard():
+                previous = self.state.account_features.get(session.user_id)
+                features = dict(previous or {})
+                emoji_status = payload.emoji_status.strip()
+                if emoji_status:
+                    features["emoji_status"] = emoji_status[:32]
+                if payload.story_title.strip() or payload.story_text.strip():
+                    features["stories_count"] = int(features.get("stories_count", 0)) + 1
+                    features["last_story_title"] = payload.story_title.strip()[:80] or "Story"
+                    features["last_story_text"] = payload.story_text.strip()[:280]
+                if payload.gift_title.strip():
+                    features["gifts_available"] = max(0, int(features.get("gifts_available", 1)) - 1)
+                    features["last_gift_title"] = payload.gift_title.strip()[:80]
+                    features["last_gift_recipient_user_id"] = payload.gift_recipient_user_id.strip()[:64]
+                features.setdefault("premium", False)
+                features.setdefault("stars_balance", 0)
+                features.setdefault("wallet_balance", 0)
+                features.setdefault("gifts_available", 0)
+                self.state.account_features[session.user_id] = features
+                try:
+                    self.state.save_runtime_state()
+                except Exception:
+                    if previous is None:
+                        self.state.account_features.pop(session.user_id, None)
+                    else:
+                        self.state.account_features[session.user_id] = previous
+                    return self._error_response(
+                        correlation_id=correlation_id, session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message=ServiceError(ErrorCode.UNKNOWN, "Could not save account changes. Try again."),
+                    )
+                return make_response(
+                    MessageType.ACCOUNT_FEATURES_RESPONSE,
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=self._account_features_payload(session.user_id),
+                ).to_dict()
 
         if message_type == MessageType.DEVICE_LIST_REQUEST:
             devices = self.presence_service.list_devices(session.user_id)
@@ -2293,6 +2307,44 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type == MessageType.MESSAGE_DELETE_BATCH_REQUEST:
+            try:
+                assert isinstance(payload, MessageDeleteBatchRequestPayload)
+                deleted = self.chat_service.delete_messages(
+                    conversation_id=payload.conversation_id,
+                    actor_user_id=session.user_id,
+                    message_ids=payload.message_ids,
+                    for_everyone=payload.for_everyone,
+                    request_id=payload.request_id,
+                )
+                for identifier in deleted.deleted_message_ids:
+                    event = MessageDeletedPayload(
+                        deleted.conversation_id, identifier, session.user_id,
+                    )
+                    options = dict(
+                        origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.MESSAGE_DELETED, payload=event,
+                        correlation_id=f"push_delete_{deleted.request_id}_{identifier}",
+                    )
+                    if deleted.for_everyone:
+                        self._fanout_to_conversation(
+                            conversation_id=deleted.conversation_id, **options,
+                        )
+                    else:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], include_hidden_deletions=True, **options,
+                        )
+                return make_response(
+                    MessageType.MESSAGE_DELETE_BATCH_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=deleted,
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.MESSAGE_DELETE:
@@ -4319,6 +4371,7 @@ class ServerApplication:
         correlation_id: str,
         devices: dict[str, str] | None = None,
         call_owner_sessions: set[str] | None = None,
+        include_hidden_deletions: bool = False,
     ) -> list[str]:
         """Push an envelope to every session of the given users except origin.
 
@@ -4332,7 +4385,9 @@ class ServerApplication:
             device = devices.get(user_id) if devices else None
             conversation_id = getattr(payload, "conversation_id", "")
             hidden = self.chat_service.hidden_message_ids(conversation_id, user_id)
-            if getattr(payload, "message_id", "") in hidden or getattr(payload, "last_read_message_id", "") in hidden:
+            hidden_event = (getattr(payload, "message_id", "") in hidden
+                            or getattr(payload, "last_read_message_id", "") in hidden)
+            if hidden_event and not (include_hidden_deletions and message_type == MessageType.MESSAGE_DELETED):
                 continue
             user_payload = payload
             if isinstance(payload, ConversationDescriptor):
