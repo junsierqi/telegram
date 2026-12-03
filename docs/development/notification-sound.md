@@ -15,7 +15,10 @@ interaction. Programmatic changes only update the label. Closed or covered
 account dialogs cannot commit. Sound-off hides the master control. Existing
 silent-message, account, category, peer, read and foreground checks remain in
 the message notification path. Category/peer volume overrides, custom tones and
-reaction/poll notification preferences remain separate unfinished work.
+reaction/poll notification preferences remain separate unfinished work. Cloud
+category and peer Default / No sound selection is described in
+`notification-rules.md`; these controls no longer store project-service policy
+in preview/local keys.
 
 Validation uses the standalone `app_desktop_notification_sound_test` for actual
 MP3 decoding with muted audio output, plus

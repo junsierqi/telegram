@@ -20,8 +20,12 @@ class NotificationRulesService:
     def _rules(self, account: dict) -> dict:
         source = account.get("notification_rules", {})
         categories = {category: source.get("categories", {}).get(category, True) for category in CATEGORIES}
+        sounds = {category: source.get("category_sounds", {}).get(category, True) for category in CATEGORIES}
+        exceptions = deepcopy(source.get("exceptions", {}))
+        for entry in exceptions.values():
+            entry.setdefault("inherit_sound", False)
         return {"revision": source.get("revision", 0), "categories": categories,
-                "exceptions": deepcopy(source.get("exceptions", {})),
+                "category_sounds": sounds, "exceptions": exceptions,
                 "category_mutes": dict(source.get("category_mutes", {}))}
 
     def with_account_preferences_revision(self, previous: dict | None, updated: dict) -> dict:
@@ -42,17 +46,25 @@ class NotificationRulesService:
             result["account_previews"] = bool(account.get("message_preview_enabled", True))
             valid = [peer for peer in result["exceptions"]
                      if (conversation := self._state.conversations.get(peer)) is not None and viewer in conversation.participant_user_ids]
-            result["exceptions"] = [{"conversation_id": peer, **result["exceptions"][peer]} for peer in sorted(valid)]
+            entries = []
+            for peer in sorted(valid):
+                entry = {"conversation_id": peer, **result["exceptions"][peer]}
+                if entry["inherit_sound"]:
+                    entry["sound_enabled"] = result["category_sounds"].get(entry["category"], True)
+                entries.append(entry)
+            result["exceptions"] = entries
             return result
 
     def update(self, viewer: str, expected_revision: int, category: str, enabled: bool | None,
                changes: list[dict], now_ms: int, category_muted_until_ms: int | None = None,
-               clear_exceptions: bool = False) -> dict:
+               clear_exceptions: bool = False, category_sound_enabled: bool | None = None) -> dict:
         if (type(expected_revision) is not int or not isinstance(category, str)
                 or (enabled is not None and type(enabled) is not bool)
+                or (category_sound_enabled is not None and type(category_sound_enabled) is not bool)
                 or type(clear_exceptions) is not bool or not isinstance(changes, list) or len(changes) > 100):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        category_action = enabled is not None or category_muted_until_ms is not None or clear_exceptions
+        category_action = (enabled is not None or category_muted_until_ms is not None or clear_exceptions
+                           or category_sound_enabled is not None)
         if ((category_action and category not in CATEGORIES)
                 or (not category_action and (category or not changes))
                 or (category_muted_until_ms is not None and (
@@ -84,13 +96,18 @@ class NotificationRulesService:
                     raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
                 muted_until = change.get("muted_until_ms")
                 sound = change.get("sound_enabled")
+                inherit_sound = change.get("inherit_sound", False)
                 preview = change.get("preview_enabled")
                 if ((muted_until is not None and (type(muted_until) is not int or muted_until not in (-1, 0)
                         and not now_ms < muted_until <= now_ms + 366 * 86400 * 1000))
-                        or type(sound) is not bool or (preview is not None and type(preview) is not bool)):
+                        or type(sound) is not bool or type(inherit_sound) is not bool
+                        or (preview is not None and type(preview) is not bool)):
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
                 result["exceptions"][peer] = {"category": self.category(conversation), "muted_until_ms": muted_until,
-                                                "sound_enabled": sound, "preview_enabled": preview}
+                                                "sound_enabled": sound, "inherit_sound": inherit_sound,
+                                                "preview_enabled": preview}
+            if category_sound_enabled is not None:
+                result["category_sounds"][category] = category_sound_enabled
             if enabled is not None:
                 result["categories"][category] = enabled
                 result["category_mutes"].pop(category, None)
@@ -128,8 +145,10 @@ class NotificationRulesService:
             rules.get("category_mutes", {}).get(category, 0) <= now_ms
         )
         override = rules.get("exceptions", {}).get(conversation.conversation_id)
+        category_sound = bool(rules.get("category_sounds", {}).get(category, True))
         if override is None:
-            return category_enabled, True, preview
+            return category_enabled, category_sound, preview
         until = override["muted_until_ms"]
         enabled = until == 0 or (until is None or 0 < until <= now_ms) and category_enabled
-        return enabled, override["sound_enabled"], preview and override.get("preview_enabled") is not False
+        sound = category_sound if override.get("inherit_sound", False) else override["sound_enabled"]
+        return enabled, sound, preview and override.get("preview_enabled") is not False

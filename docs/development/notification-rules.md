@@ -36,3 +36,33 @@ Cases cover enabled initial policy without dropping a pending notification,
 failed initial policy/retry with notifications disabled, and late responses in
 both directions after real account preference updates. This verifies playback
 requests and policy ordering; physical speaker audibility is separate acceptance.
+
+## Category and conversation Default / No sound
+
+`category_sounds` contains private/groups/channels default sound flags. The
+optional update field `category_sound_enabled` changes a category through the
+existing revision/rollback transaction. Missing data or old responses default
+to enabled. Malformed supplied values are rejected. Account-level notification
+or device master sound suppression remains separate.
+
+Peer exceptions append `inherit_sound` without changing the existing boolean
+`sound_enabled` field. Old stored rows and old requests retain explicit sound
+behavior (`inherit_sound=false`). New untouched desktop exceptions inherit the
+category; editing mute/preview alone preserves that relationship. Reads resolve
+the effective `sound_enabled` value while retaining the inheritance marker.
+An explicit peer Default or No sound overrides the category's sound flag.
+
+Actual category and header sound actions use the service. Tone-dialog drafts
+commit on Save; errors retain the dialog for retry. Valid completed saves update
+the account cache even after the initiating dialog closes. Closed/stale UI
+callbacks cannot alter a new view; a covered successful dialog waits until its
+own card is active before closing. Unscoped legacy local/preview preferences are
+not silently interpreted as authenticated cloud data.
+
+`validate_desktop_notification_tones.py` covers native controls and real incoming
+messages with owned SQLite/TCP accounts, muted audio, failed-save and held-response
+fixtures. The service/SDK regression covers category defaults, inherited and
+explicit overrides, no-op/version conflicts, rollback/no fanout, old stored rows
+and reload. Local push-queue sound descriptors are fixture evidence; external
+FCM/APNs delivery and physical speakers remain separate acceptance. Device
+category/peer volume and custom-tone uploads remain unfinished.

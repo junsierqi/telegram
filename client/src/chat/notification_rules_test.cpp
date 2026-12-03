@@ -63,6 +63,21 @@ void verify_parser() {
         require(!parse_notification_rules_event(invalid, "owned-session", "owned-user"),
                 "Malformed or foreign notification event was accepted");
     }
+    const auto inherited_payload = replace(payload, "\"revision\":7", "\"revision\":7,\"category_sounds\":{\"private\":false,\"groups\":true,\"channels\":true}");
+    const auto inherited = parse_notification_rules_event(
+        event(replace(inherited_payload, "\"sound_enabled\":false", "\"sound_enabled\":true,\"inherit_sound\":true")),
+        "owned-session", "owned-user");
+    require(inherited && !inherited->category_sound_enabled("private") &&
+                !inherited->conversation_sound_enabled("owned-chat", "private"),
+            "Typed push did not resolve inherited category silence");
+    for (const auto& invalid : {
+             event(replace(inherited_payload, "\"category_sounds\":{", "\"category_sounds\":null,\"ignored\":{")),
+             event(replace(inherited_payload, "\"private\":false", "\"private\":null")),
+             event(replace(inherited_payload, "\"sound_enabled\":false", "\"sound_enabled\":false,\"inherit_sound\":null")),
+         }) {
+        require(!parse_notification_rules_event(invalid, "owned-session", "owned-user"),
+                "Malformed category/inheritance sound policy was accepted");
+    }
     require(!parse_notification_rules_event(envelope, "", "owned-user") &&
                 !parse_notification_rules_event(envelope, "owned-session", ""),
             "Notification event accepted missing ownership");
@@ -122,7 +137,55 @@ void verify_sdk(const std::string& host, unsigned short port) {
     const auto rejected = reader.notification_rules(stale);
     require(!rejected.ok && rejected.error_code == "notification_rules_conflict",
             "Actual SDK old notification update did not conflict");
+    backend::NotificationRulesUpdate category_sound;
+    category_sound.revision = after.revision;
+    category_sound.category = "private";
+    category_sound.category_sound_enabled = false;
+    auto tones = reader.notification_rules(category_sound);
+    require(tones.ok && tones.revision == 2 && !tones.category_sound_enabled("private"),
+            "SDK category sound selection was not saved");
+    backend::NotificationException entry;
+    entry.conversation_id = "conv_alice_bob";
+    entry.category = "private";
+    entry.inherit_sound = true;
+    backend::NotificationRulesUpdate peer_sound;
+    peer_sound.revision = tones.revision;
+    peer_sound.exceptions = {entry};
+    tones = reader.notification_rules(peer_sound);
+    require(tones.ok && tones.revision == 3 && tones.exceptions.size() == 1 &&
+                tones.exceptions[0].inherit_sound && !tones.exceptions[0].sound_enabled &&
+                !tones.conversation_sound_enabled(entry.conversation_id, "private"),
+            "SDK lost inherited category no-sound policy");
+    entry.inherit_sound = false;
+    entry.sound_enabled = true;
+    peer_sound.revision = tones.revision;
+    peer_sound.exceptions = {entry};
+    tones = reader.notification_rules(peer_sound);
+    require(tones.ok && tones.revision == 4 && tones.conversation_sound_enabled(entry.conversation_id, "private"),
+            "SDK explicit peer sound did not override category silence");
+    category_sound.revision = tones.revision;
+    category_sound.category_sound_enabled = true;
+    tones = reader.notification_rules(category_sound);
+    require(tones.ok && tones.revision == 5, "SDK category default sound failed");
+    entry.sound_enabled = false;
+    peer_sound.revision = tones.revision;
+    peer_sound.exceptions = {entry};
+    tones = reader.notification_rules(peer_sound);
+    require(tones.ok && tones.revision == 6 && !tones.conversation_sound_enabled(entry.conversation_id, "private"),
+            "SDK explicit peer silence did not override category sound");
+    entry.inherit_sound = true;
+    peer_sound.revision = tones.revision;
+    peer_sound.exceptions = {entry};
+    tones = reader.notification_rules(peer_sound);
+    require(tones.ok && tones.revision == 7 && tones.conversation_sound_enabled(entry.conversation_id, "private"),
+            "SDK did not restore inherited sound");
+    category_sound.revision = tones.revision;
+    category_sound.category_sound_enabled = false;
+    tones = reader.notification_rules(category_sound);
+    require(tones.ok && tones.revision == 8 && !tones.conversation_sound_enabled(entry.conversation_id, "private"),
+            "SDK category change did not update inherited peer sound");
     writer.disconnect();
+    std::cout << "actual Qt-free SDK category sound/inherited peer overrides ok\n";
     std::cout << "actual Qt-free SDK notification push/version/conflict ok\n";
 }
 } // namespace

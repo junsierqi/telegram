@@ -1247,6 +1247,7 @@ class NotificationRulesUpdateRequestPayload:
     exceptions: list[dict[str, Any]]
     category_muted_until_ms: int | None
     clear_exceptions: bool
+    category_sound_enabled: bool | None = None
 
 
 @dataclass(slots=True)
@@ -2853,6 +2854,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return NotificationRulesUpdateRequestPayload(
             payload.get("revision", -1), payload.get("category", ""), payload.get("enabled"),
             payload.get("exceptions", []), payload.get("category_muted_until_ms"), payload.get("clear_exceptions", False),
+            payload.get("category_sound_enabled"),
         )
     if message_type == MessageType.LOGIN_REQUEST:
         return LoginRequestPayload(

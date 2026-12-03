@@ -39,6 +39,7 @@
 #include "app_desktop/tests/support_chat_smoke.h"
 #include "app_desktop/tests/notification_sound_smoke.h"
 #include "app_desktop/tests/notification_rules_smoke.h"
+#include "app_desktop/tests/notification_tones_smoke.h"
 #include "app_desktop/notifications/notification_sound_player.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
@@ -395,6 +396,7 @@ struct Args {
     bool ui_support_chat_smoke = false;
     bool ui_notification_sound_smoke = false;
     bool ui_notification_rules_smoke = false;
+    bool ui_notification_tones_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3489,6 +3491,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-notification-tones-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_notification_tones_smoke = true;
         } else if (arg == "--ui-notification-rules-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_rules_smoke = true;
@@ -9905,7 +9910,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_notification_rules_smoke) {
+                if (args_.ui_notification_tones_smoke) {
+                    run_notification_tones_workflow_smoke();
+                } else if (args_.ui_notification_rules_smoke) {
                     run_notification_rules_workflow_smoke();
                 } else if (args_.ui_notification_sound_smoke) {
                     run_notification_sound_workflow_smoke();
@@ -10509,31 +10516,102 @@ private:
         }).detach();
     }
 
-    backend::NotificationException project_notification_exception(const std::string& conversation, const std::string& category) const {
+    backend::NotificationException project_notification_exception(const std::string& conversation,
+                                                                  const std::string& category) const {
         if (const auto* rules = project_notification_rules()) {
-            for (const auto& entry : rules->exceptions) if (entry.conversation_id == conversation) return entry;
+            for (auto entry : rules->exceptions) {
+                if (entry.conversation_id == conversation) {
+                    entry.sound_enabled = rules->conversation_sound_enabled(conversation, category);
+                    return entry;
+                }
+            }
         }
         backend::NotificationException result;
         result.conversation_id = conversation;
         result.category = category;
+        result.inherit_sound = true;
+        if (const auto* rules = project_notification_rules()) {
+            result.sound_enabled = rules->category_sound_enabled(category);
+        }
         return result;
     }
 
     void change_project_notification_rules(QDialog* page, backend::NotificationRulesUpdate request,
-        std::function<void(const backend::NotificationRules&)> complete) {
-        run_project_invite_task(page, [request = std::move(request)](auto& backend) {
-            auto result = backend.notification_rules(request);
-            if (result.error_code != "notification_rules_conflict") return result;
-            auto current = backend.notification_rules();
-            if (!current.ok) return result;
-            current.error_code = result.error_code;
-            current.error_message = result.error_message;
-            return current;
-        }, [this, complete = std::move(complete)](const auto& rules) {
-            save_project_notification_snapshot(rules);
-            complete(rules);
-        });
+                                           std::function<void(const backend::NotificationRules&)> complete) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto valid_page = page ? account_dialog_context(page) : std::function<bool()>([] { return true; });
+        if (!provider || actor.empty()) {
+            backend::NotificationRules result;
+            result.error_code = "authentication_required";
+            result.error_message = "Sign in before changing notification settings.";
+            if (valid_page()) {
+                complete(result);
+            }
+            return;
+        }
+        std::thread([owner, provider, generation, actor, valid_page, request = std::move(request),
+                     complete = std::move(complete)] {
+            auto result = provider->notification_rules(request);
+            if (result.error_code == "notification_rules_conflict") {
+                auto current = provider->notification_rules();
+                if (current.ok) {
+                    current.error_code = result.error_code;
+                    current.error_message = result.error_message;
+                    result = std::move(current);
+                }
+            }
+            QMetaObject::invokeMethod(
+                qApp,
+                [owner, provider, generation, actor, valid_page, complete, result = std::move(result)] {
+                    if (owner && owner->args_.ui_notification_tones_smoke) {
+                        owner->setProperty("notificationToneResponses",
+                                           owner->property("notificationToneResponses").toInt() + 1);
+                    }
+                    if (!owner || owner->shutting_down_ || owner->client_ != provider ||
+                        owner->session_generation_ != generation || owner->store_.current_user_id() != actor) {
+                        return;
+                    }
+                    owner->save_project_notification_snapshot(result);
+                    if (valid_page()) {
+                        complete(result);
+                    }
+                },
+                Qt::QueuedConnection);
+        }).detach();
     }
+
+    void commit_project_notification_sound(QDialog* page, const std::string& category, const std::string& conversation,
+                                           bool enabled, std::function<void(bool, QString)> complete) {
+        const auto* rules = project_notification_rules();
+        if (!rules) {
+            refresh_project_notification_rules();
+            complete(false, "Notification settings are unavailable. Please try again.");
+            return;
+        }
+        backend::NotificationRulesUpdate request;
+        request.revision = rules->revision;
+        if (conversation.empty()) {
+            request.category = category;
+            request.category_sound_enabled = enabled;
+        } else {
+            auto entry = project_notification_exception(conversation, category);
+            entry.inherit_sound = false;
+            entry.sound_enabled = enabled;
+            request.exceptions.push_back(std::move(entry));
+        }
+        change_project_notification_rules(
+            page, std::move(request), [complete = std::move(complete)](const auto& result) {
+                const auto success = result.ok && result.error_code.empty();
+                complete(success, success ? QString()
+                                          : qstr(result.error_message.empty()
+                                                     ? "Notification sound could not be saved. Please try again."
+                                                     : result.error_message));
+            });
+    }
+
     static void remember_notification_mute_period(int seconds) {
         if(seconds<=0) return; QSettings prefs; const auto previous=prefs.value("notifications/mute_periods").toList(); QVariantList next; if(previous.isEmpty() || previous.back().toInt()==seconds) next=previous.isEmpty() ? QVariantList{seconds} : previous; else { const int last=previous.back().toInt(); next={std::min(last,seconds),std::max(last,seconds)}; } prefs.setValue("notifications/mute_periods",next);
     }
@@ -10553,7 +10631,7 @@ private:
 
     void refresh_native_notifications() {
         if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke ||
-            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke)) return;
+            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke && !args_.ui_notification_tones_smoke)) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
         if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
         if (uses_project_backend() && !project_notification_rules()) {
@@ -12852,6 +12930,12 @@ private:
     }
 
     bool peer_notification_sound_enabled(const desktop_ui::DesktopConversation& peer) const {
+        if (uses_project_backend()) {
+            const auto* rules = project_notification_rules();
+            const auto category = peer.peer_kind == "channel" ? "channels" :
+                peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
+            return rules && rules->conversation_sound_enabled(peer.conversation_id, category);
+        }
         const QString category=peer.peer_kind=="channel" ? "Channels" : peer.peer_kind=="group" || peer.peer_kind=="supergroup" ? "Groups" : "Private chats";
         QSettings prefs;
         return prefs.value("notifications/sound/"+peer_notification_sound_category(peer.conversation_id),prefs.value("notifications/sound/"+category,true)).toBool();
@@ -12877,9 +12961,48 @@ private:
                 auto* submenu=new QMenu(menu); submenu->setObjectName("peerMuteSubmenu"); configure_telegram_menu(submenu); action->setMenu(submenu);
                 const auto soundCategory=peer_notification_sound_category(id);
                 const bool sound=peer_notification_sound_enabled(peer);
-                const auto applySound=[valid,soundCategory](bool on) { if(valid()) QSettings().setValue("notifications/sound/"+soundCategory,on); };
-                add_peer_menu_action(submenu,"Select tone","notify_sound_select",[this,valid,soundCategory,applySound,sound] { if(valid()) show_notification_tone_box(this,soundCategory,applySound,sound,valid); });
-                add_peer_menu_action(submenu,sound ? "Disable sound" : "Enable sound",sound ? "notify_sound_disable" : "notify_tone",[valid,applySound,sound] { if(valid()) applySound(!sound); });
+                const std::string service_category = peer.peer_kind == "channel" ? "channels" :
+                    peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
+                const auto applySound = [this, valid, soundCategory, id, service_category](bool on) {
+                    if (!valid()) {
+                        return;
+                    }
+                    if (uses_project_backend()) {
+                        commit_project_notification_sound(nullptr, service_category, id, on, [this, valid](bool ok, const QString& error) {
+                            if (!ok && valid()) {
+                                show_native_toast(error);
+                            }
+                        });
+                    } else {
+                        QSettings().setValue("notifications/sound/" + soundCategory, on);
+                    }
+                };
+                auto* tone_action = add_peer_menu_action(submenu, "Select tone", "notify_sound_select",
+                    [this, valid, soundCategory, applySound, sound, id, service_category] {
+                        if (!valid()) {
+                            return;
+                        }
+                        NotificationSoundCommit commit;
+                        if (uses_project_backend()) {
+                            commit = [this, valid, category = service_category, id](QDialog* page, bool on, auto complete) {
+                                if (valid()) {
+                                    commit_project_notification_sound(page, category, id, on, std::move(complete));
+                                }
+                            };
+                        }
+                        show_notification_tone_box(this, soundCategory, applySound, sound, valid, std::move(commit));
+                    });
+                auto* sound_action = add_peer_menu_action(submenu, sound ? "Disable sound" : "Enable sound",
+                    sound ? "notify_sound_disable" : "notify_tone", [valid, applySound, sound] {
+                        if (valid()) {
+                            applySound(!sound);
+                        }
+                    });
+                if (uses_project_backend() && !project_notification_rules()) {
+                    tone_action->setEnabled(false);
+                    sound_action->setEnabled(false);
+                    refresh_project_notification_rules();
+                }
                 for(const auto& period:QSettings().value("notifications/mute_periods").toList()) { const int seconds=period.toInt(); if(seconds>0 && seconds<=366*86400) add_peer_menu_action(submenu,"Mute for "+native_mute_duration_label(seconds),"notify_mute_plain",[apply,seconds] { apply(seconds); }); }
                 add_peer_menu_action(submenu,"Mute for...","notify_mute_for",[this,valid,apply] { if(valid()) show_notification_mute_picker(this,apply); });
                 add_peer_menu_action(submenu,"Mute forever","mute",[apply] { apply(-1); });
@@ -23386,23 +23509,220 @@ protected:
         else { count=qRound(seconds/(31.*86400)); unit=tiny ? "m" : count==1 ? " month" : " months"; }
         return QString::number(count)+unit;
     }
-    void show_notification_tone_box(QWidget* owner,const QString& category,std::function<void(bool)> applySound,std::optional<bool> initialSound={},std::function<bool()> isCurrent={}) {
+    using NotificationSoundCommit = std::function<void(QDialog*, bool, std::function<void(bool, QString)>)>;
+
+    void show_notification_tone_box(QWidget* owner, const QString& category, std::function<void(bool)> apply_sound,
+                                    std::optional<bool> initial_sound = {}, std::function<bool()> is_current = {},
+                                    NotificationSoundCommit commit = {}) {
         using desktop_ui::NativeSlideWrap;
-        auto* dialog=new QDialog(this); dialog->setObjectName("notificationToneModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,520);
-        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("Notification Sound"); heading->setFixedHeight(48); heading->setContentsMargins(24,0,24,0); root->addWidget(heading); native_notification_section_title(root,"Choose your tone");
-        auto* group=new QButtonGroup(dialog); const bool sound=initialSound.value_or(QSettings().value("notifications/sound/"+category,true).toBool());
-        for(bool none:{false,true}) { auto* option=new NativeRadioButton(none ? "No sound" : "Default"); option->setObjectName(none ? "notificationToneNone" : "notificationToneDefault"); option->setFixedHeight(38); option->setContentsMargins(24,8,24,8); option->setProperty("nativeIndicatorTop",0); option->setProperty("nativeIndicatorTextTop",1); option->setProperty("nativeIndicatorTextSkip",12); option->setStyleSheet("background:transparent;font-size:13px;"); option->setChecked(none!=sound); group->addButton(option,none ? 1 : 0); root->addWidget(option); }
-        QIcon uploadIcon; for(int scale:{1,2,3}) for(auto mode:{QIcon::Normal,QIcon::Disabled}) { QPixmap image(20*scale,20*scale); image.setDevicePixelRatio(scale); image.fill(Qt::transparent); { QPainter p(&image); p.setRenderHint(QPainter::Antialiasing); p.setOpacity(mode==QIcon::Disabled ? .45 : 1.); p.setPen(Qt::NoPen); p.setBrush(QColor(desktop_ui::design::native_settings_colors().checkbox_active)); p.drawEllipse(QRectF(0,0,20,20)); desktop_assets::native_icon("notify_upload_add",20,Qt::white).paint(&p,QRect(0,0,20,20)); } uploadIcon.addPixmap(image,mode); }
-        auto* upload=new NativeSettingsRow("Upload Sound",{},uploadIcon); upload->setObjectName("notificationToneUpload"); upload->setFixedHeight(38); upload->setProperty("nativeSettingsLight",true); upload->setProperty("nativeSettingsTextLeft",56); upload->setProperty("nativeSettingsIconLeft",25); upload->setProperty("nativeSettingsIconSize",20); const bool fixture=client_ && desktop_ui::is_preview_backend(*client_); upload->setEnabled(fixture); if(!fixture) upload->setToolTip("Custom sound upload is unavailable from your account service."); root->addWidget(upload); QObject::connect(upload,&QPushButton::clicked,dialog,[this] { show_information(this,"Notification Sound","Custom sound upload is unavailable from this account service."); });
-        const QString volumeKey="preview/notifications/volume/"+category; auto* volume=new NativeSettingsScaleSlider(); volume->setObjectName("notificationToneVolume"); volume->setRange(1,100); volume->setValue(QSettings().value(volumeKey,100).toInt());
-        auto* volumeContent=new QWidget(); auto* volumeBody=new QVBoxLayout(volumeContent); volumeBody->setContentsMargins(0,0,0,0); volumeBody->setSpacing(0); native_notification_section_title(volumeBody,"Volume"); auto* volumeRow=new QHBoxLayout(); volumeRow->setContentsMargins(21,7,21,4); volumeRow->setSpacing(8); auto* amount=new QLabel(QString::number(volume->value())+"%"); amount->setFixedWidth(amount->fontMetrics().horizontalAdvance("100%")); volumeRow->addWidget(volume,1); volumeRow->addWidget(amount); volumeBody->addLayout(volumeRow); auto* volumeWrap=new NativeSlideWrap(volumeContent); volumeWrap->setShown(fixture && sound,false); root->addWidget(volumeWrap);
-        QObject::connect(volume,&QSlider::valueChanged,dialog,[amount](int value) { amount->setText(QString::number(value)+"%"); }); QObject::connect(group,&QButtonGroup::idToggled,dialog,[volumeWrap,fixture](int id,bool checked) { if(checked) volumeWrap->setShown(fixture && id==0); });
-        root->addSpacing(7); auto* about=new NativeSettingsHelpDivider("Right click on any short voice note or MP3 file in chat and select \"Save for Notifications\". It will appear here."); root->addWidget(about); root->addSpacing(7);
-        auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("notificationToneSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
-        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); if(auto* ownerDialog=qobject_cast<QDialog*>(owner)) QObject::connect(ownerDialog,&QDialog::finished,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner=QPointer<QWidget>(owner),client=client_,generation=session_generation_,group,volume,volumeKey,fixture,applySound,isCurrent] { if(!owner || client!=client_ || generation!=session_generation_ || (isCurrent && !isCurrent())) { dialog->reject(); return; } if(fixture) QSettings().setValue(volumeKey,volume->value()); applySound(group->checkedId()==0); dialog->accept(); });
-        const auto resize=[dialog,root] { root->invalidate(); root->activate(); dialog->resize(364,root->sizeHint().height()); }; volumeWrap->heightChanged=resize; about->setHeightChangedCallback(resize); root->activate(); dialog->resize(364,root->sizeHint().height()); refresh_calls_dialog_palette(dialog); present_dialog(dialog); refresh_calls_dialog_palette(dialog); dialog->setAccessibleDescription("Default and No sound use local device preferences; custom sound upload and audio preview are unavailable.");
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("notificationToneModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->resize(364, 520);
+        const auto current = account_dialog_context(dialog);
+        const QPointer<QWidget> parent(owner);
+        connect(
+            modal_host_, &DesktopModalHost::depthChanged, dialog,
+            [this, guarded = QPointer<QDialog>(dialog), current, is_current](int) {
+                if (guarded && current() && (!is_current || is_current()) && modal_host_ &&
+                    modal_host_->activeDialog() == guarded &&
+                    guarded->property("notificationToneCloseWhenActive").toBool()) {
+                    guarded->accept();
+                }
+            },
+            Qt::QueuedConnection);
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* heading = new NativeSettingsTitle("Notification Sound");
+        heading->setFixedHeight(48);
+        heading->setContentsMargins(24, 0, 24, 0);
+        root->addWidget(heading);
+        native_notification_section_title(root, "Choose your tone");
+        auto* group = new QButtonGroup(dialog);
+        const bool sound = initial_sound.value_or(QSettings().value("notifications/sound/" + category, true).toBool());
+        for (const bool none : {false, true}) {
+            auto* option = new NativeRadioButton(none ? "No sound" : "Default");
+            option->setObjectName(none ? "notificationToneNone" : "notificationToneDefault");
+            option->setFixedHeight(38);
+            option->setContentsMargins(24, 8, 24, 8);
+            option->setProperty("nativeIndicatorTop", 0);
+            option->setProperty("nativeIndicatorTextTop", 1);
+            option->setProperty("nativeIndicatorTextSkip", 12);
+            option->setStyleSheet("background:transparent;font-size:13px;");
+            option->setChecked(none != sound);
+            group->addButton(option, none ? 1 : 0);
+            root->addWidget(option);
+        }
+        QIcon upload_icon;
+        for (const int scale : {1, 2, 3}) {
+            for (const auto mode : {QIcon::Normal, QIcon::Disabled}) {
+                QPixmap image(20 * scale, 20 * scale);
+                image.setDevicePixelRatio(scale);
+                image.fill(Qt::transparent);
+                {
+                    QPainter painter(&image);
+                    painter.setRenderHint(QPainter::Antialiasing);
+                    painter.setOpacity(mode == QIcon::Disabled ? .45 : 1.);
+                    painter.setPen(Qt::NoPen);
+                    painter.setBrush(QColor(desktop_ui::design::native_settings_colors().checkbox_active));
+                    painter.drawEllipse(QRectF(0, 0, 20, 20));
+                    desktop_assets::native_icon("notify_upload_add", 20, Qt::white)
+                        .paint(&painter, QRect(0, 0, 20, 20));
+                }
+                upload_icon.addPixmap(image, mode);
+            }
+        }
+        auto* upload = new NativeSettingsRow("Upload Sound", {}, upload_icon);
+        upload->setObjectName("notificationToneUpload");
+        upload->setFixedHeight(38);
+        upload->setProperty("nativeSettingsLight", true);
+        upload->setProperty("nativeSettingsTextLeft", 56);
+        upload->setProperty("nativeSettingsIconLeft", 25);
+        upload->setProperty("nativeSettingsIconSize", 20);
+        const bool fixture = client_ && desktop_ui::is_preview_backend(*client_);
+        upload->setEnabled(fixture);
+        if (!fixture) {
+            upload->setToolTip("Custom sound upload is unavailable from your account service.");
+        }
+        root->addWidget(upload);
+        connect(upload, &QPushButton::clicked, dialog, [this] {
+            show_information(this, "Notification Sound",
+                             "Custom sound upload is unavailable from this account service.");
+        });
+        const auto volume_key = "preview/notifications/volume/" + category;
+        auto* volume = new NativeSettingsScaleSlider();
+        volume->setObjectName("notificationToneVolume");
+        volume->setRange(1, 100);
+        volume->setValue(QSettings().value(volume_key, 100).toInt());
+        auto* volume_content = new QWidget();
+        auto* volume_body = new QVBoxLayout(volume_content);
+        volume_body->setContentsMargins(0, 0, 0, 0);
+        volume_body->setSpacing(0);
+        native_notification_section_title(volume_body, "Volume");
+        auto* volume_row = new QHBoxLayout();
+        volume_row->setContentsMargins(21, 7, 21, 4);
+        volume_row->setSpacing(8);
+        auto* amount = new QLabel(QString::number(volume->value()) + "%");
+        amount->setFixedWidth(amount->fontMetrics().horizontalAdvance("100%"));
+        volume_row->addWidget(volume, 1);
+        volume_row->addWidget(amount);
+        volume_body->addLayout(volume_row);
+        auto* volume_wrap = new NativeSlideWrap(volume_content);
+        volume_wrap->setShown(fixture && sound, false);
+        root->addWidget(volume_wrap);
+        connect(volume, &QSlider::valueChanged, dialog,
+                [amount](int value) { amount->setText(QString::number(value) + "%"); });
+        connect(group, &QButtonGroup::idToggled, dialog,
+                [this, dialog, current, parent, is_current, volume_wrap, fixture,
+                 preview = bool(commit)](int id, bool checked) {
+                    if (checked) {
+                        volume_wrap->setShown(fixture && id == 0);
+                        if (preview && id == 0 && parent && current() && (!is_current || is_current()) && modal_host_ &&
+                            modal_host_->activeDialog() == dialog) {
+                            notification_sound_player().play();
+                        }
+                    }
+                });
+        root->addSpacing(7);
+        auto* about = new NativeSettingsHelpDivider("Right click on any short voice note or MP3 file in chat and "
+                                                    "select \"Save for Notifications\". It will appear here.");
+        root->addWidget(about);
+        auto* status = new QLabel();
+        status->setObjectName("notificationToneStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(24, 6, 24, 0);
+        status->hide();
+        root->addWidget(status);
+        root->addSpacing(7);
+        auto* actions = new QHBoxLayout();
+        actions->setContentsMargins(6, 10, 10, 10);
+        actions->setSpacing(0);
+        actions->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("notificationToneSave");
+        for (auto* button : {cancel, save}) {
+            button->setProperty("nativeCallFooter", true);
+            button->setAutoDefault(false);
+            button->setFixedHeight(34);
+            actions->addWidget(button);
+        }
+        root->addLayout(actions);
+        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+        if (auto* owner_dialog = qobject_cast<QDialog*>(owner)) {
+            connect(owner_dialog, &QDialog::finished, dialog, &QDialog::reject);
+        }
+        const auto resize = [dialog, root] {
+            root->invalidate();
+            root->activate();
+            dialog->resize(364, root->sizeHint().height());
+        };
+        connect(save, &QPushButton::clicked, dialog,
+                [this, dialog, parent, current, is_current, fixture, volume_key, volume, group, save, status, resize,
+                 apply_sound = std::move(apply_sound), commit = std::move(commit)] {
+                    if (!parent || !current() || (is_current && !is_current())) {
+                        dialog->reject();
+                        return;
+                    }
+                    if (dialog->property("notificationTonePending").toBool() || !modal_host_ ||
+                        modal_host_->activeDialog() != dialog) {
+                        return;
+                    }
+                    const auto sound = group->checkedId() == 0;
+                    if (commit) {
+                        dialog->setProperty("notificationTonePending", true);
+                        save->setEnabled(false);
+                        for (auto* choice : group->buttons()) {
+                            choice->setEnabled(false);
+                        }
+                        status->hide();
+                        commit(dialog, sound,
+                               [this, dialog = QPointer<QDialog>(dialog), current, is_current, group, save, status,
+                                resize](bool ok, QString error) {
+                                   if (!dialog || !current() || (is_current && !is_current())) {
+                                       return;
+                                   }
+                                   dialog->setProperty("notificationTonePending", false);
+                                   save->setEnabled(true);
+                                   for (auto* choice : group->buttons()) {
+                                       choice->setEnabled(true);
+                                   }
+                                   if (ok) {
+                                       if (modal_host_ && modal_host_->activeDialog() == dialog) {
+                                           dialog->accept();
+                                       } else {
+                                           dialog->setProperty("notificationToneCloseWhenActive", true);
+                                           dialog->setProperty("notificationTonePending", true);
+                                           save->setEnabled(false);
+                                       }
+                                   } else {
+                                       status->setText(error);
+                                       status->show();
+                                       resize();
+                                   }
+                               });
+                        return;
+                    }
+                    if (fixture) {
+                        QSettings().setValue(volume_key, volume->value());
+                    }
+                    apply_sound(sound);
+                    dialog->accept();
+                });
+        volume_wrap->heightChanged = resize;
+        about->setHeightChangedCallback(resize);
+        resize();
+        refresh_calls_dialog_palette(dialog);
+        present_dialog(dialog);
+        refresh_calls_dialog_palette(dialog);
+        dialog->setAccessibleDescription(
+            fixture
+                ? "Isolated preview notification sound preferences."
+                : "Default and No sound are synchronized through your account; custom sound upload is unavailable.");
     }
+
     void show_notification_mute_picker(QWidget* owner,std::function<void(int)> apply,bool custom=false,QPointer<QDialog> picker={}) {
         auto* dialog=new QDialog(this); dialog->setObjectName(custom ? "notificationMuteCustomModal" : "notificationMutePickerModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(320,custom ? 197 : 302); auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* heading=new NativeSettingsTitle("Mute notifications for..."); heading->setFixedHeight(48); heading->setContentsMargins(24,0,custom ? 24 : 54,0); root->addWidget(heading);
@@ -23445,11 +23765,7 @@ protected:
         const auto category = project_notification_category(label);
         const auto sheet = native_settings_sheet("Notification Exception", "projectNotificationException", 460);
         const auto page = QPointer<QDialog>(sheet.dialog);
-        const auto owner = client_;
-        const auto generation = session_generation_;
-        const auto valid = [this, page, owner, generation] {
-            return page && !shutting_down_ && client_ == owner && session_generation_ == generation;
-        };
+        const auto valid = account_dialog_context(page);
         auto* controls = new QWidget();
         auto* fields = new QVBoxLayout(controls);
         fields->setContentsMargins(22, 12, 22, 8);
@@ -23457,10 +23773,13 @@ protected:
         peer->setObjectName("notificationExceptionPeer");
         peer->setAccessibleName("Choose a chat");
         for (const auto& chat : store_.conversations()) {
-            if (notification_exception_matches(chat, label) && !is_saved_messages_peer(chat))
+            if (notification_exception_matches(chat, label) && !is_saved_messages_peer(chat)) {
                 peer->addItem(peer_display_title(chat), qstr(chat.conversation_id));
+            }
         }
-        if (!selected.empty()) peer->setCurrentIndex(peer->findData(qstr(selected)));
+        if (!selected.empty()) {
+            peer->setCurrentIndex(peer->findData(qstr(selected)));
+        }
         peer->setEnabled(selected.empty());
         fields->addWidget(peer);
         auto* mode = new QComboBox();
@@ -23497,49 +23816,83 @@ protected:
         footer->addWidget(cancel);
         footer->addWidget(save);
         sheet.body->addLayout(footer);
-        const auto display = [this, peer, mode, sound, preview, save, category] {
-            if (mode->count() > 5) mode->removeItem(5);
+        auto sound_changed = std::make_shared<bool>(false);
+        connect(sound, &QCheckBox::clicked, page, [sound_changed] { *sound_changed = true; });
+        const auto display = [this, valid, peer, mode, sound, preview, save, category, sound_changed] {
+            if (!valid()) {
+                return;
+            }
+            if (mode->count() > 5) {
+                mode->removeItem(5);
+            }
             const auto entry = project_notification_exception(str(peer->currentData().toString()), category);
             const auto now = QDateTime::currentMSecsSinceEpoch();
             int index = 0;
-            if (entry.muted_until_ms == 0) index = 1;
-            else if (entry.muted_until_ms == -1) index = 2;
-            else if (entry.muted_until_ms && *entry.muted_until_ms > now) {
-                mode->addItem("Keep existing mute until " +
-                    QLocale().toString(QDateTime::fromMSecsSinceEpoch(*entry.muted_until_ms), QLocale::ShortFormat), "keep");
+            if (entry.muted_until_ms == 0) {
+                index = 1;
+            } else if (entry.muted_until_ms == -1) {
+                index = 2;
+            } else if (entry.muted_until_ms && *entry.muted_until_ms > now) {
+                mode->addItem(
+                    "Keep existing mute until " +
+                        QLocale().toString(QDateTime::fromMSecsSinceEpoch(*entry.muted_until_ms), QLocale::ShortFormat),
+                    "keep");
                 index = 5;
             }
             mode->setCurrentIndex(index);
             sound->setChecked(entry.sound_enabled);
+            *sound_changed = false;
             preview->setChecked(entry.preview_enabled.value_or(true));
             save->setEnabled(peer->currentIndex() >= 0);
         };
         connect(peer, &QComboBox::currentIndexChanged, page, display);
-        const auto submit = [this, page, valid, category, peer, mode, sound, preview, controls, save, remove, status](bool erase) {
-            if (!valid()) return;
+        const auto submit = [this, page, valid, category, peer, mode, sound, preview, controls, save, remove, status,
+                             sound_changed](bool erase) {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
             const auto* rules = project_notification_rules();
             const auto id = str(peer->currentData().toString());
-            if (!rules || id.empty()) { status->setText("Notification rules are unavailable."); return; }
+            if (!rules || id.empty()) {
+                status->setText("Notification rules are unavailable.");
+                return;
+            }
             auto entry = project_notification_exception(id, category);
             entry.remove = erase;
-            entry.sound_enabled = sound->isChecked();
+            if (*sound_changed) {
+                entry.inherit_sound = false;
+                entry.sound_enabled = sound->isChecked();
+            }
             entry.preview_enabled = preview->isChecked();
             const auto action = mode->currentData().toString();
-            if (action == "inherit") entry.muted_until_ms.reset();
-            else if (action == "always") entry.muted_until_ms = 0;
-            else if (action == "muted") entry.muted_until_ms = -1;
-            else if (action != "keep") entry.muted_until_ms = QDateTime::currentMSecsSinceEpoch() + action.toLongLong() * 1000;
+            if (action == "inherit") {
+                entry.muted_until_ms.reset();
+            } else if (action == "always") {
+                entry.muted_until_ms = 0;
+            } else if (action == "muted") {
+                entry.muted_until_ms = -1;
+            } else if (action != "keep") {
+                entry.muted_until_ms = QDateTime::currentMSecsSinceEpoch() + action.toLongLong() * 1000;
+            }
             controls->setEnabled(false);
             save->setEnabled(false);
             remove->setEnabled(false);
-            change_project_notification_rules(page, {rules->revision, {}, {}, {entry}}, [page, valid, controls, save, remove, status](const auto& result) {
-                if (!valid()) return;
-                if (result.ok && result.error_code.empty()) { page->accept(); return; }
-                controls->setEnabled(true);
-                save->setEnabled(true);
-                remove->setEnabled(true);
-                status->setText(qstr(result.error_message.empty() ? "The exception could not be saved." : result.error_message));
-            });
+            change_project_notification_rules(page, {rules->revision, {}, {}, {entry}},
+                                              [page, valid, controls, save, remove, status](const auto& result) {
+                                                  if (!valid()) {
+                                                      return;
+                                                  }
+                                                  if (result.ok && result.error_code.empty()) {
+                                                      page->accept();
+                                                      return;
+                                                  }
+                                                  controls->setEnabled(true);
+                                                  save->setEnabled(true);
+                                                  remove->setEnabled(true);
+                                                  status->setText(qstr(result.error_message.empty()
+                                                                           ? "The exception could not be saved."
+                                                                           : result.error_message));
+                                              });
         };
         connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
         connect(save, &QPushButton::clicked, page, [submit] { submit(false); });
@@ -23556,18 +23909,42 @@ protected:
         enabled->setObjectName("projectCategoryNotifications");
         enabled->setEnabled(false);
         sheet.body->addWidget(enabled);
-        auto* sound = new NativeSettingsToggleRow("Play a sound");
-        sound->toggleButton()->setChecked(QSettings().value("notifications/sound/" + category_label, true).toBool());
-        sheet.body->addWidget(sound);
-        auto* tone = native_settings_row(sheet.body, "Select tone", {}, "notify_sound_select");
+        auto* sound_body = new QWidget();
+        auto* sound_layout = new QVBoxLayout(sound_body);
+        sound_layout->setContentsMargins(0, 0, 0, 0);
+        sound_layout->setSpacing(0);
+        auto* sound = new NativeSettingsToggleRow("Sound");
+        sound->setObjectName("projectCategorySound");
+        sound->setEnabled(false);
+        sound_layout->addWidget(sound);
+        auto* tone_body = new QWidget();
+        auto* tone_layout = new QVBoxLayout(tone_body);
+        tone_layout->setContentsMargins(0, 0, 0, 0);
+        tone_layout->setSpacing(0);
+        auto* tone = native_settings_row(tone_layout, "Notification tone", "Default", "notify_sound_select");
+        tone->setObjectName("projectCategoryTone");
+        auto* tone_wrap = new desktop_ui::NativeSlideWrap(tone_body);
+        tone_wrap->setShown(false, false);
+        sound_layout->addWidget(tone_wrap);
+        auto* sound_wrap = new desktop_ui::NativeSlideWrap(sound_body);
+        sound_wrap->setShown(false, false);
+        sheet.body->addWidget(sound_wrap);
         auto* mute = native_settings_row(sheet.body, "Mute for…", {}, "notify_mute_for");
         mute->setObjectName("projectCategoryMute");
         mute->setEnabled(false);
-        connect(sound->toggleButton(), &QPushButton::toggled, page, [category_label](bool on) {
-            QSettings().setValue("notifications/sound/" + category_label, on);
-        });
-        connect(tone, &QPushButton::clicked, page, [this, page, category_label, toggle = QPointer<NightModeToggle>(sound->toggleButton())] {
-            if (page) show_notification_tone_box(page, category_label, [toggle](bool on) { if (toggle) toggle->setChecked(on); });
+        const auto valid = account_dialog_context(page);
+        connect(tone, &QPushButton::clicked, page, [this, page, valid, category, category_label] {
+            const auto* rules = project_notification_rules();
+            if (!rules || !valid() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            show_notification_tone_box(page, category_label, {}, rules->category_sound_enabled(category), valid,
+                                       [this, valid, category](QDialog* dialog, bool on, auto complete) {
+                                           if (valid()) {
+                                               commit_project_notification_sound(dialog, category, {}, on,
+                                                                                 std::move(complete));
+                                           }
+                                       });
         });
         auto* status = new QLabel("Loading notification settings…");
         status->setObjectName("projectNotificationStatus");
@@ -23588,16 +23965,31 @@ protected:
         clear->setObjectName("projectCategoryClearExceptions");
         clear->hide();
         auto revision = std::make_shared<int>(-1);
-        const auto display = [this, category, enabled, add, mute, rows, clear, revision, status] {
+        const auto display = [this, category, enabled, sound, tone, sound_wrap, tone_wrap, add, mute, rows, clear,
+                              revision, status] {
             const auto* rules = project_notification_rules();
-            if (!rules || enabled->property("projectCategoryPending").toBool()) return;
+            if (!rules || enabled->property("projectCategoryPending").toBool() ||
+                sound->property("projectCategorySoundPending").toBool()) {
+                return;
+            }
             const auto now = QDateTime::currentMSecsSinceEpoch();
             const auto category_enabled = rules->category_enabled(category, now);
             const auto until = rules->muted_until(category);
-            const auto displayed_due = until > now ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat) : QString();
-            if (*revision == rules->revision && enabled->toggleButton()->isChecked() == category_enabled
-                && mute->value() == displayed_due) return;
+            const auto displayed_due =
+                until > now ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat)
+                            : QString();
+            if (*revision == rules->revision && enabled->toggleButton()->isChecked() == category_enabled &&
+                mute->value() == displayed_due &&
+                sound->toggleButton()->isChecked() == rules->category_sound_enabled(category)) {
+                return;
+            }
             *revision = rules->revision;
+            const QSignalBlocker sound_block(sound->toggleButton());
+            sound->toggleButton()->setChecked(rules->category_sound_enabled(category));
+            sound->setEnabled(true);
+            tone->setEnabled(true);
+            sound_wrap->setShown(category_enabled);
+            tone_wrap->setShown(rules->category_sound_enabled(category));
             const QSignalBlocker block(enabled->toggleButton());
             enabled->toggleButton()->setChecked(category_enabled);
             enabled->setEnabled(true);
@@ -23606,11 +23998,15 @@ protected:
             mute->setValue(displayed_due);
             rows->clear();
             for (const auto& item : rules->exceptions) {
-                if (item.category != category) continue;
+                if (item.category != category) {
+                    continue;
+                }
                 auto* row = new QListWidgetItem(qstr(item.conversation_id), rows);
-                for (const auto& peer : store_.conversations()) if (peer.conversation_id == item.conversation_id) {
-                    row->setText(peer_display_title(peer));
-                    break;
+                for (const auto& peer : store_.conversations()) {
+                    if (peer.conversation_id == item.conversation_id) {
+                        row->setText(peer_display_title(peer));
+                        break;
+                    }
                 }
                 row->setData(Qt::UserRole, qstr(item.conversation_id));
             }
@@ -23618,25 +24014,60 @@ protected:
             clear->setEnabled(true);
             status->clear();
         };
-        connect(enabled->toggleButton(), &QPushButton::clicked, page, [this, page, category, enabled, status, display, revision](bool on) {
+        connect(sound->toggleButton(), &QPushButton::clicked, page,
+                [this, page, valid, category, sound, enabled, tone, status, display, revision](bool on) {
+                    if (!valid() || !modal_host_ || modal_host_->activeDialog() != page ||
+                        !project_notification_rules()) {
+                        return;
+                    }
+                    sound->setProperty("projectCategorySoundPending", true);
+                    sound->setEnabled(false);
+                    enabled->setEnabled(false);
+                    tone->setEnabled(false);
+                    commit_project_notification_sound(
+                        page, category, {}, on,
+                        [sound, enabled, tone, status, display, revision](bool ok, const QString& error) {
+                            sound->setProperty("projectCategorySoundPending", false);
+                            sound->setEnabled(true);
+                            enabled->setEnabled(true);
+                            tone->setEnabled(true);
+                            *revision = -1;
+                            display();
+                            if (!ok) {
+                                status->setText(error);
+                            }
+                        });
+                });
+        connect(enabled->toggleButton(), &QPushButton::clicked, page,
+                [this, page, category, enabled, status, display, revision](bool on) {
+                    const auto* rules = project_notification_rules();
+                    if (!rules) {
+                        return;
+                    }
+                    enabled->setEnabled(false);
+                    enabled->setProperty("projectCategoryPending", true);
+                    change_project_notification_rules(page, {rules->revision, category, on, {}},
+                                                      [enabled, display, status, revision](const auto& result) {
+                                                          enabled->setProperty("projectCategoryPending", false);
+                                                          *revision = -1;
+                                                          display();
+                                                          if (!result.error_code.empty()) {
+                                                              status->setText(
+                                                                  qstr(result.error_message.empty()
+                                                                           ? "Notification settings could not be saved."
+                                                                           : result.error_message));
+                                                          }
+                                                      });
+                });
+        connect(add, &QPushButton::clicked, page,
+                [this, category_label] { edit_project_notification_exception(category_label, {}); });
+        const auto change_category = [this, page, category, revision, display, status, enabled, mute,
+                                      clear](const std::optional<long long>& until, bool clear_exceptions) {
             const auto* rules = project_notification_rules();
-            if (!rules) return;
-            enabled->setEnabled(false);
-            enabled->setProperty("projectCategoryPending", true);
-            change_project_notification_rules(page, {rules->revision, category, on, {}}, [enabled, display, status, revision](const auto& result) {
-                enabled->setProperty("projectCategoryPending", false);
-                *revision = -1;
-                display();
-                if (!result.error_code.empty())
-                    status->setText(qstr(result.error_message.empty() ? "Notification settings could not be saved." : result.error_message));
-            });
-        });
-        connect(add, &QPushButton::clicked, page, [this, category_label] { edit_project_notification_exception(category_label, {}); });
-        const auto change_category = [this, page, category, revision, display, status, enabled, mute, clear]
-            (const std::optional<long long>& until, bool clear_exceptions) {
-            const auto* rules = project_notification_rules();
-            if (!page || !rules || !modal_host_ || modal_host_->activeDialog() != page
-                || enabled->property("projectCategoryPending").toBool()) return;
+            if (!page || !rules || !modal_host_ || modal_host_->activeDialog() != page ||
+                enabled->property("projectCategoryPending").toBool()) {
+                return;
+            }
             backend::NotificationRulesUpdate request;
             request.revision = rules->revision;
             request.category = category;
@@ -23646,31 +24077,43 @@ protected:
             clear->setEnabled(false);
             enabled->setEnabled(false);
             enabled->setProperty("projectCategoryPending", true);
-            change_project_notification_rules(page, std::move(request), [revision, display, status, enabled](const auto& result) {
-                enabled->setProperty("projectCategoryPending", false);
-                *revision = -1;
-                display();
-                if (!result.error_code.empty())
-                    status->setText(qstr(result.error_message.empty() ? "Notification settings could not be saved." : result.error_message));
-            });
+            change_project_notification_rules(
+                page, std::move(request), [revision, display, status, enabled](const auto& result) {
+                    enabled->setProperty("projectCategoryPending", false);
+                    *revision = -1;
+                    display();
+                    if (!result.error_code.empty()) {
+                        status->setText(qstr(result.error_message.empty() ? "Notification settings could not be saved."
+                                                                          : result.error_message));
+                    }
+                });
         };
         connect(mute, &QPushButton::clicked, page, [this, page, change_category] {
-            if (!page || !modal_host_ || modal_host_->activeDialog() != page) return;
+            if (!page || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
             show_notification_mute_picker(page, [page, change_category](int seconds) {
-                if (!page || seconds <= 0) return;
+                if (!page || seconds <= 0) {
+                    return;
+                }
                 const auto until = QDateTime::currentMSecsSinceEpoch() + qint64(seconds) * 1000;
                 QTimer::singleShot(0, page, [change_category, until] { change_category(until, false); });
             });
         });
         connect(clear, &QPushButton::clicked, page, [this, page, rows, change_category] {
-            if (!page || !rows->count() || !modal_host_ || modal_host_->activeDialog() != page) return;
-            auto* confirm = new NativeMessageDialog(this, {}, "Delete all exceptions for this chat type?",
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Delete", "Cancel");
+            if (!page || !rows->count() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            auto* confirm =
+                new NativeMessageDialog(this, {}, "Delete all exceptions for this chat type?",
+                                        QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Delete", "Cancel");
             confirm->setObjectName("projectCategoryClearConfirm");
             confirm->setAttribute(Qt::WA_DeleteOnClose);
             connect(page, &QDialog::finished, confirm, &QDialog::reject);
             confirm->setConfirmationHandler([owner = QPointer<NativeMessageDialog>(confirm), page, change_category] {
-                if (!owner || !page) return;
+                if (!owner || !page) {
+                    return;
+                }
                 owner->accept();
                 QTimer::singleShot(0, page, [change_category] { change_category({}, true); });
             });
@@ -23684,11 +24127,14 @@ protected:
         connect(timer, &QTimer::timeout, page, display);
         timer->start();
         present_dialog(page);
-        run_project_invite_task(page, [](auto& backend) { return backend.notification_rules(); },
+        run_project_invite_task(
+            page, [](auto& backend) { return backend.notification_rules(); },
             [this, display, status](const auto& result) {
                 save_project_notification_snapshot(result);
                 display();
-                if (!result.ok) status->setText("Notification settings could not be loaded.");
+                if (!result.ok) {
+                    status->setText("Notification settings could not be loaded.");
+                }
             });
     }
 
@@ -37672,6 +38118,89 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_notification_tones_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::NotificationTonesSmokeActions actions;
+            actions.host = this;
+            actions.player = &notification_sound_player();
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.close_all = [this] {
+                if (modal_host_) {
+                    modal_host_->dismissAll();
+                }
+                qApp->processEvents();
+            };
+            actions.open_category = [this, close = actions.close_all](const QString& label) {
+                close();
+                show_project_notification_category(label,
+                                                   label == "Private chats" ? QStringLiteral("Private Chats") : label);
+                return qobject_cast<QDialog*>(first_top_level("projectNotificationCategory"));
+            };
+            actions.tone_dialog = [this] { return qobject_cast<QDialog*>(first_top_level("notificationToneModal")); };
+            actions.open_peer_menu = [this, close = actions.close_all] {
+                close();
+                store_.set_selected_conversation("conv_alice_bob");
+                render_store();
+                const auto* peer = store_.selected_conversation();
+                if (!peer) {
+                    throw std::runtime_error("Owned notification peer missing");
+                }
+                auto* menu = new QMenu(this);
+                menu->setObjectName("notificationTonesPeerMenu");
+                populate_header_peer_menu(menu, *peer, {});
+                menu->popup(mapToGlobal(QPoint(160, 80)));
+                return menu;
+            };
+            actions.open_exception = [this, close = actions.close_all](bool existing) {
+                close();
+                edit_project_notification_exception("Private chats", existing ? "conv_alice_bob" : "");
+                return qobject_cast<QDialog*>(first_top_level("projectNotificationException"));
+            };
+            actions.rules = [this] {
+                const auto* rules = project_notification_rules();
+                return rules ? *rules : backend::NotificationRules{};
+            };
+            actions.completed_responses = [this] { return property("notificationToneResponses").toInt(); };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.prepare_incoming = [this, close = actions.close_all] {
+                close();
+                hide();
+                QApplication::setActiveWindow(nullptr);
+                store_.set_selected_conversation("");
+                notification_seeded_ = false;
+                render_store();
+            };
+            actions.received = [this](const QString& text) {
+                for (const auto& conversation : store_.conversations()) {
+                    for (const auto& message : conversation.messages) {
+                        if (qstr(message.text) == text) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            desktop_ui::verify_notification_tones(actions);
+            std::cout << "[ok] actual desktop category and peer notification tones\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            QFile failed(QDir(qstr(args_.smoke_save_dir)).filePath("ui-failed"));
+            if (failed.open(QIODevice::WriteOnly)) {
+                failed.write("failed");
+            }
+            std::cerr << "Desktop notification tones failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_notification_rules_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -42082,7 +42611,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(peer && mode && peer->findData(qstr(groupId)) >= 0, "exception picker did not offer the real group");
                     peer->setCurrentIndex(peer->findData(qstr(groupId)));
                     mode->setCurrentIndex(mode->findData("always"));
-                    exception->findChild<QCheckBox*>("notificationExceptionSound")->setChecked(false);
+                    auto* exception_sound = exception->findChild<QCheckBox*>("notificationExceptionSound");
+                    if (exception_sound->isChecked()) {
+                        exception_sound->click();
+                    }
                     exception->findChild<QCheckBox*>("notificationExceptionPreview")->setChecked(false);
                     exception->findChild<QPushButton*>("saveNotificationException")->click();
                     require(wait_for([] { return !first_top_level("projectNotificationException"); }), "real chat exception did not save");

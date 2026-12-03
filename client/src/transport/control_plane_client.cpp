@@ -2807,6 +2807,10 @@ static backend::NotificationRules read_notification_rules(const JsonObject& body
     result.revision = int(std::clamp(extract_number(body, "revision"), 0LL, 2147483647LL));
     result.account_enabled = extract_bool(body, "account_enabled", true);
     result.account_previews = extract_bool(body, "account_previews", true);
+    const auto* category_sounds = find_member(body, "category_sounds");
+    if (category_sounds && !category_sounds->is_object()) {
+        return fail();
+    }
     const auto* category_mutes = find_member(body, "category_mutes");
     if (category_mutes && !category_mutes->is_object()) {
         return fail();
@@ -2817,6 +2821,15 @@ static backend::NotificationRules read_notification_rules(const JsonObject& body
             return fail();
         }
         result.categories[category] = extract_bool(*raw_categories->as_object(), category, true);
+        if (category_sounds) {
+            const auto* sound = find_member(*category_sounds->as_object(), category);
+            if (!sound || !std::holds_alternative<bool>(sound->storage)) {
+                return fail();
+            }
+            result.category_sounds[category] = std::get<bool>(sound->storage);
+        } else {
+            result.category_sounds[category] = true;
+        }
         if (category_mutes && category_mutes->is_object()) {
             const auto* raw_until = find_member(*category_mutes->as_object(), category);
             if (raw_until && !integer(raw_until, 0, 9007199254740991.)) {
@@ -2865,6 +2878,15 @@ static backend::NotificationRules read_notification_rules(const JsonObject& body
             exception.preview_enabled = std::get<bool>(value->storage);
         }
         exception.sound_enabled = extract_bool(*entry, "sound_enabled", true);
+        if (const auto* inherited = find_member(*entry, "inherit_sound")) {
+            if (!std::holds_alternative<bool>(inherited->storage)) {
+                return fail();
+            }
+            exception.inherit_sound = std::get<bool>(inherited->storage);
+            if (exception.inherit_sound && !category_sounds) {
+                return fail();
+            }
+        }
         result.exceptions.push_back(std::move(exception));
     }
     result.ok = true;
@@ -2922,6 +2944,10 @@ ControlPlaneClient::notification_rules(const std::optional<backend::Notification
         if (update->clear_exceptions) {
             payload += ",\"clear_exceptions\":true";
         }
+        if (update->category_sound_enabled) {
+            payload += ",\"category_sound_enabled\":";
+            payload += boolean(update->category_sound_enabled);
+        }
         payload += ",\"exceptions\":[";
         bool first = true;
         for (const auto& entry : update->exceptions) {
@@ -2933,6 +2959,7 @@ ControlPlaneClient::notification_rules(const std::optional<backend::Notification
                        ",\"remove\":" + (entry.remove ? "true" : "false") + ",\"muted_until_ms\":" +
                        (entry.muted_until_ms ? std::to_string(*entry.muted_until_ms) : "null") +
                        ",\"sound_enabled\":" + (entry.sound_enabled ? "true" : "false") +
+                       ",\"inherit_sound\":" + (entry.inherit_sound ? "true" : "false") +
                        ",\"preview_enabled\":" + boolean(entry.preview_enabled) + '}';
         }
         payload += "]}";

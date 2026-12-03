@@ -1440,7 +1440,7 @@ class ServerApplication:
                     assert isinstance(payload, NotificationRulesUpdateRequestPayload)
                     result = self.notification_rules.update(session.user_id, payload.revision, payload.category,
                         payload.enabled, payload.exceptions, int(self.clock() * 1000),
-                        payload.category_muted_until_ms, payload.clear_exceptions)
+                        payload.category_muted_until_ms, payload.clear_exceptions, payload.category_sound_enabled)
                     self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
                         actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
                         payload=result, correlation_id="push_notification_rules")

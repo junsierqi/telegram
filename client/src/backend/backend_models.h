@@ -798,18 +798,34 @@ struct NotificationException {
     std::string conversation_id;
     std::string category;
     std::optional<long long> muted_until_ms;
-    bool sound_enabled {true};
+    bool sound_enabled{true};
     std::optional<bool> preview_enabled;
-    bool remove {false};
+    bool remove{false};
+    bool inherit_sound{false};
 };
 
 struct NotificationRules : AckResult {
-    int revision {0};
-    bool account_enabled {true};
-    bool account_previews {true};
+    int revision{0};
+    bool account_enabled{true};
+    bool account_previews{true};
     std::map<std::string, bool> categories;
     std::vector<NotificationException> exceptions;
     std::map<std::string, long long> category_mutes;
+    std::map<std::string, bool> category_sounds;
+
+    [[nodiscard]] bool category_sound_enabled(const std::string& category) const {
+        const auto found = category_sounds.find(category);
+        return found == category_sounds.end() || found->second;
+    }
+
+    [[nodiscard]] bool conversation_sound_enabled(const std::string& conversation, const std::string& category) const {
+        for (const auto& entry : exceptions) {
+            if (entry.conversation_id == conversation) {
+                return entry.inherit_sound ? category_sound_enabled(category) : entry.sound_enabled;
+            }
+        }
+        return category_sound_enabled(category);
+    }
 
     [[nodiscard]] long long muted_until(const std::string& category) const {
         const auto found = category_mutes.find(category);
@@ -823,12 +839,13 @@ struct NotificationRules : AckResult {
 };
 
 struct NotificationRulesUpdate {
-    int revision {0};
+    int revision{0};
     std::string category;
     std::optional<bool> enabled;
     std::vector<NotificationException> exceptions;
     std::optional<long long> category_muted_until_ms;
     bool clear_exceptions = false;
+    std::optional<bool> category_sound_enabled;
 };
 
 struct BusinessHoursInterval {

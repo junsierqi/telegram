@@ -868,6 +868,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         }
         assert notification_rules["exceptions"][timed_group.conversation_id] == {
             "category": "groups", "muted_until_ms": 0, "sound_enabled": False, "preview_enabled": False,
+            "inherit_sound": False,
         }
         assert restored.account_features["u_alice"]["emoji_status_v2"] == {"text": "💼", "expires_at_ms": 0, "revision": 3}
         replies = restored.account_features["u_alice"]["quick_replies"]
