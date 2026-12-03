@@ -51,6 +51,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_notification_sound.py": "app_desktop",
     "validate_desktop_notification_rules.py": "app_desktop",
     "validate_desktop_notification_tones.py": "app_desktop",
+    "validate_desktop_notification_volume.py": "app_desktop",
     "validate_desktop_message_anchor.py": "app_desktop",
     "validate_desktop_message_deletion.py": "app_desktop",
     "validate_desktop_cold_session_end.py": "app_desktop",

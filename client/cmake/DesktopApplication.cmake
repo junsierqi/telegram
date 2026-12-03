@@ -165,13 +165,18 @@ target_compile_definitions(app_desktop_native_media_layout_test PRIVATE
 target_sources(app_desktop PRIVATE
     app_desktop/notifications/notification_sound_player.cpp
     app_desktop/notifications/notification_sound_player.h
+    app_desktop/notifications/notification_volume_settings.cpp
+    app_desktop/notifications/notification_volume_settings.h
     app_desktop/tests/notification_sound_smoke.cpp
     app_desktop/tests/notification_sound_smoke.h
     app_desktop/tests/notification_rules_smoke.cpp
     app_desktop/tests/notification_rules_smoke.h
     app_desktop/tests/notification_tones_smoke.cpp
-    app_desktop/tests/notification_tones_smoke.h)
+    app_desktop/tests/notification_tones_smoke.h
+    app_desktop/tests/notification_volume_smoke.cpp
+    app_desktop/tests/notification_volume_smoke.h)
 add_executable(app_desktop_notification_sound_test
+    app_desktop/notifications/notification_volume_settings.cpp
     app_desktop/notifications/notification_sound_player.cpp
     app_desktop/notifications/notification_sound_player_test.cpp)
 target_include_directories(app_desktop_notification_sound_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

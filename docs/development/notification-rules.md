@@ -20,9 +20,10 @@ behavior is unchanged. Requests are coalesced for each provider/account
 generation; a failed unknown-policy load retries with a one-second cooldown.
 Callbacks and retry timers from an old account cannot update a new account.
 
-The device-local master volume remains separate; see `notification-sound.md`.
-Category/peer volume, custom tones and reaction/poll notification functionality
-are unfinished work, not implied by policy synchronization.
+Device-local master/category/peer volumes remain separate; see
+`notification-sound.md` for their account/server isolation and playback precedence.
+Custom tones and reaction/poll notification functionality remain unfinished work,
+not implied by policy synchronization.
 
 Run `scripts/validate_notification_rules.py` for real TCP JSON/SQLite policy,
 version, no-op, rollback and reload checks. Pass `--binary` naming the Qt-free
@@ -64,5 +65,6 @@ messages with owned SQLite/TCP accounts, muted audio, failed-save and held-respo
 fixtures. The service/SDK regression covers category defaults, inherited and
 explicit overrides, no-op/version conflicts, rollback/no fanout, old stored rows
 and reload. Local push-queue sound descriptors are fixture evidence; external
-FCM/APNs delivery and physical speakers remain separate acceptance. Device
-category/peer volume and custom-tone uploads remain unfinished.
+FCM/APNs delivery and physical speakers remain separate acceptance. Device-local
+category/peer volume is described in `notification-sound.md`; custom-tone uploads
+remain unfinished.

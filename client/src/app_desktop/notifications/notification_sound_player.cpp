@@ -1,7 +1,7 @@
 #include "app_desktop/notifications/notification_sound_player.h"
 
 #include <QDebug>
-#include <QSettings>
+#include "app_desktop/notifications/notification_volume_settings.h"
 #include <QUrl>
 #include <algorithm>
 
@@ -11,10 +11,6 @@
 #endif
 
 namespace telegram_like::client::app_desktop {
-namespace {
-constexpr auto volume_key = "notifications/volume";
-}
-
 struct NotificationSoundPlayer::Playback {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     QAudioOutput output;
@@ -34,34 +30,18 @@ bool NotificationSoundPlayer::volume_supported() {
 #endif
 }
 
-int NotificationSoundPlayer::master_volume() {
-    bool valid = false;
-    const auto value = QSettings().value(volume_key, 100).toInt(&valid);
-    return valid && value >= 1 && value <= 100 ? value : 100;
-}
+int NotificationSoundPlayer::master_volume() { return NotificationVolumeSettings::master_volume(); }
 
 bool NotificationSoundPlayer::save_master_volume(int volume) {
+    return NotificationVolumeSettings::save_master_volume(volume);
+}
+
+bool NotificationSoundPlayer::play() { return play(master_volume()); }
+
+bool NotificationSoundPlayer::play(int volume) {
     if (volume < 1 || volume > 100) {
         return false;
     }
-    QSettings settings;
-    const auto present = settings.contains(volume_key);
-    const auto before = settings.value(volume_key);
-    settings.setValue(volume_key, volume);
-    settings.sync();
-    if (settings.status() == QSettings::NoError) {
-        return true;
-    }
-    if (present) {
-        settings.setValue(volume_key, before);
-    } else {
-        settings.remove(volume_key);
-    }
-    settings.sync();
-    return false;
-}
-
-bool NotificationSoundPlayer::play() {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     if (!playback_) {
         playback_ = std::make_unique<Playback>();
@@ -83,7 +63,6 @@ bool NotificationSoundPlayer::play() {
     }
     auto& state = *playback_;
     state.player.stop();
-    const auto volume = master_volume();
     state.output.setVolume(float(volume) / 100.f);
     if (playback_requested) {
         playback_requested(volume);

@@ -14,8 +14,8 @@ The actual Settings page saves and previews after a completed mouse or keyboard
 interaction. Programmatic changes only update the label. Closed or covered
 account dialogs cannot commit. Sound-off hides the master control. Existing
 silent-message, account, category, peer, read and foreground checks remain in
-the message notification path. Category/peer volume overrides, custom tones and
-reaction/poll notification preferences remain separate unfinished work. Cloud
+the message notification path. Custom tones and reaction/poll notification preferences remain separate
+unfinished work. Category/peer volume uses the account-local controls below. Cloud
 category and peer Default / No sound selection is described in
 `notification-rules.md`; these controls no longer store project-service policy
 in preview/local keys.
@@ -34,3 +34,32 @@ Reference: Telegram Desktop 7.4.4, pinned commit
 `data/notify/data_peer_notify_volume.cpp`,
 `media/audio/media_audio_track.cpp` and `window/notifications_manager.cpp`.
 Resource provenance and SHA256 are beside the desktop MP3.
+
+## Category and conversation volume
+
+`NotificationVolumeSettings` keeps category and conversation overrides in local
+QSettings under a hashed provider/transport/server endpoint/stable authenticated
+user ID. Login email is not part of this identity. Conversations are hashed
+inside that namespace. Preview keys and unrelated cache scopes are unchanged.
+Missing or malformed overrides inherit; playback resolves peer, category, then
+master volume. Overrides replace percentages rather than multiplying them.
+The existing master APIs and `play()` remain available; `play(int)` applies an
+explicit valid 1..100 volume without modifying the master preference.
+
+Category sliders save and preview on completed mouse/keyboard interaction.
+Their initial display defaults to 100 when unset, as in the pinned source,
+while incoming playback inherits until the user sets an override. The category
+tone chooser has no volume slider. Peer tone dialogs preview a draft; Cancel
+and Escape discard it. Save persists local volume before submitting cloud sound
+policy, matching `RingtonesBox` ordering. Local write failure blocks the cloud
+request and permits retry. If the subsequent cloud request fails, the error
+explicitly states that volume was saved on this device. These two stores do not
+form one transaction. Closed, covered and stale account controls cannot commit.
+
+`scripts/validate_desktop_notification_volume.py` drives actual category and peer
+controls, real incoming messages and SQLite reload, with isolated local settings
+and muted output. It covers local/cloud failure and retry, cancel/escape,
+account ownership, category/peer precedence and authoritative sound suppression.
+The standalone player test covers endpoint/account isolation, invalid local
+values and explicit QAudioOutput volume. Physical speakers and global pixel
+parity remain separate acceptance.

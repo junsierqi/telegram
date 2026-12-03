@@ -1,4 +1,5 @@
 #include "app_desktop/notifications/notification_sound_player.h"
+#include "app_desktop/notifications/notification_volume_settings.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -11,12 +12,57 @@
 #include <stdexcept>
 
 using telegram_like::client::app_desktop::NotificationSoundPlayer;
+using telegram_like::client::app_desktop::NotificationVolumeSettings;
 
 namespace {
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+void verify_account_volumes() {
+    const auto scope = NotificationVolumeSettings::account_scope("project", false, " LOCALHOST ", 8787, {}, "u_alice");
+    require(!scope.isEmpty() && scope == NotificationVolumeSettings::account_scope("project", false, "localhost", 8787,
+                                                                                   "unused-for-tcp", "u_alice"),
+            "Endpoint canonicalization or stable authenticated identity changed");
+    NotificationVolumeSettings alice(scope);
+    require(alice.category_volume("private") == 0 && alice.peer_volume("peer/a") == 0 &&
+                alice.effective_volume("private", "peer/a") == 37,
+            "Missing overrides did not inherit the actual master volume");
+    for (const auto value : {0, -1, 101}) {
+        require(!alice.save_category_volume("private", value) && !alice.save_peer_volume("peer/a", value),
+                "Invalid account volume accepted");
+    }
+    require(!alice.save_category_volume("bad/category", 20) && !alice.save_peer_volume({}, 20) &&
+                !NotificationVolumeSettings(QString()).save_peer_volume("peer/a", 20),
+            "Invalid category/peer/account scope accepted");
+    require(alice.save_category_volume("private", 62) && alice.effective_volume("private", "peer/a") == 62 &&
+                alice.effective_volume("groups", "peer/a") == 37 && alice.save_peer_volume("peer/a", 18) &&
+                alice.effective_volume("private", "peer/a") == 18 &&
+                NotificationVolumeSettings(scope).peer_volume("peer/a") == 18,
+            "Peer/category/master replacement or local readback failed");
+    for (const auto& other :
+         {NotificationVolumeSettings::account_scope("project", false, "localhost", 8787, {}, "u_bob"),
+          NotificationVolumeSettings::account_scope("other", false, "localhost", 8787, {}, "u_alice"),
+          NotificationVolumeSettings::account_scope("project", true, "localhost", 8787, {}, "u_alice"),
+          NotificationVolumeSettings::account_scope("project", false, "elsewhere", 8787, {}, "u_alice"),
+          NotificationVolumeSettings::account_scope("project", false, "localhost", 8788, {}, "u_alice"),
+          NotificationVolumeSettings::account_scope("project", true, "localhost", 8787, "other", "u_alice")}) {
+        require(other != scope && NotificationVolumeSettings(other).effective_volume("private", "peer/a") == 37,
+                "Volume leaked between accounts/providers/transports/endpoints");
+    }
+    require(NotificationVolumeSettings::account_scope("project", false, "localhost", 8787, {}, {}).isEmpty(),
+            "Unauthenticated account identity accepted");
+    QSettings settings;
+    const auto category_key = "notifications/accounts/" + scope + "/volume/categories/private";
+    for (const auto& invalid : {QVariant(0), QVariant(-1), QVariant(101), QVariant("broken")}) {
+        settings.setValue(category_key, invalid);
+        require(alice.category_volume("private") == 0 && alice.effective_volume("private", "different-peer") == 37,
+                "Malformed category volume overrode master fallback");
+    }
+    require(alice.save_category_volume("private", 62), "Valid category could not replace corrupt value");
+    require(!settings.allKeys().contains("preview/notifications/volume/private"),
+            "Actual preferences wrote preview namespace");
 }
 } // namespace
 
@@ -49,6 +95,7 @@ int main(int argc, char** argv) {
         require(!NotificationSoundPlayer::save_master_volume(82), "Failed settings write reported success");
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, folder.path());
         require(NotificationSoundPlayer::master_volume() == 37, "Failed write changed existing local volume");
+        verify_account_volumes();
         QFile tone(":/application/notifications/msg_incoming.mp3");
         require(tone.open(QIODevice::ReadOnly) && tone.size() == 34480, "Pinned default sound resource missing");
         NotificationSoundPlayer player(true);
@@ -75,7 +122,16 @@ int main(int argc, char** argv) {
             QThread::msleep(5);
         }
         require(error.isEmpty() && ended && requests == 1, "Actual notification MP3 did not decode to completion");
+        player.playback_requested = [&](int volume) {
+            require(volume == 63, "Explicit playback volume ignored");
+            ++requests;
+        };
+        require(player.play(63) && std::abs(player.output_volume() - .63f) < .001f && requests == 2 &&
+                    NotificationSoundPlayer::master_volume() == 37,
+                "Explicit playback rewrote or multiplied the master volume");
+        require(!player.play(0) && !player.play(101) && requests == 2, "Invalid explicit playback volume accepted");
         player.stop();
+        player.playback_requested = {};
         require(NotificationSoundPlayer::save_master_volume(1) && NotificationSoundPlayer::master_volume() == 1 &&
                     NotificationSoundPlayer::save_master_volume(100) && NotificationSoundPlayer::master_volume() == 100,
                 "Volume endpoints failed");

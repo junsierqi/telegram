@@ -17,6 +17,7 @@ public:
     static int master_volume();
     static bool save_master_volume(int volume);
     bool play();
+    bool play(int volume);
     void stop();
     float output_volume() const;
     bool output_muted() const;
