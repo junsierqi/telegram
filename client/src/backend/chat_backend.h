@@ -389,6 +389,23 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual NotificationActivityPage notification_activity(const std::string& = {}, int = 100) {
+        NotificationActivityPage result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationActivityPage notification_activity_event(
+        const std::string&, const std::string&, const std::string&) {
+        NotificationActivityPage result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationActivityPage read_notification_activity(
+        const std::string&, const std::string&, const std::vector<std::string>&) {
+        NotificationActivityPage result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ReactionNotificationSettings reaction_notification_settings(
         const std::optional<ReactionNotificationSettingsUpdate>& = {}) {
         ReactionNotificationSettings result;

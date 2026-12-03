@@ -47,11 +47,13 @@ class PollsService:
         clock: Callable[[], float] | None = None,
         commit_message: Callable[[ConversationRecord, dict, int, str, list[str], str], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
+        commit_vote: Callable[[ConversationRecord, dict, str, list[int] | None], tuple[str, list[dict]]] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
         self._commit_message = commit_message
         self._commit_update = commit_update or (lambda _conversation, _message: self._state.save_runtime_state())
+        self._commit_vote = commit_vote
         self._lock = threading.Lock()
         self._deadlines = [
             (message["poll"]["close_at_ms"], conversation.conversation_id, message["message_id"])
@@ -243,6 +245,7 @@ class PollsService:
         message_id: str,
         voter_user_id: str,
         option_indices: list[int],
+        activity_changes: list[tuple[str, list[dict]]] | None = None,
     ) -> dict:
         if (not isinstance(option_indices, list) or not 1 <= len(option_indices) <= 12
                 or any(type(index) is not int for index in option_indices)):
@@ -265,7 +268,12 @@ class PollsService:
             poll["votes"][voter_user_id] = unique
             poll["revision"] = revision + 1
             try:
-                self._commit_update(conversation, msg)
+                if self._commit_vote is not None:
+                    activity = self._commit_vote(conversation, msg, voter_user_id, previous)
+                    if activity_changes is not None and activity[1]:
+                        activity_changes.append(activity)
+                else:
+                    self._commit_update(conversation, msg)
             except Exception as error:
                 if previous is None:
                     poll["votes"].pop(voter_user_id, None)

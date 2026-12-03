@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import heapq
+import json
 from dataclasses import asdict, replace
 import hashlib
 import re
@@ -49,6 +50,9 @@ from ..protocol import (
     SharedMediaEntryDescriptor,
     conversation_scope_ids,
 )
+from ..notification_activity import (
+    ACTIVITY_KEY, activity_records, record_poll_vote, record_reaction, replace_activity,
+)
 from ..state import (
     AttachmentRecord, AvatarBlobRecord, CallHistoryRecord, ConversationHistoryView, ConversationRecord,
     InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
@@ -61,6 +65,7 @@ from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
 from .message_privacy import MessagePrivacy
+from .notification_activity import NotificationActivityService
 from .message_deletion_receipts import MessageDeletionReceipts
 from .call_messages import CallMessageIndex, call_message_participant, call_message_payload, linked_call_message
 from .polls import PollsService
@@ -123,7 +128,8 @@ class ChatService:
                  on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
                  on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
                  on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None,
-                 on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None) -> None:
+                 on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None,
+                 notification_activity: NotificationActivityService | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
@@ -148,6 +154,7 @@ class ChatService:
         self._membership_lock = threading.Lock()
         self._delivery_lock = threading.RLock()
         self._deletion_receipts = MessageDeletionReceipts(state)
+        self.notification_activity = notification_activity or NotificationActivityService(state)
         self._schedule_revision = 0
         self._scheduled = [
             (int(message.get("scheduled_at_ms", 0) or 0), conversation.conversation_id, message["message_id"])
@@ -953,18 +960,46 @@ class ChatService:
         return previous, orphaned
 
     def commit_poll_update(self, conversation: ConversationRecord, message: dict) -> None:
+        self._commit_poll_update(conversation, message)
+
+    def commit_poll_vote(self, conversation: ConversationRecord, message: dict, voter: str,
+                         previous_choices: list[int] | None) -> tuple[str, list[dict]]:
+        return self._commit_poll_update(conversation, message, voter, previous_choices)
+
+    def _commit_poll_update(self, conversation: ConversationRecord, message: dict,
+                            voter_user_id: str = "", previous_choices: list[int] | None = None
+                            ) -> tuple[str, list[dict]]:
         with self._delivery_lock:
-            if (self._state.conversations.get(conversation.conversation_id) is not conversation
-                    or not any(item is message for item in conversation.messages)
-                    or message.get("deleted")):
-                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
-            sequence, changes = conversation.change_seq, list(conversation.changes)
-            self._record_change(conversation, kind="poll_updated", message_id=message["message_id"])
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                conversation.change_seq, conversation.changes = sequence, changes
-                raise
+            with self._state.persistence_guard():
+                if (self._state.conversations.get(conversation.conversation_id) is not conversation
+                        or not any(item is message for item in conversation.messages)
+                        or message.get("deleted")):
+                    raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                sequence, changes = conversation.change_seq, list(conversation.changes)
+                previous_activity = message.get(ACTIVITY_KEY)
+                self._record_change(conversation, kind="poll_updated", message_id=message["message_id"])
+                if voter_user_id:
+                    record_poll_vote(message, voter_user_id, previous_choices, conversation.change_seq, self.notification_activity.now_ms())
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    conversation.change_seq, conversation.changes = sequence, changes
+                    if previous_activity is None:
+                        message.pop(ACTIVITY_KEY, None)
+                    else:
+                        message[ACTIVITY_KEY] = previous_activity
+                    if voter_user_id:
+                        poll = message["poll"]
+                        if previous_choices is None:
+                            poll["votes"].pop(voter_user_id, None)
+                        else:
+                            poll["votes"][voter_user_id] = previous_choices
+                        poll["revision"] -= 1
+                    raise
+            if voter_user_id and message.get(ACTIVITY_KEY) is not previous_activity:
+                return self.notification_activity_updates(
+                    conversation.conversation_id, message["message_id"], voter_user_id, "poll_vote")
+            return "", []
 
     @staticmethod
     def _checklist_text(value: str, max_units: int) -> str:
@@ -2996,6 +3031,7 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
         emoji: str,
+        activity_changes: list[tuple[str, list[dict]]] | None = None,
     ) -> MessageReactionUpdatedPayload:
         with self._delivery_lock:
             conversation = self._require_participant(conversation_id, actor_user_id)
@@ -3032,6 +3068,10 @@ class ChatService:
                     sender_user_id=actor_user_id,
                     reaction_summary=summary,
                 )
+                record_reaction(message, actor_user_id, emoji, conversation.change_seq, self.notification_activity.now_ms())
+            if activity_changes is not None:
+                activity_changes.append(self.notification_activity_updates(
+                    conversation_id, message_id, actor_user_id, "reaction"))
         return MessageReactionUpdatedPayload(
             conversation_id=conversation_id,
             message_id=message_id,
@@ -3039,6 +3079,127 @@ class ChatService:
             emoji=emoji,
             reaction_summary=summary,
         )
+
+    @staticmethod
+    def _activity_cursor(value: str) -> tuple[str, str, str, str] | None:
+        if not value:
+            return None
+        if not isinstance(value, str) or len(value) > 4096:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        try:
+            data = json.loads(base64.b64decode(value.encode("ascii"), altchars=b"-_", validate=True))
+        except (ValueError, UnicodeError, binascii.Error):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD) from None
+        if (not isinstance(data, list) or len(data) != 4
+                or any(not isinstance(item, str) or not item or len(item) > 256 for item in data)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return tuple(data)
+
+    def list_notification_activity(self, actor: str, cursor: str = "", limit: int = 100) -> dict:
+        if type(limit) is not int or not 1 <= limit <= 100 or not isinstance(cursor, str):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        boundary = self._activity_cursor(cursor)
+        with self._membership_lock, self._delivery_lock:
+            if actor not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            rows = []
+            for conversation in self._state.conversations.values():
+                if not self.conversation_visible(actor, conversation.conversation_id):
+                    continue
+                for message in self._visible_history(conversation, actor):
+                    if message.get("sender_user_id") != actor:
+                        continue
+                    for record in activity_records(message):
+                        key = (conversation.conversation_id, message["message_id"], record.kind, record.actor_user_id)
+                        if boundary is not None and key <= boundary:
+                            continue
+                        rows.append((key, conversation, message, record))
+            rows.sort(key=lambda item: item[0])
+            items = []
+            page_size_bytes = 0
+            last_key = None
+            more = False
+            for key, conversation, message, record in rows:
+                projected = self.notification_activity.project(actor, conversation, message, record)
+                if projected is None:
+                    continue
+                size_bytes = len(json.dumps(projected, ensure_ascii=True).encode("ascii"))
+                if len(items) == limit or (items and page_size_bytes + size_bytes > 512 * 1024):
+                    more = True
+                    break
+                items.append(projected)
+                page_size_bytes += size_bytes
+                last_key = key
+            next_cursor = (base64.urlsafe_b64encode(json.dumps(last_key).encode()).decode()
+                           if more and last_key is not None else "")
+            return {"items": items, "next_cursor": next_cursor}
+
+    def notification_activity_updates(self, conversation_id: str, message_id: str,
+                                      actor: str, kind: str) -> tuple[str, list[dict]]:
+        with self._delivery_lock:
+            conversation = self._state.conversations.get(conversation_id)
+            if conversation is None:
+                return "", []
+            message = next((item for item in conversation.messages if item["message_id"] == message_id), None)
+            if message is None:
+                return "", []
+            owner = message.get("sender_user_id", "")
+            if not self.conversation_visible(owner, conversation_id):
+                return "", []
+            hidden = self.hidden_message_ids(conversation_id, owner)
+            if message_id in hidden:
+                return "", []
+            items = []
+            for record in activity_records(message):
+                if record.kind == kind and record.actor_user_id == actor:
+                    projected = self.notification_activity.project(owner, conversation, message, record, notify=True)
+                    if projected is not None:
+                        items.append(projected)
+            return owner, items
+
+    def get_notification_activity(self, actor: str, conversation_id: str, message_id: str,
+                                  event_id: str) -> dict:
+        if (not isinstance(conversation_id, str) or not 1 <= len(conversation_id) <= 256
+                or not isinstance(message_id, str) or not 1 <= len(message_id) <= 256
+                or not isinstance(event_id, str) or not 1 <= len(event_id) <= 128):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            message = self._find_visible_message(conversation, message_id, actor)
+            if message.get("sender_user_id") != actor:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            items = [self.notification_activity.project(actor, conversation, message, item)
+                     for item in activity_records(message) if item.event_id == event_id]
+            return {"items": [item for item in items if item is not None], "next_cursor": ""}
+
+    def read_notification_activity(self, actor: str, conversation_id: str, message_id: str,
+                                   event_ids: list[str]) -> dict:
+        if (not isinstance(conversation_id, str) or not 1 <= len(conversation_id) <= 256
+                or not isinstance(message_id, str) or not 1 <= len(message_id) <= 256
+                or not isinstance(event_ids, list) or not 1 <= len(event_ids) <= 100
+                or any(not isinstance(item, str) or not 1 <= len(item) <= 128 for item in event_ids)
+                or len(set(event_ids)) != len(event_ids)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor)
+            message = self._find_visible_message(conversation, message_id, actor)
+            if message.get("sender_user_id") != actor:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+            if message.get("deleted") or message.get("scheduled"):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            selected = [item for item in activity_records(message) if item.unread and item.event_id in event_ids]
+            if not selected:
+                return {"items": [], "next_cursor": ""}
+            with self._save_message_mutation(conversation, message):
+                self._record_change(conversation, kind="message_reaction_updated", message_id=message_id,
+                                    sender_user_id=actor, reaction_summary=self._reaction_summary(message))
+                for item in selected:
+                    replace_activity(message, replace(item, version=conversation.change_seq,
+                                                     unread=False, attention=False))
+            wanted = {item.event_id for item in selected}
+            items = [self.notification_activity.project(actor, conversation, message, item)
+                     for item in activity_records(message) if item.event_id in wanted]
+            return {"items": [item for item in items if item is not None], "next_cursor": ""}
 
     def set_pin(
         self,

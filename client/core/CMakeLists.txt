@@ -14,6 +14,8 @@ add_library(client_core STATIC
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
+    "${core_sources}/notifications/activity_state.cpp"
+    "${core_sources}/notifications/activity_state.h"
     "${core_sources}/calls/call_transition.cpp"
     "${core_sources}/calls/call_transition.h"
     "${core_sources}/calls/push_to_talk.h"
@@ -77,6 +79,9 @@ target_link_libraries(support_chat_test PRIVATE client_core)
 add_executable(notification_rules_test "${core_sources}/chat/notification_rules_test.cpp")
 
 target_link_libraries(notification_rules_test PRIVATE client_core)
+
+add_executable(notification_activity_test "${core_sources}/chat/notification_activity_test.cpp")
+target_link_libraries(notification_activity_test PRIVATE client_core)
 
 add_executable(reaction_notifications_test "${core_sources}/chat/reaction_notifications_test.cpp")
 target_link_libraries(reaction_notifications_test PRIVATE client_core)

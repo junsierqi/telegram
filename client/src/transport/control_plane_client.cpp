@@ -2966,6 +2966,187 @@ backend::NotificationToneResult ControlPlaneClient::save_notification_tone(
     return body ? read_notification_tone_result(*body, false) : result;
 }
 
+static backend::NotificationActivityPage read_notification_activity_page(const JsonObject& body) {
+    backend::NotificationActivityPage result;
+    const auto fail = [&] {
+        result.ok = false;
+        result.items.clear();
+        result.error_code = "bad_response";
+        result.error_message = "The service returned invalid notification activity.";
+        return result;
+    };
+    const auto integer = [](const JsonValue* value, double minimum, double maximum) {
+        const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+        return number && std::isfinite(*number) && *number >= minimum && *number <= maximum &&
+               *number == std::floor(*number);
+    };
+    const auto* raw = find_member(body, "items");
+    const auto* cursor = find_member(body, "next_cursor");
+    if (!raw || !raw->is_array() || raw->as_array()->size() > 100 || !cursor || !cursor->is_string() ||
+        cursor->as_string()->size() > 4096) {
+        return fail();
+    }
+    for (const auto& value : *raw->as_array()) {
+        const auto* item = value.as_object();
+        if (!item) {
+            return fail();
+        }
+        for (const auto key : {"event_id", "kind", "conversation_id", "message_id", "actor_user_id"}) {
+            const auto* field = find_member(*item, key);
+            if (!field || !field->is_string() || field->as_string()->empty() || field->as_string()->size() > 256) {
+                return fail();
+            }
+        }
+        for (const auto key : {"actor_display_name", "emoji", "target_text", "target_mime_type", "target_filename",
+                               "poll_question", "poll_option"}) {
+            const auto* field = find_member(*item, key);
+            if (!field || !field->is_string() || field->as_string()->size() > 65536) {
+                return fail();
+            }
+        }
+        for (const auto key : {"unread", "can_notify", "notify", "show_sender", "show_preview", "poll_quiz"}) {
+            const auto* field = find_member(*item, key);
+            if (!field || !std::holds_alternative<bool>(field->storage)) {
+                return fail();
+            }
+        }
+        if (!integer(find_member(*item, "version"), 1, 9007199254740991.0) ||
+            !integer(find_member(*item, "created_at_ms"), 0, 9007199254740991.0) ||
+            !integer(find_member(*item, "option_index"), -1, 11)) {
+            return fail();
+        }
+        const auto kind = extract_string(*item, "kind");
+        if (kind != "reaction" && kind != "poll_vote") {
+            return fail();
+        }
+        backend::NotificationActivity activity;
+        activity.event_id = extract_string(*item, "event_id");
+        activity.kind = kind == "reaction" ? backend::NotificationActivityKind::Reaction
+                                           : backend::NotificationActivityKind::PollVote;
+        activity.conversation_id = extract_string(*item, "conversation_id");
+        activity.message_id = extract_string(*item, "message_id");
+        activity.actor_user_id = extract_string(*item, "actor_user_id");
+        activity.actor_display_name = extract_string(*item, "actor_display_name");
+        activity.version = static_cast<long long>(extract_number(*item, "version"));
+        activity.created_at_ms = static_cast<long long>(extract_number(*item, "created_at_ms"));
+        activity.unread = extract_bool(*item, "unread");
+        activity.can_notify = extract_bool(*item, "can_notify");
+        activity.notify = extract_bool(*item, "notify");
+        activity.show_sender = extract_bool(*item, "show_sender");
+        activity.show_preview = extract_bool(*item, "show_preview");
+        activity.emoji = extract_string(*item, "emoji");
+        activity.option_index = static_cast<int>(extract_number(*item, "option_index"));
+        activity.target_text = extract_string(*item, "target_text");
+        activity.target_mime_type = extract_string(*item, "target_mime_type");
+        activity.target_filename = extract_string(*item, "target_filename");
+        activity.poll_question = extract_string(*item, "poll_question");
+        activity.poll_option = extract_string(*item, "poll_option");
+        activity.poll_quiz = extract_bool(*item, "poll_quiz");
+        if ((activity.notify && (!activity.unread || !activity.can_notify)) ||
+            (activity.can_notify && !activity.unread) ||
+            (activity.unread && activity.kind == backend::NotificationActivityKind::Reaction &&
+             activity.emoji.empty()) ||
+            (activity.kind == backend::NotificationActivityKind::PollVote && activity.option_index < 0)) {
+            return fail();
+        }
+        JsonObject target;
+        if (const auto* formatting = find_member(*item, "target_formatting")) {
+            if (!formatting->is_object()) {
+                return fail();
+            }
+            target.emplace("formatting", *formatting);
+            activity.target_formatting = read_text_formatting(target);
+        }
+        if (const auto* document = find_member(*item, "target_document_media");
+            document && !std::holds_alternative<std::nullptr_t>(document->storage)) {
+            if (!document->is_object()) {
+                return fail();
+            }
+            target.emplace("document_media", *document);
+            activity.target_document_media = read_document_media(target);
+            if (!activity.target_document_media) {
+                return fail();
+            }
+        }
+        if (const auto* contact = find_member(*item, "target_contact_card");
+            contact && !std::holds_alternative<std::nullptr_t>(contact->storage)) {
+            const auto* card = contact->as_object();
+            if (!card) {
+                return fail();
+            }
+            for (const auto field : {"user_id", "display_name", "username"}) {
+                const auto* text = find_member(*card, field);
+                if (!text || !text->is_string()) {
+                    return fail();
+                }
+            }
+            target.emplace("contact_card", *contact);
+            activity.target_contact_card = read_contact_card(target);
+        }
+        result.items.push_back(std::move(activity));
+    }
+    result.next_cursor = *cursor->as_string();
+    result.ok = true;
+    return result;
+}
+
+std::optional<backend::NotificationActivityPage> parse_notification_activity_event(const std::string& envelope,
+                                                                                   const std::string& session_id,
+                                                                                   const std::string& user_id) {
+    JsonValue value;
+    if (session_id.empty() || user_id.empty() || !JsonParser(envelope).parse(value) || !value.is_object()) {
+        return std::nullopt;
+    }
+    const auto& event = *value.as_object();
+    if (extract_string(event, "type") != "notification_activity_changed" ||
+        extract_string(event, "session_id") != session_id || extract_string(event, "actor_user_id") != user_id) {
+        return std::nullopt;
+    }
+    const auto* payload = find_member(event, "payload");
+    if (!payload || !payload->is_object()) {
+        return std::nullopt;
+    }
+    auto result = read_notification_activity_page(*payload->as_object());
+    return result.ok ? std::optional(std::move(result)) : std::nullopt;
+}
+
+backend::NotificationActivityPage ControlPlaneClient::notification_activity(const std::string& cursor, int limit) {
+    backend::NotificationActivityPage result;
+    const auto response = send_and_wait("notification_activity_list_request",
+                                        "{\"cursor\":" + quote(cursor) + ",\"limit\":" + std::to_string(limit) + "}");
+    const auto body = parse_domain_response(response, "notification_activity_response", result);
+    return body ? read_notification_activity_page(*body) : result;
+}
+
+backend::NotificationActivityPage ControlPlaneClient::notification_activity_event(const std::string& conversation_id,
+                                                                                  const std::string& message_id,
+                                                                                  const std::string& event_id) {
+    backend::NotificationActivityPage result;
+    const auto response =
+        send_and_wait("notification_activity_get_request", "{\"conversation_id\":" + quote(conversation_id) +
+                                                               ",\"message_id\":" + quote(message_id) +
+                                                               ",\"event_id\":" + quote(event_id) + "}");
+    const auto body = parse_domain_response(response, "notification_activity_response", result);
+    return body ? read_notification_activity_page(*body) : result;
+}
+
+backend::NotificationActivityPage
+ControlPlaneClient::read_notification_activity(const std::string& conversation_id, const std::string& message_id,
+                                               const std::vector<std::string>& event_ids) {
+    std::string payload =
+        "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id) + ",\"event_ids\":[";
+    for (std::size_t i = 0; i != event_ids.size(); ++i) {
+        if (i) {
+            payload += ',';
+        }
+        payload += quote(event_ids[i]);
+    }
+    payload += "]}";
+    backend::NotificationActivityPage result;
+    const auto response = send_and_wait("notification_activity_read_request", payload);
+    const auto body = parse_domain_response(response, "notification_activity_response", result);
+    return body ? read_notification_activity_page(*body) : result;
+}
 static backend::ReactionNotificationSettings read_reaction_notification_settings(const JsonObject& body) {
     backend::ReactionNotificationSettings result;
     const auto integer = [](const JsonValue* value, int maximum) {

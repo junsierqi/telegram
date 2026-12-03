@@ -24,6 +24,7 @@ from dataclasses import asdict, replace
 from typing import Callable, Optional
 
 from ..crypto import verify_password
+from ..notification_activity import ACTIVITY_KEY
 from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets
@@ -447,6 +448,17 @@ class AccountLifecycleService:
             retained_messages = []
             for msg in conv.messages:
                 if msg.get("sender_user_id") != user_id:
+                    records = msg.get(ACTIVITY_KEY)
+                    if isinstance(records, list):
+                        retained = [item for item in records
+                                    if not isinstance(item, dict) or item.get("actor_user_id") != user_id]
+                        if len(retained) != len(records):
+                            msg = dict(msg)
+                            if retained:
+                                msg[ACTIVITY_KEY] = retained
+                            else:
+                                msg.pop(ACTIVITY_KEY, None)
+                            changed = True
                     retained_messages.append(msg)
                     continue
                 changed = True

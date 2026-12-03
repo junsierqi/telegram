@@ -503,6 +503,11 @@ class MessageType(StrEnum):
     REACTION_NOTIFICATION_SETTINGS_UPDATE_REQUEST = "reaction_notification_settings_update_request"
     REACTION_NOTIFICATION_SETTINGS_RESPONSE = "reaction_notification_settings_response"
     REACTION_NOTIFICATION_SETTINGS_CHANGED = "reaction_notification_settings_changed"
+    NOTIFICATION_ACTIVITY_LIST_REQUEST = "notification_activity_list_request"
+    NOTIFICATION_ACTIVITY_GET_REQUEST = "notification_activity_get_request"
+    NOTIFICATION_ACTIVITY_READ_REQUEST = "notification_activity_read_request"
+    NOTIFICATION_ACTIVITY_RESPONSE = "notification_activity_response"
+    NOTIFICATION_ACTIVITY_CHANGED = "notification_activity_changed"
     ARCHIVE_SETTINGS_UPDATE_REQUEST = "archive_settings_update_request"
     ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
@@ -1275,6 +1280,26 @@ class NotificationRulesUpdateRequestPayload:
     clear_exceptions: bool
     category_sound_enabled: bool | None = None
     category_tone_id: str | None = None
+
+
+@dataclass(slots=True)
+class NotificationActivityListRequestPayload:
+    cursor: str = ""
+    limit: int = 100
+
+
+@dataclass(slots=True)
+class NotificationActivityGetRequestPayload:
+    conversation_id: str
+    message_id: str
+    event_id: str
+
+
+@dataclass(slots=True)
+class NotificationActivityReadRequestPayload:
+    conversation_id: str
+    message_id: str
+    event_ids: list[str]
 
 
 @dataclass(slots=True)
@@ -2902,6 +2927,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.EMOJI_STATUS_SET_REQUEST:
         return EmojiStatusSetRequestPayload(
             payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),
+        )
+    if message_type == MessageType.NOTIFICATION_ACTIVITY_LIST_REQUEST:
+        return NotificationActivityListRequestPayload(payload.get("cursor", ""), payload.get("limit", 100))
+    if message_type == MessageType.NOTIFICATION_ACTIVITY_GET_REQUEST:
+        return NotificationActivityGetRequestPayload(
+            payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("event_id", ""),
+        )
+    if message_type == MessageType.NOTIFICATION_ACTIVITY_READ_REQUEST:
+        return NotificationActivityReadRequestPayload(
+            payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("event_ids", []),
         )
     if message_type == MessageType.REACTION_NOTIFICATION_SETTINGS_GET_REQUEST:
         return {}

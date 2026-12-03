@@ -207,6 +207,11 @@ from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
 from .services.reaction_notifications import ReactionNotificationSettingsService
+from .services.notification_activity import NotificationActivityService
+from .protocol import (
+    NotificationActivityGetRequestPayload, NotificationActivityListRequestPayload,
+    NotificationActivityReadRequestPayload,
+)
 from .services.notification_tones import NotificationTonesService
 from .services.notification_audio import NotificationAudioDecoder
 from .notification_tones import NotificationToneLimits
@@ -280,6 +285,7 @@ class ServerApplication:
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
         self.reaction_notification_settings = ReactionNotificationSettingsService(self.state)
+        self.notification_activity = NotificationActivityService(self.state, clock=self.clock)
         self.emoji_status = EmojiStatusService(self.state)
         self.voice_privacy = VoicePrivacyService(self.state)
         self.business_hours = BusinessHoursService(self.state)
@@ -299,6 +305,7 @@ class ServerApplication:
             on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
             on_call_message_deleted=self._push_call_message_deleted,
+            notification_activity=self.notification_activity,
         )
         self.notification_tones = NotificationTonesService(
             self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
@@ -354,7 +361,8 @@ class ServerApplication:
         self.conversation_flags_service = ConversationFlagsService(self.state)
         self.chat_folders_service = ChatFoldersService(self.state)
         self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message,
-                                          commit_update=self.chat_service.commit_poll_update)
+                                          commit_update=self.chat_service.commit_poll_update,
+                                          commit_vote=self.chat_service.commit_poll_vote)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
         self.observability.health.register(
@@ -1003,11 +1011,13 @@ class ServerApplication:
                     )
                 elif message_type == MessageType.POLL_VOTE_REQUEST:
                     assert isinstance(payload, PollVoteRequestPayload)
+                    activity_changes = []
                     msg = self.polls_service.vote(
                         conversation_id=payload.conversation_id,
                         message_id=payload.message_id,
                         voter_user_id=session.user_id,
                         option_indices=payload.option_indices,
+                        activity_changes=activity_changes,
                     )
                 elif message_type == MessageType.POLL_ADD_OPTION_REQUEST:
                     assert isinstance(payload, PollAddOptionRequestPayload)
@@ -1027,6 +1037,8 @@ class ServerApplication:
                 update = self._poll_update_payload(payload.conversation_id, msg, session.user_id, created)
                 if message_type != MessageType.POLL_GET_REQUEST:
                     self._push_poll_update(update, session_id, session.user_id)
+                if message_type == MessageType.POLL_VOTE_REQUEST:
+                    self._push_notification_activity(activity_changes)
                 return make_response(
                     MessageType.POLL_UPDATED,
                     correlation_id=correlation_id,
@@ -1445,6 +1457,37 @@ class ServerApplication:
                     kind = MessageType.STORY_UPDATED
                 return make_response(kind, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
+        if message_type in (MessageType.NOTIFICATION_ACTIVITY_LIST_REQUEST,
+                            MessageType.NOTIFICATION_ACTIVITY_GET_REQUEST,
+                            MessageType.NOTIFICATION_ACTIVITY_READ_REQUEST):
+            try:
+                if message_type == MessageType.NOTIFICATION_ACTIVITY_LIST_REQUEST:
+                    assert isinstance(payload, NotificationActivityListRequestPayload)
+                    result = self.chat_service.list_notification_activity(session.user_id, payload.cursor, payload.limit)
+                elif message_type == MessageType.NOTIFICATION_ACTIVITY_GET_REQUEST:
+                    assert isinstance(payload, NotificationActivityGetRequestPayload)
+                    result = self.chat_service.get_notification_activity(
+                        session.user_id, payload.conversation_id, payload.message_id, payload.event_id,
+                    )
+                else:
+                    assert isinstance(payload, NotificationActivityReadRequestPayload)
+                    result = self.chat_service.read_notification_activity(
+                        session.user_id, payload.conversation_id, payload.message_id, payload.event_ids,
+                    )
+                    if result["items"]:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id="", actor_user_id=session.user_id,
+                            message_type=MessageType.NOTIFICATION_ACTIVITY_CHANGED, payload=result,
+                            correlation_id="push_notification_activity_read",
+                        )
+                return make_response(
+                    MessageType.NOTIFICATION_ACTIVITY_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
@@ -2258,11 +2301,13 @@ class ServerApplication:
         if message_type == MessageType.MESSAGE_REACTION:
             try:
                 assert isinstance(payload, MessageReactionRequestPayload)
+                activity_changes = []
                 updated = self.chat_service.toggle_reaction(
                     conversation_id=payload.conversation_id,
                     actor_user_id=session.user_id,
                     message_id=payload.message_id,
                     emoji=payload.emoji,
+                    activity_changes=activity_changes,
                 )
                 self._fanout_to_conversation(
                     conversation_id=payload.conversation_id,
@@ -2272,6 +2317,7 @@ class ServerApplication:
                     payload=updated,
                     correlation_id=f"push_reaction_{payload.message_id}_{session.user_id}",
                 )
+                self._push_notification_activity(activity_changes)
                 return make_response(
                     MessageType.MESSAGE_REACTION_UPDATED,
                     correlation_id=correlation_id,
@@ -4426,6 +4472,17 @@ class ServerApplication:
             payload=payload,
             correlation_id=correlation_id,
         )
+
+    def _push_notification_activity(self, changes: list[tuple[str, list[dict]]]) -> None:
+        for owner, items in changes:
+            if not owner or not items:
+                continue
+            self._fanout_to_users(
+                user_ids=[owner], origin_session_id="", actor_user_id=owner,
+                message_type=MessageType.NOTIFICATION_ACTIVITY_CHANGED,
+                payload={"items": items, "next_cursor": ""},
+                correlation_id="push_notification_activity",
+            )
 
     def _poll_update_payload(self, conversation: str, message: dict, viewer: str, created: bool) -> PollUpdatedPayload:
         poll = self.polls_service.wire_descriptor(message, viewer)

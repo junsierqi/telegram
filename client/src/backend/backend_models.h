@@ -794,6 +794,40 @@ struct StoryAlbumMutation {
     std::vector<std::string> story_ids;
 };
 
+enum class NotificationActivityKind { Reaction, PollVote };
+
+struct NotificationActivity {
+    std::string event_id;
+    NotificationActivityKind kind = NotificationActivityKind::Reaction;
+    std::string conversation_id;
+    std::string message_id;
+    std::string actor_user_id;
+    std::string actor_display_name;
+    long long version = 0;
+    long long created_at_ms = 0;
+    bool unread = false;
+    bool can_notify = false;
+    bool notify = false;
+    bool show_sender = false;
+    bool show_preview = false;
+    std::string emoji;
+    int option_index = -1;
+    std::string target_text;
+    TextFormatting target_formatting;
+    std::string target_mime_type;
+    std::string target_filename;
+    std::optional<media::DocumentMedia> target_document_media;
+    std::optional<ContactCard> target_contact_card;
+    std::string poll_question;
+    std::string poll_option;
+    bool poll_quiz = false;
+};
+
+struct NotificationActivityPage : AckResult {
+    std::vector<NotificationActivity> items;
+    std::string next_cursor;
+};
+
 enum class ReactionNotificationSource { Nobody = 0, Contacts = 1, Everyone = 2 };
 
 struct ReactionNotificationSettings : AckResult {

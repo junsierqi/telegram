@@ -37,6 +37,8 @@ class MutationRequestCache;
 [[nodiscard]] std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope);
 [[nodiscard]] std::optional<backend::NotificationRules> parse_notification_rules_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
+[[nodiscard]] std::optional<backend::NotificationActivityPage> parse_notification_activity_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::ReactionNotificationSettings> parse_reaction_notification_settings_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::NotificationToneCatalog> parse_notification_tones_event(
@@ -332,6 +334,13 @@ public:
     [[nodiscard]] backend::StoryResult set_story_like(const std::string& id, bool liked) override;
     [[nodiscard]] backend::StoryViewers story_viewers(const std::string& id, bool liked_only,
                                                        const std::string& before = {}) override;
+    [[nodiscard]] backend::NotificationActivityPage notification_activity(
+        const std::string& cursor = {}, int limit = 100) override;
+    [[nodiscard]] backend::NotificationActivityPage notification_activity_event(
+        const std::string& conversation_id, const std::string& message_id, const std::string& event_id) override;
+    [[nodiscard]] backend::NotificationActivityPage read_notification_activity(
+        const std::string& conversation_id, const std::string& message_id,
+        const std::vector<std::string>& event_ids) override;
     [[nodiscard]] backend::ReactionNotificationSettings reaction_notification_settings(
         const std::optional<backend::ReactionNotificationSettingsUpdate>& update = {}) override;
     [[nodiscard]] backend::NotificationToneCatalog notification_tones() override;

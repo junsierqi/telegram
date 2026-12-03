@@ -16,7 +16,6 @@ Both preferences are included in state persistence.
 """
 from __future__ import annotations
 
-import threading
 import time
 from typing import Callable, Optional
 
@@ -33,7 +32,7 @@ class BlockMuteService:
     ) -> None:
         self._state = state
         self._clock = clock or time.time
-        self._lock = threading.Lock()
+        self._lock = state.account_settings_lock
 
     # ---- block ----
 
@@ -43,36 +42,49 @@ class BlockMuteService:
         if target_user_id not in self._state.users:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
         now_ms = int(self._clock() * 1000)
-        with self._lock:
-            entries = self._state.blocked_users.setdefault(blocker_user_id, [])
-            for e in entries:
-                if e.target_user_id == target_user_id:
-                    raise ServiceError(ErrorCode.ALREADY_BLOCKED)
-            entries.append(BlockedUserEntry(
+        with self._lock, self._state.persistence_guard():
+            previous = self._state.blocked_users.get(blocker_user_id)
+            entries = previous or []
+            if any(entry.target_user_id == target_user_id for entry in entries):
+                raise ServiceError(ErrorCode.ALREADY_BLOCKED)
+            self._state.blocked_users[blocker_user_id] = [*entries, BlockedUserEntry(
                 target_user_id=target_user_id,
                 blocked_at_ms=now_ms,
-            ))
-        self._state.save_runtime_state()
+            )]
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                if previous is None:
+                    self._state.blocked_users.pop(blocker_user_id, None)
+                else:
+                    self._state.blocked_users[blocker_user_id] = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save blocked users. Try again.") from None
 
     def unblock(self, blocker_user_id: str, target_user_id: str) -> None:
-        with self._lock:
+        with self._lock, self._state.persistence_guard():
             entries = self._state.blocked_users.get(blocker_user_id, [])
-            new_entries = [e for e in entries if e.target_user_id != target_user_id]
+            new_entries = [entry for entry in entries if entry.target_user_id != target_user_id]
             if len(new_entries) == len(entries):
                 raise ServiceError(ErrorCode.NOT_BLOCKED)
             self._state.blocked_users[blocker_user_id] = new_entries
-        self._state.save_runtime_state()
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.blocked_users[blocker_user_id] = entries
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save blocked users. Try again.") from None
 
     def list_blocked(self, blocker_user_id: str) -> list[BlockedUserEntry]:
-        return list(self._state.blocked_users.get(blocker_user_id, []))
+        with self._lock:
+            return list(self._state.blocked_users.get(blocker_user_id, []))
 
     def is_blocked_by(self, blocker_user_id: str, candidate_target: str) -> bool:
         """Returns True if blocker_user_id has put candidate_target on their
         block list. Used by the chat send path to refuse messages from a
         sender the recipient blocked.
         """
-        entries = self._state.blocked_users.get(blocker_user_id, [])
-        return any(e.target_user_id == candidate_target for e in entries)
+        with self._lock:
+            entries = self._state.blocked_users.get(blocker_user_id, [])
+            return any(entry.target_user_id == candidate_target for entry in entries)
 
     # ---- mute ----
 

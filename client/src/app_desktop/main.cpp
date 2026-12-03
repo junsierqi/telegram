@@ -44,6 +44,8 @@
 #include "app_desktop/tests/notification_volume_smoke.h"
 #include "app_desktop/notifications/notification_sound_player.h"
 #include "app_desktop/notifications/reaction_settings_controller.h"
+#include "app_desktop/notifications/activity_notifications.h"
+#include "app_desktop/tests/notification_activity_smoke.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
@@ -405,6 +407,7 @@ struct Args {
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
     bool ui_reaction_settings_smoke = false;
+    bool ui_notification_activity_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3499,6 +3502,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-notification-activity-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_notification_activity_smoke = true;
         } else if (arg == "--ui-reaction-settings-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_reaction_settings_smoke = true;
@@ -9928,7 +9934,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_reaction_settings_smoke) {
+                if (args_.ui_notification_activity_smoke) {
+                    run_notification_activity_workflow_smoke();
+                } else if (args_.ui_reaction_settings_smoke) {
                     run_reaction_settings_workflow_smoke();
                 } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                     run_notification_tones_workflow_smoke();
@@ -10245,7 +10253,7 @@ public:
             show_conversation_quick_menu(conversation_id, conversations_->viewport()->mapToGlobal(pos));
         });
         QObject::connect(toggle_details_, &QPushButton::clicked, [this] { show_settings_dialog(); });
-        connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] { refresh_selected_read_visibility(); });
+        connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] { refresh_selected_read_visibility(); if(activity_notifications_) activity_notifications_->mark_visible(); });
         initialize_native_shortcuts();
         desktop_ui::installNativeKeysLegendHotkey(this,[this]{if(!shutting_down_)show_keys_legend();});
     }
@@ -10253,6 +10261,7 @@ public:
     ~DesktopWindow() override {
         shutting_down_ = true;
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
+        if (activity_notifications_) activity_notifications_->reset();
         desktop_ui::clear_local_passcode_key(local_cache_key_);
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
@@ -10404,6 +10413,7 @@ private:
         notice->setAccessibleName(title->text()); notice->setAccessibleDescription(body->text()); notice->update();
     }
     void refresh_native_notification_displays() {
+        if (activity_notifications_) activity_notifications_->refresh_presentations();
         for(auto* button:findChildren<QPushButton*>("desktopNotification")) if(auto* notice=dynamic_cast<NativeMessageNotification*>(button); notice && notice->refreshDisplay) notice->refreshDisplay();
     }
 
@@ -10783,7 +10793,7 @@ private:
 
     void refresh_native_notifications() {
         if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke ||
-            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke && !args_.ui_notification_tones_smoke && !args_.ui_notification_volume_smoke)) return;
+            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke && !args_.ui_notification_tones_smoke && !args_.ui_notification_volume_smoke && !args_.ui_notification_activity_smoke)) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
         if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
         if (uses_project_backend() && !project_notification_rules()) {
@@ -14609,6 +14619,16 @@ private:
     }
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
+        if (activity_notifications_) {
+            if (type == "message_deleted") {
+                const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+                const auto peer = payload.value("conversation_id").toString();
+                const auto message = payload.value("message_id").toString();
+                if (!peer.isEmpty() && !message.isEmpty()) activity_notifications_->forget_target(str(peer), str(message));
+            } else if (type == "conversation_history_updated" || type == "saved_messages_history_updated") {
+                activity_notifications_->policy_changed();
+            }
+        }
         if (type == "session_ended") {
             if (!logged_in_ || !uses_project_backend()) return;
             const auto reason = transport::parse_session_end_event(envelope, client_->session_id(), store_.current_user_id());
@@ -14703,9 +14723,16 @@ private:
             }
             return;
         }
+        if (type == "notification_activity_changed") {
+            if (client_ && logged_in_ && uses_project_backend()) {
+                activity_notification_controller().handle_push(envelope);
+            }
+            return;
+        }
         if (type == "reaction_notification_settings_changed") {
             if (client_ && uses_project_backend()) {
                 reaction_settings_controller().handle_push(envelope);
+                if (activity_notifications_) activity_notifications_->policy_changed();
             }
             return;
         }
@@ -14716,6 +14743,7 @@ private:
             if (const auto rules = transport::parse_notification_rules_event(
                     envelope, client_->session_id(), store_.current_user_id())) {
                 save_project_notification_snapshot(*rules);
+                if (activity_notifications_) activity_notifications_->policy_changed();
             }
             return;
         }
@@ -15518,6 +15546,7 @@ protected:
             && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
         const bool atBottom = !messages_ || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum()-2;
         const bool readable = !local_desktop_locked_ && windowReadable && atBottom;
+        if (activity_notifications_) activity_notifications_->mark_visible();
         if (store_.selected_read_active() == readable) return;
         store_.set_selected_read_active(readable);
         update_tray_unread_icon();
@@ -22401,6 +22430,7 @@ protected:
                                 if (!owner || !dialog || !row || owner->shutting_down_ ||
                                     owner->client_ != provider || owner->session_generation_ != generation) return;
                                 if (result.ok) {
+                                    if (owner->activity_notifications_) owner->activity_notifications_->policy_changed();
                                     dialog->reject();
                                     owner->show_native_blocked_users();
                                 } else {
@@ -22491,6 +22521,7 @@ protected:
                                             QStringLiteral("Could not block user.") : qstr(ack.error_message), 3500);
                                         return;
                                     }
+                                    if (owner->activity_notifications_) owner->activity_notifications_->policy_changed();
                                     dialog->accept();
                                     if (blockedPage) {
                                         blockedPage->reject();
@@ -24729,6 +24760,96 @@ protected:
             }
         });
         body->addWidget(row); return row;
+    }
+
+    desktop_ui::ActivityNotificationController& activity_notification_controller() {
+        if (!activity_notifications_) {
+            desktop_ui::ActivityNotificationUi ui;
+            ui.window = this;
+            ui.peer = [this](const backend::NotificationActivity& activity) {
+                desktop_ui::ActivityNotificationPeer result;
+                for (const auto& peer : store_.conversations()) {
+                    if (peer.conversation_id == activity.conversation_id) {
+                        result.available =
+                            std::none_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                                return message.message_id == activity.message_id && message.deleted;
+                            });
+                        result.title = peer_display_title(peer);
+                        result.kind = peer.peer_kind;
+                        result.avatar = avatar_pixmap_for(peer_avatar_seed(peer), result.title, 62);
+                        break;
+                    }
+                }
+                return result;
+            };
+            ui.enabled = [this] {
+                return !shutting_down_ && logged_in_ && !local_desktop_locked_ &&
+                       QSettings().value("notifications/Desktop notifications", true).toBool();
+            };
+            ui.show_names = [] { return QSettings().value("notifications/Show sender names", true).toBool(); };
+            ui.show_content = [] { return QSettings().value("notifications/Show message previews", true).toBool(); };
+            ui.reading_target = [this](const backend::NotificationActivity& activity) {
+                if (!isVisible() || isMinimized() || !isActiveWindow() || local_desktop_locked_ || !messages_ ||
+                    !messages_->isVisible() || (modal_host_ && modal_host_->activeDialog()) ||
+                    store_.selected_conversation_id() != activity.conversation_id || scheduled_history_active()) {
+                    return false;
+                }
+                for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                    if (messages_->messageIdAtRow(row) == qstr(activity.message_id)) {
+                        const auto area = messages_->visualRect(messages_->model()->index(row, 0));
+                        return area.isValid() && messages_->viewport()->rect().intersects(area);
+                    }
+                }
+                return false;
+            };
+            ui.open_target = [this](const backend::NotificationActivity& activity) {
+                navigate_to_message(activity.conversation_id, qstr(activity.message_id));
+                showNormal();
+                raise();
+                activateWindow();
+            };
+            ui.show_notice = [this](QWidget* notice) {
+                desktop_notices_.push_back(notice);
+                const int maximum = std::clamp(QSettings().value("notifications/maximum", 3).toInt(), 1, 5);
+                while (desktop_notices_.size() > maximum) {
+                    if (const auto oldest = desktop_notices_.takeFirst()) {
+                        oldest->close();
+                    }
+                }
+                position_native_notifications();
+                notice->show();
+                auto* fade = new NativePropertyAnimation(notice, "windowOpacity", notice);
+                fade->setDuration(150);
+                fade->setStartValue(0.0);
+                fade->setEndValue(1.0);
+                fade->start(QAbstractAnimation::DeleteWhenStopped);
+            };
+            ui.notices_changed = [this] {
+                if (!shutting_down_) {
+                    position_native_notifications();
+                }
+            };
+            if (args_.ui_notification_activity_smoke) {
+                auto clock = std::make_shared<QElapsedTimer>();
+                clock->start();
+                ui.monotonic_ms = [this, clock] {
+                    return clock->elapsed() + property("notificationActivityClockOffset").toLongLong();
+                };
+            }
+            activity_notifications_ = std::make_unique<desktop_ui::ActivityNotificationController>(std::move(ui));
+        }
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto generation = session_generation_;
+        const auto guard = QPointer<DesktopWindow>(this);
+        activity_notifications_->set_account({provider, actor, generation, [guard, provider, actor, generation] {
+                                                  return guard && !guard->shutting_down_ && guard->logged_in_ &&
+                                                         guard->client_ == provider &&
+                                                         guard->session_generation_ == generation &&
+                                                         guard->store_.current_user_id() == actor &&
+                                                         guard->uses_project_backend();
+                                              }});
+        return *activity_notifications_;
     }
 
     desktop_ui::ReactionSettingsController& reaction_settings_controller() {
@@ -38738,6 +38859,52 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_notification_activity_workflow_smoke() {
+        try {
+            hide();
+            QApplication::setActiveWindow(nullptr);
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Activity requires the actual service");
+            }
+            desktop_ui::NotificationActivitySmokeActions actions;
+            actions.host = this;
+            actions.controller = &activity_notification_controller();
+            actions.player = &notification_sound_player();
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.prepare_incoming = [this] {
+                hide();
+                QApplication::setActiveWindow(nullptr);
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.destroy_controller = [this] { activity_notifications_.reset(); };
+            actions.advance_clock = [this](long long value) {
+                setProperty("notificationActivityClockOffset",
+                            property("notificationActivityClockOffset").toLongLong() + value);
+            };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setObjectName("notificationActivityCover");
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.active_dialog = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.selected_conversation = [this] { return store_.selected_conversation_id(); };
+            desktop_ui::verify_notification_activity(actions);
+            std::cout << "[ok] actual desktop notification activity\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            QFile failed(QDir(qstr(args_.smoke_save_dir)).filePath("ui-failed"));
+            if (failed.open(QIODevice::WriteOnly)) {
+                failed.write("failed");
+            }
+            std::cerr << "Desktop notification activity failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_reaction_settings_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -48038,7 +48205,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QStringLiteral("Blocking user..."),
                 [target = str(target_user_id)](auto* client) {
                     return client->block_user(target);
-                },[this,target_user_id] { contact_bar_dismissed_.insert(target_user_id); update_chat_header(); });
+                },[this,target_user_id] { contact_bar_dismissed_.insert(target_user_id); update_chat_header(); if(activity_notifications_) activity_notifications_->policy_changed(); });
             return;
         }
     }
@@ -48777,6 +48944,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+        if (logged_in_ && client_ && uses_project_backend()) {
+            activity_notification_controller();
+        } else if (activity_notifications_) {
+            activity_notifications_->reset();
+        }
         const MessageNavigationContext navigation_context{
             store_.account_scope(), store_.selected_conversation_id(), scheduled_history_active()};
         if (navigation_context != message_navigation_context_) {
@@ -54171,6 +54343,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QWidget* detail_cover_controls_=nullptr;
     std::unique_ptr<desktop_ui::NotificationSoundPlayer> notification_sound_player_;
     std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
+    std::unique_ptr<desktop_ui::ActivityNotificationController> activity_notifications_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
     bool notification_seeded_=false;

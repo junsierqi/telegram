@@ -25,6 +25,10 @@ else()
 endif()
 target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/notification_activity_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/notification_activity_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/reaction_settings_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/reaction_settings_smoke.h"
