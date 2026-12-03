@@ -67,3 +67,6 @@ if(NOT CMAKE_CROSSCOMPILING)
     add_executable(message_deletion_test "${core_sources}/chat/message_deletion_test.cpp")
     target_link_libraries(message_deletion_test PRIVATE client_core)
 endif()
+
+add_executable(call_message_test "${core_sources}/calls/call_message_test.cpp")
+target_link_libraries(call_message_test PRIVATE client_core)

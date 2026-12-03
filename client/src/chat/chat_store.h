@@ -44,6 +44,7 @@ struct Message {
     std::optional<media::DocumentMedia> document_media;
     std::string story_reply_to_id;
     std::string forwarded_from_name;
+    std::optional<calls::CallMessage> call_action;
 
     [[nodiscard]] std::string_view inline_mime() const noexcept {
         return media::inline_media_mime(document_media, mime_type);

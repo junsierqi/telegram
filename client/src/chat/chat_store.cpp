@@ -1,6 +1,7 @@
 #include "chat/chat_store.h"
 
 #include "transport/contact_card_codec.h"
+#include "transport/call_message_codec.h"
 #include "transport/control_plane_client.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/poll_codec.h"
@@ -205,6 +206,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.filename = source.filename;
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
+    message.call_action = calls::normalized_call_message(source.call_action);
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
     message.story_reply_to_id = source.story_reply_to_id;
@@ -237,6 +239,7 @@ Message message_from_result(const std::string& conversation_id,
     message.filename = source.filename;
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
+    message.call_action = calls::normalized_call_message(source.call_action);
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
     message.reply_to_message_id = source.reply_to_message_id;
@@ -664,6 +667,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.filename = string_or_empty(*fields, "filename");
         message.mime_type = string_or_empty(*fields, "mime_type");
         message.document_media = transport::read_document_media(*fields);
+        message.call_action = transport::read_call_message(*fields);
         message.size_bytes = static_cast<long long>(extract_size(*fields, "size_bytes"));
         message.silent = extract_bool(*fields, "silent");
         message.reply_to_message_id = string_or_empty(*fields, "reply_to_message_id");
@@ -1036,6 +1040,12 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.filename);
             out << ",\"mime_type\":";
             write_string(out, message.mime_type);
+            if (message.call_action && !message.deleted) {
+                const auto encoded = transport::call_message_json(*message.call_action);
+                if (!encoded.empty()) {
+                    out << ",\"call_action\":" << encoded;
+                }
+            }
             if (message.document_media) {
                 const auto encoded = transport::document_media_json(*message.document_media);
                 if (!encoded.empty()) {
@@ -1200,6 +1210,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.filename = string_or_empty(msg_object, "filename");
                     message.mime_type = string_or_empty(msg_object, "mime_type");
                     message.document_media = transport::read_document_media(msg_object);
+                    message.call_action = transport::read_call_message(msg_object);
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
                     message.preview_text = string_or_empty(msg_object, "preview_text");
                     message.reply_to_message_id = string_or_empty(msg_object, "reply_to_message_id");
@@ -1256,6 +1267,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     if(message.deleted) {
         message.text.clear();
         message.story_reply_to_id.clear();
+        message.call_action.reset();
         message.contact_card.reset();
         message.formatting = {};
         message.poll.reset();

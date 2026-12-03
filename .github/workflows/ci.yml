@@ -75,6 +75,7 @@ jobs:
             app_chat \
             core_service_chain_test \
             chat_store_core_test \
+            call_message_test \
             app_desktop_store_test \
             gif_catalog_test \
             sticker_catalog_test \
@@ -90,6 +91,7 @@ jobs:
           ./build-linux/client/src/account_inactivity_test
           ./build-linux/client/src/app_desktop_store_test
           ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
+          ./build-linux/client/src/core/call_message_test
 
       - name: Re-run validator sweep with built C++ binaries
         env:
@@ -148,8 +150,9 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-linux --target mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
+          cmake --build build-linux --target call_message_test mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
           ./build-linux/client/src/core/mutation_request_cache_test
+          ./build-linux/client/src/core/call_message_test
           ./build-linux/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-linux/client/src/core_service_chain_test
           python scripts/validate_history_page_scope.py --binary build-linux/client/src/core_service_chain_test
@@ -224,9 +227,10 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-macos --target core_service_chain_test mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
+          cmake --build build-macos --target core_service_chain_test call_message_test mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
           ./build-macos/client/src/message_anchor_navigator_test
           ./build-macos/client/src/core/mutation_request_cache_test
+          ./build-macos/client/src/core/call_message_test
           ./build-macos/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-macos/client/src/core_service_chain_test
           python scripts/validate_history_page_scope.py --binary build-macos/client/src/core_service_chain_test
@@ -299,9 +303,10 @@ jobs:
       - name: Check conference audio and encrypted native media
         shell: cmd
         run: |
-          cmake --build build --config Release --target mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test global_shortcut_test || exit /b 1
+          cmake --build build --config Release --target call_message_test mutation_request_cache_test message_anchor_navigator_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test conference_media_test core_service_chain_test call_control_test media_devices_test conference_device_picker_test global_shortcut_test || exit /b 1
           build\client\src\Release\message_anchor_navigator_test.exe || exit /b 1
           build\client\src\core\Release\mutation_request_cache_test.exe || exit /b 1
+          build\client\src\core\Release\call_message_test.exe || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_history_page_scope.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

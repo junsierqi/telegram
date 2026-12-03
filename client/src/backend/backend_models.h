@@ -1,6 +1,7 @@
 #pragma once
 
 #include "media/document_media.h"
+#include "calls/call_message.h"
 
 #include <cstdint>
 #include <map>
@@ -218,6 +219,7 @@ struct MessageResult {
     std::string story_reply_to_id;
     std::string conversation_id;
     std::string forwarded_from_name;
+    std::optional<calls::CallMessage> call_action;
 };
 
 struct MessageReactionResult {
@@ -296,6 +298,7 @@ struct SyncedMessage {
     std::optional<media::DocumentMedia> document_media;
     std::string story_reply_to_id;
     std::string forwarded_from_name;
+    std::optional<calls::CallMessage> call_action;
 };
 
 struct ReadMarker {
