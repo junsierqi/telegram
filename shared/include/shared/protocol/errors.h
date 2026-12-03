@@ -37,11 +37,29 @@ enum class ErrorCode : std::uint16_t {
     kGifLibraryLimit,
     kStickerLibraryConflict,
     kStickerLibraryLimit,
-    kSupportUnavailable
+    kSupportUnavailable,
+    kNotificationToneInvalid,
+    kNotificationToneTooBig,
+    kNotificationToneTooLong,
+    kNotificationToneLimit,
+    kNotificationToneUnavailable,
+    kNotificationToneNotFound
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
     switch (code) {
+    case ErrorCode::kNotificationToneInvalid:
+        return "notification_tone_invalid";
+    case ErrorCode::kNotificationToneTooBig:
+        return "notification_tone_too_big";
+    case ErrorCode::kNotificationToneTooLong:
+        return "notification_tone_too_long";
+    case ErrorCode::kNotificationToneLimit:
+        return "notification_tone_limit";
+    case ErrorCode::kNotificationToneUnavailable:
+        return "notification_tone_unavailable";
+    case ErrorCode::kNotificationToneNotFound:
+        return "notification_tone_not_found";
     case ErrorCode::kSupportUnavailable:
         return "support_unavailable";
     case ErrorCode::kStickerLibraryConflict: return "sticker_library_conflict";
@@ -106,6 +124,24 @@ enum class ErrorCode : std::uint16_t {
     if (wire == "gif_library_limit") return ErrorCode::kGifLibraryLimit;
     if (wire == "support_unavailable") {
         return ErrorCode::kSupportUnavailable;
+    }
+    if (wire == "notification_tone_invalid") {
+        return ErrorCode::kNotificationToneInvalid;
+    }
+    if (wire == "notification_tone_too_big") {
+        return ErrorCode::kNotificationToneTooBig;
+    }
+    if (wire == "notification_tone_too_long") {
+        return ErrorCode::kNotificationToneTooLong;
+    }
+    if (wire == "notification_tone_limit") {
+        return ErrorCode::kNotificationToneLimit;
+    }
+    if (wire == "notification_tone_unavailable") {
+        return ErrorCode::kNotificationToneUnavailable;
+    }
+    if (wire == "notification_tone_not_found") {
+        return ErrorCode::kNotificationToneNotFound;
     }
     return ErrorCode::kUnknown;
 }

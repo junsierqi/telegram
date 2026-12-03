@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -159,7 +160,7 @@ int base64_value(char c) {
 
 std::string base64_decode(std::string_view text) {
     std::string out;
-    int val = 0;
+    std::uint32_t val = 0;
     int valb = -8;
     for (char c : text) {
         if (c == '=') break;
@@ -2776,6 +2777,195 @@ backend::StoryViewers ControlPlaneClient::story_viewers(const std::string& id, b
     return result;
 }
 
+static bool notification_tone_integer(const JsonValue* value, double minimum, double maximum) {
+    if (!value || !std::holds_alternative<double>(value->storage)) {
+        return false;
+    }
+    const auto number = std::get<double>(value->storage);
+    return std::isfinite(number) && number == std::floor(number) && number >= minimum && number <= maximum;
+}
+
+static bool notification_tone_hex(const std::string& value, std::size_t length) {
+    return value.size() == length && std::all_of(value.begin(), value.end(), [](char character) {
+        return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'f');
+    });
+}
+
+static bool notification_tone_id(const std::string& value) {
+    return value.starts_with("tone_") && notification_tone_hex(value.substr(5), 32);
+}
+
+static bool read_notification_tone(const JsonObject& body, backend::NotificationTone& tone) {
+    for (const auto key : {"tone_id", "file_name", "mime_type", "sha256"}) {
+        const auto* value = find_member(body, key);
+        if (!value || !value->is_string()) {
+            return false;
+        }
+    }
+    if (!notification_tone_integer(find_member(body, "size_bytes"), 1, 100 * 1024) ||
+        !notification_tone_integer(find_member(body, "duration_ms"), 1, 5000) ||
+        !notification_tone_integer(find_member(body, "created_at_ms"), 0, 9007199254740991.)) {
+        return false;
+    }
+    tone.tone_id = extract_string(body, "tone_id");
+    tone.file_name = extract_string(body, "file_name");
+    tone.mime_type = extract_string(body, "mime_type");
+    tone.sha256 = extract_string(body, "sha256");
+    if (!notification_tone_id(tone.tone_id) || !notification_tone_hex(tone.sha256, 64) ||
+        tone.file_name.empty() || tone.file_name.size() > 255 ||
+        std::any_of(tone.file_name.begin(), tone.file_name.end(), [](unsigned char value) {
+            return value == 0 || value == '/' || value == '\\' || value == '\r' || value == '\n';
+        }) || (tone.mime_type != "audio/mpeg" && tone.mime_type != "audio/ogg" && tone.mime_type != "audio/wav")) {
+        return false;
+    }
+    tone.size_bytes = int(extract_number(body, "size_bytes"));
+    tone.duration_ms = int(extract_number(body, "duration_ms"));
+    tone.created_at_ms = extract_number(body, "created_at_ms");
+    return true;
+}
+
+static backend::NotificationToneCatalog read_notification_tone_catalog(const JsonObject& body) {
+    backend::NotificationToneCatalog result;
+    const auto fail = [&] {
+        result.error_code = "bad_response";
+        return result;
+    };
+    const auto* rows = find_member(body, "tones");
+    const auto* limits = find_member(body, "limits");
+    const auto* available = find_member(body, "upload_available");
+    if (!notification_tone_integer(find_member(body, "revision"), 0, (std::numeric_limits<int>::max)()) ||
+        !rows || !rows->is_array() || rows->as_array()->size() > 100 || !limits || !limits->is_object() ||
+        !available || !std::holds_alternative<bool>(available->storage)) {
+        return fail();
+    }
+    const auto& policy = *limits->as_object();
+    if (!notification_tone_integer(find_member(policy, "max_size_bytes"), 1, 100 * 1024) ||
+        !notification_tone_integer(find_member(policy, "max_duration_ms"), 1, 5000) ||
+        !notification_tone_integer(find_member(policy, "max_saved_count"), 1, 100)) {
+        return fail();
+    }
+    result.revision = int(extract_number(body, "revision"));
+    result.upload_available = std::get<bool>(available->storage);
+    result.limits = {int(extract_number(policy, "max_size_bytes")), int(extract_number(policy, "max_duration_ms")),
+                     int(extract_number(policy, "max_saved_count"))};
+    std::set<std::string> ids;
+    for (const auto& value : *rows->as_array()) {
+        backend::NotificationTone tone;
+        if (!value.is_object() || !read_notification_tone(*value.as_object(), tone) || !ids.insert(tone.tone_id).second) {
+            return fail();
+        }
+        result.tones.push_back(std::move(tone));
+    }
+    result.ok = true;
+    return result;
+}
+
+std::optional<backend::NotificationToneCatalog> parse_notification_tones_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    JsonValue value;
+    if (session_id.empty() || user_id.empty() || !JsonParser(envelope).parse(value) || !value.is_object()) {
+        return std::nullopt;
+    }
+    const auto& event = *value.as_object();
+    if (extract_string(event, "type") != "notification_tones_changed" ||
+        extract_string(event, "session_id") != session_id || extract_string(event, "actor_user_id") != user_id) {
+        return std::nullopt;
+    }
+    const auto* payload = find_member(event, "payload");
+    if (!payload || !payload->is_object()) {
+        return std::nullopt;
+    }
+    auto result = read_notification_tone_catalog(*payload->as_object());
+    return result.ok ? std::optional(std::move(result)) : std::nullopt;
+}
+
+backend::NotificationToneCatalog ControlPlaneClient::notification_tones() {
+    backend::NotificationToneCatalog result;
+    const auto body = parse_domain_response(send_and_wait("notification_tones_list_request", "{}"),
+                                            "notification_tones_response", result);
+    return body ? read_notification_tone_catalog(*body) : result;
+}
+
+static backend::NotificationToneResult read_notification_tone_result(const JsonObject& body, bool require_content) {
+    backend::NotificationToneResult result;
+    const auto fail = [&] {
+        result.error_code = "bad_response";
+        return result;
+    };
+    const auto* tone = find_member(body, "tone");
+    if (!tone || !tone->is_object() || !read_notification_tone(*tone->as_object(), result.tone)) {
+        return fail();
+    }
+    if (const auto* catalog = find_member(body, "catalog")) {
+        if (!catalog->is_object()) {
+            return fail();
+        }
+        result.catalog = read_notification_tone_catalog(*catalog->as_object());
+        if (!result.catalog.ok || std::none_of(result.catalog.tones.begin(), result.catalog.tones.end(),
+                                               [&](const auto& item) { return item.tone_id == result.tone.tone_id; })) {
+            return fail();
+        }
+    } else if (!require_content) {
+        return fail();
+    }
+    if (require_content) {
+        const auto* encoded = find_member(body, "content_b64");
+        if (!encoded || !encoded->is_string() || encoded->as_string()->size() > ((100 * 1024 + 2) / 3) * 4) {
+            return fail();
+        }
+        result.contents = base64_decode(*encoded->as_string());
+        if (result.contents.size() != std::size_t(result.tone.size_bytes) ||
+            base64_encode(result.contents) != *encoded->as_string()) {
+            return fail();
+        }
+    }
+    result.ok = true;
+    return result;
+}
+
+backend::NotificationToneResult ControlPlaneClient::upload_notification_tone(
+    const std::string& file_name, const std::string& mime_type, const std::string& contents) {
+    backend::NotificationToneResult result;
+    const auto request = "{\"file_name\":" + quote(file_name) + ",\"mime_type\":" + quote(mime_type) +
+                         ",\"content_b64\":" + quote(base64_encode(contents)) + '}';
+    const auto body = parse_domain_response(send_and_wait("notification_tone_upload_request", request),
+                                            "notification_tone_response", result);
+    return body ? read_notification_tone_result(*body, false) : result;
+}
+
+backend::NotificationToneResult ControlPlaneClient::notification_tone(const std::string& tone_id) {
+    backend::NotificationToneResult result;
+    const auto body = parse_domain_response(
+        send_and_wait("notification_tone_get_request", "{\"tone_id\":" + quote(tone_id) + '}'),
+        "notification_tone_response", result);
+    if (!body) {
+        return result;
+    }
+    result = read_notification_tone_result(*body, true);
+    if (result.ok && result.tone.tone_id != tone_id) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+backend::NotificationToneCatalog ControlPlaneClient::remove_notification_tone(const std::string& tone_id) {
+    backend::NotificationToneCatalog result;
+    const auto body = parse_domain_response(
+        send_and_wait("notification_tone_delete_request", "{\"tone_id\":" + quote(tone_id) + '}'),
+        "notification_tones_response", result);
+    return body ? read_notification_tone_catalog(*body) : result;
+}
+
+backend::NotificationToneResult ControlPlaneClient::save_notification_tone(
+    const std::string& conversation_id, const std::string& message_id) {
+    backend::NotificationToneResult result;
+    const auto request = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id) + '}';
+    const auto body = parse_domain_response(send_and_wait("notification_tone_save_request", request),
+                                            "notification_tone_response", result);
+    return body ? read_notification_tone_result(*body, false) : result;
+}
+
 static backend::NotificationRules read_notification_rules(const JsonObject& body) {
     backend::NotificationRules result;
     const auto fail = [&] {
@@ -2810,6 +3000,18 @@ static backend::NotificationRules read_notification_rules(const JsonObject& body
     const auto* category_sounds = find_member(body, "category_sounds");
     if (category_sounds && !category_sounds->is_object()) {
         return fail();
+    }
+    if (const auto* tones = find_member(body, "category_tones")) {
+        if (!tones->is_object()) {
+            return fail();
+        }
+        for (const auto& [category, value] : *tones->as_object()) {
+            if ((category != "private" && category != "groups" && category != "channels") || !value.is_string() ||
+                !notification_tone_id(*value.as_string())) {
+                return fail();
+            }
+            result.category_tones[category] = *value.as_string();
+        }
     }
     const auto* category_mutes = find_member(body, "category_mutes");
     if (category_mutes && !category_mutes->is_object()) {
@@ -2887,6 +3089,13 @@ static backend::NotificationRules read_notification_rules(const JsonObject& body
                 return fail();
             }
         }
+        if (const auto* selected = find_member(*entry, "tone_id")) {
+            if (!selected->is_string() || (!selected->as_string()->empty() && !notification_tone_id(*selected->as_string())) ||
+                (exception.inherit_sound && !selected->as_string()->empty())) {
+                return fail();
+            }
+            exception.tone_id = *selected->as_string();
+        }
         result.exceptions.push_back(std::move(exception));
     }
     result.ok = true;
@@ -2948,6 +3157,9 @@ ControlPlaneClient::notification_rules(const std::optional<backend::Notification
             payload += ",\"category_sound_enabled\":";
             payload += boolean(update->category_sound_enabled);
         }
+        if (update->category_tone_id) {
+            payload += ",\"category_tone_id\":" + quote(*update->category_tone_id);
+        }
         payload += ",\"exceptions\":[";
         bool first = true;
         for (const auto& entry : update->exceptions) {
@@ -2960,7 +3172,11 @@ ControlPlaneClient::notification_rules(const std::optional<backend::Notification
                        (entry.muted_until_ms ? std::to_string(*entry.muted_until_ms) : "null") +
                        ",\"sound_enabled\":" + (entry.sound_enabled ? "true" : "false") +
                        ",\"inherit_sound\":" + (entry.inherit_sound ? "true" : "false") +
-                       ",\"preview_enabled\":" + boolean(entry.preview_enabled) + '}';
+                       ",\"preview_enabled\":" + boolean(entry.preview_enabled);
+            if (entry.tone_id) {
+                payload += ",\"tone_id\":" + quote(*entry.tone_id);
+            }
+            payload += '}';
         }
         payload += "]}";
     }

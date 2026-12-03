@@ -17,6 +17,7 @@ from .sticker_library import (
     StickerAssetRecord, StickerCatalogRecord, StickerLibraryRecord, StickerSetRecord,
 )
 from .repositories import PostgresStateRepository
+from .notification_tones import NotificationToneRecord
 
 TOMBSTONE_USER_ID = "u_deleted"
 
@@ -389,6 +390,7 @@ class InMemoryState:
         self.stories: dict[str, StoryRecord] = {}
         self.stories_lock = RLock()
         self.attachments: dict[str, AttachmentRecord] = {}
+        self.notification_tones: dict[str, NotificationToneRecord] = {}
         self.avatar_blobs: dict[str, AvatarBlobRecord] = {}
         # One registration per account, device and platform.
         self.push_tokens: list[PushTokenRecord] = []
@@ -501,6 +503,7 @@ class InMemoryState:
             "sticker_catalog": asdict(self.sticker_catalog),
             "sticker_libraries": {user_id: asdict(value) for user_id, value in self.sticker_libraries.copy().items()},
             "attachments": [asdict(att) for att in self.attachments.values()],
+            "notification_tones": [asdict(tone) for tone in self.notification_tones.values()],
             "avatar_blobs": [asdict(photo) for photo in self.avatar_blobs.values()],
             "blocked_users": [
                 {"owner_user_id": owner, **asdict(entry)}
@@ -716,6 +719,9 @@ class InMemoryState:
             if owners is not None:
                 owners.setdefault(entry["user_id"], set()).add(entry["conversation_id"])
 
+        self.notification_tones = {
+            entry["tone_id"]: NotificationToneRecord(**entry) for entry in payload.get("notification_tones", [])
+        }
         attachments = payload.get("attachments", [])
         if attachments:
             self.attachments = {
@@ -842,6 +848,12 @@ class InMemoryState:
               content_b64 TEXT NOT NULL,
               storage_key TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS notification_tones (
+              tone_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, file_name TEXT NOT NULL,
+              mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+              sha256 TEXT NOT NULL, storage_key TEXT NOT NULL, created_at_ms BIGINT NOT NULL,
+              UNIQUE (user_id, sha256)
+            );
             CREATE TABLE IF NOT EXISTS avatar_blobs (
               photo_id TEXT PRIMARY KEY,
               user_id TEXT,
@@ -917,7 +929,7 @@ class InMemoryState:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO runtime_snapshots (snapshot_key) VALUES ('main')")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
-                          "contacts", "attachments", "blocked_users", "conversation_mutes",
+                          "contacts", "attachments", "notification_tones", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
                           "conversation_reports", "account_settings", "account_features", "gif_libraries",
                           "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens"):
@@ -1116,6 +1128,13 @@ class InMemoryState:
                     for a in self.attachments.values()
                 ],
             )
+            conn.executemany(
+                """INSERT INTO notification_tones
+                   (tone_id, user_id, file_name, mime_type, size_bytes, duration_ms, sha256, storage_key, created_at_ms)
+                   VALUES (:tone_id, :user_id, :file_name, :mime_type, :size_bytes, :duration_ms,
+                           :sha256, :storage_key, :created_at_ms)""",
+                [asdict(tone) for tone in self.notification_tones.values()],
+            )
             conn.execute("DELETE FROM avatar_blobs")
             conn.executemany("INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
                              [(p.photo_id, p.user_id, p.conversation_id, p.content_b64) for p in self.avatar_blobs.values()])
@@ -1232,6 +1251,14 @@ class InMemoryState:
                     ).fetchall()
                 ],
                 "contacts": {},
+                "notification_tones": [
+                    dict(zip(("tone_id", "user_id", "file_name", "mime_type", "size_bytes", "duration_ms",
+                              "sha256", "storage_key", "created_at_ms"), row))
+                    for row in conn.execute(
+                        """SELECT tone_id, user_id, file_name, mime_type, size_bytes, duration_ms,
+                                  sha256, storage_key, created_at_ms FROM notification_tones"""
+                    )
+                ],
                 "attachments": [
                     {
                         "attachment_id": row[0],

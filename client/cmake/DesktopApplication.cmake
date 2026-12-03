@@ -173,6 +173,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/tests/notification_rules_smoke.h
     app_desktop/tests/notification_tones_smoke.cpp
     app_desktop/tests/notification_tones_smoke.h
+    app_desktop/tests/custom_notification_tones_smoke.cpp
+    app_desktop/tests/custom_notification_tones_smoke.h
     app_desktop/tests/notification_volume_smoke.cpp
     app_desktop/tests/notification_volume_smoke.h)
 add_executable(app_desktop_notification_sound_test
@@ -182,6 +184,10 @@ add_executable(app_desktop_notification_sound_test
 target_include_directories(app_desktop_notification_sound_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(app_desktop_notification_sound_test PRIVATE Qt6::Core)
 target_compile_features(app_desktop_notification_sound_test PRIVATE cxx_std_20)
+qt_add_resources(app_desktop_notification_sound_test custom_notification_test_assets
+    PREFIX "/test"
+    BASE "${PROJECT_SOURCE_DIR}/scripts/fixtures"
+    FILES "${PROJECT_SOURCE_DIR}/scripts/fixtures/notification-tone-short.mp3")
 foreach(notification_target IN ITEMS app_desktop app_desktop_notification_sound_test)
     qt_add_resources(${notification_target} desktop_notification_assets
         PREFIX "/application/notifications"

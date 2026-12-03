@@ -33,3 +33,11 @@ python -m server.main --state-file .\server\data\runtime_state.json
 The default runtime state file is `server/data/runtime_state.json`. Conversations and remote-session
 records are saved there so messages and remote-session state survive process restarts. Active login
 sessions still remain in memory for now.
+
+Custom notification sounds use the configured attachment blob directory and
+FFmpeg for bounded actual audio validation. Install FFmpeg on the service PATH,
+or pass `--notification-audio-decoder <executable>` (environment:
+`TELEGRAM_NOTIFICATION_AUDIO_DECODER`). Without blob storage or a decoder the
+service advertises custom upload as unavailable; Default and No sound remain
+independent. See [notification tones](../docs/development/notification-tones.md)
+for ownership, limits, normalized persistence and regression commands.

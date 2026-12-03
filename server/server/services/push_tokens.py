@@ -37,6 +37,7 @@ class PendingDelivery:
     body_summary: str    # short text shown in the OS notification banner
     enqueued_at_ms: int
     sound_enabled: bool = True
+    tone_id: str = ""
 
 
 class PushTokenService:
@@ -99,7 +100,7 @@ class PushTokenService:
     # ---- mock dispatch ----
 
     def notify_offline_recipient(
-        self, user_id: str, kind: str, body_summary: str, *, sound_enabled: bool = True,
+        self, user_id: str, kind: str, body_summary: str, *, sound_enabled: bool = True, tone_id: str = "",
     ) -> list[PendingDelivery]:
         """Record a 'would-have-been-pushed' entry per registered token for
         the given user. Returns the entries enqueued so callers can also
@@ -119,6 +120,7 @@ class PushTokenService:
                     body_summary=body_summary,
                     enqueued_at_ms=now_ms,
                     sound_enabled=sound_enabled,
+                    tone_id=tone_id if sound_enabled else "",
                 )
                 self.pending_deliveries.append(entry)
                 enqueued.append(entry)

@@ -81,6 +81,12 @@ class ErrorCode(StrEnum):
     INVALID_ARCHIVE_SETTINGS = "invalid_archive_settings"
     ARCHIVE_SETTINGS_CONFLICT = "archive_settings_conflict"
     NOTIFICATION_RULES_CONFLICT = "notification_rules_conflict"
+    NOTIFICATION_TONE_INVALID = "notification_tone_invalid"
+    NOTIFICATION_TONE_TOO_BIG = "notification_tone_too_big"
+    NOTIFICATION_TONE_TOO_LONG = "notification_tone_too_long"
+    NOTIFICATION_TONE_LIMIT = "notification_tone_limit"
+    NOTIFICATION_TONE_UNAVAILABLE = "notification_tone_unavailable"
+    NOTIFICATION_TONE_NOT_FOUND = "notification_tone_not_found"
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
     QUICK_REPLY_CONFLICT = "quick_reply_conflict"
     QUICK_REPLY_NOT_FOUND = "quick_reply_not_found"
@@ -238,6 +244,12 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.INVALID_ARCHIVE_SETTINGS: "Choose valid archive settings.",
     ErrorCode.ARCHIVE_SETTINGS_CONFLICT: "Your archive settings changed on another device. Reload and try again.",
     ErrorCode.NOTIFICATION_RULES_CONFLICT: "Notification rules changed on another device. Reload and try again.",
+    ErrorCode.NOTIFICATION_TONE_INVALID: "Choose a valid short audio file.",
+    ErrorCode.NOTIFICATION_TONE_TOO_BIG: "That sound exceeds the notification sound size limit.",
+    ErrorCode.NOTIFICATION_TONE_TOO_LONG: "That sound exceeds the notification sound duration limit.",
+    ErrorCode.NOTIFICATION_TONE_LIMIT: "Your saved notification sound limit has been reached.",
+    ErrorCode.NOTIFICATION_TONE_UNAVAILABLE: "Custom notification sounds are unavailable on this service.",
+    ErrorCode.NOTIFICATION_TONE_NOT_FOUND: "That notification sound is unavailable.",
     ErrorCode.EMOJI_STATUS_CONFLICT: "The status changed on another device. Reload and try again.",
     ErrorCode.BIRTHDAY_CONFLICT: "Your birthday settings changed on another device. Reload and try again.",
     ErrorCode.PRESENCE_PRIVACY_CONFLICT: "Your last seen and online settings changed on another device. Reload and try again.",
@@ -477,6 +489,14 @@ class MessageType(StrEnum):
     NOTIFICATION_RULES_UPDATE_REQUEST = "notification_rules_update_request"
     NOTIFICATION_RULES_RESPONSE = "notification_rules_response"
     NOTIFICATION_RULES_CHANGED = "notification_rules_changed"
+    NOTIFICATION_TONES_LIST_REQUEST = "notification_tones_list_request"
+    NOTIFICATION_TONE_UPLOAD_REQUEST = "notification_tone_upload_request"
+    NOTIFICATION_TONE_GET_REQUEST = "notification_tone_get_request"
+    NOTIFICATION_TONE_DELETE_REQUEST = "notification_tone_delete_request"
+    NOTIFICATION_TONE_SAVE_REQUEST = "notification_tone_save_request"
+    NOTIFICATION_TONES_RESPONSE = "notification_tones_response"
+    NOTIFICATION_TONE_RESPONSE = "notification_tone_response"
+    NOTIFICATION_TONES_CHANGED = "notification_tones_changed"
     ARCHIVE_SETTINGS_UPDATE_REQUEST = "archive_settings_update_request"
     ARCHIVE_SETTINGS_RESPONSE = "archive_settings_response"
     CONVERSATION_PREFERENCES_CHANGED = "conversation_preferences_changed"
@@ -1248,6 +1268,25 @@ class NotificationRulesUpdateRequestPayload:
     category_muted_until_ms: int | None
     clear_exceptions: bool
     category_sound_enabled: bool | None = None
+    category_tone_id: str | None = None
+
+
+@dataclass(slots=True)
+class NotificationToneUploadRequestPayload:
+    file_name: str
+    mime_type: str
+    content_b64: str
+
+
+@dataclass(slots=True)
+class NotificationToneRequestPayload:
+    tone_id: str
+
+
+@dataclass(slots=True)
+class NotificationToneSaveRequestPayload:
+    conversation_id: str
+    message_id: str
 
 
 @dataclass(slots=True)
@@ -2245,6 +2284,7 @@ class AccountExportResponsePayload:
     conferences: list[dict[str, Any]] = field(default_factory=list)
     saved_gifs: list[dict[str, Any]] = field(default_factory=list)
     sticker_library: dict[str, Any] = field(default_factory=dict)
+    notification_tones: list[dict[str, Any]] = field(default_factory=list)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:
@@ -2848,13 +2888,23 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return EmojiStatusSetRequestPayload(
             payload.get("text", ""), payload.get("duration_seconds", 0), payload.get("revision", -1),
         )
+    if message_type == MessageType.NOTIFICATION_TONES_LIST_REQUEST:
+        return {}
+    if message_type == MessageType.NOTIFICATION_TONE_UPLOAD_REQUEST:
+        return NotificationToneUploadRequestPayload(
+            payload.get("file_name", ""), payload.get("mime_type", ""), payload.get("content_b64", ""),
+        )
+    if message_type in (MessageType.NOTIFICATION_TONE_GET_REQUEST, MessageType.NOTIFICATION_TONE_DELETE_REQUEST):
+        return NotificationToneRequestPayload(payload.get("tone_id", ""))
+    if message_type == MessageType.NOTIFICATION_TONE_SAVE_REQUEST:
+        return NotificationToneSaveRequestPayload(payload.get("conversation_id", ""), payload.get("message_id", ""))
     if message_type == MessageType.NOTIFICATION_RULES_GET_REQUEST:
         return {}
     if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
         return NotificationRulesUpdateRequestPayload(
             payload.get("revision", -1), payload.get("category", ""), payload.get("enabled"),
             payload.get("exceptions", []), payload.get("category_muted_until_ms"), payload.get("clear_exceptions", False),
-            payload.get("category_sound_enabled"),
+            payload.get("category_sound_enabled"), payload.get("category_tone_id"),
         )
     if message_type == MessageType.LOGIN_REQUEST:
         return LoginRequestPayload(

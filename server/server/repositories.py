@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 32
+POSTGRES_SCHEMA_VERSION = 33
 
 
 class PostgresStateRepository:
@@ -246,6 +246,16 @@ class PostgresStateRepository:
                     """
                 )
                 cur.execute("""
+                    CREATE TABLE IF NOT EXISTS notification_tones (
+                      tone_id TEXT PRIMARY KEY,
+                      user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                      file_name TEXT NOT NULL, mime_type TEXT NOT NULL,
+                      size_bytes INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+                      sha256 TEXT NOT NULL, storage_key TEXT NOT NULL,
+                      created_at_ms BIGINT NOT NULL, UNIQUE (user_id, sha256)
+                    )
+                """)
+                cur.execute("""
                     CREATE TABLE IF NOT EXISTS avatar_blobs (
                       photo_id TEXT PRIMARY KEY,
                       user_id TEXT REFERENCES users(user_id) ON DELETE CASCADE,
@@ -296,7 +306,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist sticker catalogs and account-owned sticker libraries",
+                        "persist account-owned custom notification tones",
                     ),
                 )
 
@@ -483,6 +493,7 @@ class PostgresStateRepository:
                     payload.get("conversation_mutes", []),
                 )
                 cur.execute("DELETE FROM remote_sessions")
+                cur.execute("DELETE FROM notification_tones")
                 cur.execute("DELETE FROM attachments")
                 cur.execute("DELETE FROM avatar_blobs")
                 cur.execute("DELETE FROM contacts")
@@ -666,6 +677,13 @@ class PostgresStateRepository:
                         )
                         for r in payload.get("remote_sessions", [])
                     ],
+                )
+                cur.executemany(
+                    """INSERT INTO notification_tones
+                       (tone_id, user_id, file_name, mime_type, size_bytes, duration_ms, sha256, storage_key, created_at_ms)
+                       VALUES (%(tone_id)s, %(user_id)s, %(file_name)s, %(mime_type)s, %(size_bytes)s,
+                               %(duration_ms)s, %(sha256)s, %(storage_key)s, %(created_at_ms)s)""",
+                    payload.get("notification_tones", []),
                 )
                 cur.execute(
                     """
@@ -897,6 +915,13 @@ class PostgresStateRepository:
                          **({"message_ids": row[5]} if row[5] else {}))
                     for row in cur.fetchall()
                 ]
+                cur.execute("""SELECT tone_id, user_id, file_name, mime_type, size_bytes, duration_ms,
+                                      sha256, storage_key, created_at_ms FROM notification_tones""")
+                notification_tones = [
+                    dict(zip(("tone_id", "user_id", "file_name", "mime_type", "size_bytes", "duration_ms",
+                              "sha256", "storage_key", "created_at_ms"), row))
+                    for row in cur.fetchall()
+                ]
                 cur.execute("SELECT user_id, payload FROM account_settings")
                 account_settings = {uid: json.loads(value) for uid, value in cur.fetchall()}
                 cur.execute("SELECT user_id, payload FROM account_features")
@@ -948,5 +973,6 @@ class PostgresStateRepository:
                     "remote_sessions": remote_sessions,
                     "contacts": contacts,
                     "attachments": attachments,
+                    "notification_tones": notification_tones,
                     "avatar_blobs": avatar_blobs,
                 }

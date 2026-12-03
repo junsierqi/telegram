@@ -127,6 +127,11 @@ def main() -> None:
         help="Optional UDP media-plane echo port. 0 = disabled.",
     )
     parser.add_argument(
+        "--notification-audio-decoder",
+        default=os.getenv("TELEGRAM_NOTIFICATION_AUDIO_DECODER", ""),
+        help="Trusted FFmpeg executable for validating short notification audio; empty searches PATH.",
+    )
+    parser.add_argument(
         "--support-user-id",
         default=os.getenv("TELEGRAM_SUPPORT_USER_ID", ""),
         help="Existing service user ID for Settings support; empty disables support chat.",
@@ -239,6 +244,7 @@ def main() -> None:
         email_update_sender=email_update_sender,
         call_relay_endpoint=relay_endpoint if args.udp_port else "",
         support_user_id=args.support_user_id,
+        notification_audio_decoder=args.notification_audio_decoder,
     )
 
     screen_source = None

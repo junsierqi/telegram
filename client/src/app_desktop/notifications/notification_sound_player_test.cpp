@@ -2,6 +2,7 @@
 #include "app_desktop/notifications/notification_volume_settings.h"
 
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QSettings>
@@ -132,6 +133,32 @@ int main(int argc, char** argv) {
         require(!player.play(0) && !player.play(101) && requests == 2, "Invalid explicit playback volume accepted");
         player.stop();
         player.playback_requested = {};
+        QFile custom_file(":/test/notification-tone-short.mp3");
+        require(custom_file.open(QIODevice::ReadOnly), "Owned custom audio fixture missing");
+        const auto custom_bytes = custom_file.readAll();
+        const auto custom_hash = QCryptographicHash::hash(custom_bytes, QCryptographicHash::Sha256).toHex();
+        tone.seek(0);
+        const auto default_hash = QCryptographicHash::hash(tone.readAll(), QCryptographicHash::Sha256).toHex();
+        require(custom_hash != default_hash, "Custom fixture duplicates the default sound");
+        for (const bool custom : {true, false, true}) {
+            ended = false;
+            error.clear();
+            require(custom ? player.play(custom_bytes, 24) : player.play(24), "Audio source switch failed");
+            require(player.source_sha256() == (custom ? custom_hash : default_hash),
+                    "Player retained a stale audio source after switching");
+            deadline.restart();
+            while (!ended && error.isEmpty() && deadline.elapsed() < 12000) {
+                app.processEvents();
+                QThread::msleep(5);
+            }
+            require(error.isEmpty() && ended && player.output_muted() &&
+                        std::abs(player.output_volume() - .24f) < .001f,
+                    "Custom/default audio switch did not decode with the requested output volume");
+        }
+        require(!player.play(QByteArray(), 24) && !player.play(QByteArray(102401, 'x'), 24) &&
+                    !player.play(custom_bytes, 24, "application/octet-stream") &&
+                    !player.play(custom_bytes, 0),
+                "Invalid custom audio input was accepted");
         require(NotificationSoundPlayer::save_master_volume(1) && NotificationSoundPlayer::master_volume() == 1 &&
                     NotificationSoundPlayer::save_master_volume(100) && NotificationSoundPlayer::master_volume() == 100,
                 "Volume endpoints failed");

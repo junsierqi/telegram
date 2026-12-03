@@ -40,6 +40,7 @@
 #include "app_desktop/tests/notification_sound_smoke.h"
 #include "app_desktop/tests/notification_rules_smoke.h"
 #include "app_desktop/tests/notification_tones_smoke.h"
+#include "app_desktop/tests/custom_notification_tones_smoke.h"
 #include "app_desktop/tests/notification_volume_smoke.h"
 #include "app_desktop/notifications/notification_sound_player.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
@@ -399,6 +400,7 @@ struct Args {
     bool ui_notification_sound_smoke = false;
     bool ui_notification_rules_smoke = false;
     bool ui_notification_tones_smoke = false;
+    bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
     bool preview_document_media = false;
 };
@@ -3497,6 +3499,10 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-volume-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_volume_smoke = true;
+        } else if (arg == "--ui-custom-notification-tones-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_notification_tones_smoke = true;
+            out.ui_custom_notification_tones_smoke = true;
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
@@ -10461,11 +10467,138 @@ private:
         return "private";
     }
 
+    struct NotificationToneCache {
+        std::weak_ptr<backend::ChatBackend> provider;
+        quint64 generation = 0;
+        std::string actor;
+        backend::NotificationToneCatalog catalog;
+        std::map<std::string, QByteArray> contents;
+        bool pending = false;
+    };
+    NotificationToneCache notification_tone_cache_;
+
+    bool notification_tone_cache_current() const {
+        return notification_tone_cache_.provider.lock() == client_ &&
+               notification_tone_cache_.generation == session_generation_ &&
+               notification_tone_cache_.actor == store_.current_user_id();
+    }
+
+    void accept_notification_tone_catalog(const backend::NotificationToneCatalog& catalog) {
+        if (!catalog.ok || !client_ || store_.current_user_id().empty()) {
+            return;
+        }
+        if (!notification_tone_cache_current()) {
+            notification_tone_cache_ = {client_, session_generation_, store_.current_user_id(), {}, {}, false};
+        }
+        auto& cache = notification_tone_cache_;
+        if (cache.catalog.ok && catalog.revision < cache.catalog.revision) {
+            return;
+        }
+        cache.catalog = catalog;
+        std::erase_if(cache.contents, [&catalog](const auto& entry) {
+            return std::none_of(catalog.tones.begin(), catalog.tones.end(), [&entry](const auto& tone) {
+                return tone.tone_id == entry.first && tone.size_bytes == entry.second.size() &&
+                       QByteArray::fromStdString(tone.sha256) ==
+                           QCryptographicHash::hash(entry.second, QCryptographicHash::Sha256).toHex();
+            });
+        });
+        prefetch_notification_tones();
+    }
+
+    void prefetch_notification_tones() {
+        if (!uses_project_backend() || store_.current_user_id().empty()) {
+            return;
+        }
+        if (!notification_tone_cache_current()) {
+            notification_tone_cache_ = {client_, session_generation_, store_.current_user_id(), {}, {}, false};
+        }
+        auto& cache = notification_tone_cache_;
+        if (cache.pending) {
+            return;
+        }
+        std::vector<backend::NotificationTone> missing;
+        for (const auto& tone : cache.catalog.tones) {
+            if (!cache.contents.contains(tone.tone_id)) {
+                missing.push_back(tone);
+            }
+        }
+        if (cache.catalog.ok && missing.empty()) {
+            return;
+        }
+        cache.pending = true;
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const bool needs_catalog = !cache.catalog.ok;
+        const auto request_revision = cache.catalog.revision;
+        std::thread([window = QPointer<DesktopWindow>(this), provider, generation, actor, needs_catalog,
+                     request_revision, missing = std::move(missing)]() mutable {
+            backend::NotificationToneCatalog catalog;
+            if (needs_catalog) {
+                catalog = provider->notification_tones();
+            }
+            if (catalog.ok) {
+                missing = catalog.tones;
+            }
+            std::map<std::string, QByteArray> downloaded;
+            for (const auto& tone : missing) {
+                const auto result = provider->notification_tone(tone.tone_id);
+                const auto bytes = QByteArray::fromStdString(result.contents);
+                if (result.ok && result.tone.tone_id == tone.tone_id && tone.size_bytes == bytes.size() &&
+                    bytes.size() <= 100 * 1024 &&
+                    QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex() ==
+                        QByteArray::fromStdString(tone.sha256)) {
+                    downloaded.emplace(tone.tone_id, bytes);
+                }
+            }
+            QMetaObject::invokeMethod(
+                qApp,
+                [window, provider, generation, actor, catalog, request_revision, downloaded = std::move(downloaded)] {
+                    if (!window || window->shutting_down_ || window->client_ != provider ||
+                        window->session_generation_ != generation || window->store_.current_user_id() != actor ||
+                        !window->notification_tone_cache_current()) {
+                        return;
+                    }
+                    auto& cache = window->notification_tone_cache_;
+                    cache.pending = false;
+                    if (catalog.ok && (!cache.catalog.ok || catalog.revision >= cache.catalog.revision)) {
+                        cache.catalog = catalog;
+                    }
+                    for (const auto& tone : cache.catalog.tones) {
+                        const auto found = downloaded.find(tone.tone_id);
+                        if (found != downloaded.end() && tone.size_bytes == found->second.size() &&
+                            QCryptographicHash::hash(found->second, QCryptographicHash::Sha256).toHex() ==
+                                QByteArray::fromStdString(tone.sha256)) {
+                            cache.contents[tone.tone_id] = found->second;
+                        }
+                    }
+                    if (cache.catalog.revision > (catalog.ok ? catalog.revision : request_revision)) {
+                        window->prefetch_notification_tones();
+                    }
+                },
+                Qt::QueuedConnection);
+        }).detach();
+    }
+
+    bool play_notification_tone(const std::string& tone_id, int volume) {
+        if (!tone_id.empty() && notification_tone_cache_current()) {
+            const auto found = notification_tone_cache_.contents.find(tone_id);
+            const auto& tones = notification_tone_cache_.catalog.tones;
+            const auto metadata = std::find_if(tones.begin(), tones.end(),
+                                               [&tone_id](const auto& tone) { return tone.tone_id == tone_id; });
+            if (found != notification_tone_cache_.contents.end() && metadata != tones.end()) {
+                return notification_sound_player().play(found->second, volume, qstr(metadata->mime_type));
+            }
+        }
+        // Pinned desktop behavior uses the default while custom bytes are unavailable.
+        return notification_sound_player().play(volume);
+    }
     void save_project_notification_snapshot(const backend::NotificationRules& rules) {
         const auto* previous = project_notification_rules();
         if (rules.ok && (!previous || rules.revision >= previous->revision)) {
             project_notification_state_ = {client_, static_cast<long long>(session_generation_), store_.current_user_id(), rules};
             refresh_native_notification_displays();
+            prefetch_notification_tones();
             refresh_native_notifications();
         }
     }
@@ -10602,10 +10735,14 @@ private:
         if (conversation.empty()) {
             request.category = category;
             request.category_sound_enabled = enabled;
+            if (page && enabled) {
+                request.category_tone_id = str(page->property("notificationToneSelectedId").toString());
+            }
         } else {
             auto entry = project_notification_exception(conversation, category);
             entry.inherit_sound = false;
             entry.sound_enabled = enabled;
+            entry.tone_id = page && enabled ? str(page->property("notificationToneSelectedId").toString()) : std::string();
             request.exceptions.push_back(std::move(entry));
         }
         change_project_notification_rules(
@@ -10657,7 +10794,7 @@ private:
             const bool enabled=until==0 || ((!until || (*until>0 && *until<=now)) && inherited);
             if(!enabled || (rules && !rules->account_enabled)) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) notification_sound_player().play(notification_volume_settings().effective_volume(qstr(category), qstr(conversation.conversation_id))); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
+            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) play_notification_tone(rules ? rules->conversation_tone_id(conversation.conversation_id, category) : std::string(), notification_volume_settings().effective_volume(qstr(category), qstr(conversation.conversation_id))); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
             if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
             auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
@@ -12766,6 +12903,33 @@ private:
         present_dialog(dialog); close->raise(); submit->setFocus();
     }
 
+    void save_message_notification_tone(const std::string& conversation, const std::string& message) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        if (!provider || actor.empty() || !uses_project_backend()) {
+            return;
+        }
+        std::thread([window = QPointer<DesktopWindow>(this), provider, generation, actor, conversation, message] {
+            const auto result = provider->save_notification_tone(conversation, message);
+            QMetaObject::invokeMethod(
+                qApp,
+                [window, provider, generation, actor, result] {
+                    if (!window || window->shutting_down_ || window->client_ != provider ||
+                        window->session_generation_ != generation || window->store_.current_user_id() != actor) {
+                        return;
+                    }
+                    if (result.catalog.ok) {
+                        window->accept_notification_tone_catalog(result.catalog);
+                    }
+                    window->show_native_toast(result.ok ? QStringLiteral("Sound saved for notifications.")
+                                                        : qstr(result.error_message.empty()
+                                                                   ? "The sound could not be saved. Please try again."
+                                                                   : result.error_message));
+                },
+                Qt::QueuedConnection);
+        }).detach();
+    }
     void populate_message_context_menu(QMenu* menu,const QString& messageId) {
         menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
         const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
@@ -12862,6 +13026,20 @@ private:
         if(!attachment.isEmpty()) {
             addShared("Save As...",message->inline_mime().rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
             if(message->inline_mime().rfind("image/",0)==0) addShared("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
+        }
+        if (uses_project_backend() && notification_tone_cache_current() &&
+            notification_tone_cache_.catalog.upload_available &&
+            notification_tone_cache_.catalog.tones.size() < size_t(notification_tone_cache_.catalog.limits.max_saved_count) &&
+            message->document_media &&
+            (message->document_media->kind == telegram_like::client::media::DocumentMediaKind::Voice ||
+             message->document_media->kind == telegram_like::client::media::DocumentMediaKind::Music) &&
+            message->document_media->duration_ms > 0 &&
+            message->document_media->duration_ms <= notification_tone_cache_.catalog.limits.max_duration_ms &&
+            message->size_bytes > 0 && message->size_bytes <= notification_tone_cache_.catalog.limits.max_size_bytes &&
+            !message->scheduled && message->delivery_state != "pending" && message->delivery_state != "failed") {
+            addShared("Save for Notifications", "notify_tone", [this, peerId, messageId] {
+                save_message_notification_tone(peerId, str(messageId));
+            });
         }
         if(!message->text.empty()) addShared("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
         if (!message->call_action) addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
@@ -14505,6 +14683,15 @@ private:
         }
         if (type == "birthday_changed") {
             request_project_birthday();
+            return;
+        }
+        if (type == "notification_tones_changed") {
+            if (client_ && uses_project_backend()) {
+                if (const auto catalog = transport::parse_notification_tones_event(
+                        envelope, client_->session_id(), store_.current_user_id())) {
+                    accept_notification_tone_catalog(*catalog);
+                }
+            }
             return;
         }
         if (type == "notification_rules_changed") {
@@ -23546,6 +23733,216 @@ protected:
         return slider;
     }
 
+    void connect_custom_notification_tones(QDialog* dialog, QVBoxLayout* root, QButtonGroup* group,
+                                           NativeSettingsRow* upload, const QString& category, const QString& peer,
+                                           QLabel* status, std::function<void()> resize) {
+        if (!uses_project_backend()) {
+            return;
+        }
+        const auto valid = account_dialog_context(dialog);
+        const auto* rules = project_notification_rules();
+        const auto initial =
+            rules ? (peer.isEmpty() ? rules->category_tone_id(project_notification_category(category))
+                                    : rules->conversation_tone_id(str(peer), project_notification_category(category)))
+                  : std::string();
+        dialog->setProperty("notificationToneSelectedId", qstr(initial));
+        auto* rows = new QWidget(dialog);
+        auto* choices = new QVBoxLayout(rows);
+        choices->setContentsMargins(0, 0, 0, 0);
+        choices->setSpacing(0);
+        auto* scroll = new QScrollArea(dialog);
+        scroll->setObjectName("notificationToneCustomList");
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }");
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(rows);
+        scroll->hide();
+        root->insertWidget(root->indexOf(upload), scroll);
+        auto revision = std::make_shared<int>(-1);
+        auto refresh = [this, dialog, valid, choices, scroll, group, upload, revision, resize] {
+            if (!valid() || !notification_tone_cache_current()) {
+                return;
+            }
+            const auto& catalog = notification_tone_cache_.catalog;
+            upload->setEnabled(catalog.ok && catalog.upload_available &&
+                               !dialog->property("notificationTonePending").toBool() &&
+                               catalog.tones.size() < size_t(catalog.limits.max_saved_count));
+            upload->setToolTip(!catalog.ok || !catalog.upload_available
+                                   ? QStringLiteral("Custom sound upload is unavailable from your account service.")
+                               : catalog.tones.size() >= size_t(catalog.limits.max_saved_count)
+                                   ? QStringLiteral("Your saved notification sound limit has been reached.")
+                                   : QString());
+            if (!catalog.ok || *revision == catalog.revision) {
+                return;
+            }
+            *revision = catalog.revision;
+            while (auto* item = choices->takeAt(0)) {
+                if (auto* button = qobject_cast<QAbstractButton*>(item->widget())) {
+                    group->removeButton(button);
+                }
+                delete item->widget();
+                delete item;
+            }
+            int id = 2;
+            for (const auto& tone : catalog.tones) {
+                const auto file_name = qstr(tone.file_name);
+                const auto display_name = QFileInfo(file_name).completeBaseName();
+                auto* option = new NativeRadioButton(display_name.isEmpty() ? file_name : display_name);
+                option->setObjectName("notificationToneCustom_" + qstr(tone.tone_id));
+                option->setProperty("notificationToneId", qstr(tone.tone_id));
+                option->setFixedHeight(38);
+                option->setContentsMargins(24, 8, 24, 8);
+                option->setProperty("nativeIndicatorTextSkip", 12);
+                option->setContextMenuPolicy(Qt::CustomContextMenu);
+                group->addButton(option, id++);
+                choices->addWidget(option);
+                option->setChecked(dialog->property("notificationToneSelectedId").toString() == qstr(tone.tone_id) &&
+                                   group->checkedId() != 1);
+                connect(option, &QWidget::customContextMenuRequested, dialog,
+                        [this, dialog, valid, option, tone, revision](const QPoint& point) {
+                            if (!valid() || dialog->property("notificationTonePending").toBool() || !modal_host_ ||
+                                modal_host_->activeDialog() != dialog) {
+                                return;
+                            }
+                            auto* menu = new QMenu(dialog);
+                            menu->setAttribute(Qt::WA_DeleteOnClose);
+                            menu->setObjectName("notificationToneDeleteMenu");
+                            configure_native_icon_menu(menu);
+                            add_native_icon_menu_action(menu, "Delete", "delete", [this, dialog, valid, tone] {
+                                if (!valid() || dialog->property("notificationTonePending").toBool()) {
+                                    return;
+                                }
+                                run_custom_notification_tone_operation(
+                                    dialog,
+                                    [tone](auto& provider) {
+                                        backend::NotificationToneResult result;
+                                        result.catalog = provider.remove_notification_tone(tone.tone_id);
+                                        result.ok = result.catalog.ok;
+                                        result.error_message = result.catalog.error_message;
+                                        return result;
+                                    },
+                                    false);
+                            });
+                            menu->popup(option->mapToGlobal(point));
+                        });
+            }
+            scroll->setFixedHeight(std::min(190, int(catalog.tones.size()) * 38));
+            scroll->setVisible(!catalog.tones.empty());
+            if (group->checkedId() < 0) {
+                group->button(0)->setChecked(true);
+                dialog->setProperty("notificationToneSelectedId", QString());
+            }
+            resize();
+        };
+        connect(group, &QButtonGroup::idToggled, dialog, [dialog, group](int id, bool checked) {
+            if (checked) {
+                dialog->setProperty("notificationToneSelectedId",
+                                    id > 1 ? group->button(id)->property("notificationToneId") : QVariant(QString()));
+            }
+        });
+        connect(upload, &QPushButton::clicked, dialog, [this, dialog, valid, status, resize] {
+            if (!valid() || !modal_host_ || modal_host_->activeDialog() != dialog ||
+                dialog->property("notificationTonePending").toBool()) {
+                return;
+            }
+            auto* picker = new QFileDialog(dialog, "Upload Sound", {}, "MP3 audio (*.mp3)");
+            picker->setObjectName("notificationToneFilePicker");
+            if (args_.ui_custom_notification_tones_smoke) {
+                picker->setOption(QFileDialog::DontUseNativeDialog);
+            }
+            picker->setAttribute(Qt::WA_DeleteOnClose);
+            picker->setFileMode(QFileDialog::ExistingFile);
+            connect(picker, &QFileDialog::fileSelected, dialog,
+                    [this, dialog, valid, status, resize](const QString& path) {
+                        if (!valid()) {
+                            return;
+                        }
+                        QFile file(path);
+                        if (!file.open(QIODevice::ReadOnly) || file.size() <= 0 || file.size() > 100 * 1024) {
+                            status->setText("Choose an MP3 sound of up to 100 KB and 5 seconds.");
+                            status->show();
+                            resize();
+                            return;
+                        }
+                        const auto contents = file.read(100 * 1024 + 1);
+                        run_custom_notification_tone_operation(
+                            dialog,
+                            [name = str(QFileInfo(path).fileName()), contents](auto& provider) {
+                                return provider.upload_notification_tone(name, "audio/mpeg", contents.toStdString());
+                            },
+                            true);
+                    });
+            picker->open();
+        });
+        auto* timer = new QTimer(dialog);
+        connect(timer, &QTimer::timeout, dialog, refresh);
+        timer->start(100);
+        prefetch_notification_tones();
+        refresh();
+    }
+
+    void run_custom_notification_tone_operation(
+        QDialog* dialog, std::function<backend::NotificationToneResult(backend::ChatBackend&)> operation, bool select) {
+        if (dialog->property("notificationTonePending").toBool() || !modal_host_ ||
+            modal_host_->activeDialog() != dialog) {
+            return;
+        }
+        const auto valid = account_dialog_context(dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        dialog->setProperty("notificationTonePending", true);
+        if (auto* save = dialog->findChild<QPushButton*>("notificationToneSave")) {
+            save->setEnabled(false);
+        }
+        std::thread([window = QPointer<DesktopWindow>(this), page = QPointer<QDialog>(dialog), provider, generation,
+                     actor, valid, operation = std::move(operation), select] {
+            const auto result = operation(*provider);
+            QMetaObject::invokeMethod(
+                qApp,
+                [window, page, provider, generation, actor, valid, result, select] {
+                    if (!window || window->shutting_down_ || window->client_ != provider ||
+                        window->session_generation_ != generation || window->store_.current_user_id() != actor) {
+                        return;
+                    }
+                    if (result.catalog.ok) {
+                        window->accept_notification_tone_catalog(result.catalog);
+                    }
+                    if (!page || !valid()) {
+                        return;
+                    }
+                    page->setProperty("notificationTonePending", false);
+                    if (auto* save = page->findChild<QPushButton*>("notificationToneSave")) {
+                        save->setEnabled(true);
+                    }
+                    if (result.ok) {
+                        if (auto* status = page->findChild<QLabel*>("notificationToneStatus")) {
+                            status->clear();
+                            status->hide();
+                        }
+                    }
+                    if (result.ok && select) {
+                        if (auto* group = page->findChild<QButtonGroup*>()) {
+                            group->button(0)->setChecked(true);
+                            if (auto* option = page->findChild<QAbstractButton*>("notificationToneCustom_" +
+                                                                                 qstr(result.tone.tone_id))) {
+                                option->setChecked(true);
+                            }
+                        }
+                        page->setProperty("notificationToneSelectedId", qstr(result.tone.tone_id));
+                    } else if (!result.ok) {
+                        if (auto* status = page->findChild<QLabel*>("notificationToneStatus")) {
+                            status->setText(qstr(result.error_message.empty()
+                                                     ? "The sound could not be updated. Please try again."
+                                                     : result.error_message));
+                            status->show();
+                            page->adjustSize();
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
+        }).detach();
+    }
     using NotificationSoundCommit = std::function<void(QDialog*, bool, std::function<void(bool, QString)>)>;
 
     void show_notification_tone_box(QWidget* owner, const QString& category, std::function<void(bool)> apply_sound,
@@ -23623,10 +24020,12 @@ protected:
             upload->setToolTip("Custom sound upload is unavailable from your account service.");
         }
         root->addWidget(upload);
-        connect(upload, &QPushButton::clicked, dialog, [this] {
-            show_information(this, "Notification Sound",
-                             "Custom sound upload is unavailable from this account service.");
-        });
+        if (fixture) {
+            connect(upload, &QPushButton::clicked, dialog, [this] {
+                show_information(this, "Notification Sound",
+                                 "Custom sound upload is unavailable from this account service.");
+            });
+        }
         const auto volume_key = "preview/notifications/volume/" + category;
         const auto local_volume = notification_volume_settings();
         const bool peer_volume = !fixture && !volume_peer.isEmpty() &&
@@ -23651,21 +24050,26 @@ protected:
                 return;
             }
             dialog->setProperty("notificationToneVolumeDirty", volume->value() != initial_volume);
-            if (group->checkedId() == 0) {
-                notification_sound_player().play(volume->value());
+            if (group->checkedId() != 1) {
+                play_notification_tone(str(dialog->property("notificationToneSelectedId").toString()), volume->value());
             }
         };
         volume->interaction_finished = preview_volume;
         connect(volume, &QSlider::sliderReleased, dialog, preview_volume);
         connect(group, &QButtonGroup::idToggled, dialog,
-                [this, dialog, current, parent, is_current, volume_wrap, fixture, peer_volume, volume,
-                 preview = bool(commit)](int id, bool checked) {
+                [volume_wrap, fixture, peer_volume](int id, bool checked) {
                     if (checked) {
-                        volume_wrap->setShown((fixture || peer_volume) && id == 0);
-                        if (preview && id == 0 && parent && current() && (!is_current || is_current()) && modal_host_ &&
-                            modal_host_->activeDialog() == dialog && !dialog->property("notificationTonePending").toBool()) {
-                            notification_sound_player().play(volume->value());
-                        }
+                        volume_wrap->setShown((fixture || peer_volume) && id != 1);
+                    }
+                });
+        connect(group, &QButtonGroup::idClicked, dialog,
+                [this, dialog, current, parent, is_current, group, volume,
+                 preview = bool(commit)](int id) {
+                    if (preview && id != 1 && parent && current() && (!is_current || is_current()) && modal_host_ &&
+                        modal_host_->activeDialog() == dialog && !dialog->property("notificationTonePending").toBool()) {
+                        play_notification_tone(id > 1
+                            ? str(group->button(id)->property("notificationToneId").toString())
+                            : std::string(), volume->value());
                     }
                 });
         root->addSpacing(7);
@@ -23715,7 +24119,7 @@ protected:
                         modal_host_->activeDialog() != dialog) {
                         return;
                     }
-                    const auto sound = group->checkedId() == 0;
+                    const auto sound = group->checkedId() != 1;
                     if (peer_volume && dialog->property("notificationToneVolumeDirty").toBool()) {
                         if (!local_volume.save_peer_volume(volume_peer, volume->value())) {
                             status->setText("The volume could not be saved. Please try again.");
@@ -23768,6 +24172,7 @@ protected:
                     apply_sound(sound);
                     dialog->accept();
                 });
+        connect_custom_notification_tones(dialog, root, group, upload, category, volume_peer, status, resize);
         volume_wrap->heightChanged = resize;
         about->setHeightChangedCallback(resize);
         resize();
@@ -23777,7 +24182,7 @@ protected:
         dialog->setAccessibleDescription(
             fixture
                 ? "Isolated preview notification sound preferences."
-                : "Default and No sound are synchronized through your account; custom sound upload is unavailable.");
+                : "Notification sounds and selections are synchronized through your account.");
     }
 
     void show_notification_mute_picker(QWidget* owner,std::function<void(int)> apply,bool custom=false,QPointer<QDialog> picker={}) {
@@ -24048,8 +24453,9 @@ protected:
         clear->setObjectName("projectCategoryClearExceptions");
         clear->hide();
         auto revision = std::make_shared<int>(-1);
+        const auto catalog_revision = std::make_shared<int>(-1);
         const auto display = [this, category, enabled, sound, tone, sound_wrap, tone_wrap, add, mute, rows, clear,
-                              revision, status] {
+                              revision, catalog_revision, status] {
             const auto* rules = project_notification_rules();
             if (!rules || enabled->property("projectCategoryPending").toBool() ||
                 sound->property("projectCategorySoundPending").toBool()) {
@@ -24061,16 +24467,33 @@ protected:
             const auto displayed_due =
                 until > now ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat)
                             : QString();
-            if (*revision == rules->revision && enabled->toggleButton()->isChecked() == category_enabled &&
-                mute->value() == displayed_due &&
+            const auto current_catalog_revision = notification_tone_cache_current()
+                ? notification_tone_cache_.catalog.revision : -1;
+            if (*revision == rules->revision && *catalog_revision == current_catalog_revision &&
+                enabled->toggleButton()->isChecked() == category_enabled && mute->value() == displayed_due &&
                 sound->toggleButton()->isChecked() == rules->category_sound_enabled(category)) {
                 return;
             }
             *revision = rules->revision;
+            *catalog_revision = current_catalog_revision;
             const QSignalBlocker sound_block(sound->toggleButton());
             sound->toggleButton()->setChecked(rules->category_sound_enabled(category));
             sound->setEnabled(true);
             tone->setEnabled(true);
+            const auto selected_tone = rules->category_tone_id(category);
+            QString tone_label = "Default";
+            if (!selected_tone.empty() && notification_tone_cache_current()) {
+                for (const auto& entry : notification_tone_cache_.catalog.tones) {
+                    if (entry.tone_id == selected_tone) {
+                        tone_label = QFileInfo(qstr(entry.file_name)).completeBaseName();
+                        if (tone_label.isEmpty()) {
+                            tone_label = qstr(entry.file_name);
+                        }
+                        break;
+                    }
+                }
+            }
+            tone->setValue(tone_label);
             sound_wrap->setShown(category_enabled);
             tone_wrap->setShown(rules->category_sound_enabled(category));
             const QSignalBlocker block(enabled->toggleButton());
@@ -38271,7 +38694,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 return false;
             };
-            if (args_.ui_notification_volume_smoke) {
+            if (args_.ui_custom_notification_tones_smoke) {
+                desktop_ui::verify_custom_notification_tones(actions);
+            } else if (args_.ui_notification_volume_smoke) {
                 desktop_ui::verify_notification_volume({actions, [this] { return notification_volume_settings(); }});
             } else {
                 desktop_ui::verify_notification_tones(actions);

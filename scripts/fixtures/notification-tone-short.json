@@ -1,0 +1,25 @@
+{
+  "purpose": "Owned generated short sine-wave MP3 for actual notification tone decoder and playback tests",
+  "source": "Generated locally; no third-party audio content",
+  "ffmpeg_version": "ffmpeg version 8.1.1-full_build-www.gyan.dev Copyright (c) 2000-2026 the FFmpeg developers",
+  "generation": [
+    "ffmpeg",
+    "-v",
+    "error",
+    "-f",
+    "lavfi",
+    "-i",
+    "sine=frequency=660:sample_rate=16000:duration=0.25",
+    "-ac",
+    "1",
+    "-c:a",
+    "libmp3lame",
+    "-b:a",
+    "16k",
+    "-f",
+    "mp3",
+    "pipe:1"
+  ],
+  "size_bytes": 693,
+  "sha256": "34ecb025c11ed7683d9f8edc397a2dad0514c7263254d19e001526ea89a269df"
+}

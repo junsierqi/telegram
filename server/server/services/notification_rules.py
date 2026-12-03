@@ -25,7 +25,8 @@ class NotificationRulesService:
         for entry in exceptions.values():
             entry.setdefault("inherit_sound", False)
         return {"revision": source.get("revision", 0), "categories": categories,
-                "category_sounds": sounds, "exceptions": exceptions,
+                "category_sounds": sounds, "category_tones": dict(source.get("category_tones", {})),
+                "exceptions": exceptions,
                 "category_mutes": dict(source.get("category_mutes", {}))}
 
     def with_account_preferences_revision(self, previous: dict | None, updated: dict) -> dict:
@@ -53,18 +54,21 @@ class NotificationRulesService:
                     entry["sound_enabled"] = result["category_sounds"].get(entry["category"], True)
                 entries.append(entry)
             result["exceptions"] = entries
+            if not result["category_tones"]:
+                result.pop("category_tones")
             return result
 
     def update(self, viewer: str, expected_revision: int, category: str, enabled: bool | None,
                changes: list[dict], now_ms: int, category_muted_until_ms: int | None = None,
-               clear_exceptions: bool = False, category_sound_enabled: bool | None = None) -> dict:
+               clear_exceptions: bool = False, category_sound_enabled: bool | None = None,
+               category_tone_id: str | None = None) -> dict:
         if (type(expected_revision) is not int or not isinstance(category, str)
                 or (enabled is not None and type(enabled) is not bool)
                 or (category_sound_enabled is not None and type(category_sound_enabled) is not bool)
                 or type(clear_exceptions) is not bool or not isinstance(changes, list) or len(changes) > 100):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         category_action = (enabled is not None or category_muted_until_ms is not None or clear_exceptions
-                           or category_sound_enabled is not None)
+                           or category_sound_enabled is not None or category_tone_id is not None)
         if ((category_action and category not in CATEGORIES)
                 or (not category_action and (category or not changes))
                 or (category_muted_until_ms is not None and (
@@ -103,11 +107,31 @@ class NotificationRulesService:
                         or type(sound) is not bool or type(inherit_sound) is not bool
                         or (preview is not None and type(preview) is not bool)):
                     raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                previous = result["exceptions"].get(peer, {})
                 result["exceptions"][peer] = {"category": self.category(conversation), "muted_until_ms": muted_until,
                                                 "sound_enabled": sound, "inherit_sound": inherit_sound,
                                                 "preview_enabled": preview}
+                tone_id = change.get("tone_id")
+                if "tone_id" in change:
+                    self._check_tone(viewer, tone_id)
+                    if tone_id and (inherit_sound or not sound):
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                else:
+                    tone_id = previous.get("tone_id", "") if sound and not inherit_sound else ""
+                if tone_id:
+                    result["exceptions"][peer]["tone_id"] = tone_id
             if category_sound_enabled is not None:
                 result["category_sounds"][category] = category_sound_enabled
+                result["category_tones"].pop(category, None)
+            if category_tone_id is not None:
+                self._check_tone(viewer, category_tone_id)
+                if category_tone_id and category_sound_enabled is False:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                result["category_sounds"][category] = category_sound_enabled is not False
+                if category_tone_id:
+                    result["category_tones"][category] = category_tone_id
+                else:
+                    result["category_tones"].pop(category, None)
             if enabled is not None:
                 result["categories"][category] = enabled
                 result["category_mutes"].pop(category, None)
@@ -119,17 +143,41 @@ class NotificationRulesService:
                     result["category_mutes"].pop(category, None)
             original = self._rules(current or {})
             if result != original:
-                result["revision"] += 1
-                self._state.account_settings[viewer] = {**(current or {}), "notification_rules": result}
-                try:
-                    self._state.save_runtime_state()
-                except Exception:
-                    if current is None:
-                        self._state.account_settings.pop(viewer, None)
-                    else:
-                        self._state.account_settings[viewer] = current
-                    raise ServiceError(ErrorCode.UNKNOWN, "Notification settings could not be saved.") from None
+                if result["revision"] >= 2_147_483_647:
+                    raise ServiceError(ErrorCode.UNKNOWN, "Notification settings version is unavailable.")
+                with self._state.persistence_guard():
+                    result["revision"] += 1
+                    self._state.account_settings[viewer] = {**(current or {}), "notification_rules": result}
+                    try:
+                        self._state.save_runtime_state()
+                    except Exception:
+                        if current is None:
+                            self._state.account_settings.pop(viewer, None)
+                        else:
+                            self._state.account_settings[viewer] = current
+                        raise ServiceError(ErrorCode.UNKNOWN, "Notification settings could not be saved.") from None
             return self.get(viewer)
+
+    def _check_tone(self, viewer: str, tone_id: str) -> None:
+        if not isinstance(tone_id, str) or len(tone_id) > 128:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if tone_id:
+            record = self._state.notification_tones.get(tone_id)
+            if record is None or record.user_id != viewer:
+                raise ServiceError(ErrorCode.NOTIFICATION_TONE_NOT_FOUND)
+
+    def delivery_policy(self, viewer: str, conversation: ConversationRecord, now_ms: int) -> tuple[bool, bool, bool, str]:
+        with self._state.account_settings_lock:
+            enabled, sound, preview = self.effective(viewer, conversation, now_ms)
+            if not enabled or not sound:
+                return enabled, sound, preview, ""
+            rules = self._state.account_settings.get(viewer, {}).get("notification_rules", {})
+            category = self.category(conversation)
+            exception = rules.get("exceptions", {}).get(conversation.conversation_id)
+            tone_id = (exception.get("tone_id", "") if exception and not exception.get("inherit_sound", False)
+                       else rules.get("category_tones", {}).get(category, ""))
+            record = self._state.notification_tones.get(tone_id)
+            return enabled, sound, preview, tone_id if record and record.user_id == viewer else ""
 
     def effective(self, viewer: str, conversation: ConversationRecord, now_ms: int) -> tuple[bool, bool, bool]:
         account = self._state.account_settings.get(viewer, {})

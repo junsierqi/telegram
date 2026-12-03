@@ -66,5 +66,8 @@ fixtures. The service/SDK regression covers category defaults, inherited and
 explicit overrides, no-op/version conflicts, rollback/no fanout, old stored rows
 and reload. Local push-queue sound descriptors are fixture evidence; external
 FCM/APNs delivery and physical speakers remain separate acceptance. Device-local
-category/peer volume is described in `notification-sound.md`; custom-tone uploads
-remain unfinished.
+category/peer volume is described in `notification-sound.md`. Custom-tone APIs,
+ownership, optional rule IDs and desktop acceptance are tracked in
+`notification-tones.md`. That local feature milestone passes its native and
+overall regressions; reaction/poll notification preferences and delivery remain
+separate required work.

@@ -364,6 +364,31 @@ public:
     virtual MessageResult send_story_reply(const std::string&, const std::string&, const std::string&,
         const TextFormatting& = {}) { return {}; }
     virtual StoryViewers story_viewers(const std::string&, bool, const std::string& = {}) { return {}; }
+    virtual NotificationToneCatalog notification_tones() {
+        NotificationToneCatalog result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationToneResult upload_notification_tone(const std::string&, const std::string&, const std::string&) {
+        NotificationToneResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationToneResult notification_tone(const std::string&) {
+        NotificationToneResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationToneCatalog remove_notification_tone(const std::string&) {
+        NotificationToneCatalog result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual NotificationToneResult save_notification_tone(const std::string&, const std::string&) {
+        NotificationToneResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual NotificationRules notification_rules(const std::optional<NotificationRulesUpdate>& = {}) {
         NotificationRules result;
         result.error_code = "unsupported_message_type";

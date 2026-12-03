@@ -63,3 +63,10 @@ account ownership, category/peer precedence and authoritative sound suppression.
 The standalone player test covers endpoint/account isolation, invalid local
 values and explicit QAudioOutput volume. Physical speakers and global pixel
 parity remain separate acceptance.
+
+Custom playback adds a bounded in-memory QIODevice source while retaining the
+existing `play()` and `play(int)` interfaces. The player releases the previous
+media source before replacing its buffer. Its standalone test decodes successive
+custom/default/custom sources with actual muted output and checks source hashes
+and explicit volume. Account catalogue/cache details and the bounded native/service
+acceptance are documented in `notification-tones.md`.

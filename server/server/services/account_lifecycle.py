@@ -45,7 +45,7 @@ _DELETION_FIELDS = (
     "pinned_conversations", "archived_conversations", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
-    "sticker_catalog", "sticker_libraries", "conferences", "conference_rooms",
+    "sticker_catalog", "sticker_libraries", "notification_tones", "conferences", "conference_rooms",
     "conference_media_routes", "conference_invitations",
 )
 
@@ -244,6 +244,9 @@ class AccountLifecycleService:
                 if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
                 and call_history_message_visible(self._state, call, user_id, message_index)
             ]
+        with self._state.account_settings_lock:
+            notification_tones = [tone.descriptor() for tone in self._state.notification_tones.values()
+                                  if tone.user_id == user_id]
         with self._state.gif_libraries_lock:
             library = self._state.gif_libraries.get(user_id)
             saved_gifs = [
@@ -285,6 +288,7 @@ class AccountLifecycleService:
             }
         return {
             "exported_at_ms": int(self._clock() * 1000),
+            **({"notification_tones": notification_tones} if notification_tones else {}),
             "user_id": user_id,
             "profile": profile,
             "devices": devices,
@@ -462,6 +466,10 @@ class AccountLifecycleService:
                 affected_conversations.append(conv.conversation_id)
 
         orphaned_media = []
+        for tone_id, tone in list(state.notification_tones.items()):
+            if tone.user_id == user_id:
+                state.notification_tones.pop(tone_id)
+                orphaned_media.append(tone.storage_key)
         library = state.gif_libraries.pop(user_id, None)
         if library:
             orphaned_media.extend(item.storage_key for item in library.items if item.storage_key)

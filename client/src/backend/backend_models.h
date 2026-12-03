@@ -794,6 +794,35 @@ struct StoryAlbumMutation {
     std::vector<std::string> story_ids;
 };
 
+struct NotificationToneLimits {
+    int max_size_bytes = 100 * 1024;
+    int max_duration_ms = 5000;
+    int max_saved_count = 100;
+};
+
+struct NotificationTone {
+    std::string tone_id;
+    std::string file_name;
+    std::string mime_type;
+    int size_bytes = 0;
+    int duration_ms = 0;
+    std::string sha256;
+    long long created_at_ms = 0;
+};
+
+struct NotificationToneCatalog : AckResult {
+    int revision = 0;
+    std::vector<NotificationTone> tones;
+    NotificationToneLimits limits;
+    bool upload_available = false;
+};
+
+struct NotificationToneResult : AckResult {
+    NotificationTone tone;
+    std::string contents;
+    NotificationToneCatalog catalog;
+};
+
 struct NotificationException {
     std::string conversation_id;
     std::string category;
@@ -802,6 +831,7 @@ struct NotificationException {
     std::optional<bool> preview_enabled;
     bool remove{false};
     bool inherit_sound{false};
+    std::optional<std::string> tone_id;
 };
 
 struct NotificationRules : AckResult {
@@ -812,6 +842,7 @@ struct NotificationRules : AckResult {
     std::vector<NotificationException> exceptions;
     std::map<std::string, long long> category_mutes;
     std::map<std::string, bool> category_sounds;
+    std::map<std::string, std::string> category_tones;
 
     [[nodiscard]] bool category_sound_enabled(const std::string& category) const {
         const auto found = category_sounds.find(category);
@@ -825,6 +856,20 @@ struct NotificationRules : AckResult {
             }
         }
         return category_sound_enabled(category);
+    }
+
+    [[nodiscard]] std::string category_tone_id(const std::string& category) const {
+        const auto found = category_tones.find(category);
+        return found == category_tones.end() ? std::string() : found->second;
+    }
+
+    [[nodiscard]] std::string conversation_tone_id(const std::string& conversation, const std::string& category) const {
+        for (const auto& entry : exceptions) {
+            if (entry.conversation_id == conversation && !entry.inherit_sound) {
+                return entry.tone_id.value_or("");
+            }
+        }
+        return category_tone_id(category);
     }
 
     [[nodiscard]] long long muted_until(const std::string& category) const {
@@ -846,6 +891,7 @@ struct NotificationRulesUpdate {
     std::optional<long long> category_muted_until_ms;
     bool clear_exceptions = false;
     std::optional<bool> category_sound_enabled;
+    std::optional<std::string> category_tone_id;
 };
 
 struct BusinessHoursInterval {

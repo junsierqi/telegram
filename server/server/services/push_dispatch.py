@@ -142,6 +142,8 @@ class FCMHttpTransport:
                              "sound_enabled": "true" if d.sound_enabled else "false"},
                 }
             }
+            if d.tone_id:
+                payload["message"]["data"]["tone_id"] = d.tone_id
             if self.dry_run:
                 self.dry_run_payloads.append(payload)
                 attempts.append(DeliveryAttempt(

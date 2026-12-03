@@ -1,6 +1,9 @@
 #include "app_desktop/notifications/notification_sound_player.h"
 
+#include <QBuffer>
+#include <QCryptographicHash>
 #include <QDebug>
+#include <QFile>
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include <QUrl>
 #include <algorithm>
@@ -14,7 +17,9 @@ namespace telegram_like::client::app_desktop {
 struct NotificationSoundPlayer::Playback {
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
     QAudioOutput output;
+    QBuffer buffer;
     QMediaPlayer player;
+    QByteArray source_sha256;
 #endif
 };
 
@@ -39,6 +44,18 @@ bool NotificationSoundPlayer::save_master_volume(int volume) {
 bool NotificationSoundPlayer::play() { return play(master_volume()); }
 
 bool NotificationSoundPlayer::play(int volume) {
+    return play_source({}, volume, {});
+}
+
+bool NotificationSoundPlayer::play(const QByteArray& contents, int volume, const QString& mime_type) {
+    if (contents.isEmpty() || contents.size() > 100 * 1024 ||
+        (mime_type != "audio/mpeg" && mime_type != "audio/ogg" && mime_type != "audio/wav")) {
+        return false;
+    }
+    return play_source(contents, volume, mime_type);
+}
+
+bool NotificationSoundPlayer::play_source(const QByteArray& contents, int volume, const QString& mime_type) {
     if (volume < 1 || volume > 100) {
         return false;
     }
@@ -59,10 +76,28 @@ bool NotificationSoundPlayer::play(int volume) {
                 playback_error(message);
             }
         });
-        state.player.setSource(QUrl("qrc:/application/notifications/msg_incoming.mp3"));
     }
     auto& state = *playback_;
     state.player.stop();
+    // Release the old media backend before replacing its QIODevice backing bytes.
+    state.player.setSource({});
+    state.buffer.close();
+    if (contents.isEmpty()) {
+        QFile resource(":/application/notifications/msg_incoming.mp3");
+        if (!resource.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        state.source_sha256 = QCryptographicHash::hash(resource.readAll(), QCryptographicHash::Sha256).toHex();
+        state.player.setSource(QUrl("qrc:/application/notifications/msg_incoming.mp3"));
+    } else {
+        state.buffer.setData(contents);
+        if (!state.buffer.open(QIODevice::ReadOnly)) {
+            return false;
+        }
+        state.source_sha256 = QCryptographicHash::hash(contents, QCryptographicHash::Sha256).toHex();
+        const auto extension = mime_type == "audio/ogg" ? "ogg" : mime_type == "audio/wav" ? "wav" : "mp3";
+        state.player.setSourceDevice(&state.buffer, QUrl(QStringLiteral("notification.") + extension));
+    }
     state.output.setVolume(float(volume) / 100.f);
     if (playback_requested) {
         playback_requested(volume);
@@ -71,6 +106,14 @@ bool NotificationSoundPlayer::play(int volume) {
     return true;
 #else
     return false;
+#endif
+}
+
+QByteArray NotificationSoundPlayer::source_sha256() const {
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+    return playback_ ? playback_->source_sha256 : QByteArray();
+#else
+    return {};
 #endif
 }
 

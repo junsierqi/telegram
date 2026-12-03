@@ -13,6 +13,9 @@ from typing import Any, Callable
 from .protocol import (
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
+    NotificationToneUploadRequestPayload,
+    NotificationToneRequestPayload,
+    NotificationToneSaveRequestPayload,
     AccountFeaturesUpdateRequestPayload,
     AttachmentFetchRequestPayload,
     AccountSettingsResponsePayload,
@@ -202,6 +205,9 @@ from .services.business_intro import BusinessIntroService
 from .services.business_location import BusinessLocationService
 from .services.birthday import BirthdayService
 from .services.notification_rules import NotificationRulesService
+from .services.notification_tones import NotificationTonesService
+from .services.notification_audio import NotificationAudioDecoder
+from .notification_tones import NotificationToneLimits
 from .services.chat import ChatService
 from .services.rich_text import notification_text
 from .services.contacts import ContactsService
@@ -248,6 +254,8 @@ class ServerApplication:
         call_relay_endpoint: str = "",
         call_membership_clock: Callable[[], float] = time.monotonic,
         support_user_id: str = "",
+        notification_audio_decoder: str = "",
+        notification_tone_limits: NotificationToneLimits | None = None,
     ) -> None:
         if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
             raise ValueError("Support account must be a bounded service user ID.")
@@ -288,6 +296,10 @@ class ServerApplication:
             on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
             on_call_message_deleted=self._push_call_message_deleted,
+        )
+        self.notification_tones = NotificationTonesService(
+            self.state, attachments, self.chat_service, decoder=NotificationAudioDecoder(notification_audio_decoder),
+            limits=notification_tone_limits, clock=self.clock,
         )
         self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
         self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
@@ -1434,13 +1446,63 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
+        if message_type in (
+            MessageType.NOTIFICATION_TONES_LIST_REQUEST, MessageType.NOTIFICATION_TONE_UPLOAD_REQUEST,
+            MessageType.NOTIFICATION_TONE_GET_REQUEST, MessageType.NOTIFICATION_TONE_DELETE_REQUEST,
+            MessageType.NOTIFICATION_TONE_SAVE_REQUEST,
+        ):
+            try:
+                changed = False
+                rules_changed = False
+                response_type = MessageType.NOTIFICATION_TONES_RESPONSE
+                if message_type == MessageType.NOTIFICATION_TONES_LIST_REQUEST:
+                    result = self.notification_tones.list(session.user_id)
+                elif message_type == MessageType.NOTIFICATION_TONE_UPLOAD_REQUEST:
+                    assert isinstance(payload, NotificationToneUploadRequestPayload)
+                    result, changed = self.notification_tones.upload(
+                        session.user_id, payload.file_name, payload.mime_type, payload.content_b64,
+                    )
+                    response_type = MessageType.NOTIFICATION_TONE_RESPONSE
+                elif message_type == MessageType.NOTIFICATION_TONE_SAVE_REQUEST:
+                    assert isinstance(payload, NotificationToneSaveRequestPayload)
+                    result, changed = self.notification_tones.save_message(
+                        session.user_id, payload.conversation_id, payload.message_id,
+                    )
+                    response_type = MessageType.NOTIFICATION_TONE_RESPONSE
+                elif message_type == MessageType.NOTIFICATION_TONE_GET_REQUEST:
+                    assert isinstance(payload, NotificationToneRequestPayload)
+                    result = self.notification_tones.get(session.user_id, payload.tone_id)
+                    response_type = MessageType.NOTIFICATION_TONE_RESPONSE
+                else:
+                    assert isinstance(payload, NotificationToneRequestPayload)
+                    result, changed, rules_changed = self.notification_tones.delete(session.user_id, payload.tone_id)
+                if changed:
+                    catalog = result["catalog"] if response_type == MessageType.NOTIFICATION_TONE_RESPONSE else result
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.NOTIFICATION_TONES_CHANGED, payload=catalog,
+                        correlation_id="push_notification_tones",
+                    )
+                if rules_changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id="", actor_user_id=session.user_id,
+                        message_type=MessageType.NOTIFICATION_RULES_CHANGED,
+                        payload=self.notification_rules.get(session.user_id), correlation_id="push_notification_rules",
+                    )
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.NOTIFICATION_RULES_GET_REQUEST, MessageType.NOTIFICATION_RULES_UPDATE_REQUEST):
             try:
                 if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
                     assert isinstance(payload, NotificationRulesUpdateRequestPayload)
                     result = self.notification_rules.update(session.user_id, payload.revision, payload.category,
                         payload.enabled, payload.exceptions, int(self.clock() * 1000),
-                        payload.category_muted_until_ms, payload.clear_exceptions, payload.category_sound_enabled)
+                        payload.category_muted_until_ms, payload.clear_exceptions, payload.category_sound_enabled,
+                        payload.category_tone_id)
                     self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
                         actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
                         payload=result, correlation_id="push_notification_rules")
@@ -3685,7 +3747,7 @@ class ServerApplication:
         # ---- M95 Account lifecycle ----
         if message_type == MessageType.ACCOUNT_EXPORT_REQUEST:
             export = self.account_lifecycle_service.export(session.user_id)
-            return make_response(
+            result = make_response(
                 MessageType.ACCOUNT_EXPORT_RESPONSE,
                 correlation_id=correlation_id,
                 session_id=session_id,
@@ -3703,8 +3765,12 @@ class ServerApplication:
                     conferences=export["conferences"],
                     saved_gifs=export["saved_gifs"],
                     sticker_library=export["sticker_library"],
+                    notification_tones=export.get("notification_tones", []),
                 ),
             ).to_dict()
+            if not result["payload"]["notification_tones"]:
+                result["payload"].pop("notification_tones")
+            return result
 
         if message_type == MessageType.ACCOUNT_ARCHIVE_INDEX_REQUEST:
             assert isinstance(payload, AccountArchiveIndexRequestPayload)
@@ -3726,6 +3792,8 @@ class ServerApplication:
                 snapshot = self.account_lifecycle_service.archive_metadata(session.user_id)
                 metadata = {key: snapshot[key] for section in payload.sections for key in groups[section]}
                 metadata["exported_at_ms"] = snapshot["exported_at_ms"]
+                if "other" in payload.sections and snapshot.get("notification_tones"):
+                    metadata["notification_tones"] = snapshot["notification_tones"]
                 avatar = snapshot["profile"]["avatar_attachment_id"]
                 if "profile" in metadata:
                     metadata["profile"].pop("avatar_attachment_id")
@@ -4511,14 +4579,14 @@ class ServerApplication:
                 continue
             if self.presence_service.is_user_online(user_id):
                 continue
-            enabled, sound, preview = self.notification_rules.effective(user_id, conversation, now_ms)
+            enabled, sound, preview, tone_id = self.notification_rules.delivery_policy(user_id, conversation, now_ms)
             if not enabled:
                 continue
             self.push_token_service.notify_offline_recipient(
                 user_id=user_id,
                 kind="message_deliver",
                 body_summary=body_summary if preview else "New message",
-                sound_enabled=sound,
+                sound_enabled=sound, tone_id=tone_id,
             )
 
     def _account_peers(self, user_id: str) -> set[str]:
