@@ -2871,6 +2871,18 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type == MessageType.SESSION_END_REQUEST:
+            try:
+                self.auth_service.end_session(session_id)
+                self.connection_registry.unregister(session_id)
+                return make_response(
+                    MessageType.SESSION_END_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload={"ok": True},
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (MessageType.CONVERSATION_OPEN_DIRECT_REQUEST, MessageType.SUPPORT_CHAT_REQUEST):
             try:
                 if message_type == MessageType.SUPPORT_CHAT_REQUEST:

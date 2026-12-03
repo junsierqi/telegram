@@ -93,6 +93,7 @@ jobs:
             notification_tones_test \
             reaction_notifications_test \
             notification_activity_test \
+            session_end_test \
             gif_catalog_test \
             sticker_catalog_test \
             json_parser_test \
@@ -120,6 +121,7 @@ jobs:
           python scripts/validate_control_plane_errors.py --binary build-linux/client/src/app_chat
           python scripts/validate_reaction_notification_settings.py --binary build-linux/client/src/core/reaction_notifications_test --sdk-only
           python scripts/validate_notification_activity.py --binary build-linux/client/src/core/notification_activity_test --sdk-only
+          python scripts/validate_session_end.py --binary build-linux/client/src/core/session_end_test --sdk-only
           python scripts/_sweep_validators.py
 
   # 3. Linux desktop build — pulls Qt 6 from apt and builds app_desktop
@@ -333,7 +335,7 @@ jobs:
       - name: Build all targets
         shell: cmd
         run: >-
-          cmake --build build --config Release --target client_core notification_tones_test reaction_notifications_test notification_activity_test json_parser_test app_desktop_store_test
+          cmake --build build --config Release --target client_core notification_tones_test reaction_notifications_test notification_activity_test session_end_test json_parser_test app_desktop_store_test
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
 
@@ -363,6 +365,7 @@ jobs:
           python scripts\validate_control_plane_errors.py --binary build\client\src\Release\app_chat.exe || exit /b 1
           python scripts\validate_reaction_notification_settings.py --binary build\client\src\core\Release\reaction_notifications_test.exe --sdk-only || exit /b 1
           python scripts\validate_notification_activity.py --binary build\client\src\core\Release\notification_activity_test.exe --sdk-only || exit /b 1
+          python scripts\validate_session_end.py --binary build\client\src\core\Release\session_end_test.exe --sdk-only || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_history_page_scope.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

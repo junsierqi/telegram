@@ -65,6 +65,9 @@ public:
     virtual void set_push_handler(PushHandler handler) = 0;
     virtual void start_heartbeat(unsigned interval_ms) = 0;
     virtual void set_timeout_ms(unsigned ms) = 0;
+    virtual AckResult end_current_session() {
+        return {false, "unsupported_provider", "Ending this session is unavailable."};
+    }
     virtual LoginResult login(const std::string& username, const std::string& password, const std::string& device_id) = 0;
     virtual LoginResult login_with_two_factor(const std::string& username, const std::string& password,
                                                 const std::string& device_id, const std::string& code) {

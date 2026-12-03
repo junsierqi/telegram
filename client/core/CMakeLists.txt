@@ -80,6 +80,9 @@ add_executable(notification_rules_test "${core_sources}/chat/notification_rules_
 
 target_link_libraries(notification_rules_test PRIVATE client_core)
 
+add_executable(session_end_test "${core_sources}/chat/session_end_test.cpp")
+target_link_libraries(session_end_test PRIVATE client_core)
+
 add_executable(notification_activity_test "${core_sources}/chat/notification_activity_test.cpp")
 target_link_libraries(notification_activity_test PRIVATE client_core)
 

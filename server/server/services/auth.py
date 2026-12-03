@@ -342,6 +342,18 @@ class AuthService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the username. Try again.") from None
             return user
 
+    def end_session(self, session_id: str) -> None:
+        """End only this credential; retain the device and its other sessions."""
+        with self._credentials_lock, self._state.persistence_guard():
+            session = self.resolve_session(session_id)
+            self._state.sessions.pop(session_id)
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                self._state.sessions[session_id] = session
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not end this session. Try again.") from None
+            self.invalidate_session_cache(session_id)
+
     def resolve_session(self, session_id: str) -> SessionRecord:
         # Numeric legacy IDs are guessable, including persisted or cached IDs.
         # Refuse them before resolving persisted sessions.

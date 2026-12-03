@@ -1,0 +1,266 @@
+#include "app_desktop/accounts/authentication_controller.h"
+
+#include <QPointer>
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <iostream>
+#include <thread>
+
+namespace telegram_like::client::app_desktop {
+struct PreparedAccountWork {
+    std::shared_ptr<backend::ChatBackend> provider;
+    std::shared_ptr<std::atomic<unsigned>> cleanups;
+    std::shared_ptr<std::atomic<unsigned>> cleanup_errors;
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> authenticated{false};
+    std::atomic<bool> accepted{false};
+
+    ~PreparedAccountWork() {
+        if (accepted.load() || !authenticated.load()) {
+            return;
+        }
+        // The final shared owner disappears only after authentication work and
+        // queued result callbacks release their leases. Cleanup cannot race login.
+        ++*cleanups;
+        std::thread([api = std::move(provider), pending = cleanups, errors = cleanup_errors] {
+            bool ended = false;
+            for (int attempt = 0; attempt != 3 && !ended; ++attempt) {
+                try {
+                    const auto result = api->end_current_session();
+                    ended = result.ok || result.error_code == "invalid_session";
+                    if (!ended && (result.error_code == "unsupported_provider" ||
+                                   result.error_code == "unsupported_message_type")) {
+                        break;
+                    }
+                } catch (const std::exception&) {
+                }
+                if (!ended && attempt != 2) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                }
+            }
+            if (!ended) {
+                ++*errors;
+                std::cerr << "[account-session] Abandoned sign-in cleanup could not be confirmed.\n";
+            }
+            api->set_push_handler({});
+            api->disconnect();
+            --*pending;
+        }).detach();
+    }
+};
+
+PreparedAccountSession::PreparedAccountSession(AccountSignInRequest request,
+                                               std::shared_ptr<backend::ChatBackend> provider,
+                                               std::shared_ptr<std::atomic<unsigned>> cleanups,
+                                               std::shared_ptr<std::atomic<unsigned>> cleanup_errors)
+    : pushes_(this), work_(std::make_shared<PreparedAccountWork>()), connection_(std::move(request.connection)),
+      identifier_(std::move(request.identifier)) {
+    work_->provider = std::move(provider);
+    work_->cleanups = std::move(cleanups);
+    work_->cleanup_errors = std::move(cleanup_errors);
+    const auto token = pushes_.capture();
+    work_->provider->set_push_handler([this, token](const std::string& type, const std::string& envelope) {
+        async::QtRequestContext::post(token, [this, type, envelope] { receive(type, envelope); });
+    });
+}
+
+PreparedAccountSession::~PreparedAccountSession() {
+    pushes_.invalidate();
+    work_->cancelled.store(true);
+}
+
+void PreparedAccountSession::receive(const std::string& type, const std::string& envelope) {
+    if (forward_) {
+        const auto forward = forward_;
+        forward(type, envelope);
+    } else if (!overflow_) {
+        if (buffered_.size() >= 1024 || buffered_bytes_ + type.size() + envelope.size() > 8 * 1024 * 1024) {
+            overflow_ = true;
+            buffered_.clear();
+            buffered_bytes_ = 0;
+            return;
+        }
+        buffered_bytes_ += type.size() + envelope.size();
+        buffered_.emplace_back(type, envelope);
+    }
+}
+
+const std::shared_ptr<backend::ChatBackend>& PreparedAccountSession::provider() const { return work_->provider; }
+const backend::LoginResult& PreparedAccountSession::authentication() const { return authentication_; }
+const backend::SyncResult& PreparedAccountSession::synchronization() const { return synchronization_; }
+const backend::DraftListResult& PreparedAccountSession::drafts() const { return drafts_; }
+const AccountConnection& PreparedAccountSession::connection() const { return connection_; }
+const std::string& PreparedAccountSession::identifier() const { return identifier_; }
+
+bool PreparedAccountSession::can_activate() const {
+    return !overflow_ && authentication_.ok && synchronization_.ok && provider()->is_connected() &&
+           !authentication_.user_id.empty() && !authentication_.session_id.empty() &&
+           provider()->user_id() == authentication_.user_id && provider()->session_id() == authentication_.session_id;
+}
+
+void PreparedAccountSession::accept(backend::ChatBackend::PushHandler forward) {
+    if (!authentication_.ok || !synchronization_.ok || overflow_ || !forward) {
+        return;
+    }
+    work_->accepted.store(true);
+    forward_ = std::move(forward);
+    const auto deliver = forward_;
+    auto buffered = std::move(buffered_);
+    buffered_bytes_ = 0;
+    const auto guard = QPointer<PreparedAccountSession>(this);
+    for (const auto& [type, envelope] : buffered) {
+        deliver(type, envelope);
+        if (!guard) {
+            return;
+        }
+    }
+}
+
+SecondarySignInController::SecondarySignInController(QObject* parent)
+    : QObject(parent), requests_(this), cleanups_(std::make_shared<std::atomic<unsigned>>(0)),
+      cleanup_errors_(std::make_shared<std::atomic<unsigned>>(0)) {}
+
+SecondarySignInController::~SecondarySignInController() {
+    requests_.invalidate();
+    candidate_.reset();
+}
+
+void SecondarySignInController::cancel() {
+    requests_.next_generation();
+    candidate_.reset();
+    progress_.working = false;
+    progress_.needs_two_factor = false;
+    const auto changed = ui_.changed;
+    ui_ = {};
+    if (changed) {
+        changed(progress_);
+    }
+}
+
+void SecondarySignInController::publish() {
+    if (ui_.changed) {
+        ui_.changed(progress_);
+    }
+}
+
+void SecondarySignInController::sign_in(AccountSignInRequest request, SecondarySignInUi ui) {
+    cancel();
+    ui_ = std::move(ui);
+    progress_ = {};
+    if (!ui_.current || !ui_.current()) {
+        return;
+    }
+    if (request.identifier.empty() || request.password.empty() || request.device_id.empty()) {
+        progress_.error_code = "invalid_credentials";
+        progress_.error = "Enter your email or existing username and password.";
+        publish();
+        return;
+    }
+    auto provider = backend::make_backend(request.connection.provider);
+    if (!provider) {
+        progress_.error_code = "unsupported_provider";
+        progress_.error = "This account provider is unavailable.";
+        publish();
+        return;
+    }
+    // Only non-secret connection/identity metadata is retained by the session.
+    AccountSignInRequest metadata;
+    metadata.connection = request.connection;
+    metadata.identifier = request.identifier;
+    candidate_.reset(new PreparedAccountSession(std::move(metadata), provider, cleanups_, cleanup_errors_));
+    const auto work = candidate_->work_;
+    const auto token = requests_.capture();
+    progress_.working = true;
+    publish();
+    requests_.run([this, token, work, request = std::move(request)]() mutable {
+        backend::LoginResult authentication;
+        backend::SyncResult synchronization;
+        backend::DraftListResult drafts;
+        std::string error_code;
+        std::string error;
+        try {
+            const auto& connection = request.connection;
+            const auto api = work->provider;
+            const bool connected =
+                !work->cancelled.load() &&
+                (connection.tls ? api->connect_tls(connection.host, connection.port, connection.insecure_skip_verify,
+                                                   connection.server_name)
+                                : api->connect(connection.host, connection.port));
+            if (!connected) {
+                error_code = "transport_error";
+                error = "Could not connect to the account server. Try again.";
+            } else {
+                authentication = api->login_with_two_factor(request.identifier, request.password, request.device_id,
+                                                            request.two_factor_code);
+                work->authenticated.store(authentication.ok);
+                if (!authentication.ok) {
+                    error_code = authentication.error_code;
+                    error = authentication.error_message;
+                } else if (!work->cancelled.load()) {
+                    api->start_heartbeat(10000);
+                    synchronization = api->conversation_sync();
+                    if (!synchronization.ok) {
+                        error_code = synchronization.error_code;
+                        error = synchronization.error_message;
+                    } else if (!work->cancelled.load()) {
+                        drafts = api->list_drafts();
+                    }
+                }
+            }
+        } catch (const std::exception&) {
+            error_code = "transport_error";
+            error = "Could not complete account sign-in. Try again.";
+        }
+        std::fill(request.password.begin(), request.password.end(), '\0');
+        std::fill(request.two_factor_code.begin(), request.two_factor_code.end(), '\0');
+        if (work->cancelled.load()) {
+            return;
+        }
+        async::QtRequestContext::post(token, [this, work, authentication = std::move(authentication),
+                                              synchronization = std::move(synchronization), drafts = std::move(drafts),
+                                              error_code = std::move(error_code), error = std::move(error)]() mutable {
+            if (!candidate_ || candidate_->work_ != work || !ui_.current || !ui_.current()) {
+                cancel();
+                return;
+            }
+            progress_.working = false;
+            if (!error_code.empty() || !authentication.ok || !synchronization.ok) {
+                progress_.error_code = error_code.empty() ? "bad_response" : error_code;
+                progress_.error = error.empty() ? "Could not sign in. Try again." : QString::fromStdString(error);
+                progress_.needs_two_factor = error_code == "two_fa_required" || error_code == "invalid_two_fa_code";
+                candidate_.reset();
+                publish();
+                return;
+            }
+            candidate_->authentication_ = std::move(authentication);
+            candidate_->synchronization_ = std::move(synchronization);
+            candidate_->drafts_ = std::move(drafts);
+            if (!candidate_->can_activate()) {
+                progress_.error_code = "bad_response";
+                progress_.error = "The new account changed while loading. Try again.";
+                candidate_.reset();
+                publish();
+                return;
+            }
+            auto ready = ui_.ready;
+            const auto guard = QPointer<SecondarySignInController>(this);
+            publish();
+            if (!guard || !candidate_ || candidate_->work_ != work) {
+                return;
+            }
+            if (ready) {
+                ready(std::move(candidate_));
+            } else {
+                candidate_.reset();
+            }
+        });
+    });
+}
+
+unsigned SecondarySignInController::pending() const {
+    return requests_.pending() + unsigned(progress_.working) + cleanups_->load();
+}
+unsigned SecondarySignInController::cleanup_errors() const { return cleanup_errors_->load(); }
+const AccountSignInProgress& SecondarySignInController::progress() const { return progress_; }
+} // namespace telegram_like::client::app_desktop

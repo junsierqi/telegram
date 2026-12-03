@@ -569,6 +569,22 @@ LoginResult ControlPlaneClient::login_with_two_factor(const std::string& usernam
     return result;
 }
 
+AckResult ControlPlaneClient::end_current_session() {
+    const auto response = send_and_wait("session_end_request", "{}");
+    auto result = parse_ack_response(response, "session_end_response");
+    if (result.ok) {
+        const auto payload = response ? parse_payload(*response) : std::nullopt;
+        const auto* confirmed = payload ? find_member(*payload, "ok") : nullptr;
+        const auto* value = confirmed ? std::get_if<bool>(&confirmed->storage) : nullptr;
+        if (!value || !*value) {
+            return {false, "bad_response", "The server did not confirm session termination."};
+        }
+        disconnect();
+        bind_authenticated_session({}, {});
+    }
+    return result;
+}
+
 AckResult ControlPlaneClient::request_email_registration_code(const std::string& email) {
     return parse_ack_response(
         send_and_wait("email_registration_code_request", "{\"email\":" + quote(email) + "}"),

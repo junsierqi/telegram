@@ -46,6 +46,8 @@
 #include "app_desktop/notifications/reaction_settings_controller.h"
 #include "app_desktop/notifications/activity_notifications.h"
 #include "app_desktop/tests/notification_activity_smoke.h"
+#include "app_desktop/tests/secondary_sign_in_smoke.h"
+#include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
@@ -408,6 +410,7 @@ struct Args {
     bool ui_notification_volume_smoke = false;
     bool ui_reaction_settings_smoke = false;
     bool ui_notification_activity_smoke = false;
+    bool ui_secondary_sign_in_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3502,6 +3505,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-secondary-sign-in-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_secondary_sign_in_smoke = true;
         } else if (arg == "--ui-notification-activity-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_activity_smoke = true;
@@ -9934,7 +9940,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_notification_activity_smoke) {
+                if (args_.ui_secondary_sign_in_smoke) {
+                    run_secondary_sign_in_workflow_smoke();
+                } else if (args_.ui_notification_activity_smoke) {
                     run_notification_activity_workflow_smoke();
                 } else if (args_.ui_reaction_settings_smoke) {
                     run_reaction_settings_workflow_smoke();
@@ -10262,6 +10270,8 @@ public:
         shutting_down_ = true;
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
         if (activity_notifications_) activity_notifications_->reset();
+        if (secondary_sign_in_) secondary_sign_in_->cancel();
+        active_prepared_session_.reset();
         desktop_ui::clear_local_passcode_key(local_cache_key_);
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
@@ -15916,6 +15926,152 @@ protected:
         email->setFocus();
     }
 
+    void submit_secondary_sign_in(desktop_ui::AccountSignInRequest request, QDialog* dialog, QLabel* status,
+                                  QPushButton* next) {
+        if (!secondary_sign_in_) {
+            secondary_sign_in_ = std::make_unique<desktop_ui::SecondarySignInController>();
+        }
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto page = QPointer<QDialog>(dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto base_current = [owner, page, provider, generation, actor, scope] {
+            return owner && page && !owner->shutting_down_ && owner->login_dialog_ == page &&
+                   owner->client_ == provider && owner->session_generation_ == generation &&
+                   owner->store_.current_user_id() == actor && owner->store_.account_scope() == scope;
+        };
+        const auto current = [owner, page, base_current] {
+            if (!base_current() || owner->local_desktop_locked_ || !page->isVisible() || !owner->modal_host_ ||
+                owner->modal_host_->activeDialog() != page) {
+                return false;
+            }
+            const auto* modes = page->findChild<QTabWidget*>("loginModeTabs");
+            return modes && modes->currentIndex() == 1;
+        };
+        desktop_ui::SecondarySignInUi ui;
+        ui.current = current;
+        ui.changed = [owner, page, base_current, status = QPointer<QLabel>(status), next = QPointer<QPushButton>(next),
+                      start = QPointer<QPushButton>(login_submit_), create = QPointer<QPushButton>(login_register_),
+                      factor =
+                          QPointer<QLineEdit>(login_two_factor_)](const desktop_ui::AccountSignInProgress& progress) {
+            if (!base_current()) {
+                return;
+            }
+            for (auto* input : page->findChildren<QLineEdit*>()) {
+                input->setEnabled(!progress.working);
+            }
+            for (auto* input : page->findChildren<QSpinBox*>()) {
+                input->setEnabled(!progress.working);
+            }
+            if (next) {
+                next->setEnabled(!progress.working);
+            }
+            if (start) {
+                start->setEnabled(!progress.working);
+            }
+            if (create) {
+                create->setEnabled(!progress.working);
+            }
+            if (status) {
+                status->setText(progress.working ? QStringLiteral("Signing in...") : progress.error);
+            }
+            page->setProperty("secondarySignInWorking", progress.working);
+            page->setProperty("secondarySignInError", qstr(progress.error_code));
+            if (progress.needs_two_factor && factor) {
+                factor->show();
+                if (owner->modal_host_ && owner->modal_host_->activeDialog() == page) {
+                    factor->setFocus();
+                }
+            }
+        };
+        ui.ready = [owner, page, current,
+                    status = QPointer<QLabel>(status)](std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+            if (!current() || !prepared || !prepared->can_activate()) {
+                return;
+            }
+            const auto& connection = prepared->connection();
+            const bool same_endpoint =
+                connection.provider == owner->args_.backend_provider && connection.host == str(owner->host_->text()) &&
+                connection.port == owner->port_->value() && connection.tls == owner->tls_->isChecked() &&
+                connection.server_name == owner->args_.tls_server_name;
+            if (same_endpoint && prepared->authentication().user_id == owner->store_.current_user_id()) {
+                if (status) {
+                    status->setText("This account is already signed in.");
+                }
+                page->setProperty("secondarySignInError", "account_already_active");
+                return;
+            }
+            owner->activate_secondary_account(std::move(prepared));
+        };
+        secondary_sign_in_->sign_in(std::move(request), std::move(ui));
+    }
+
+    void activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+        if (!prepared || !prepared->can_activate() || local_desktop_locked_) {
+            return;
+        }
+        desktop_ui::AccountActivation activation;
+        activation.provider = prepared->provider();
+        activation.authentication = prepared->authentication();
+        activation.synchronization = prepared->synchronization();
+        activation.drafts = prepared->drafts();
+        activation.connection = prepared->connection();
+        activation.identifier = prepared->identifier();
+        if (login_dialog_) {
+            login_dialog_->setProperty("secondaryAccountActivated", true);
+        }
+        save_cache();
+        finish_voice_capture(false);
+        stop_voice_playback();
+        ++session_generation_;
+        logged_in_ = false;
+        if (message_anchor_navigator_) {
+            message_anchor_navigator_->cancel();
+        }
+        if (photo_viewer_) {
+            photo_viewer_->close();
+        }
+        if (native_call_window_) {
+            native_call_window_->close();
+        }
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
+        if (client_) {
+            client_->disconnect();
+        }
+        active_prepared_session_.reset();
+        active_prepared_session_ = std::move(prepared);
+        sender_names_.clear();
+        host_->setText(qstr(activation.connection.host));
+        port_->setValue(activation.connection.port);
+        tls_->setChecked(activation.connection.tls);
+        tls_insecure_->setChecked(activation.connection.insecure_skip_verify);
+        user_->setText(qstr(activation.identifier));
+        password_->clear();
+        device_->setText(qstr(activation.authentication.device_id));
+        display_name_->setText(qstr(activation.authentication.display_name));
+        conversation_->clear();
+        load_cache();
+        activate_authenticated_account(std::move(activation));
+        if (!active_prepared_session_) {
+            return;
+        }
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto generation = session_generation_;
+        const auto provider = std::weak_ptr<backend::ChatBackend>(client_);
+        active_prepared_session_->accept(
+            [owner, generation, provider](const std::string& type, const std::string& envelope) {
+                if (!owner || owner->shutting_down_ || owner->session_generation_ != generation ||
+                    owner->client_ != provider.lock()) {
+                    return;
+                }
+                owner->apply_frontend_push(type, envelope);
+            });
+    }
+
     void show_login_dialog() { show_login_dialog(false); }
 
     void show_login_dialog(bool secondary) {
@@ -15938,11 +16094,12 @@ protected:
         };
         dlg->setProperty("secondaryAccount", secondary);
         if (secondary) connect(dlg, &QDialog::finished, this,
-            [this, previous_size, previous_status_visible, previous_focus, context_current] {
-                if (!context_current()) return;
+            [this, previous_size, previous_status_visible, previous_focus, context_current,
+             page = QPointer<QDialog>(dlg)] {
+                if (!context_current() && (!page || !page->property("secondaryAccountActivated").toBool())) return;
                 resize(previous_size);
                 statusBar()->setVisible(previous_status_visible);
-                if (previous_focus) QTimer::singleShot(0, previous_focus, [previous_focus] {
+                if (previous_focus && context_current()) QTimer::singleShot(0, previous_focus, [previous_focus] {
                     if (previous_focus && previous_focus->isVisible()) previous_focus->setFocus();
                 });
             });
@@ -16173,7 +16330,7 @@ protected:
             phone_to_qr->setText("Other sign-in options");
             login_modes->setTabText(1, "Account");
         }
-        if (!(args_.gui_smoke || args_.ui_preview) && !secondary) {
+        if (!(args_.gui_smoke || args_.ui_preview)) {
             auto* verification = new QLineEdit(phone_step);
             login_two_factor_ = verification;
             verification->setObjectName("loginTwoFactorCode");
@@ -16218,7 +16375,7 @@ protected:
             host_->setText(host->text().trimmed());
             port_->setValue(port->value());
         };
-        QObject::connect(login, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,phone_code,country,phone_step,secondary,context_current] {
+        QObject::connect(login, &QPushButton::clicked, dlg, [this, dlg, status, apply_fields, phone_next, login_modes, user, phone_input,phone_code,country,phone_step,secondary,context_current,host,port,device,pass] {
             if (secondary && !context_current()) { dlg->reject(); return; }
             if(args_.ui_preview && login_modes->currentIndex()==0) { login_modes->goForward(2); return; }
             if(args_.ui_preview && login_modes->currentIndex()==1) {
@@ -16233,7 +16390,30 @@ protected:
                 return;
             }
             if (secondary) {
-                status->setText("Adding another account is unavailable on this server. Your current account remains signed in.");
+                auto identifier = phone_input->text().trimmed();
+                if (identifier.contains('@')) identifier = identifier.toLower();
+                if (identifier.isEmpty() || pass->text().isEmpty()) {
+                    status->setText("Enter your email or existing username and password.");
+                    return;
+                }
+                if (login_two_factor_ && login_two_factor_->isVisible() &&
+                    !login_two_factor_->hasAcceptableInput()) {
+                    status->setText("Enter the six-digit code from your authenticator.");
+                    login_two_factor_->setFocus();
+                    return;
+                }
+                desktop_ui::AccountSignInRequest request;
+                request.connection = {args_.backend_provider, str(host->text().trimmed()),
+                    static_cast<unsigned short>(port->value()), tls_->isChecked(), tls_insecure_->isChecked(),
+                    args_.tls_server_name};
+                request.identifier = str(identifier);
+                request.password = str(pass->text());
+                request.device_id = account_device_id(identifier, str(device->text()), true);
+                if (login_two_factor_ && login_two_factor_->isVisible()) {
+                    request.two_factor_code = str(login_two_factor_->text());
+                    login_two_factor_->clear();
+                }
+                submit_secondary_sign_in(std::move(request), dlg, status, phone_next);
                 return;
             }
             if (!(args_.gui_smoke || args_.ui_preview)) user->setText(phone_input->text().trimmed());
@@ -16433,6 +16613,30 @@ protected:
             [cover_guard](bool focus){if(cover_guard)cover_guard->finish(focus);},
             [cover_guard]{return cover_guard&&cover_guard->busy();});
         sync_login_chrome();
+        if (secondary) {
+            const auto reset_attempt = [this, dlg, status, context_current,
+                                        factor = QPointer<QLineEdit>(login_two_factor_)] {
+                if (!context_current()) return;
+                if (secondary_sign_in_) secondary_sign_in_->cancel();
+                if (factor) { factor->clear(); factor->hide(); }
+                status->clear();
+                dlg->setProperty("secondarySignInError", QString());
+            };
+            QObject::connect(phone_input, &QLineEdit::textChanged, dlg, reset_attempt);
+            QObject::connect(pass, &QLineEdit::textChanged, dlg, reset_attempt);
+            QObject::connect(host, &QLineEdit::textChanged, dlg, reset_attempt);
+            QObject::connect(port, &QSpinBox::valueChanged, dlg, reset_attempt);
+            QObject::connect(dlg, &QDialog::finished, this, [this] {
+                if (secondary_sign_in_) secondary_sign_in_->cancel();
+            });
+            QObject::connect(dlg, &QDialog::finished, dlg, [pass, factor=QPointer<QLineEdit>(login_two_factor_)] {
+                pass->clear();
+                if (factor) factor->clear();
+            });
+            QObject::connect(login_modes, &QTabWidget::currentChanged, dlg, [this](int index) {
+                if (index != 1 && secondary_sign_in_) secondary_sign_in_->cancel();
+            });
+        }
         QObject::connect(pass, &QLineEdit::returnPressed, login, &QPushButton::click);
         present_dialog(dlg);
         login->setFocus();
@@ -25224,6 +25428,7 @@ protected:
     }
 
     void finish_local_sign_out(bool account_deleted = false) {
+        if (secondary_sign_in_) secondary_sign_in_->cancel();
         (void)temporary_downloads_.retire(temporary_download_owner(), temporary_download_parent());
         if (account_deleted) {
             const auto cache = qstr(std::exchange(active_cache_file_, {}));
@@ -25247,6 +25452,7 @@ protected:
         if (login_dialog_) login_dialog_->reject();
         client_->disconnect();
         client_.reset();
+        active_prepared_session_.reset();
         logged_in_=false; connecting_=false; has_remembered_login_=false;
         last_connection_error_.clear(); current_device_id_.clear();
         store_.clear(); store_.set_account_scope({}); active_cache_file_.clear();
@@ -38859,6 +39065,81 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_secondary_sign_in_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Secondary sign-in requires the actual service");
+            }
+            desktop_ui::SecondarySignInSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            const auto provider = client_;
+            const auto generation = session_generation_;
+            const auto actor = store_.current_user_id();
+            const auto selected = store_.selected_conversation_id();
+            const auto username = user_->text();
+            const auto display = display_name_->text();
+            actions.current_unchanged = [this, provider, generation, actor, selected, username, display] {
+                return client_ == provider && provider->is_connected() && logged_in_ &&
+                       session_generation_ == generation && store_.current_user_id() == actor &&
+                       store_.selected_conversation_id() == selected && user_->text() == username &&
+                       display_name_->text() == display;
+            };
+            actions.open_secondary = [this] {
+                show_account_drawer();
+                auto* add = account_drawer_->findChild<QPushButton*>("drawerAddAccountButton");
+                if (!add) {
+                    throw std::runtime_error("Actual drawer Add Account row missing");
+                }
+                if (!add->isVisibleTo(account_drawer_)) {
+                    auto* toggle = account_drawer_->findChild<QPushButton*>("drawerAccountSwitchRow");
+                    if (!toggle) {
+                        throw std::runtime_error("Actual account expander missing");
+                    }
+                    toggle->click();
+                }
+                add->click();
+                return login_dialog_.data();
+            };
+            actions.active_dialog = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.current_user = [this] { return store_.current_user_id(); };
+            actions.client = [this] { return client_; };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.destroy_controller = [this] { secondary_sign_in_.reset(); };
+            actions.pending = [this] { return secondary_sign_in_ ? secondary_sign_in_->pending() : 0; };
+            actions.cleanup_errors = [this] { return secondary_sign_in_ ? secondary_sign_in_->cleanup_errors() : 0; };
+            actions.send_text = [this](const QString& text) {
+                composer_->setText(text);
+                send_->click();
+            };
+            actions.send_completions = [this] { return property("secondarySignInOldSendCompletions").toInt(); };
+            actions.has_conversation = [this](const std::string& id) {
+                const auto conversations = store_.conversations();
+                return std::any_of(conversations.begin(), conversations.end(),
+                                   [&](const auto& peer) { return peer.conversation_id == id; });
+            };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setObjectName("secondarySignInCover");
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            desktop_ui::verify_secondary_sign_in(actions);
+            std::cout << "[ok] actual secondary account sign-in\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            QFile failed(QDir(qstr(args_.smoke_save_dir)).filePath("ui-failed"));
+            if (failed.open(QIODevice::WriteOnly)) {
+                failed.write("failed");
+            }
+            std::cerr << "Desktop secondary sign-in failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_notification_activity_workflow_smoke() {
         try {
             hide();
@@ -49759,8 +50040,104 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         authenticate_and_sync(true);
     }
 
+    std::string account_device_id(const QString& identifier, const std::string& fallback, bool scoped) {
+        if (!scoped) {
+            return fallback;
+        }
+        QSettings settings;
+        auto installation = settings.value("desktop/email-installation").toByteArray();
+        if (installation.isEmpty()) {
+            installation = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
+            settings.setValue("desktop/email-installation", installation);
+        }
+        const auto key =
+            QCryptographicHash::hash(installation + '\n' + identifier.toUtf8(), QCryptographicHash::Sha256).toHex();
+        return "desktop-" + key.toStdString();
+    }
+
+    void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        const auto generation = session_generation_;
+        client_ = activation.provider;
+        if (active_prepared_session_ && active_prepared_session_->provider() != client_) {
+            active_prepared_session_.reset();
+        }
+        connecting_ = false;
+        logged_in_ = true;
+        last_connection_error_.clear();
+        store_.set_current_user(activation.authentication.user_id);
+        current_device_id_ = activation.authentication.device_id;
+        if (!activation.incremental) {
+            store_.apply_sync(activation.synchronization);
+        } else {
+            store_.apply_incremental_sync(activation.synchronization);
+        }
+        for (const auto& [type, envelope] : activation.pending_updates) {
+            apply_frontend_push(type, envelope, false);
+            if (client_ != activation.provider || session_generation_ != generation) {
+                activation.pending_updates.clear();
+                return;
+            }
+        }
+        activation.pending_updates.clear();
+        load_project_chat_folders();
+        if (activation.selected_conversation.empty()) {
+            store_.set_selected_conversation({});
+            conversation_->clear();
+        } else {
+            store_.set_selected_conversation(activation.selected_conversation);
+            conversation_->setText(qstr(activation.selected_conversation));
+        }
+        QSettings remembered;
+        remembered.setValue(QStringLiteral("auth/remembered"), true);
+        remembered.setValue(QStringLiteral("auth/host"), qstr(activation.connection.host));
+        remembered.setValue(QStringLiteral("auth/port"), activation.connection.port);
+        remembered.setValue(QStringLiteral("auth/user"), qstr(activation.identifier));
+        remembered.remove(QStringLiteral("auth/password"));
+        remembered.setValue(QStringLiteral("auth/display_name"), qstr(activation.authentication.display_name));
+        remembered.setValue(QStringLiteral("auth/device"), qstr(activation.authentication.device_id));
+        save_cache();
+        render_store();
+        draft_sync_supported_ = activation.drafts.ok;
+        draft_sync_generation_ = generation;
+        draft_sync_pending_.clear();
+        draft_sync_in_flight_ = false;
+        restore_server_drafts(activation.drafts);
+        if (login_status_) {
+            login_status_->setText(QStringLiteral("Connected."));
+        }
+        if (login_dialog_) {
+            login_dialog_->accept();
+        }
+        connect_->setEnabled(true);
+        register_->setEnabled(true);
+        send_->setEnabled(true);
+        attach_->setEnabled(true);
+        voice_->setEnabled(true);
+        load_older_->setEnabled(true);
+        server_search_->setEnabled(true);
+        set_message_action_enabled(true);
+        save_attachment_->setEnabled(true);
+        set_profile_action_enabled(true);
+        refresh_devices_->setEnabled(true);
+        set_device_action_enabled(true);
+        refresh_contacts_->setEnabled(true);
+        set_contact_action_enabled(true);
+        set_user_search_enabled(true);
+        set_group_action_enabled(true);
+        set_remote_action_enabled(true);
+        set_call_action_enabled(true);
+        set_advanced_action_enabled(true);
+        statusBar()->showMessage(qstr(std::string(activation.created ? "Registered as " : "Connected as ") +
+                                      activation.authentication.user_id));
+        refresh_profile();
+        refresh_devices();
+        refresh_contacts();
+        request_header_account_features();
+    }
+
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
         if (local_desktop_locked_) return;
+        if (secondary_sign_in_) secondary_sign_in_->cancel();
         const auto auth_generation = ++session_generation_;
         if (client_) client_->disconnect();
         client_.reset();
@@ -49783,17 +50160,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto user = str(user_->text());
         const auto password = str(password_->text());
         const auto display_name = str(display_name_->text());
-        auto device = str(device_->text());
-        if (email_account) {
-            QSettings settings;
-            auto installation = settings.value("desktop/email-installation").toByteArray();
-            if (installation.isEmpty()) {
-                installation = QUuid::createUuid().toByteArray(QUuid::WithoutBraces);
-                settings.setValue("desktop/email-installation", installation);
-            }
-            const auto key = QCryptographicHash::hash(installation + '\n' + user_->text().toUtf8(), QCryptographicHash::Sha256).toHex();
-            device = "desktop-" + key.toStdString();
-        }
+        const auto device = account_device_id(user_->text(), str(device_->text()), email_account);
         const auto selected_conversation = str(conversation_->text());
 
         sender_names_.clear();
@@ -49883,80 +50250,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto drafts = next_client->list_drafts();
             QMetaObject::invokeMethod(qApp, [this, auth_generation, window_guard, pending_updates, auth, sync, drafts, cursors, client = std::move(next_client),
                                              create_account, selected_conversation, host, port, user,
+                                             provider, use_tls, tls_insecure, tls_server_name,
                                              password, display_name, device] {
                 if (!window_guard || shutting_down_ || session_generation_ != auth_generation) return;
-                client_ = client;
-                connecting_ = false;
-                logged_in_ = true;
-                last_connection_error_.clear();
-                store_.set_current_user(auth.user_id);
-                current_device_id_=auth.device_id;
-                if (cursors.empty()) {
-                    store_.apply_sync(sync);
-                } else {
-                    store_.apply_incremental_sync(sync);
-                }
-                for (const auto& [type, envelope] : *pending_updates) {
-                    apply_frontend_push(type,envelope,false);
-                    if (client_ != client || session_generation_ != auth_generation) {
-                        pending_updates->clear();
-                        return;
-                    }
-                }
-                pending_updates->clear();
-                load_project_chat_folders();
-                if (selected_conversation.empty()) {
-                    store_.set_selected_conversation({});
-                    conversation_->clear();
-                } else {
-                    store_.set_selected_conversation(selected_conversation);
-                    conversation_->setText(qstr(selected_conversation));
-                }
-                QSettings remembered;
-                remembered.setValue(QStringLiteral("auth/remembered"), true);
-                remembered.setValue(QStringLiteral("auth/host"), qstr(host));
-                remembered.setValue(QStringLiteral("auth/port"), port);
-                remembered.setValue(QStringLiteral("auth/user"), qstr(user));
-                remembered.remove(QStringLiteral("auth/password"));
-                remembered.setValue(QStringLiteral("auth/display_name"), qstr(display_name));
-                remembered.setValue(QStringLiteral("auth/device"), qstr(device));
-                save_cache();
-                render_store();
-                draft_sync_supported_ = drafts.ok;
-                draft_sync_generation_ = auth_generation;
-                draft_sync_pending_.clear();
-                draft_sync_in_flight_ = false;
-                restore_server_drafts(drafts);
-                if (login_status_) {
-                    login_status_->setText(QStringLiteral("Connected."));
-                }
-                if (login_dialog_) {
-                    login_dialog_->accept();
-                }
-                connect_->setEnabled(true);
-                register_->setEnabled(true);
-                send_->setEnabled(true);
-                attach_->setEnabled(true);
-                voice_->setEnabled(true);
-                load_older_->setEnabled(true);
-                server_search_->setEnabled(true);
-                set_message_action_enabled(true);
-                save_attachment_->setEnabled(true);
-                set_profile_action_enabled(true);
-                refresh_devices_->setEnabled(true);
-                set_device_action_enabled(true);
-                refresh_contacts_->setEnabled(true);
-                set_contact_action_enabled(true);
-                set_user_search_enabled(true);
-                set_group_action_enabled(true);
-                set_remote_action_enabled(true);
-                set_call_action_enabled(true);
-                set_advanced_action_enabled(true);
-                statusBar()->showMessage(qstr(std::string(create_account ? "Registered as " : "Connected as ") + auth.user_id));
-                refresh_profile();
-                refresh_devices();
-                refresh_contacts();
-                request_header_account_features();
+                desktop_ui::AccountActivation activation;
+                activation.provider = client;
+                activation.authentication = auth;
+                activation.synchronization = sync;
+                activation.drafts = drafts;
+                activation.connection = {provider, host, port, use_tls, tls_insecure, tls_server_name};
+                activation.identifier = user;
+                activation.selected_conversation = selected_conversation;
+                activation.created = create_account;
+                activation.incremental = !cursors.empty();
+                activation.pending_updates = std::move(*pending_updates);
+                activate_authenticated_account(std::move(activation));
             }, Qt::QueuedConnection);
         }).detach();
     }
@@ -51725,6 +52033,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto sent = rich ? client->send_formatted_message(conversation,{},text,formatting,silent,scheduled_at_ms)
                                    : client->send_message(conversation,text,silent,scheduled_at_ms);
             QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled,keepUntilAck] {
+                if (window_guard && window_guard->args_.ui_secondary_sign_in_smoke) {
+                    window_guard->setProperty("secondarySignInOldSendCompletions",
+                        window_guard->property("secondarySignInOldSendCompletions").toInt() + 1);
+                    window_guard->setProperty("secondarySignInOldSendSucceeded", sent.ok);
+                }
                 if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
                 if (shutting_down_) return;
                 send_->setEnabled(true);
@@ -54344,6 +54657,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::unique_ptr<desktop_ui::NotificationSoundPlayer> notification_sound_player_;
     std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
     std::unique_ptr<desktop_ui::ActivityNotificationController> activity_notifications_;
+    std::unique_ptr<desktop_ui::SecondarySignInController> secondary_sign_in_;
+    std::unique_ptr<desktop_ui::PreparedAccountSession> active_prepared_session_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
     bool notification_seeded_=false;
