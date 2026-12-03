@@ -33,7 +33,7 @@ jobs:
           # cryptography: needed by scripts/generate_tls_dev_cert.py used in
           # several TLS validators. psycopg only matters when the postgres
           # validators are run; CI skips them as SKIP_EXTERNAL anyway.
-          python -m pip install cryptography
+          python -m pip install cryptography "tzdata>=2024.1"
 
       - name: Run validator sweep
         run: python scripts/_sweep_validators.py
@@ -47,6 +47,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
       - name: Install build deps
         run: |
@@ -96,7 +100,8 @@ jobs:
           TELEGRAM_CORE_SERVICE_CHAIN_BINARY: build-linux/client/src/core_service_chain_test
         run: |
           python -m pip install --upgrade pip
-          python -m pip install cryptography
+          python -m pip install cryptography "tzdata>=2024.1"
+          python scripts/validate_control_plane_errors.py --binary build-linux/client/src/app_chat
           python scripts/_sweep_validators.py
 
   # 3. Linux desktop build — pulls Qt 6 from apt and builds app_desktop
@@ -108,6 +113,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install service validator dependencies
+        run: python -m pip install --upgrade pip cryptography "tzdata>=2024.1"
 
       - name: Install pinned Rust compiler for the shared animation renderer
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -148,10 +160,11 @@ jobs:
 
       - name: Check portable conference audio and links
         run: |
-          cmake --build build-linux --target call_message_test mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
+          cmake --build build-linux --target core_service_chain_test call_message_test mutation_request_cache_test call_history_groups_test push_to_talk_test noise_suppressor_test pcm_audio_test conference_link_test
           ./build-linux/client/src/core/mutation_request_cache_test
           ./build-linux/client/src/core/call_message_test
           python scripts/validate_call_messages.py --binary build-linux/client/src/core/call_message_test
+          python scripts/validate_control_plane_errors.py --binary build-linux/client/src/app_chat
           ./build-linux/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-linux/client/src/core_service_chain_test
           python scripts/validate_history_page_scope.py --binary build-linux/client/src/core_service_chain_test
@@ -175,7 +188,6 @@ jobs:
 
       - name: Verify desktop message anchor navigation
         run: |
-          python -m pip install cryptography
           cmake --build build-linux --target message_anchor_navigator_test
           ./build-linux/client/src/message_anchor_navigator_test
           QT_QPA_PLATFORM=offscreen python scripts/validate_desktop_message_anchor.py --binary build-linux/client/src/app_desktop --evidence-dir "$RUNNER_TEMP/message-anchor"
@@ -194,6 +206,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install service validator dependencies
+        run: python -m pip install --upgrade pip cryptography "tzdata>=2024.1"
 
       - name: Install pinned Rust compiler for the shared animation renderer
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
@@ -236,6 +255,7 @@ jobs:
           ./build-macos/client/src/core/mutation_request_cache_test
           ./build-macos/client/src/core/call_message_test
           python scripts/validate_call_messages.py --binary build-macos/client/src/core/call_message_test
+          python scripts/validate_control_plane_errors.py --binary build-macos/client/src/app_chat
           ./build-macos/client/src/core/call_history_groups_test
           python scripts/validate_call_history_batch.py --binary build-macos/client/src/core_service_chain_test
           python scripts/validate_history_page_scope.py --binary build-macos/client/src/core_service_chain_test
@@ -280,7 +300,7 @@ jobs:
 
       - name: Install validator deps
         shell: cmd
-        run: python -m pip install --upgrade pip cryptography
+        run: python -m pip install --upgrade pip cryptography "tzdata>=2024.1"
 
       - name: Configure (MSVC 2022 / Visual Studio generator)
         shell: cmd
@@ -313,6 +333,7 @@ jobs:
           build\client\src\core\Release\mutation_request_cache_test.exe || exit /b 1
           build\client\src\core\Release\call_message_test.exe || exit /b 1
           python scripts\validate_call_messages.py --binary build\client\src\core\Release\call_message_test.exe || exit /b 1
+          python scripts\validate_control_plane_errors.py --binary build\client\src\Release\app_chat.exe || exit /b 1
           build\client\src\core\Release\call_history_groups_test.exe || exit /b 1
           python scripts\validate_call_history_batch.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1
           python scripts\validate_history_page_scope.py --binary build\client\src\Release\core_service_chain_test.exe || exit /b 1

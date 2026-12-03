@@ -21,6 +21,9 @@ def _timezones() -> dict:
 class BusinessHoursService:
     def __init__(self, state: InMemoryState):
         self._state = state
+        # Complete cold zone-file I/O before the application can accept RPCs.
+        # The cached zone objects still compute offsets at each request instant.
+        _timezones()
 
     def get(self, actor: str) -> dict:
         with self._state.account_settings_lock:

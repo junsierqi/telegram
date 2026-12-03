@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import socketserver
 import ssl
+import sys
+import time
 from typing import Any
 
 from .app import ServerApplication
@@ -11,11 +14,58 @@ from .outbound_queue import OutboundQueue
 from .protocol import ErrorCode, ErrorResponsePayload, MessageType, ServiceError, make_response
 
 
+_RPC_OPERATION_TYPES = frozenset(kind.value for kind in MessageType)
+
+
+def _request_correlation_id(message: object) -> str:
+    value = message.get("correlation_id") if isinstance(message, dict) else None
+    if isinstance(value, str) and value and len(value) <= 256 and "\0" not in value:
+        return value
+    return "corr_transport_error"
+
+
+def _diagnostic_label(value: object) -> str:
+    if (isinstance(value, str) and 0 < len(value) <= 96
+            and all(character.isascii() and (character.isalnum() or character in "_-") for character in value)):
+        return value
+    return "<invalid>"
+
+
+def _diagnostic_correlation(value: object) -> str:
+    if value == "corr_transport_error":
+        return value
+    if isinstance(value, str):
+        if value.startswith("rpc_") and 0 < len(value[4:]) <= 20 and value[4:].isascii() and value[4:].isdecimal():
+            return value
+        if value.startswith("push_"):
+            return "<push>"
+    return "<opaque>"
+
+
+def _trace_rpc(enabled: bool, phase: str, message: object = None, **metrics: int | str) -> None:
+    if not enabled:
+        return
+    envelope = message if isinstance(message, dict) else {}
+    event = {
+        "phase": phase,
+        "operation": (envelope.get("type") if isinstance(envelope.get("type"), str)
+                      and envelope["type"] in _RPC_OPERATION_TYPES else "<invalid>"),
+        "correlation": _diagnostic_correlation(envelope.get("correlation_id")),
+        **metrics,
+    }
+    try:
+        sys.stderr.write("[control-plane-rpc] " + json.dumps(event, ensure_ascii=True) + "\n")
+    except (OSError, ValueError):
+        pass  # A closed diagnostic sink must not fail an otherwise valid RPC.
+
+
 class _ControlPlaneHandler(socketserver.StreamRequestHandler):
     def handle(self) -> None:
         app: ServerApplication = self.server.app  # type: ignore[attr-defined]
+        diagnostics = os.environ.get("TELEGRAM_RPC_DIAGNOSTICS") == "1"
 
         def abort() -> None:
+            _trace_rpc(diagnostics, "connection_abort")
             try:
                 self.connection.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -29,7 +79,9 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
 
         def writer(envelope: dict[str, Any]) -> None:
             # Preserve UTF-8 framing and FIFO ordering for replies and pushes.
-            outbox.submit((json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8"))
+            frame = (json.dumps(envelope, ensure_ascii=False) + "\n").encode("utf-8")
+            outbox.submit(frame)
+            _trace_rpc(diagnostics, "enqueued", envelope, byte_count=len(frame))
 
         registered_session_id: str | None = None
 
@@ -40,18 +92,25 @@ class _ControlPlaneHandler(socketserver.StreamRequestHandler):
                     return
 
                 business_replies = []
+                message = None
+                started = time.monotonic()
                 try:
                     message = json.loads(raw_line.decode("utf-8"))
+                    _trace_rpc(diagnostics, "dispatch_enter", message)
                     response = app.dispatch(message, business_replies=business_replies)
-                except Exception as exc:  # pragma: no cover - debug path
+                except Exception as exc:
+                    _trace_rpc(diagnostics, "dispatch_exception", message,
+                               error_type=_diagnostic_label(type(exc).__name__))
                     response = make_response(
                         MessageType.ERROR,
-                        correlation_id="corr_transport_error",
+                        correlation_id=_request_correlation_id(message),
                         payload=ErrorResponsePayload(
                             code=ErrorCode.UNKNOWN.value,
-                            message=str(exc),
+                            message="The server could not complete this request. Try again.",
                         ),
                     ).to_dict()
+                _trace_rpc(diagnostics, "dispatch_exit", response,
+                           elapsed_ms=int((time.monotonic() - started) * 1000))
 
                 # Successful authenticated requests can resume an existing
                 # credential without logging in again. Error envelopes echo

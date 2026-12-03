@@ -64,6 +64,7 @@ def main() -> int:
         print("[skip] desktop UI workflows require a built app_desktop binary")
         return 0
 
+    os.environ.setdefault("TELEGRAM_RPC_DIAGNOSTICS", "1")
     with tempfile.TemporaryDirectory(prefix="telegram-ui-workflow-storage-") as directory:
         return run_workflows(args, binary, str(Path(directory) / "service.sqlite3"))
 

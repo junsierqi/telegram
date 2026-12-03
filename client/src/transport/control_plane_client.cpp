@@ -70,6 +70,16 @@ std::string int_array(const std::vector<int>& values) {
     return out;
 }
 
+std::string rpc_diagnostic_label(std::string_view value) {
+    if (value.empty() || value.size() > 96 || !std::all_of(value.begin(), value.end(), [](unsigned char character) {
+            return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+                   (character >= '0' && character <= '9') || character == '_' || character == '-';
+        })) {
+        return "<invalid>";
+    }
+    return std::string(value);
+}
+
 bool is_push_line(const std::string& line) {
     // push_ prefix check: naive scan for "correlation_id":"push_
     const std::string needle = "\"correlation_id\":\"push_";
@@ -478,6 +488,21 @@ std::optional<std::string> ControlPlaneClient::send_and_wait(const std::string& 
     const auto response = tcp_.send_line(line)
                               ? tcp_.wait_for(net::TcpLineClient::match_correlation_id(corr), rpc_timeout_ms_)
                               : std::nullopt;
+    const auto* rpc_diagnostics = std::getenv("TELEGRAM_RPC_DIAGNOSTICS");
+    if (rpc_diagnostics && std::string_view(rpc_diagnostics) == "1") {
+        const auto elapsed =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
+        const auto body = response ? parse_payload(*response) : std::nullopt;
+        const auto code = body ? extract_string(*body, "code") : std::string();
+        std::ostringstream diagnostic;
+        diagnostic << "[rpc] operation=" << rpc_diagnostic_label(type) << " correlation=" << corr
+                   << " elapsed_ms=" << elapsed
+                   << " response=" << (response ? rpc_diagnostic_label(extract_type(*response)) : "missing")
+                   << " code=" << (!body ? "missing" : code.empty() ? "none" : rpc_diagnostic_label(code));
+        static std::mutex rpc_diagnostic_mutex;
+        const std::lock_guard lock(rpc_diagnostic_mutex);
+        std::clog << diagnostic.str() << '\n';
+    }
     const auto* diagnostics = std::getenv("TELEGRAM_BUSINESS_HOURS_DIAGNOSTICS");
     if (diagnostics && std::string_view(diagnostics) == "1" &&
         (type.starts_with("business_hours_") || type == "business_timezones_request" ||

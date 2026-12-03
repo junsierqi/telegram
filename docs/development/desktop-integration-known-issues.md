@@ -68,3 +68,98 @@ default so a future failure includes client operation, correlation, elapsed time
 response type/code, entitlement and timezone count. An explicit environment
 value still overrides this test default. Normal program launches keep diagnostics
 disabled. This improves failure evidence and is not a Business Hours fix.
+
+## Correlated unexpected errors and optional RPC tracing
+
+An owned TCP probe with an injected unexpected application exception reproduced
+a separate error-boundary defect: the request used `rpc_owned_exception`, but
+the handler replied on `corr_transport_error`. The portable SDK waits for its
+own request correlation, so that otherwise valid error could only become a
+transport timeout. The handler now preserves a nonempty string correlation of
+at most 256 characters without NUL. It resets parsed request state for every
+frame; malformed JSON or invalid correlation uses `corr_transport_error` and
+cannot inherit a previous request. Public errors use the existing `unknown`
+code and a generic message without internal exception text. Normal application
+error responses and authenticated route registration are unchanged.
+
+`python scripts/validate_control_plane_errors.py --binary <app_chat>` verifies
+the actual TCP boundary, consecutive/malformed inputs, connection recovery and
+the actual Qt-free SDK. It injects a known unexpected exception; this is not
+proof that such an exception caused the historical failures above. The original
+and repaired observations are retained in
+`artifacts/dispatch-error-correlation-original.json` and
+`artifacts/dispatch-error-correlation-fixed.json`.
+
+Set `TELEGRAM_RPC_DIAGNOSTICS=1` for optional client/server tracing. The client
+logs operation, its generated RPC correlation, elapsed milliseconds, response
+type and error code. The server logs dispatch entry/exit, exception type,
+enqueue byte count and connection abort. It records only recognized operation
+types, numeric `rpc_` correlations or the generic transport-error correlation;
+push correlations are replaced by `<push>` and other opaque correlations by
+`<opaque>`. Payloads, credentials, account identifiers, raw frames and exception
+messages are omitted. A failed diagnostic sink cannot fail an otherwise valid
+request. Ordinary launches keep tracing disabled, and existing scoped Business
+Hours diagnostics remain available.
+
+The owned desktop workflow validator enables this flag by default for its
+server and child clients; an explicit environment value still takes precedence.
+No RPC deadline, automatic retry, receipt or UI layout policy changes. These
+diagnostics locate future failures and do not close an intermittent issue from
+a passing rerun.
+
+The call-message milestone also retained an initial ordinary-deletion failure
+and another Business Hours timezone timeout in
+`artifacts/call-message-integration-worktree-original-delete-failure.log` and
+`artifacts/call-message-integration-worktree-original-workflows-failure.log`.
+Both final working-tree and complete-index candidate runs passed 130 workflows.
+Their initial failures remain causally unresolved; the correlated-error repair
+must not be described as their cause or fix without matching evidence.
+
+## Cold timezone catalog readiness
+
+The expanded trace later reproduced a loading failure with a distinct measured
+boundary: `business_timezones_request` on `rpc_1346` took 4198 ms in server
+dispatch, while the client expired its unchanged deadline at 3001 ms. The
+response was eventually enqueued; no dispatch exception preceded it. The
+original evidence is retained in
+`artifacts/rpc-error-boundary-worktree-timezone-cold-original.log`.
+
+An independent actual-construction/authenticated-TCP probe observed zero catalog
+loads before serving and one after the first timezone request. The existing
+lazy catalog enumerated zone files and constructed `ZoneInfo` objects within
+that request. The 4198 ms measurement covers the whole dispatch; it does not
+separately measure each catalog-loading step or establish every historical
+timeout's cause.
+
+`BusinessHoursService` now prepares the existing cached zone objects during
+initialization, before its containing application can be exposed by the TCP
+server. Cold initialization can take time; it is not presented as a ready
+listener. Query offsets are still calculated from each request's current
+instant, so DST is not frozen at startup. No deadline, default zone list,
+schedule, retry or persistence policy changes.
+
+`python scripts/validate_business_hours.py` now includes a deterministic cold
+readiness regression before its existing SQLite/JSON schedule checks. The new
+test failed against lazy initialization before the repair. It verifies that
+catalog I/O finishes before serving, makes actual first/repeated authenticated
+timezone requests with further enumeration forbidden, checks winter/summer
+offsets, and verifies reuse by another application instance. Observed before
+and after probes are retained in
+`artifacts/timezone-catalog-readiness-original.json` and
+`artifacts/timezone-catalog-readiness-fixed.json`.
+
+This removes cold catalog filesystem work from the measured request path.
+Final working-tree and complete-index candidate desktop runs each passed
+130/130 workflows. Their first timezone queries measured respectively
+2 ms and 2 ms in server dispatch, and
+8 ms and 9 ms at the client. These are observed samples, not latency guarantees.
+Both sources also passed the persistent TCP/SDK error/recovery and cold-readiness
+tests, existing business schedule/DST and linked-call integration. Unrelated
+account retry, published-schedule and ordinary-deletion observations remain
+open. Hosted CI and native devices are unverified.
+
+CI now runs the actual portable SDK boundary checks on its four host jobs,
+prepares Python and validator dependencies before service checks, installs the
+service's declared `tzdata>=2024.1` dependency, and builds the Linux service-chain
+target before commands use it. Source/YAML ordering was checked locally;
+this does not claim a hosted CI run.

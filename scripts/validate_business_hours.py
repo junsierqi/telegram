@@ -12,6 +12,36 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.validate_connection_resume import Peer, local_server
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
+from server.server.services import business_hours as business_hours_module
+
+
+def verify_catalog_readiness() -> None:
+    business_hours_module._timezones.cache_clear()
+    now = [datetime(2026, 1, 15, tzinfo=timezone.utc).timestamp()]
+    try:
+        with patch.object(business_hours_module, "available_timezones",
+                          wraps=business_hours_module.available_timezones) as enumeration:
+            app = ServerApplication(clock=lambda: now[0])
+            assert enumeration.call_count == 1, "Cold timezone catalog was not prepared before serving"
+            with patch.object(business_hours_module, "available_timezones",
+                              side_effect=AssertionError("Zone-file enumeration occurred after readiness")):
+                with local_server(app) as address, Peer(address) as alice:
+                    alice.login("alice")
+                    reply = alice.request(MessageType.BUSINESS_TIMEZONES_REQUEST, {})
+                    assert reply["type"] == "business_timezones_response"
+                    winter = {item["id"]: item["utc_offset"] for item in reply["payload"]["timezones"]}
+                    assert winter["America/New_York"] == -5 * 3600 and winter["UTC"] == 0
+                    now[0] = datetime(2026, 7, 15, tzinfo=timezone.utc).timestamp()
+                    reply = alice.request(MessageType.BUSINESS_TIMEZONES_REQUEST, {})
+                    summer = {item["id"]: item["utc_offset"] for item in reply["payload"]["timezones"]}
+                    assert summer["America/New_York"] == -4 * 3600 and summer["UTC"] == 0
+                # A second application reuses zone objects without freezing the
+                # request's current instant or repeating filesystem enumeration.
+                ServerApplication(clock=lambda: now[0])
+            assert enumeration.call_count == 1
+    finally:
+        business_hours_module._timezones.cache_clear()
+    print("[ok ] cold timezone I/O finishes before serving; first RPC and DST remain correct")
 
 
 def verify(**storage):
@@ -84,6 +114,7 @@ def verify(**storage):
 
 
 if __name__ == "__main__":
+    verify_catalog_readiness()
     with tempfile.TemporaryDirectory(prefix="telegram-business-hours-") as directory:
         verify(db_file=str(Path(directory) / "hours.sqlite"))
         print("[ok ] SQLite weekly schedule, time zones, DST, conflict, rollback and restart")
