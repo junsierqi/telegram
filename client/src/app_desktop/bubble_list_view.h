@@ -39,6 +39,9 @@
 
 namespace telegram_like::client::app_desktop {
 
+QString native_call_message_title(const calls::CallMessage& action, bool outgoing);
+QString native_call_message_status(qint64 created_at_ms, qint64 duration_ms);
+
 struct NativeGifPreviewInfo {
     int kind=-1; // Unknown=-1, static/non-animation=0, decoded animation=1.
     QSize dimensions;
@@ -111,6 +114,10 @@ public:
         VoiceDocumentRole,
         MusicDocumentRole,
         VideoNoteDocumentRole,
+        CallMessageRole,
+        CallKindRole,
+        CallOutcomeRole,
+        CallDurationRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -205,6 +212,7 @@ public:
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect contactCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect call_card_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
     void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
     QRect photoRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
@@ -238,6 +246,8 @@ private:
     LayoutMetrics measure(const QModelIndex& index, int viewportWidth) const;
     int maxBubbleContentWidth(int viewportWidth) const;
     int topPadding(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    void paint_selection_marker(QPainter& painter, const QRect& row, const QRect& bubble,
+                                const QModelIndex& index) const;
     QString tickGlyph(const QString& tick) const;
     QString formatTime(qint64 ms) const;
 
@@ -302,6 +312,7 @@ signals:
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
+    void callRequested(const QString& message_id);
     void pollRequested(const QString& message_id);
     void checklistRequested(const QString& message_id);
     void olderHistoryRequested();

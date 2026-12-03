@@ -1148,6 +1148,10 @@ struct CallHistoryEntry {
     std::string outcome;
     long long started_at_ms = 0;
     long long duration_ms = 0;
+    std::string conversation_id;
+    std::string message_id;
+    long long ended_at_ms = 0;
+    long long message_version = 0;
 };
 
 struct CallHistoryResult {

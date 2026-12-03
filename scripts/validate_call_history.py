@@ -49,7 +49,12 @@ def check_history(**storage):
         other, = history(bob)["entries"]
         assert own == {"call_id": ended, "peer_user_id": bob.actor, "peer_display_name": "Bob", "outgoing": True,
                        "kind": "video", "outcome": "ended", "started_at_ms": 100000,
-                       "ended_at_ms": 105000, "duration_ms": 4000}
+                       "ended_at_ms": 105000, "duration_ms": 4000,
+                       "conversation_id": "conv_alice_bob",
+                       "message_id": app.state.call_history[ended].message_id,
+                       "message_version": app.state.call_history[ended].message_version}
+        assert own["message_id"] and other["message_id"] == own["message_id"]
+        assert other["conversation_id"] == own["conversation_id"]
         assert other["peer_user_id"] == alice.actor and not other["outgoing"]
         assert history(stranger)["entries"] == []
         assert stranger.request(delete_calls, {"call_id": ended, "for_everyone": True})["payload"]["code"] == "unknown_call"

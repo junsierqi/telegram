@@ -9,7 +9,7 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Callable
 
@@ -32,6 +32,7 @@ from ..protocol import (
     JoinRequestDescriptor,
     JoinRequestListResponsePayload,
     MessageDeletedPayload,
+    MessagesDeletedPayload,
     MessageDeleteBatchResponsePayload,
     MessageDeliverPayload,
     MessageDescriptor,
@@ -49,7 +50,7 @@ from ..protocol import (
     conversation_scope_ids,
 )
 from ..state import (
-    AttachmentRecord, AvatarBlobRecord, ConversationHistoryView, ConversationRecord,
+    AttachmentRecord, AvatarBlobRecord, CallHistoryRecord, ConversationHistoryView, ConversationRecord,
     InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
 )
 from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
@@ -61,6 +62,7 @@ from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
 from .message_privacy import MessagePrivacy
 from .message_deletion_receipts import MessageDeletionReceipts
+from .call_messages import CallMessageIndex, call_message_participant, call_message_payload, linked_call_message
 from .polls import PollsService
 from .group_policy import (
     DEFAULT_GROUP_PERMISSIONS, GROUP_MEDIA_PERMISSIONS_VERSION, GROUP_SLOW_MODE_INTERVALS, SUPPORTED_GROUP_PERMISSIONS,
@@ -120,7 +122,8 @@ class ChatService:
                  on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
                  on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
                  on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
-                 on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None) -> None:
+                 on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None,
+                 on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
@@ -138,6 +141,7 @@ class ChatService:
         self._on_scheduled_delivery = on_scheduled_delivery
         self._on_auto_delete = on_auto_delete
         self._on_history_reopened = on_history_reopened
+        self._on_call_message_deleted = on_call_message_deleted
         self._message_counter = self._next_message_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
@@ -159,6 +163,157 @@ class ChatService:
             if message.get("expires_at_ms") and not message.get("deleted")
         ]
         heapq.heapify(self._expiry)
+
+    @contextmanager
+    def call_history_mutation(self) -> Iterator[None]:
+        # Signaling may own calls_lock before entering here. Chat paths never
+        # acquire calls_lock after these locks, avoiding an inverted order.
+        with (self._membership_lock, self._delivery_lock,
+              self._state.account_settings_lock, self._state.persistence_guard()):
+            yield
+
+    def record_call_result(
+        self, record: CallHistoryRecord,
+    ) -> tuple[CallHistoryRecord, MessageDeliverPayload]:
+        action = call_message_payload({
+            "call_id": record.call_id, "kind": record.kind, "outcome": record.outcome,
+            "duration_ms": record.ended_at_ms - record.accepted_at_ms
+            if record.outcome == "ended" else 0,
+        })
+        if action is None:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid completed call result.")
+        with self.call_history_mutation():
+            participants = [record.caller_user_id, record.callee_user_id]
+            if len(set(participants)) != 2 or any(user not in self._state.users for user in participants):
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            previous = self._state.call_history.get(record.call_id)
+            if previous is not None:
+                linked = linked_call_message(self._state, previous)
+                if (linked is None or replace(previous, conversation_id="", message_id="", message_version=0)
+                        != replace(record, conversation_id="", message_id="", message_version=0)):
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This call result already exists.")
+                conversation, message = linked
+                return previous, MessageDeliverPayload(
+                    conversation.conversation_id, message["message_id"], message["sender_user_id"],
+                    message["text"], created_at_ms=message["created_at_ms"], call_action=action,
+                )
+            conversation = min((item for item in self._state.conversations.values()
+                                if item.effective_peer_kind == "user"
+                                and set(item.participant_user_ids) == set(participants)),
+                               key=lambda item: item.conversation_id, default=None)
+            created = conversation is None
+            if created:
+                conversation = ConversationRecord(
+                    conversation_id="conv_chat_" + secrets.token_hex(16),
+                    participant_user_ids=participants, peer_kind="user",
+                    auto_delete_seconds=self._default_auto_delete(record.caller_user_id),
+                )
+                self._state.conversations[conversation.conversation_id] = conversation
+            now = record.ended_at_ms
+            message = {
+                "message_id": self._allocate_message_id(conversation),
+                "sender_user_id": record.caller_user_id,
+                "text": "Video call" if record.kind == "video" else "Voice call",
+                "created_at_ms": now, "call_action": asdict(action),
+            }
+            if conversation.auto_delete_seconds:
+                message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
+            linked_record = replace(record, conversation_id=conversation.conversation_id,
+                                    message_id=message["message_id"])
+            count, sequence = len(conversation.messages), conversation.change_seq
+            changes = list(conversation.changes)
+            preferences = (self._archive_service.incoming_message(
+                conversation, record.caller_user_id,
+                first=not any(not item.get("scheduled") for item in conversation.messages), now_ms=now,
+            ) if self._archive_service is not None else nullcontext({}))
+            try:
+                with preferences as preference_changes, self._reveal_history(conversation) as reopened:
+                    conversation.messages.append(message)
+                    self._record_change(conversation, kind="message_deliver", message_id=message["message_id"],
+                                        sender_user_id=record.caller_user_id, text=message["text"])
+                    linked_record = replace(linked_record, message_version=conversation.change_seq)
+                    self._state.call_history[record.call_id] = linked_record
+                    self._state.save_runtime_state()
+            except Exception:
+                del conversation.messages[count:]
+                conversation.change_seq, conversation.changes = sequence, changes
+                self._state.call_history.pop(record.call_id, None)
+                if created:
+                    self._state.conversations.pop(conversation.conversation_id, None)
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
+            self._queue_expiration(conversation, message)
+        if self._on_preference_change is not None:
+            for user, value in preference_changes.items():
+                self._on_preference_change(user, value)
+        self._publish_history_reopened(conversation, reopened)
+        return linked_record, MessageDeliverPayload(
+            conversation.conversation_id, message["message_id"], record.caller_user_id,
+            message["text"], created_at_ms=now, call_action=action,
+        )
+
+    @contextmanager
+    def delete_call_messages(
+        self, records: list[CallHistoryRecord], actor: str, for_everyone: bool,
+    ) -> Iterator[None]:
+        # CallSessionService owns call_history_mutation through durable save.
+        affected: dict[str, tuple[ConversationRecord, list[dict]]] = {}
+        message_index: CallMessageIndex = {}
+        for record in records:
+            linked = linked_call_message(self._state, record, message_index)
+            if linked is not None:
+                conversation, message = linked
+                affected.setdefault(conversation.conversation_id, (conversation, []))[1].append(message)
+        snapshots = []
+        views = {}
+        events = []
+        try:
+            for identifier, (conversation, messages) in affected.items():
+                snapshots.append((conversation, conversation.change_seq, list(conversation.changes),
+                                  [(message, dict(message)) for message in messages]))
+                recipients = conversation.participant_user_ids if for_everyone else [actor]
+                for recipient in recipients:
+                    events.append((recipient, MessagesDeletedPayload(
+                        identifier, messages[0]["message_id"], actor,
+                        message_ids=[message["message_id"] for message in messages],
+                    )))
+                if for_everyone:
+                    ids = {message["message_id"] for message in messages}
+                    conversation.changes = [change for change in conversation.changes
+                                            if change.get("message_id") not in ids]
+                    for message in messages:
+                        mid, sender, timestamp = (message["message_id"], message["sender_user_id"],
+                                                  message.get("created_at_ms", 0))
+                        message.clear()
+                        message.update(message_id=mid, sender_user_id=sender, created_at_ms=timestamp,
+                                       text="", deleted=True)
+                        self._record_change(conversation, kind="message_deleted", message_id=mid,
+                                            sender_user_id=actor)
+                else:
+                    key = (actor, identifier)
+                    view = self._state.history_views.get(key)
+                    views[key] = view
+                    hidden = view.hidden_message_ids if view else set()
+                    self._state.history_views[key] = ConversationHistoryView(
+                        actor, identifier, conversation.change_seq + 1,
+                        bool(view and view.hidden_from_list), hidden | {m["message_id"] for m in messages},
+                    )
+                    self._record_change(conversation, kind="conversation_updated")
+            yield
+        except Exception:
+            for conversation, sequence, changes, messages in snapshots:
+                conversation.change_seq, conversation.changes = sequence, changes
+                for message, previous in messages:
+                    message.clear()
+                    message.update(previous)
+            for key, view in views.items():
+                if view is None:
+                    self._state.history_views.pop(key, None)
+                else:
+                    self._state.history_views[key] = view
+            raise
+        if self._on_call_message_deleted is not None:
+            for recipient, event in events:
+                self._on_call_message_deleted(recipient, event)
 
     def describe(self) -> str:
         return "chat service ready for conversation membership, message persistence and fan-out"
@@ -1976,7 +2131,8 @@ class ChatService:
                                     for_everyone: bool) -> list[tuple[str, SavedMessagesHistoryUpdatedPayload]]:
         if not isinstance(conversation_id, str) or type(remove) is not bool or type(for_everyone) is not bool:
             raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-        with self._membership_lock, self._delivery_lock:
+        with (self._membership_lock, self._delivery_lock,
+              self._state.account_settings_lock, self._state.persistence_guard()):
             conversation = self._require_participant(conversation_id, actor)
             direct = conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2
             if not direct and (conversation.effective_peer_kind != "group" or for_everyone or remove):
@@ -2561,7 +2717,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-            if message.get("contact_card"):
+            if message.get("contact_card") or call_message_payload(message.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if not new_text.strip():
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
@@ -2601,7 +2757,8 @@ class ChatService:
         with self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
             message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
-            if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
+            if (message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel"
+                    and not call_message_participant(self._state, conversation, message, actor_user_id)):
                 raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -2614,6 +2771,7 @@ class ChatService:
                     message["deleted"] = True
                     message["text"] = ""
                     message.pop("contact_card", None)
+                    message.pop("call_action", None)
                     message.pop("formatting", None)
                     if not scheduled:
                         self._record_change(
@@ -2673,7 +2831,8 @@ class ChatService:
                     if message.get("scheduled"):
                         raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
                     if (for_everyone and message["sender_user_id"] != actor_user_id
-                            and conversation.effective_peer_kind != "channel"):
+                            and conversation.effective_peer_kind != "channel"
+                            and not call_message_participant(self._state, conversation, message, actor_user_id)):
                         raise ServiceError(ErrorCode.MESSAGE_DELETE_DENIED)
                 receipt = self._deletion_receipts.prepare(
                     actor_user_id, request_id, fingerprint, now_ms,
@@ -2749,16 +2908,17 @@ class ChatService:
 
     @contextmanager
     def _save_message_mutation(self, conversation: ConversationRecord, message: dict):
-        previous = dict(message)
-        sequence, changes = conversation.change_seq, list(conversation.changes)
-        try:
-            yield
-            self._state.save_runtime_state()
-        except Exception:
-            message.clear()
-            message.update(previous)
-            conversation.change_seq, conversation.changes = sequence, changes
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message change. Try again.") from None
+        with self._state.persistence_guard():
+            previous = dict(message)
+            sequence, changes = conversation.change_seq, list(conversation.changes)
+            try:
+                yield
+                self._state.save_runtime_state()
+            except Exception:
+                message.clear()
+                message.update(previous)
+                conversation.change_seq, conversation.changes = sequence, changes
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message change. Try again.") from None
 
     def forward_message(
         self,
@@ -2773,6 +2933,8 @@ class ChatService:
         source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
         if source.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        if call_message_payload(source.get("call_action")) is not None:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
         text = str(source.get("text", ""))
         if not text.strip() and not source.get("attachment_id"):
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
@@ -2839,6 +3001,8 @@ class ChatService:
         message = self._find_visible_message(conversation, message_id, actor_user_id)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        if call_message_payload(message.get("call_action")) is not None:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Reactions are not available for call messages.")
         emoji = emoji.strip()
         if not emoji or len(emoji) > 16:
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
@@ -2891,6 +3055,8 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor_user_id)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            if call_message_payload(message.get("call_action")) is not None:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be pinned.")
             with self._save_message_mutation(conversation, message):
                 message["pinned"] = bool(pinned)
                 self._record_change(
@@ -3214,6 +3380,8 @@ class ChatService:
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
                     document_media=message.get("document_media") if not message.get("deleted") else None,
+                    call_action=call_message_payload(message.get("call_action"))
+                    if not message.get("deleted") else None,
                     story_reply_to_id=str(message.get("story_reply_to_id", "")) if not message.get("deleted") else "",
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),

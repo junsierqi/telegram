@@ -4843,6 +4843,15 @@ backend::CallHistoryResult ControlPlaneClient::list_call_history(const std::stri
         entry.outcome = extract_string(*row, "outcome");
         entry.started_at_ms = extract_number(*row, "started_at_ms");
         entry.duration_ms = extract_number(*row, "duration_ms");
+        const auto conversation = extract_string(*row, "conversation_id");
+        const auto message = extract_string(*row, "message_id");
+        if (!conversation.empty() && !message.empty() && conversation.size() <= 256 && message.size() <= 256
+            && conversation.find('\0') == std::string::npos && message.find('\0') == std::string::npos) {
+            entry.conversation_id = conversation;
+            entry.message_id = message;
+        }
+        entry.ended_at_ms = extract_number(*row, "ended_at_ms");
+        entry.message_version = extract_number(*row, "message_version");
         if (!entry.call_id.empty() && !entry.peer_user_id.empty()) result.entries.push_back(std::move(entry));
     }
     result.next_before = extract_string(*payload, "next_before");

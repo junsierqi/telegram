@@ -283,6 +283,7 @@ class ServerApplication:
             on_scheduled_delivery=self._push_scheduled_delivery,
             on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
+            on_call_message_deleted=self._push_call_message_deleted,
         )
         self.gif_library = GifLibraryService(self.state, attachments, self.chat_service, clock=self.clock)
         self.sticker_library = StickerLibraryService(self.state, attachments, self.chat_service)
@@ -301,7 +302,8 @@ class ServerApplication:
         self.remote_session_service = RemoteSessionService(self.state)
         self.call_session_service = CallSessionService(
             self.state, clock=self.clock, default_relay=call_relay_endpoint,
-            membership_clock=call_membership_clock,
+            membership_clock=call_membership_clock, history_messages=self.chat_service,
+            on_history_message=self._defer_business_reply,
         )
         self.conference_service = ConferenceService(
             self.state, clock=self.clock, relay_endpoint=call_relay_endpoint,
@@ -4203,6 +4205,14 @@ class ServerApplication:
                 conversation_id=delivery.conversation_id, sender_user_id=delivery.sender_user_id,
                 body_summary=notification_text(delivery.text, delivery.formatting),
             )
+
+    def _push_call_message_deleted(self, user_id: str, event: MessageDeletedPayload) -> None:
+        self._fanout_to_users(
+            user_ids=[user_id], origin_session_id="", actor_user_id=event.sender_user_id,
+            message_type=MessageType.MESSAGE_DELETED, payload=event,
+            correlation_id=f"push_call_message_deleted_{event.message_id}",
+            include_hidden_deletions=True,
+        )
 
     def _push_reopened_history(self, user_id: str, descriptor: ConversationDescriptor) -> None:
         self._fanout_to_users(

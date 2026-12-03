@@ -1061,6 +1061,9 @@ class CallHistoryEntryPayload:
     started_at_ms: int
     ended_at_ms: int
     duration_ms: int
+    conversation_id: str = ""
+    message_id: str = ""
+    message_version: int = 0
 
 
 @dataclass(slots=True)
@@ -1435,6 +1438,14 @@ class PollDescriptor:
 
 
 @dataclass(slots=True)
+class CallMessagePayload:
+    call_id: str
+    kind: str
+    outcome: str
+    duration_ms: int
+
+
+@dataclass(slots=True)
 class MessageDescriptor:
     message_id: str
     sender_user_id: str
@@ -1466,6 +1477,7 @@ class MessageDescriptor:
     story_reply_to_id: str = ""
     forwarded_from_name: str = ""
     document_media: dict[str, Any] | None = None
+    call_action: CallMessagePayload | None = None
 
 
 @dataclass(slots=True)
@@ -1766,6 +1778,11 @@ class MessageDeletedPayload:
 
 
 @dataclass(slots=True)
+class MessagesDeletedPayload(MessageDeletedPayload):
+    message_ids: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class MessageForwardRequestPayload:
     source_conversation_id: str
     source_message_id: str
@@ -1947,6 +1964,7 @@ class MessageDeliverPayload:
     story_reply_to_id: str = ""
     forwarded_from_name: str = ""
     document_media: dict[str, Any] | None = None
+    call_action: CallMessagePayload | None = None
 
 
 @dataclass(slots=True)

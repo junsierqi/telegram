@@ -218,6 +218,9 @@ class CallHistoryRecord:
     accepted_at_ms: int
     ended_at_ms: int
     hidden_for_user_ids: list[str] = field(default_factory=list)
+    conversation_id: str = ""
+    message_id: str = ""
+    message_version: int = 0
 
 
 @dataclass(slots=True)

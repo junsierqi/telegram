@@ -779,8 +779,13 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             return tag == conv->group_member_tags.tags.end()
                 ? name : QStringLiteral("%1 · %2").arg(name, QString::fromStdString(tag->second));
         }
+        case CallMessageRole: return !m.deleted && m.call_action.has_value();
+        case CallKindRole: return m.call_action ? QString::fromStdString(m.call_action->kind) : QString();
+        case CallOutcomeRole: return m.call_action ? QString::fromStdString(m.call_action->outcome) : QString();
+        case CallDurationRole: return m.call_action ? qint64(m.call_action->duration_ms) : qint64(0);
         case TextRole:
             if (m.deleted) return QStringLiteral("<deleted>");
+            if (m.call_action) return native_call_message_title(*m.call_action, m.sender_user_id == current_user_id_);
             if (const auto& card=m.contact_card) {
                 auto title=QString::fromStdString(card->display_name);
                 if(!card->username.empty()) title+=QStringLiteral("\n@")+QString::fromStdString(card->username);
@@ -860,6 +865,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             if(target<0) return QStringLiteral("Message unavailable");
             const auto& other=messages_[target];
             if(other.deleted) return QStringLiteral("Deleted message");
+            if (other.call_action) return native_call_message_title(*other.call_action, other.sender_user_id == current_user_id_);
             if(other.formatting.has_spoilers()) return QStringLiteral("Spoiler");
             if(const auto summary=presentation::message_media_summary(other))return *summary;
             if(other.text.empty() && !other.attachment_id.empty()) return other.inline_mime().rfind("audio/",0)==0 ? QStringLiteral("Voice message") : other.inline_mime().rfind("image/",0)==0 ? QStringLiteral("Photo") : QString::fromStdString(other.filename);
@@ -994,6 +1000,10 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {StickerDocumentRole,"stickerDocument"},{StickerLoadedRole,"stickerLoaded"},{StickerErrorRole,"stickerError"},{StickerAltRole,"stickerAlt"},{StickerSetIdRole,"stickerSetId"},
         {VoiceDocumentRole, "voiceDocument"}, {MusicDocumentRole, "musicDocument"},
         {VideoNoteDocumentRole, "videoNoteDocument"},
+        {CallMessageRole, "callMessage"},
+        {CallKindRole, "callKind"},
+        {CallOutcomeRole, "callOutcome"},
+        {CallDurationRole, "callDuration"},
         {SizeBytesRole,     "sizeBytes"},
         {BottomViewsRole,   "bottomViews"},
         {BottomRepliesRole, "bottomReplies"},
@@ -1014,6 +1024,29 @@ QString BubbleMessageModel::messageIdAt(int row) const {
 // ============================================================
 // BubbleDelegate
 // ============================================================
+
+QString native_call_message_title(const calls::CallMessage& action, bool outgoing) {
+    if (!calls::valid_call_message(action)) {
+        return {};
+    }
+    const bool missed = action.outcome == "missed" || action.outcome == "canceled";
+    const auto prefix = outgoing ? missed ? QStringLiteral("Canceled") : QStringLiteral("Outgoing")
+        : missed ? QStringLiteral("Missed") : action.outcome == "declined" ? QStringLiteral("Declined")
+        : QStringLiteral("Incoming");
+    return prefix + (action.kind == "video" ? QStringLiteral(" video call") : QStringLiteral(" call"));
+}
+
+QString native_call_message_status(qint64 created_at_ms, qint64 duration_ms) {
+    auto result = QLocale().toString(QDateTime::fromMSecsSinceEpoch(created_at_ms).time(), QLocale::ShortFormat);
+    const auto seconds = duration_ms / 1000;
+    if (seconds > 0) {
+        const auto duration = seconds > 59
+            ? QStringLiteral("%1 min %2 s").arg(seconds / 60).arg(seconds % 60)
+            : QStringLiteral("%1 %2").arg(seconds).arg(seconds == 1 ? QStringLiteral("second") : QStringLiteral("seconds"));
+        result += QStringLiteral(", ") + duration;
+    }
+    return result;
+}
 
 BubbleDelegate::BubbleDelegate(QObject* parent) : QStyledItemDelegate(parent) {}
 
@@ -1241,6 +1274,20 @@ int BubbleDelegate::maxBubbleContentWidth(int viewportWidth) const {
     return std::clamp(w, kMinBubbleWidth, kMaxBubbleWidth);
 }
 
+QRect BubbleDelegate::call_card_rect(const QStyleOptionViewItem& original, const QModelIndex& index) const {
+    if (!index.isValid() || !index.data(BubbleMessageModel::CallMessageRole).toBool()) {
+        return {};
+    }
+    const auto size = measure(index, original.rect.width()).bubbleSize;
+    const auto top = original.rect.top() + topPadding(original, index) + message_top_padding(index);
+    const bool outgoing = index.data(BubbleMessageModel::OutgoingRole).toBool();
+    const int avatar_space = index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty()
+        ? 0 : kAvatarSize + kAvatarBubbleGap;
+    return QRect(outgoing ? original.rect.right() - kSideMargin - size.width()
+                          : original.rect.left() + kSideMargin + avatar_space,
+                 top, size.width(), size.height());
+}
+
 QString BubbleDelegate::tickGlyph(const QString& tick) const {
     if (tick == QLatin1String("pending")) return QString::fromUtf8("\xe2\x8c\x9b");        // ⌛
     if (tick == QLatin1String("failed"))  return QString::fromUtf8("\xe2\x9c\x95");        // ✕
@@ -1257,6 +1304,19 @@ QString BubbleDelegate::formatTime(qint64 ms) const {
 BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
                                                       int viewportWidth) const {
     LayoutMetrics m;
+    if (index.data(BubbleMessageModel::CallMessageRole).toBool()) {
+        const auto title = index.data(BubbleMessageModel::TextRole).toString();
+        const auto status = native_call_message_status(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong(),
+                                                      index.data(BubbleMessageModel::CallDurationRole).toLongLong());
+        const int text_width = std::max(QFontMetrics(base_font(13, true)).horizontalAdvance(title),
+                                       16 + 4 + QFontMetrics(base_font(13)).horizontalAdvance(status));
+        const int width = std::max(240, 16 + text_width + 8 + 36 + 12);
+        const int avatar_space = index.data(BubbleMessageModel::AvatarSeedRole).toString().isEmpty()
+            ? 0 : kAvatarSize + kAvatarBubbleGap;
+        m.bubbleSize = QSize(std::min(width, std::max(1, viewportWidth - 2 * kSideMargin - avatar_space)), 56);
+        m.footerHeight = 0;
+        return m;
+    }
     const bool sticker=index.data(BubbleMessageModel::StickerDocumentRole).toBool();
     if(sticker)m.footerHeight=24;
     const bool photo=native_media(index);
@@ -1468,6 +1528,33 @@ QSize BubbleDelegate::sizeHint(const QStyleOptionViewItem& option,
     return QSize(width, rowHeight);
 }
 
+void BubbleDelegate::paint_selection_marker(QPainter& painter, const QRect& row, const QRect& bubble,
+                                            const QModelIndex& index) const {
+    const auto id = index.data(BubbleMessageModel::MessageIdRole).toString();
+    if (selection_progress_ <= 0. || id.isEmpty() || index.data(BubbleMessageModel::DeletedRole).toBool()
+        || sample_system_message(index) || index.data(BubbleMessageModel::PendingRole).toBool()
+        || index.data(BubbleMessageModel::FailedRole).toBool()) {
+        return;
+    }
+    painter.save();
+    painter.setOpacity(selection_progress_);
+    const QRectF circle(row.right() + 1 - 30, bubble.bottom() + 1 - 20 - 5, 20, 20);
+    painter.setPen(QPen(selection_palette_.border, 2));
+    painter.setBrush(native_service_background());
+    painter.drawEllipse(circle);
+    const qreal level = selected_levels_.value(id, selected_ids_.contains(id) ? 1. : 0.);
+    if (level > 0.) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(selection_palette_.active);
+        const qreal radius = 10 * (.3 + .7 * std::min(1., level / .75));
+        painter.drawEllipse(circle.center(), radius, radius);
+        painter.setOpacity(selection_progress_ * level);
+        desktop_assets::native_icon("checkbox_check", 14, selection_palette_.check).paint(
+            &painter, QRect(qRound(circle.left()) + 3, qRound(circle.top()) + 5, 14, 14));
+    }
+    painter.restore();
+}
+
 void BubbleDelegate::paint(QPainter* painter,
                            const QStyleOptionViewItem& original_option,
                            const QModelIndex& index) const {
@@ -1629,6 +1716,44 @@ void BubbleDelegate::paint(QPainter* painter,
             }
             painter->drawPath(arrow);
         }
+    }
+
+    if (index.data(BubbleMessageModel::CallMessageRole).toBool()) {
+        const auto suffix = selected ? QStringLiteral("Selected") : QString();
+        const auto title_key = QString(outgoing ? "historyFileNameOutFg" : "historyFileNameInFg") + suffix;
+        const auto status_key = QString(outgoing ? "mediaOutFg" : "mediaInFg") + suffix;
+        const auto icon_key = QString(outgoing ? "msgFileOutBg" : "msgFileInBg") + suffix;
+        const auto fallback = QColor(outgoing ? palette_.own_bubble_text : palette_.peer_bubble_text);
+        const auto status_ink = native_theme_color(status_key, QColor(palette_.text_muted));
+        const bool video = index.data(BubbleMessageModel::CallKindRole).toString() == QStringLiteral("video");
+        const auto outcome = index.data(BubbleMessageModel::CallOutcomeRole).toString();
+        const bool missed = outcome != QStringLiteral("ended");
+        const auto arrow_key = QString(missed ? "historyCallArrowMissedInFg"
+                                             : outgoing ? "historyCallArrowOutFg" : "historyCallArrowInFg") + suffix;
+        const auto title = index.data(BubbleMessageModel::TextRole).toString();
+        const auto status = native_call_message_status(createdMs,
+            index.data(BubbleMessageModel::CallDurationRole).toLongLong());
+        const int available = std::max(0, bubbleRect.width() - 16 - 8 - 36 - 12);
+        painter->setFont(base_font(13, true));
+        painter->setPen(native_theme_color(title_key, fallback));
+        const auto title_metrics = QFontMetrics(painter->font());
+        painter->drawText(bubbleRect.left() + 16, bubbleRect.top() + 9 + title_metrics.ascent(),
+                          title_metrics.elidedText(title, Qt::ElideRight, available));
+        painter->setFont(base_font(13));
+        painter->setPen(status_ink);
+        const auto status_metrics = QFontMetrics(painter->font());
+        painter->drawText(bubbleRect.left() + 16 + 16 + 4, bubbleRect.top() + 29 + status_metrics.ascent(),
+                          status_metrics.elidedText(status, Qt::ElideRight, std::max(0, available - 20)));
+        desktop_assets::native_icon(missed || !outgoing ? "call_arrow_in" : "call_arrow_out", 16,
+                                    native_theme_color(arrow_key, missed ? QColor("#dd5b4a") : status_ink)).paint(painter,
+            QRect(bubbleRect.left() + 16 - 1, bubbleRect.top() + 29 + 1, 16, 16));
+        desktop_assets::native_icon(video ? "call_camera_active" : "call_answer", 36,
+                                    native_theme_color(icon_key, status_ink)).paint(painter,
+            QRect(bubbleRect.right() + 1 - 12 - 36, bubbleRect.top() + 10, 36, 36));
+        painter->translate(-translation, 0);
+        paint_selection_marker(*painter, option.rect, bubbleRect, index);
+        painter->restore();
+        return;
     }
 
     // ---- inner content ----
@@ -1926,14 +2051,7 @@ void BubbleDelegate::paint(QPainter* painter,
     }
 
     painter->translate(-translation,0);
-    if(selection_progress_>0. && !id.isEmpty() && !deleted && !systemMessage && !index.data(BubbleMessageModel::PendingRole).toBool() && !index.data(BubbleMessageModel::FailedRole).toBool()) {
-        painter->save(); painter->setOpacity(selection_progress_);
-        const QRectF circle(option.rect.right()+1-30,bubbleRect.bottom()+1-20-5,20,20);
-        painter->setPen(QPen(selection_palette_.border,2)); painter->setBrush(native_service_background()); painter->drawEllipse(circle);
-        const qreal level=selected_levels_.value(id,selected ? 1. : 0.);
-        if(level>0.) { painter->setPen(Qt::NoPen); painter->setBrush(selection_palette_.active); const qreal radius=10*(.3+.7*std::min(1.,level/.75)); painter->drawEllipse(circle.center(),radius,radius); painter->setOpacity(selection_progress_*level); desktop_assets::native_icon("checkbox_check",14,selection_palette_.check).paint(painter,QRect(qRound(circle.left())+3,qRound(circle.top())+5,14,14)); }
-        painter->restore();
-    }
+    paint_selection_marker(*painter, option.rect, bubbleRect, index);
     painter->restore();
 }
 
@@ -2452,7 +2570,7 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         option.rect = visualRect(idx);
         overAction = delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
-        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos()) || delegate_->contactCardRect(option,idx).contains(event->pos());
+        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos()) || delegate_->contactCardRect(option,idx).contains(event->pos()) || delegate_->call_card_rect(option,idx).contains(event->pos());
     }
     if (overAction) {
         viewport()->setCursor(Qt::PointingHandCursor);
@@ -2529,6 +2647,11 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
             if(remember) reply_returns_.push_back(origin);
             if(!focusMessage(target)) { if(remember) reply_returns_.removeLast(); emit replyTargetUnavailable(target); }
             event->accept(); return;
+        }
+        if (delegate_->call_card_rect(option, idx).contains(event->pos())) {
+            emit callRequested(model_->messageIdAt(idx.row()));
+            event->accept();
+            return;
         }
         if(delegate_->contactCardRect(option,idx).contains(event->pos())) {
             const auto id = model_->messageIdAt(idx.row());

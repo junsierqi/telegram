@@ -29,6 +29,7 @@ from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets
 from .attachment_store import message_attachment_ids
 from .conference_invitation import ConferenceInvitationService
+from .call_messages import CallMessageIndex, call_history_message_visible
 from .two_fa import TwoFAService, verify_totp
 
 
@@ -230,7 +231,8 @@ class AccountLifecycleService:
             {"device_id": t.device_id, "platform": t.platform, "registered_at_ms": t.registered_at_ms}
             for t in self._state.push_tokens if t.user_id == user_id
         ]
-        with self._state.calls_lock:
+        with self._state.calls_lock, self._state.persistence_guard():
+            message_index: CallMessageIndex = {}
             conferences = [
                 {key: value for key, value in asdict(record).items() if key != "link_hash"}
                 for record in self._state.conferences.values()
@@ -240,6 +242,7 @@ class AccountLifecycleService:
                 {key: value for key, value in asdict(call).items() if key != "hidden_for_user_ids"}
                 for call in self._state.call_history.values()
                 if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
+                and call_history_message_visible(self._state, call, user_id, message_index)
             ]
         with self._state.gif_libraries_lock:
             library = self._state.gif_libraries.get(user_id)

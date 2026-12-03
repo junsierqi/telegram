@@ -32,6 +32,7 @@ REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
     "validate_core_service_chain.py": "core_service_chain_test",
+    "validate_call_messages.py": "call_message_test",
     "validate_cpp_chat_e2e.py": "app_chat",
     "validate_cpp_remote_session.py": "remote_session_smoke",
     "validate_cpp_tls_client.py": "app_chat",
@@ -42,6 +43,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_two_client_flow.py": "app_desktop",
     "validate_desktop_ui_workflows.py": "app_desktop",
     "validate_desktop_call_history.py": "app_desktop",
+    "validate_desktop_call_messages.py": "app_desktop",
     "validate_desktop_message_anchor.py": "app_desktop",
     "validate_desktop_message_deletion.py": "app_desktop",
     "validate_desktop_cold_session_end.py": "app_desktop",
@@ -66,8 +68,8 @@ NEEDS_PLATFORM = {
 
 def find_built_binary(stem: str, roots: list[Path]) -> Path | None:
     filename = stem + (".exe" if sys.platform == "win32" else "")
-    candidates = [root / "client" / "src" / config / filename
-                  for root in roots for config in ("Release", "Debug", "")]
+    candidates = [root / "client" / "src" / directory / config / filename
+                  for root in roots for directory in ("", "core") for config in ("Release", "Debug", "")]
     return max((path for path in candidates if path.is_file()),
                key=lambda path: path.stat().st_mtime_ns, default=None)
 

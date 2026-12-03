@@ -19,6 +19,7 @@ which is acceptable for a real-time channel.
 from __future__ import annotations
 
 import time
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from typing import Callable
 from secrets import token_urlsafe
@@ -27,6 +28,7 @@ from uuid import uuid4
 from ..media_crypto import generate_key_b64
 from ..protocol import (
     CallHistoryEntryPayload,
+    MessageDeliverPayload,
     CallHistoryResponsePayload,
     CallRendezvousInfoPayload,
     CallStatePayload,
@@ -36,6 +38,7 @@ from ..protocol import (
 )
 from ..state import CallHistoryRecord, CallRecord, InMemoryState
 from .call_history_receipts import CallHistoryReceipts
+from .call_messages import CallHistoryMessages, CallMessageIndex, call_history_message_visible
 from .people_privacy import PeoplePrivacy
 
 
@@ -98,9 +101,13 @@ def call_sessions_active(state: InMemoryState, record: CallRecord, *, now_ms: in
 class CallSessionService:
     def __init__(self, state: InMemoryState, *, default_relay: str = "",
                  clock: Callable[[], float] = time.time, ring_timeout_ms: int = 45_000,
-                 membership_clock: Callable[[], float] = time.monotonic) -> None:
+                 membership_clock: Callable[[], float] = time.monotonic,
+                 history_messages: CallHistoryMessages | None = None,
+                 on_history_message: Callable[[MessageDeliverPayload], None] | None = None) -> None:
         self._state = state
         self._history_receipts = CallHistoryReceipts(state)
+        self._history_messages = history_messages
+        self._on_history_message = on_history_message
         self.signaling_lock = state.calls_lock
         self._default_relay = default_relay
         self._clock = clock
@@ -360,7 +367,15 @@ class CallSessionService:
             relay_registration=registration,
         )
 
+    def _history_mutation(self) -> AbstractContextManager[None]:
+        return (self._history_messages.call_history_mutation()
+                if self._history_messages is not None else nullcontext())
+
     def list_history(self, user_id: str, before: str, limit: int) -> CallHistoryResponsePayload:
+        with self.signaling_lock, self._history_mutation(), self._state.persistence_guard():
+            return self._list_history(user_id, before, limit)
+
+    def _list_history(self, user_id: str, before: str, limit: int) -> CallHistoryResponsePayload:
         if (not isinstance(before, str) or len(before) > 72
                 or type(limit) is not int or not 1 <= limit <= 100):
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a valid call history page.")
@@ -370,9 +385,10 @@ class CallSessionService:
             if not separator or not time_text.isascii() or not time_text.isdecimal() or not call_id:
                 raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a valid call history page.")
             cursor = (int(time_text), call_id)
+        message_index: CallMessageIndex = {}
         records = sorted(
             (record for record in self._state.call_history.values()
-             if self._history_visible(record, user_id)
+             if self._history_visible(record, user_id, message_index)
              and (cursor is None or (record.ended_at_ms, record.call_id) < cursor)),
             key=lambda record: (record.ended_at_ms, record.call_id), reverse=True,
         )
@@ -413,12 +429,12 @@ class CallSessionService:
 
     def delete_history(self, user_id: str, call_id: str, delete_all: bool,
                        for_everyone: bool) -> dict[str, list[str]]:
-        with self.signaling_lock:
+        with self.signaling_lock, self._history_mutation(), self._state.account_settings_lock:
             return self._delete_history_selection(user_id, call_id, delete_all, for_everyone)
 
     def delete_history_batch(self, user_id: str, call_ids: list[str],
                              for_everyone: bool, *, request_id: str = "") -> dict[str, list[str]]:
-        with self.signaling_lock, self._state.account_settings_lock:
+        with self.signaling_lock, self._history_mutation(), self._state.account_settings_lock:
             return self._delete_history_selection(user_id, "", False, for_everyone, call_ids, request_id)
 
     def _delete_history_selection(self, user_id: str, call_id: str, delete_all: bool,
@@ -440,19 +456,22 @@ class CallSessionService:
             fingerprint = self._history_receipts.fingerprint(selected, for_everyone)
             if self._history_receipts.replayed(user_id, request_id, fingerprint, self._now_ms()):
                 return {user_id: list(selected)}
+        message_index: CallMessageIndex = {}
         if delete_all:
-            records = [record for record in self._state.call_history.values() if self._history_visible(record, user_id)]
+            records = [record for record in self._state.call_history.values() if self._history_visible(record, user_id, message_index)]
         else:
             records = []
             # Authorize the whole selection before changing any record.
             for identifier in selected or [call_id]:
                 record = self._state.call_history.get(identifier)
-                if record is None or not self._history_visible(record, user_id):
+                if record is None or not self._history_visible(record, user_id, message_index):
                     raise ServiceError(ErrorCode.UNKNOWN_CALL)
                 records.append(record)
         receipt = (self._history_receipts.prepare(user_id, request_id, fingerprint, self._now_ms())
                    if request_id else None)
-        with self._state.persistence_guard():
+        message_changes = (self._history_messages.delete_call_messages(records, user_id, for_everyone)
+                           if self._history_messages is not None else nullcontext())
+        with self._state.persistence_guard(), message_changes:
             changes: dict[str, list[str]] = {user_id: []}
             for record in records:
                 participants = [record.caller_user_id, record.callee_user_id]
@@ -484,17 +503,23 @@ class CallSessionService:
             accepted_at_ms=record.accepted_at_ms,
             ended_at_ms=max(record.started_at_ms, record.accepted_at_ms, self._now_ms()),
         )
-        with self._state.persistence_guard():
-            self._state.call_history[record.call_id] = history
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                self._state.call_history.pop(record.call_id, None)
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
+        delivery = None
+        if self._history_messages is not None:
+            history, delivery = self._history_messages.record_call_result(history)
+        else:
+            with self._state.persistence_guard():
+                self._state.call_history[record.call_id] = history
+                try:
+                    self._state.save_runtime_state()
+                except Exception:
+                    self._state.call_history.pop(record.call_id, None)
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save the call result. Try again.") from None
         record.state = outcome
         record.finished_at_ms = history.ended_at_ms
         record.relay_key_b64 = ""
         self._remove_pending(record)
+        if delivery is not None and self._on_history_message is not None:
+            self._on_history_message(delivery)
 
     def _now_ms(self) -> int:
         return int(self._clock() * 1000)
@@ -502,9 +527,13 @@ class CallSessionService:
     def _ring_expired(self, record: CallRecord, now_ms: int) -> bool:
         return now_ms - record.started_at_ms >= self._ring_timeout_ms
 
-    @staticmethod
-    def _history_visible(record: CallHistoryRecord, user_id: str) -> bool:
-        return user_id in (record.caller_user_id, record.callee_user_id) and user_id not in record.hidden_for_user_ids
+    def _history_visible(
+        self, record: CallHistoryRecord, user_id: str,
+        message_index: CallMessageIndex | None = None,
+    ) -> bool:
+        return (user_id in (record.caller_user_id, record.callee_user_id)
+                and user_id not in record.hidden_for_user_ids
+                and call_history_message_visible(self._state, record, user_id, message_index))
 
     def _history_entry(self, record: CallHistoryRecord, user_id: str) -> CallHistoryEntryPayload:
         outgoing = record.caller_user_id == user_id
@@ -516,6 +545,8 @@ class CallSessionService:
             outgoing=outgoing, kind=record.kind, outcome=record.outcome,
             started_at_ms=record.started_at_ms, ended_at_ms=record.ended_at_ms,
             duration_ms=record.ended_at_ms - record.accepted_at_ms if record.outcome == _ENDED else 0,
+            conversation_id=record.conversation_id, message_id=record.message_id,
+            message_version=record.message_version,
         )
 
     # ---- signaling internals ----

@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string_view>
 #include <utility>
+#include <unordered_set>
 
 namespace telegram_like::client::chat {
 
@@ -691,8 +692,49 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
     }
 
     if (type == "message_deleted") {
-        apply_message_deleted(conversation_id,
-                              extract_payload_string(envelope_json, "message_id"));
+        JsonValue root;
+        if (!JsonParser(envelope_json).parse(root) || !root.is_object()) {
+            return;
+        }
+        const auto* payload = find_member(*root.as_object(), "payload");
+        if (!payload || !payload->is_object()) {
+            return;
+        }
+        const auto& fields = *payload->as_object();
+        const auto* batch = find_member(fields, "message_ids");
+        if (!batch) {
+            apply_message_deleted(conversation_id, string_or_empty(fields, "message_id"));
+            return;
+        }
+        if (!batch->is_array() || batch->as_array()->empty() || batch->as_array()->size() > 10000) {
+            return;
+        }
+        std::unordered_set<std::string> identifiers;
+        identifiers.reserve(batch->as_array()->size());
+        for (const auto& value : *batch->as_array()) {
+            if (!value.is_string() || value.as_string()->empty() || value.as_string()->size() > 256 ||
+                value.as_string()->find('\0') != std::string::npos ||
+                !identifiers.insert(*value.as_string()).second) {
+                return;
+            }
+        }
+        if (!identifiers.contains(string_or_empty(fields, "message_id"))) {
+            return;
+        }
+        const auto peer = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& item) {
+            return item.conversation_id == conversation_id;
+        });
+        if (peer == conversations_.end()) {
+            return;
+        }
+        auto& deleted = deleted_message_ids_[conversation_id];
+        deleted.insert(identifiers.begin(), identifiers.end());
+        for (auto& item : peer->messages) {
+            if (identifiers.contains(item.message_id)) {
+                item.deleted = true;
+                preserve_message_deletion(item);
+            }
+        }
         return;
     }
 

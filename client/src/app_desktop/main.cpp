@@ -34,6 +34,7 @@
 #include "app_desktop/tests/message_anchor_smoke.h"
 #include "app_desktop/tests/session_end_smoke.h"
 #include "app_desktop/tests/message_deletion_smoke.h"
+#include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -381,6 +382,7 @@ struct Args {
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
     bool ui_message_deletion_smoke = false;
+    bool ui_call_message_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -1619,12 +1621,41 @@ class NativeTimelineSelectionBar final : public QWidget {
 public:
     NativeTimelineSelectionButton *sendNow,*remove,*cancel;
     explicit NativeTimelineSelectionBar(QWidget* parent=nullptr):QWidget(parent) { setObjectName("scheduledSelectionHeader"); setFixedHeight(54); sendNow=new NativeTimelineSelectionButton("SEND NOW",false,this); sendNow->setObjectName("selectionSendNow"); remove=new NativeTimelineSelectionButton("DELETE",false,this); remove->setObjectName("selectionDelete"); cancel=new NativeTimelineSelectionButton("CANCEL",true,this); cancel->setObjectName("selectionCancel"); hide(); }
-    void setCount(int count,bool canDelete,bool busy,bool scheduled=true) { sendNow->setLabel(scheduled ? "SEND NOW" : "FORWARD"); sendNow->setCount(count); remove->setCount(count); cancel->setCount(count); remove->setVisible(canDelete); sendNow->setEnabled(!busy); remove->setEnabled(!busy); arrange(); }
+    void setCount(int count, bool canDelete, bool busy, bool scheduled = true, bool can_forward = true) {
+        sendNow->setLabel(scheduled ? "SEND NOW" : "FORWARD");
+        sendNow->setCount(count);
+        remove->setCount(count);
+        cancel->setCount(count);
+        sendNow->setVisible(scheduled || can_forward);
+        remove->setVisible(canDelete);
+        sendNow->setEnabled(!busy && (scheduled || can_forward));
+        remove->setEnabled(!busy);
+        arrange();
+    }
 protected:
     void resizeEvent(QResizeEvent* event) override { QWidget::resizeEvent(event); arrange(); }
     void paintEvent(QPaintEvent*) override { QPainter p(this); p.fillRect(rect(),native_resolved_color("windowBg",Qt::white)); }
 private:
-    void arrange() { if(!sendNow) return; const int left=window()->width()<641 ? 10 : 11,clearWidth=cancel->naturalWidth(); const int content=sendNow->contentWidth()+(remove->isHidden() ? 0 : remove->contentWidth()); const int remaining=width()-content-clearWidth-left-30; const int extra=std::clamp(remaining/2,0,34); const int sendWidth=sendNow->contentWidth()+extra; sendNow->setGeometry(left,10,sendWidth,34); if(!remove->isHidden()) remove->setGeometry(left+sendWidth+10,10,remove->contentWidth()+extra,34); cancel->setGeometry(width()-10-clearWidth,10,clearWidth,34); sendNow->setOuterCorners(8,remove->isHidden() ? 8 : 3); remove->setOuterCorners(3,8); cancel->setOuterCorners(3,3); }
+    void arrange() {
+        if (!sendNow) {
+            return;
+        }
+        const int left = window()->width() < 641 ? 10 : 11;
+        const int clear_width = cancel->naturalWidth();
+        const bool has_send = !sendNow->isHidden();
+        const bool has_delete = !remove->isHidden();
+        const int content = (has_send ? sendNow->contentWidth() : 0) + (has_delete ? remove->contentWidth() : 0);
+        const int remaining = width() - content - clear_width - left - 30;
+        const int extra = std::clamp(remaining / 2, 0, 34);
+        const int send_width = has_send ? sendNow->contentWidth() + extra : 0;
+        sendNow->setGeometry(left, 10, send_width, 34);
+        if (has_delete) {
+            remove->setGeometry(left + (has_send ? send_width + 10 : 0), 10, remove->contentWidth() + extra, 34);
+        }
+        cancel->setGeometry(width() - 10 - clear_width, 10, clear_width, 34);
+        sendNow->setOuterCorners(8, has_delete ? 3 : 8);
+        remove->setOuterCorners(has_send ? 3 : 8, 8);
+    }
 };
 
 // TopBarSuggestionContent, pinned dialogs_top_bar_suggestion_content.cpp.
@@ -3431,6 +3462,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-call-message-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_call_message_smoke = true;
         } else if (arg == "--ui-message-deletion-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_message_deletion_smoke = true;
@@ -9832,7 +9866,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_message_deletion_smoke) {
+                if (args_.ui_call_message_smoke) {
+                    run_call_message_workflow_smoke();
+                } else if (args_.ui_message_deletion_smoke) {
                     run_message_deletion_workflow_smoke();
                 } else if (args_.ui_session_end_smoke) {
                     run_session_end_workflow_smoke();
@@ -10013,6 +10049,25 @@ public:
                 NativeMessageMenu menu(this);
                 populate_message_context_menu(&menu,message_id);
                 menu.exec(globalPos);
+            });
+        QObject::connect(messages_, &desktop_ui::BubbleListView::callRequested, this,
+            [this](const QString& id) {
+                const auto* conversation = store_.selected_conversation();
+                if (!client_ || !conversation || conversation->peer_kind != "user") {
+                    return;
+                }
+                const auto message = std::find_if(conversation->messages.begin(), conversation->messages.end(),
+                    [&](const auto& item) { return qstr(item.message_id) == id && !item.deleted && item.call_action; });
+                if (message == conversation->messages.end()) {
+                    return;
+                }
+                const auto peer = std::find_if(conversation->participant_user_ids.begin(),
+                    conversation->participant_user_ids.end(), [&](const auto& user) {
+                        return user != store_.current_user_id();
+                    });
+                if (peer != conversation->participant_user_ids.end()) {
+                    show_call_window(false, {}, qstr(*peer), message->call_action->kind == "video");
+                }
             });
         QObject::connect(save_attachment_, &QPushButton::clicked, [this] { save_attachment(); });
         QObject::connect(refresh_devices_, &QPushButton::clicked, [this] { refresh_devices(); });
@@ -10683,6 +10738,7 @@ private:
         int direction=0,count=1; // In, Out, Missed; grouped calls on the same day.
         bool video=false;
         std::vector<std::string> call_ids;
+        long long message_version = 0;
     };
 
     void prepare_preview_call_history() {
@@ -11306,6 +11362,16 @@ private:
                 }
                 for (const auto& group : *groups) {
                     auto entry = *records.at(group.call_ids.front());
+                    for (const auto& id : group.call_ids) {
+                        const auto& candidate = *records.at(id);
+                        if (!entry.conversation.isEmpty() && candidate.conversation == entry.conversation &&
+                            candidate.message_version > entry.message_version) {
+                            entry.message = candidate.message;
+                            entry.message_version = candidate.message_version;
+                            entry.time = candidate.time;
+                            entry.video = candidate.video;
+                        }
+                    }
                     entry.count = static_cast<int>(group.call_ids.size());
                     entry.call_ids = group.call_ids;
                     view->entries.push_back(std::move(entry));
@@ -11353,7 +11419,11 @@ private:
                         entry.id = qstr(row.call_id);
                         entry.peer = qstr(row.peer_user_id);
                         entry.name = qstr(row.peer_display_name);
-                        entry.time = QDateTime::fromMSecsSinceEpoch(row.started_at_ms);
+                        entry.conversation = qstr(row.conversation_id);
+                        entry.message = qstr(row.message_id);
+                        entry.message_version = row.message_version;
+                        entry.time = QDateTime::fromMSecsSinceEpoch(
+                            !row.message_id.empty() && row.ended_at_ms > 0 ? row.ended_at_ms : row.started_at_ms);
                         entry.direction = row.outgoing ? 1 : row.outcome == "ended" ? 0 : 2;
                         entry.video = row.kind == "video";
                         view->records.push_back(std::move(entry));
@@ -12531,7 +12601,16 @@ private:
         const auto selected=messages_->selectedMessageIds();
         if(selected.contains(messageId)) {
             const auto selectionValid=ordinary_message_context(selected,true);
-            addShared("Forward Selected","forward",[this,selectionValid,selected] { if(selectionValid()) forward_messages(selected); });
+            const bool forwardable = std::none_of(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+                return selected.contains(qstr(item.message_id)) && item.call_action.has_value();
+            });
+            if (forwardable) {
+                addShared("Forward Selected", "forward", [this, selectionValid, selected] {
+                    if (selectionValid()) {
+                        forward_messages(selected);
+                    }
+                });
+            }
             if(std::all_of(selected.begin(),selected.end(),[this](const auto& id) { return can_delete_message_locally(id); })) add("Delete Selected","delete",[this,selectionValid,selected] { if(selectionValid()) delete_messages_action(selected,true); });
             add("Clear Selection","header_checklist",[this,selectionValid] { if(selectionValid()) messages_->clearMessageSelection(); });
             return;
@@ -12552,7 +12631,7 @@ private:
         }
         constexpr qint64 read_time_window_ms = 7LL * 24 * 60 * 60 * 1000;
         if (uses_project_backend() && peer->peer_kind == "user" && !is_saved_messages_peer(*peer)
-            && message->sender_user_id == user && !message->scheduled
+            && message->sender_user_id == user && !message->scheduled && !message->call_action
             && message->delivery_state != "pending" && message->delivery_state != "failed"
             && message->created_at_ms > QDateTime::currentMSecsSinceEpoch() - read_time_window_ms) {
             const auto marker = std::find_if(peer->read_markers.begin(), peer->read_markers.end(), [&user](const auto& value) {
@@ -12585,7 +12664,7 @@ private:
         }
         add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
         const bool own=can_modify_message(str(messageId));
-        if(own && !message->contact_card && !message->poll && !message->checklist) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
+        if(own && !message->contact_card && !message->poll && !message->checklist && !message->call_action) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
         if (message->poll) add("View poll", "poll", [this, messageId] { show_poll_results(messageId); });
         if (message->checklist) add("Open checklist", "header_checklist", [this, messageId] { show_checklist_tasks(messageId); });
         if(const auto& card=message->contact_card; card && !card->user_id.empty()) {
@@ -12594,14 +12673,14 @@ private:
             });
         }
         const bool pinned=message->pinned;
-        add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
+        if (!message->call_action) add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
         const auto attachment=attachment_id_for_message(messageId);
         if(!attachment.isEmpty()) {
             addShared("Save As...",message->inline_mime().rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
             if(message->inline_mime().rfind("image/",0)==0) addShared("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
         }
         if(!message->text.empty()) addShared("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
-        addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
+        if (!message->call_action) addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
         const bool canDelete=own || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer);
         if(canDelete) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
         // HistoryItem::suggestReport: regular incoming bot/channel messages.
@@ -12613,7 +12692,7 @@ private:
         if(reportable) add("Report","header_report",[this,messageId] { show_native_report_dialog({messageId}); });
         if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && !is_sample_message_prefix(message->text,"[system]")) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
         // The source selector floats above the menu body inside the same popup.
-        add_quick_reaction_selector(menu,messageId);
+        if (!message->call_action) add_quick_reaction_selector(menu,messageId);
     }
 
     QAction* add_peer_menu_action(QMenu* menu,const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
@@ -14316,6 +14395,10 @@ private:
             watch_project_presence();
             refresh_project_presence();
             refresh_project_peer_profile_sections();
+        }
+        if (type == "message_deleted" || type == "conversation_history_updated"
+            || type == "saved_messages_history_updated") {
+            refresh_open_call_history();
         }
         if(update) { save_cache(); render_store(); }
     }
@@ -37161,6 +37244,49 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_call_message_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::CallMessageSmokeActions actions;
+            actions.host = this;
+            actions.timeline = messages_;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.open_calls = [this] {
+                show_calls_dialog();
+                return qobject_cast<QDialog*>(first_top_level("callsModal"));
+            };
+            actions.current_call = [this] {
+                return native_call_session_ ? qstr(native_call_session_->id) : QString();
+            };
+            actions.latest_message = [this](const QStringList& ids) {
+                const auto* peer = store_.selected_conversation();
+                if (peer) {
+                    for (auto message = peer->messages.rbegin(); message != peer->messages.rend(); ++message) {
+                        if (!message->deleted && ids.contains(qstr(message->message_id))) {
+                            return qstr(message->message_id);
+                        }
+                    }
+                }
+                return QString();
+            };
+            actions.confirm_delete = [](QDialog* dialog) {
+                auto* page = dynamic_cast<NativeMessageDialog*>(dialog);
+                if (!page || !page->standardButton(QMessageBox::Yes)) {
+                    throw std::runtime_error("Native call deletion confirm missing");
+                }
+                page->standardButton(QMessageBox::Yes)->click();
+            };
+            actions.delete_idle = [this] { return !ordinary_delete_inflight_; };
+            desktop_ui::verify_call_messages(actions);
+            std::cout << "[ok] actual real call cards, menus, linked navigation, redial and shared delete\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Call messages workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_message_deletion_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -47837,7 +47963,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (conversation == nullptr) return {};
         const std::string needle = str(message_id);
         for (const auto& message : conversation->messages) {
-            if (message.message_id == needle) return qstr(message.text);
+            if (message.message_id == needle) {
+                return message.call_action
+                    ? desktop_ui::native_call_message_title(*message.call_action,
+                        message.sender_user_id == store_.current_user_id()) : qstr(message.text);
+            }
         }
         return {};
     }
@@ -48183,7 +48313,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!message_selection_bar_ || !messages_ || !message_header_animation_) return;
         const auto ids=messages_->selectedMessageIds(); const bool scheduled=scheduled_history_active(),visible=store_.selected_conversation() && !ids.isEmpty();
         const bool canDelete=visible && std::all_of(ids.begin(),ids.end(),[this,scheduled](const auto& id) { return scheduled ? can_modify_message(str(id)) : can_delete_message_locally(id); });
-        if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled ? scheduled_delete_inflight_ : ordinary_delete_inflight_ || forward_inflight_,scheduled);
+        const auto* peer_state = store_.selected_conversation();
+        const bool can_forward = peer_state && std::none_of(peer_state->messages.begin(), peer_state->messages.end(),
+            [&](const auto& message) { return ids.contains(qstr(message.message_id)) && message.call_action.has_value(); });
+        if(visible) message_selection_bar_->setCount(ids.size(),canDelete,scheduled ? scheduled_delete_inflight_ : ordinary_delete_inflight_ || forward_inflight_,scheduled,can_forward);
         if(visible && !scheduled && preview_content_sharing_disabled(store_.selected_conversation_id())) message_selection_bar_->sendNow->setEnabled(false);
         const auto peer=store_.selected_conversation_id();
         if(!store_.selected_conversation() || peer!=message_header_peer_ || scheduled!=message_header_scheduled_) { message_header_animation_->stop(); message_header_progress_=visible ? 1. : 0.; message_header_selected_=visible; message_header_peer_=peer; message_header_scheduled_=scheduled; }
@@ -49652,7 +49785,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(!owner || preview_content_sharing_disabled(source) || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
             if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
             const auto peers=store_.conversations(); const auto current=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return peer.conversation_id==source; });
-            return current!=peers.end() && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+            return current!=peers.end() && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
         if(!valid()) return; const auto id=ids.front();
         auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
@@ -49835,7 +49968,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!client_ || !react_->isEnabled() || target.trimmed().isEmpty()
             || token.trimmed().isEmpty()) return;
         const auto* selected=store_.selected_conversation();
-        if(!selected || std::none_of(selected->messages.begin(),selected->messages.end(),[&](const auto& message) { return qstr(message.message_id)==target.trimmed() && !message.deleted; })) return;
+        if(!selected || std::none_of(selected->messages.begin(),selected->messages.end(),[&](const auto& message) { return qstr(message.message_id)==target.trimmed() && !message.deleted && !message.call_action; })) return;
         // Visible selection is authoritative; diagnostic inputs can lag behind
         // navigation and must never route a reaction to a different peer.
         const auto conversation = selected->conversation_id;
@@ -50015,7 +50148,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             })) {
             return;
         }
-        const bool own = std::all_of(targets.begin(), targets.end(), [this, peer, &sourcePeer](const auto& id) {
+        const bool shared_permitted = std::all_of(targets.begin(), targets.end(), [this, peer, &sourcePeer](const auto& id) {
+            if (client_->capabilities().message_batch_delete && std::any_of(
+                    peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                        return qstr(message.message_id) == id && !message.deleted && message.call_action.has_value();
+                    })) {
+                return true;
+            }
             if (sourcePeer.empty()) {
                 return can_modify_message(str(id));
             }
@@ -50027,11 +50166,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool self = is_saved_messages_peer(*peer), basic = peer->peer_kind == "group",
                    mega = peer->peer_kind == "supergroup" || peer->peer_kind == "megagroup",
                    channel = peer->peer_kind == "channel";
-        if (!own && (mega || channel)) {
+        if (!shared_permitted && (mega || channel)) {
             return;
         }
-        const bool privatePeer = !self && peer->peer_kind == "user", revokeOption = own && (privatePeer || basic),
-                   localOnly = !own;
+        const bool privatePeer = !self && peer->peer_kind == "user", revokeOption = shared_permitted && (privatePeer || basic),
+                   localOnly = !shared_permitted;
         QString prompt = targets.size() == 1
                              ? QStringLiteral("Do you want to delete this message?")
                              : "Do you want to delete " + QString::number(targets.size()) + " messages?";

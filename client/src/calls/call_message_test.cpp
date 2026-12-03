@@ -181,17 +181,133 @@ void wire_checks(unsigned short port) {
     require(sent.ok && sent.call_action == expected, "Production message-result decoder lost metadata");
     api->disconnect();
 }
+
+void service_checks(unsigned short port) {
+    auto alice = backend::make_backend();
+    auto bob = backend::make_backend();
+    require(alice && bob, "Project provider unavailable");
+    for (auto* api : {alice.get(), bob.get()}) {
+        api->set_timeout_ms(5000);
+        require(api->connect("127.0.0.1", port), "Call service connection failed");
+    }
+    const auto first = alice->login("alice", "alice_pw", "call-message-core-alice");
+    const auto second = bob->login("bob", "bob_pw", "call-message-core-bob");
+    require(first.ok && second.ok, "Call service login failed");
+    const auto call = alice->call_invite(second.user_id, {}, "video");
+    require(call.ok && bob->call_accept(call.call_id).ok && alice->call_end(call.call_id).ok,
+            "Real completed video call failed");
+    const auto history = alice->list_call_history({}, 100);
+    require(history.ok && history.entries.size() == 1, "Typed call result missing");
+    const auto entry = history.entries.front();
+    require(entry.call_id == call.call_id && entry.conversation_id == "conv_alice_bob" &&
+                !entry.message_id.empty() && entry.message_version > 0, "Typed real message link/version missing");
+    const auto sync = alice->conversation_sync();
+    const auto peer = std::find_if(sync.conversations.begin(), sync.conversations.end(), [&](const auto& value) {
+        return value.conversation_id == entry.conversation_id;
+    });
+    require(sync.ok && peer != sync.conversations.end(), "Linked conversation sync failed");
+    const auto linked = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& value) {
+        return value.message_id == entry.message_id;
+    });
+    require(linked != peer->messages.end() && linked->call_action &&
+                linked->call_action->call_id == call.call_id && linked->call_action->kind == "video" &&
+                linked->call_action->outcome == "ended" && linked->call_action->duration_ms == entry.duration_ms,
+            "Typed real call metadata disagrees with history");
+    require(alice->delete_call_history_entries({call.call_id}, false).ok, "Private Calls deletion failed");
+    const auto own = alice->conversation_sync();
+    for (const auto& conversation : own.conversations) {
+        require(std::none_of(conversation.messages.begin(), conversation.messages.end(), [&](const auto& value) {
+            return value.message_id == entry.message_id && !value.deleted;
+        }), "Private Calls deletion left its message visible");
+    }
+    require(bob->list_call_history({}, 100).entries.size() == 1, "Private deletion hid the other participant");
+    require(bob->delete_messages(entry.conversation_id, {entry.message_id}, true).ok,
+            "Incoming call message shared deletion failed");
+    require(bob->list_call_history({}, 100).entries.empty(), "Chat deletion left call history visible");
+    alice->disconnect();
+    bob->disconnect();
+}
 } // namespace
+
+void batch_deletion_checks() {
+    const calls::CallMessage action{"call_batch", "audio", "canceled", 0};
+    auto sync = snapshot(action);
+    auto second = sync.conversations.front().messages.front();
+    second.message_id = "second";
+    sync.conversations.front().messages.push_back(second);
+    second.message_id = "keep";
+    sync.conversations.front().messages.push_back(second);
+    const auto envelope = [](const std::string& ids, const std::string& primary = "message-opaque") {
+        return "{\"payload\":{\"conversation_id\":\"room\",\"message_id\":\"" + primary +
+               "\",\"message_ids\":" + ids + "}}";
+    };
+    for (const auto& invalid : {
+             "null", "[]", "{}", "[\"message-opaque\",1]", "[\"message-opaque\",\"\"]",
+             "[\"message-opaque\",\"second\",\"second\"]", "[\"second\"]",
+             "[\"message-opaque\",\"bad\\u0000id\"]"}) {
+        chat::ChatStore store;
+        store.apply_sync(sync);
+        store.apply_push("message_deleted", envelope(invalid));
+        const auto conversations = store.conversation_view();
+        require(std::none_of(conversations.front().messages.begin(), conversations.front().messages.end(),
+                             [](const auto& item) { return item.deleted; }),
+                "Invalid batch partially deleted messages");
+    }
+    chat::ChatStore store;
+    store.set_account_scope("batch-account");
+    store.apply_sync(sync);
+    store.apply_push("message_deleted", envelope(R"(["message-opaque","second","not-loaded"])"));
+    auto conversations = store.conversation_view();
+    require(conversations.front().messages[0].deleted && !conversations.front().messages[0].call_action &&
+                conversations.front().messages[1].deleted && !conversations.front().messages[1].call_action &&
+                !conversations.front().messages[2].deleted && conversations.front().messages[2].call_action,
+            "Batch deletion lost its selection or retained call metadata");
+    backend::MessageResult late;
+    late.ok = true;
+    late.message_id = "not-loaded";
+    late.sender_user_id = "alice";
+    late.call_action = action;
+    store.apply_sent_message("room", late);
+    conversations = store.conversation_view();
+    require(conversations.front().messages.back().deleted && !conversations.front().messages.back().call_action,
+            "Late delivery resurrected an unloaded batch target");
+    std::stringstream cache;
+    require(store.save_to_stream(cache), "Batch tombstones did not save");
+    chat::ChatStore restored;
+    restored.set_account_scope("batch-account");
+    require(restored.load_from_stream(cache), "Batch tombstones did not load");
+    restored.apply_incremental_sync(sync);
+    conversations = restored.conversation_view();
+    require(conversations.front().messages[0].deleted && conversations.front().messages[1].deleted,
+            "Stale sync resurrected cached batch tombstones");
+    std::string identifiers = "[\"message-opaque\"";
+    for (int number = 1; number < 10000; ++number) {
+        identifiers += ",\"unloaded_" + std::to_string(number) + "\"";
+    }
+    chat::ChatStore bounded;
+    bounded.apply_sync(sync);
+    bounded.apply_push("message_deleted", envelope(identifiers + ",\"overflow\"]"));
+    require(!bounded.conversation_view().front().messages.front().deleted, "Oversized batch changed the store");
+    bounded.apply_push("message_deleted", envelope(identifiers + "]"));
+    require(bounded.conversation_view().front().messages.front().deleted, "Maximum supported batch rejected");
+    std::cout << "[ok] bounded atomic batch deletion, unloaded targets, cache and stale delivery\n";
+}
 
 int main(int argc, char** argv) {
     try {
         codec_checks();
         store_checks();
-        require(argc == 1 || argc == 2, "Expected an optional owned fixture port");
-        if (argc == 2) {
+        batch_deletion_checks();
+        require(argc >= 1 && argc <= 3, "Expected an optional owned fixture port and service mode");
+        if (argc >= 2) {
             const auto port = std::stoul(argv[1]);
             require(port > 0 && port <= 65535, "Invalid fixture port");
-            wire_checks(static_cast<unsigned short>(port));
+            if (argc == 3) {
+                require(std::string(argv[2]) == "service", "Unknown test mode");
+                service_checks(static_cast<unsigned short>(port));
+            } else {
+                wire_checks(static_cast<unsigned short>(port));
+            }
         }
         std::cout << "[ok] call action codec and shared store sync/result/push/cache/tombstones/account scope\n";
         return 0;
