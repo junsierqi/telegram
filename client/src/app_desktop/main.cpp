@@ -33,6 +33,7 @@
 #include "app_desktop/history/message_anchor_navigator.h"
 #include "app_desktop/tests/message_anchor_smoke.h"
 #include "app_desktop/tests/session_end_smoke.h"
+#include "app_desktop/tests/message_deletion_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -379,6 +380,7 @@ struct Args {
     bool ui_call_history_smoke = false;
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
+    bool ui_message_deletion_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -3429,6 +3431,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-message-deletion-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_message_deletion_smoke = true;
         } else if (arg == "--ui-session-end-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_session_end_smoke = true;
@@ -9827,7 +9832,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_session_end_smoke) {
+                if (args_.ui_message_deletion_smoke) {
+                    run_message_deletion_workflow_smoke();
+                } else if (args_.ui_session_end_smoke) {
                     run_session_end_workflow_smoke();
                 } else if (args_.ui_message_anchor_smoke) {
                     run_message_anchor_workflow_smoke();
@@ -37154,6 +37161,77 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_message_deletion_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            const auto conversation = store_.selected_conversation_id();
+            const auto scope = store_.account_scope();
+            desktop_ui::MessageDeletionSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open = [this](const QStringList& ids, bool selected) {
+                messages_->clearMessageSelection(false);
+                if (selected) {
+                    for (const auto& id : ids) {
+                        if (!messages_->selectMessage(id)) {
+                            throw std::runtime_error("The fixture message could not be selected.");
+                        }
+                    }
+                }
+                delete_messages_action(ids, selected);
+                return qobject_cast<QDialog*>(first_top_level("deleteMessageModal"));
+            };
+            actions.button = [](QDialog* dialog, bool confirm) -> QPushButton* {
+                auto* page = dynamic_cast<NativeMessageDialog*>(dialog);
+                return page ? page->standardButton(confirm ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+            };
+            actions.visible = [this, conversation](const QString& id) {
+                const auto peers = store_.conversations();
+                const auto peer = std::find_if(peers.begin(), peers.end(), [&](const auto& item) {
+                    return item.conversation_id == conversation;
+                });
+                return peer != peers.end() && std::any_of(peer->messages.begin(), peer->messages.end(),
+                    [&](const auto& message) { return qstr(message.message_id) == id && !message.deleted; });
+            };
+            actions.idle = [this] { return !ordinary_delete_inflight_; };
+            actions.selection = [this] { return messages_->selectedMessageIds(); };
+            actions.set_draft = [this](const QString& text) { composer_->setText(text); };
+            actions.draft = [this] { return composer_->text(); };
+            actions.timeout = [this](int milliseconds) { client_->set_timeout_ms(milliseconds); };
+            actions.synchronize = [this](bool apply) {
+                const auto sync = client_->conversation_sync();
+                if (!sync.ok) {
+                    return false;
+                }
+                if (apply) {
+                    store_.apply_sync(sync);
+                    render_store();
+                }
+                return true;
+            };
+            actions.invalidate = [this, scope] {
+                if (modal_host_) {
+                    modal_host_->dismissAll();
+                }
+                ++session_generation_;
+                store_.set_account_scope(scope + "/deletion-other-account");
+                store_.set_current_user("u_bob");
+                conversation_->clear();
+                render_store();
+            };
+            actions.context_unchanged = [this, scope] {
+                return store_.account_scope() == scope + "/deletion-other-account" &&
+                       store_.current_user_id() == "u_bob" && store_.conversations().empty();
+            };
+            desktop_ui::verify_message_deletion(actions);
+            std::cout << "[ok] real desktop own/shared message deletion, cancel, errors, retries and stale context\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Message deletion workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_session_end_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -49909,59 +49987,216 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         delete_messages_action({target});
     }
 
-    void delete_messages_action(QStringList targets,bool selected=false,const std::string& sourcePeer={}) {
-        targets.removeDuplicates(); const auto origin=store_.selected_conversation_id(); const auto source=sourcePeer.empty() ? origin : sourcePeer;
+    void delete_messages_action(QStringList targets, bool selected = false, const std::string& sourcePeer = {}) {
+        targets.removeDuplicates();
+        const auto origin = store_.selected_conversation_id();
+        const auto source = sourcePeer.empty() ? origin : sourcePeer;
         std::optional<desktop_ui::DesktopConversation> independentPeer;
-        const auto* peer=store_.selected_conversation();
-        if(source!=origin) { const auto peers=store_.conversations(); const auto found=std::find_if(peers.begin(),peers.end(),[&](const auto& item) { return item.conversation_id==source; }); if(found==peers.end()) return; independentPeer=*found; peer=&*independentPeer; }
-        if(!client_ || !peer || targets.isEmpty() || targets.size()>100 || ordinary_delete_inflight_ || scheduled_history_active()) return;
-        if(!std::all_of(targets.begin(),targets.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled; }); })) return;
-        const bool own=std::all_of(targets.begin(),targets.end(),[this,peer,&sourcePeer](const auto& id) {
-            if(sourcePeer.empty()) return can_modify_message(str(id));
-            return std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && message.sender_user_id==store_.current_user_id() && message.delivery_state!="pending" && message.delivery_state!="failed"; });
-        });
-        const bool self=is_saved_messages_peer(*peer),basic=peer->peer_kind=="group",mega=peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup",channel=peer->peer_kind=="channel";
-        if(!own && (mega || channel)) return;
-        const bool privatePeer=!self && peer->peer_kind=="user",revokeOption=own && (privatePeer || basic),localOnly=!own;
-        QString prompt=targets.size()==1 ? QStringLiteral("Do you want to delete this message?") : "Do you want to delete "+QString::number(targets.size())+" messages?";
-        if(mega) prompt+=targets.size()==1 ? "\n\nThis will delete it for everyone in this chat." : "\n\nThis will delete them for everyone in this chat.";
-        else if(localOnly || (!self && peer->peer_kind=="bot")) prompt+=basic ? (targets.size()==1 ? "\n\nThis will delete it just for you, not for other participants of the chat." : "\n\nThis will delete them just for you, not for other participants of the chat.") : (targets.size()==1 ? "\n\nThis will delete it just for you." : "\n\nThis will delete them just for you.");
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),conversation=peer->conversation_id;
-        const auto valid=[this,owner,generation,user,conversation,origin,targets,selected] {
-            if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin || scheduled_history_active() || (selected && messages_->selectedMessageIds()!=targets)) return false;
-            const auto peers=store_.conversations(); const auto current=std::find_if(peers.begin(),peers.end(),[&](const auto& item) { return item.conversation_id==conversation; });
-            return current!=peers.end() && std::all_of(targets.begin(),targets.end(),[&](const auto& id) { return std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled; }); });
-        };
-        auto* dialog=new NativeMessageDialog(this,{},prompt,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel"); dialog->setObjectName("deleteMessageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); const auto page=QPointer<NativeMessageDialog>(dialog);
-        NativeCheckBox *revoke=nullptr,*remember=nullptr; NativeConfirmationSlide* slide=nullptr; const auto key=delete_message_preference_key();
-        if(revokeOption) {
-            const bool initial=!QSettings().value(key,false).toBool(); revoke=make_native_confirmation_check(privatePeer ? "Also delete for "+peer_display_title(*peer) : QStringLiteral("Delete for everyone"),initial); revoke->setObjectName("deleteForEveryone"); dialog->appendContent(revoke,20);
-            remember=make_native_confirmation_check("Remember this choice",false); remember->setObjectName("deleteRememberChoice"); slide=new NativeConfirmationSlide(remember,10); slide->setObjectName("deleteRememberSlide"); dialog->appendContent(slide,0);
-            slide->heightChanged=[page] { if(page) page->refreshContentGeometry(); };
-            connect(revoke,&QCheckBox::toggled,slide,[slide,initial](bool checked) { slide->setExpanded(checked!=initial); });
-            QWidget::setTabOrder(revoke,remember); QWidget::setTabOrder(remember,dialog->standardButton(QMessageBox::Yes)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::Yes),dialog->standardButton(QMessageBox::No)); QWidget::setTabOrder(dialog->standardButton(QMessageBox::No),revoke);
+        const auto* peer = store_.selected_conversation();
+        if (source != origin) {
+            const auto peers = store_.conversations();
+            const auto found = std::find_if(peers.begin(), peers.end(),
+                                            [&](const auto& item) { return item.conversation_id == source; });
+            if (found == peers.end()) {
+                return;
+            }
+            independentPeer = *found;
+            peer = &*independentPeer;
         }
-        dialog->setConfirmationHandler([this,page,revoke,remember,slide,key,localOnly,valid,owner,generation,user,conversation,origin,targets] {
-            if(!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled() || ordinary_delete_inflight_) return;
-            if(!valid()) { page->setErrorMessage("These messages are no longer available in the current chat."); return; }
-            if(localOnly || (revoke && !revoke->isChecked())) { page->setErrorMessage("Deleting only for you isn't available for this account yet."); return; }
-            if(slide && slide->isExpanded() && remember->isChecked()) QSettings().setValue(key,!revoke->isChecked());
-            page->setErrorMessage({}); page->standardButton(QMessageBox::Yes)->setEnabled(false); ordinary_delete_inflight_=true; set_message_action_enabled(false); update_message_selection_bar();
-            std::thread([this,guard=QPointer<DesktopWindow>(this),page,owner,generation,user,conversation,origin,targets] {
-                std::vector<std::pair<QString,backend::AckResult>> results;
-                for(const auto& id:targets) results.emplace_back(id,owner->delete_message(conversation,str(id)));
-                QMetaObject::invokeMethod(qApp,[this,guard,page,owner,generation,user,conversation,origin,targets,results=std::move(results)] {
-                    if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
-                    ordinary_delete_inflight_=false; set_message_action_enabled(true); const bool current=page && page->isVisible() && store_.selected_conversation_id()==origin; int failures=0; QString error;
-                    for(const auto& [id,result]:results) { if(result.ok) store_.apply_message_deleted(conversation,str(id)); else { ++failures; if(error.isEmpty()) error=qstr(result.error_message); } }
-                    if(failures<int(targets.size())) save_cache(); render_store();
-                    if(!current || !page) return;
-                    if(failures==targets.size()) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(error.isEmpty() ? QStringLiteral("Couldn't delete the selected messages.") : error); return; }
-                    page->accept(); if(failures) show_native_toast("Some selected messages couldn't be deleted. Their selection has been kept.");
-                },Qt::QueuedConnection);
+        if (!client_ || !peer || targets.isEmpty() || targets.size() > 100 || ordinary_delete_inflight_ ||
+            scheduled_history_active()) {
+            return;
+        }
+        if (!std::all_of(targets.begin(), targets.end(), [&](const auto& id) {
+                return !id.isEmpty() &&
+                       std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                           return qstr(message.message_id) == id && !message.deleted && !message.scheduled;
+                       });
+            })) {
+            return;
+        }
+        const bool own = std::all_of(targets.begin(), targets.end(), [this, peer, &sourcePeer](const auto& id) {
+            if (sourcePeer.empty()) {
+                return can_modify_message(str(id));
+            }
+            return std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return qstr(message.message_id) == id && message.sender_user_id == store_.current_user_id() &&
+                       message.delivery_state != "pending" && message.delivery_state != "failed";
+            });
+        });
+        const bool self = is_saved_messages_peer(*peer), basic = peer->peer_kind == "group",
+                   mega = peer->peer_kind == "supergroup" || peer->peer_kind == "megagroup",
+                   channel = peer->peer_kind == "channel";
+        if (!own && (mega || channel)) {
+            return;
+        }
+        const bool privatePeer = !self && peer->peer_kind == "user", revokeOption = own && (privatePeer || basic),
+                   localOnly = !own;
+        QString prompt = targets.size() == 1
+                             ? QStringLiteral("Do you want to delete this message?")
+                             : "Do you want to delete " + QString::number(targets.size()) + " messages?";
+        if (mega) {
+            prompt += targets.size() == 1 ? "\n\nThis will delete it for everyone in this chat."
+                                          : "\n\nThis will delete them for everyone in this chat.";
+        } else if (localOnly || (!self && peer->peer_kind == "bot")) {
+            prompt += basic ? (targets.size() == 1
+                                   ? "\n\nThis will delete it just for you, not for other participants of the chat."
+                                   : "\n\nThis will delete them just for you, not for other participants of the chat.")
+                            : (targets.size() == 1 ? "\n\nThis will delete it just for you."
+                                                   : "\n\nThis will delete them just for you.");
+        }
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id(), conversation = peer->conversation_id;
+        const auto scope = store_.account_scope();
+        const bool batch = owner->capabilities().message_batch_delete;
+        const bool force_own_only = localOnly || (!self && (peer->peer_kind == "bot" || peer->peer_kind == "service"));
+        const auto valid = [this, owner, generation, user, scope, conversation, origin, targets, selected](bool retry) {
+            if (client_ != owner || session_generation_ != generation || store_.current_user_id() != user ||
+                store_.account_scope() != scope || store_.selected_conversation_id() != origin ||
+                scheduled_history_active() || (!retry && selected && messages_->selectedMessageIds() != targets)) {
+                return false;
+            }
+            const auto peers = store_.conversations();
+            const auto current = std::find_if(peers.begin(), peers.end(),
+                                              [&](const auto& item) { return item.conversation_id == conversation; });
+            if (current == peers.end()) {
+                return false;
+            }
+            if (retry) {
+                // The server may have committed before its reply was lost.
+                // Retry the immutable IDs even after sync removes those rows.
+                return true;
+            }
+            return std::all_of(targets.begin(), targets.end(), [&](const auto& id) {
+                return std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& message) {
+                    return qstr(message.message_id) == id && !message.deleted && !message.scheduled;
+                });
+            });
+        };
+        auto* dialog = new NativeMessageDialog(this, {}, prompt, QMessageBox::Yes | QMessageBox::No,
+                                               QMessageBox::NoButton, "Delete", "Cancel");
+        dialog->setObjectName("deleteMessageModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto page = QPointer<NativeMessageDialog>(dialog);
+        NativeCheckBox *revoke = nullptr, *remember = nullptr;
+        NativeConfirmationSlide* slide = nullptr;
+        const auto key = delete_message_preference_key();
+        if (revokeOption) {
+            const bool initial = !QSettings().value(key, false).toBool();
+            revoke = make_native_confirmation_check(privatePeer ? "Also delete for " + peer_display_title(*peer)
+                                                                : QStringLiteral("Delete for everyone"),
+                                                    initial);
+            revoke->setObjectName("deleteForEveryone");
+            dialog->appendContent(revoke, 20);
+            remember = make_native_confirmation_check("Remember this choice", false);
+            remember->setObjectName("deleteRememberChoice");
+            slide = new NativeConfirmationSlide(remember, 10);
+            slide->setObjectName("deleteRememberSlide");
+            dialog->appendContent(slide, 0);
+            slide->heightChanged = [page] {
+                if (page) {
+                    page->refreshContentGeometry();
+                }
+            };
+            connect(revoke, &QCheckBox::toggled, slide,
+                    [slide, initial](bool checked) { slide->setExpanded(checked != initial); });
+            QWidget::setTabOrder(revoke, remember);
+            QWidget::setTabOrder(remember, dialog->standardButton(QMessageBox::Yes));
+            QWidget::setTabOrder(dialog->standardButton(QMessageBox::Yes), dialog->standardButton(QMessageBox::No));
+            QWidget::setTabOrder(dialog->standardButton(QMessageBox::No), revoke);
+        }
+        const auto batch_attempted = std::make_shared<bool>(false);
+        dialog->setConfirmationHandler([this, page, revoke, remember, slide, key, localOnly, batch, force_own_only,
+                                        valid, batch_attempted, owner, generation, user, scope, conversation, origin,
+                                        targets] {
+            if (!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled() ||
+                ordinary_delete_inflight_) {
+                return;
+            }
+            if (!valid(batch && *batch_attempted)) {
+                page->setErrorMessage("These messages are no longer available in the current chat.");
+                return;
+            }
+            if (!batch && (localOnly || (revoke && !revoke->isChecked()))) {
+                page->setErrorMessage("Deleting only for you isn't available for this account yet.");
+                return;
+            }
+            if (slide && slide->isExpanded() && remember->isChecked()) {
+                QSettings().setValue(key, !revoke->isChecked());
+            }
+            page->setErrorMessage({});
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            ordinary_delete_inflight_ = true;
+            set_message_action_enabled(false);
+            update_message_selection_bar();
+            *batch_attempted = batch;
+            const bool for_everyone = !force_own_only && (!revoke || revoke->isChecked());
+            std::thread([this, guard = QPointer<DesktopWindow>(this), page, owner, generation, user, scope,
+                         conversation, origin, targets, batch, for_everyone] {
+                std::vector<std::pair<QString, backend::AckResult>> results;
+                if (batch) {
+                    std::vector<std::string> identifiers;
+                    identifiers.reserve(targets.size());
+                    for (const auto& id : targets) {
+                        identifiers.push_back(str(id));
+                    }
+                    const auto result = owner->delete_messages(conversation, identifiers, for_everyone);
+                    for (const auto& id : targets) {
+                        results.emplace_back(id, result);
+                    }
+                } else {
+                    for (const auto& id : targets) {
+                        results.emplace_back(id, owner->delete_message(conversation, str(id)));
+                    }
+                }
+                QMetaObject::invokeMethod(
+                    qApp,
+                    [this, guard, page, owner, generation, user, scope, conversation, origin, targets,
+                     results = std::move(results)] {
+                        if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation ||
+                            store_.current_user_id() != user || store_.account_scope() != scope) {
+                            return;
+                        }
+                        ordinary_delete_inflight_ = false;
+                        set_message_action_enabled(true);
+                        const bool current = page && page->isVisible() && store_.selected_conversation_id() == origin;
+                        int failures = 0;
+                        QString error;
+                        for (const auto& [id, result] : results) {
+                            if (result.ok) {
+                                store_.apply_message_deleted(conversation, str(id));
+                            } else {
+                                ++failures;
+                                if (error.isEmpty()) {
+                                    error = qstr(result.error_message);
+                                }
+                            }
+                        }
+                        if (failures < int(targets.size())) {
+                            save_cache();
+                        }
+                        render_store();
+                        if (!current || !page) {
+                            return;
+                        }
+                        if (failures == targets.size()) {
+                            page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                            page->setErrorMessage(
+                                error.isEmpty() ? QStringLiteral("Couldn't delete the selected messages.") : error);
+                            return;
+                        }
+                        page->accept();
+                        if (failures) {
+                            show_native_toast(
+                                "Some selected messages couldn't be deleted. Their selection has been kept.");
+                        }
+                    },
+                    Qt::QueuedConnection);
             }).detach();
         });
-        present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+        present_dialog(dialog);
+        refresh_calls_dialog_palette(dialog);
     }
 
     bool show_mime_image(QImage image,const QString& fallback={},std::optional<bool> photos=std::nullopt,QByteArray originalBytes={},QString originalMime={}) {

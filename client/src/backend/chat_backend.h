@@ -21,6 +21,7 @@ struct BackendCapabilities {
     bool document_media_upload {false};
     bool attachment_send_options {false};
     bool account_inactivity {false};
+    bool message_batch_delete {false};
 };
 
 class ChatBackend {

@@ -72,6 +72,7 @@ public:
             .document_media_upload = true,
             .attachment_send_options = true,
             .account_inactivity = true,
+            .message_batch_delete = true,
         };
     }
 

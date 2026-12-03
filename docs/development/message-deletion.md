@@ -1,9 +1,9 @@
 # Ordinary message deletion
 
 This feature is being developed through the service, portable core and desktop.
-The batch service/core contract below does **not** mean that the desktop's
-existing confirmation flow has been connected or accepted. That is the next
-integration task. Wallet and native mobile acceptance remain separate.
+The component milestone below is distinct from desktop integration acceptance.
+The desktop confirmation flow is connected for the tested ordinary own/shared
+deletion paths below. Wallet and native mobile acceptance remain separate.
 
 ## Additive contract
 
@@ -136,3 +136,48 @@ verification. Existing message operations/attachments/history/call receipts pass
 along with current C++ restart/history-scope/call-batch and pending-mutation tests.
 Desktop presentation remains unchanged at this component milestone; its integration
 and final overall regression remain required.
+
+## Desktop integration
+
+The project adapter declares `message_batch_delete`; its confirmation and selected
+message actions use the atomic API for own/shared deletion. That capability is a
+client route, not server permission. Providers without it retain their existing
+single-message behavior and unavailable own-only feedback. The project route
+does not silently fall back after an uncertain batch result.
+
+First submission validates the visible immutable targets. After a batch attempt,
+retry can use those original IDs even if authoritative sync has already removed
+the rows. Provider, generation, actor, account scope and current-chat guards still
+apply. A real desktop fixture reproduced the original failure after a successful
+commit, dropped reply and sync: the confirmation refused its own retry before
+dispatch. Evidence is in `desktop-message-deletion-worktree-initial-ui.log`.
+
+`validate_desktop_message_deletion.py` drives the actual confirmation buttons and
+selection over owned TCP/SQLite state. It uses a new temporary settings directory
+for each run and exports only screenshots and noncredential verification metadata.
+Its held-reply case injects a replacement UI context to check callback ownership;
+this is not acceptance of the complete native account-picker/sign-in workflow.
+Neither the fixture nor dialog screenshots establish full-page pixel parity.
+
+The actual working tree and independent complete-index candidate each passed:
+
+- Real desktop cancel, incoming own-only, remembered outgoing own-only, complete
+  shared selection, failed-save retry, committed lost-reply recovery after sync,
+  held-reply context guards, other-session delivery and SQLite reload.
+- Existing dark Calls/menu preview checks, real Calls history/retry checks,
+  message-anchor navigation and cold device/account session-end scenarios.
+- All 130 overall desktop/service workflow scenarios on Qt 6.11.3.
+
+Both desktop binaries were rebuilt independently. The shared-interface change
+also passed a no-Qt working-tree build, independent candidate core build and a
+rebuilt host mobile bridge's four actual TCP/lifetime checks. These host checks
+do not establish Android/iOS device acceptance. The protected user preview
+executable was neither replaced nor closed.
+
+Evidence is under `artifacts/desktop-message-deletion-*`; each dedicated UI
+verification records its source/binary hashes, matching compile/runtime Qt,
+isolated settings and screenshot hashes. `delete-result.png` captures the normal
+confirmed deletions before the separate held-reply context-invalidation case.
+The original failed retry remains in the initial UI log; it is not replaced by
+the later positive evidence. The broader intermittent issues documented in
+`desktop-integration-known-issues.md` remain unresolved.

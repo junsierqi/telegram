@@ -172,6 +172,7 @@ jobs:
           cmake --build build-linux --target message_anchor_navigator_test
           ./build-linux/client/src/message_anchor_navigator_test
           QT_QPA_PLATFORM=offscreen python scripts/validate_desktop_message_anchor.py --binary build-linux/client/src/app_desktop --evidence-dir "$RUNNER_TEMP/message-anchor"
+          QT_QPA_PLATFORM=offscreen python scripts/validate_desktop_message_deletion.py --binary build-linux/client/src/app_desktop --evidence-dir "$RUNNER_TEMP/message-deletion"
           QT_QPA_PLATFORM=offscreen python scripts/validate_desktop_cold_session_end.py --binary build-linux/client/src/app_desktop --evidence-dir "$RUNNER_TEMP/cold-session-end"
 
       - name: Verify mobile request lifetime with actual Qt bridge
