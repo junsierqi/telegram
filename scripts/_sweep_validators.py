@@ -49,6 +49,7 @@ BINARY_ARGUMENTS = {
     "validate_support_chat.py": "support_chat_test",
     "validate_desktop_support_chat.py": "app_desktop",
     "validate_desktop_notification_sound.py": "app_desktop",
+    "validate_desktop_notification_rules.py": "app_desktop",
     "validate_desktop_message_anchor.py": "app_desktop",
     "validate_desktop_message_deletion.py": "app_desktop",
     "validate_desktop_cold_session_end.py": "app_desktop",

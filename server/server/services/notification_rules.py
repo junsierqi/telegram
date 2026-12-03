@@ -24,6 +24,16 @@ class NotificationRulesService:
                 "exceptions": deepcopy(source.get("exceptions", {})),
                 "category_mutes": dict(source.get("category_mutes", {}))}
 
+    def with_account_preferences_revision(self, previous: dict | None, updated: dict) -> dict:
+        """Prepare account data inside the caller's existing locked save transaction."""
+        result = dict(updated)
+        keys = ("notifications_enabled", "message_preview_enabled")
+        if any(bool(updated.get(key, True)) != bool((previous or {}).get(key, True)) for key in keys):
+            rules = self._rules(updated)
+            rules["revision"] += 1
+            result["notification_rules"] = rules
+        return result
+
     def get(self, viewer: str) -> dict:
         with self._state.account_settings_lock:
             account = self._state.account_settings.get(viewer, {})

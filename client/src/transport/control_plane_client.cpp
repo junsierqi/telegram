@@ -2776,68 +2776,175 @@ backend::StoryViewers ControlPlaneClient::story_viewers(const std::string& id, b
     return result;
 }
 
-backend::NotificationRules ControlPlaneClient::notification_rules(const std::optional<backend::NotificationRulesUpdate>& update) {
-    std::string payload = "{}";
-    if (update) {
-        const auto boolean = [](const std::optional<bool>& value) { return value ? (*value ? "true" : "false") : "null"; };
-        payload = "{\"revision\":" + std::to_string(update->revision) + ",\"category\":" + quote(update->category)
-            + ",\"enabled\":" + boolean(update->enabled);
-        if (update->category_muted_until_ms)
-            payload += ",\"category_muted_until_ms\":" + std::to_string(*update->category_muted_until_ms);
-        if (update->clear_exceptions) payload += ",\"clear_exceptions\":true";
-        payload += ",\"exceptions\":[";
-        bool first = true;
-        for (const auto& entry : update->exceptions) {
-            if (!first) payload += ',';
-            first = false;
-            payload += "{\"conversation_id\":" + quote(entry.conversation_id)
-                + ",\"remove\":" + (entry.remove ? "true" : "false")
-                + ",\"muted_until_ms\":" + (entry.muted_until_ms ? std::to_string(*entry.muted_until_ms) : "null")
-                + ",\"sound_enabled\":" + (entry.sound_enabled ? "true" : "false")
-                + ",\"preview_enabled\":" + boolean(entry.preview_enabled) + '}';
-        }
-        payload += "]}";
-    }
+static backend::NotificationRules read_notification_rules(const JsonObject& body) {
     backend::NotificationRules result;
-    const auto response = send_and_wait(update ? "notification_rules_update_request" : "notification_rules_get_request", payload);
-    const auto body = parse_domain_response(response, "notification_rules_response", result);
-    if (!body) return result;
-    const auto* raw_categories = find_member(*body, "categories");
-    const auto* raw_exceptions = find_member(*body, "exceptions");
+    const auto fail = [&] {
+        result.error_code = "bad_response";
+        return result;
+    };
+    const auto integer = [](const JsonValue* value, double minimum, double maximum) {
+        if (!value || !std::holds_alternative<double>(value->storage)) {
+            return false;
+        }
+        const auto number = std::get<double>(value->storage);
+        return std::isfinite(number) && number == std::floor(number) && number >= minimum && number <= maximum;
+    };
+    if (!integer(find_member(body, "revision"), 0, (std::numeric_limits<int>::max)())) {
+        return fail();
+    }
+    for (const auto key : {"account_enabled", "account_previews"}) {
+        const auto* value = find_member(body, key);
+        if (value && !std::holds_alternative<bool>(value->storage)) {
+            return fail();
+        }
+    }
+    const auto* raw_categories = find_member(body, "categories");
+    const auto* raw_exceptions = find_member(body, "exceptions");
     if (!raw_categories || !raw_categories->is_object() || !raw_exceptions || !raw_exceptions->is_array()) {
         result.error_code = "bad_response";
         return result;
     }
-    result.revision = int(std::clamp(extract_number(*body, "revision"), 0LL, 2147483647LL));
-    result.account_enabled = extract_bool(*body, "account_enabled", true);
-    result.account_previews = extract_bool(*body, "account_previews", true);
-    const auto* category_mutes = find_member(*body, "category_mutes");
+    result.revision = int(std::clamp(extract_number(body, "revision"), 0LL, 2147483647LL));
+    result.account_enabled = extract_bool(body, "account_enabled", true);
+    result.account_previews = extract_bool(body, "account_previews", true);
+    const auto* category_mutes = find_member(body, "category_mutes");
+    if (category_mutes && !category_mutes->is_object()) {
+        return fail();
+    }
     for (const auto category : {"private", "groups", "channels"}) {
+        const auto* enabled = find_member(*raw_categories->as_object(), category);
+        if (enabled && !std::holds_alternative<bool>(enabled->storage)) {
+            return fail();
+        }
         result.categories[category] = extract_bool(*raw_categories->as_object(), category, true);
         if (category_mutes && category_mutes->is_object()) {
+            const auto* raw_until = find_member(*category_mutes->as_object(), category);
+            if (raw_until && !integer(raw_until, 0, 9007199254740991.)) {
+                return fail();
+            }
             const auto until = extract_number(*category_mutes->as_object(), category);
-            if (until > 0) result.category_mutes[category] = until;
+            if (until > 0) {
+                result.category_mutes[category] = until;
+            }
         }
     }
+    std::set<std::string> peers;
     for (const auto& row : *raw_exceptions->as_array()) {
         const auto* entry = row.as_object();
-        if (!entry) { result.error_code = "bad_response"; return result; }
-        backend::NotificationException exception;
-        exception.conversation_id = extract_string(*entry, "conversation_id");
-        exception.category = extract_string(*entry, "category");
-        if (exception.conversation_id.empty() || !result.categories.contains(exception.category)) {
+        if (!entry) {
             result.error_code = "bad_response";
             return result;
         }
-        if (const auto* value = find_member(*entry, "muted_until_ms"); value && std::holds_alternative<double>(value->storage))
+        backend::NotificationException exception;
+        exception.conversation_id = extract_string(*entry, "conversation_id");
+        exception.category = extract_string(*entry, "category");
+        if (exception.conversation_id.empty() || !peers.insert(exception.conversation_id).second ||
+            !result.categories.contains(exception.category)) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        for (const auto key : {"preview_enabled", "sound_enabled"}) {
+            const auto* value = find_member(*entry, key);
+            const auto nullable_preview = std::string_view(key) == "preview_enabled" && value &&
+                                          std::holds_alternative<std::nullptr_t>(value->storage);
+            if (value && !nullable_preview && !std::holds_alternative<bool>(value->storage)) {
+                return fail();
+            }
+        }
+        const auto* raw_until = find_member(*entry, "muted_until_ms");
+        if (raw_until && !std::holds_alternative<std::nullptr_t>(raw_until->storage) &&
+            !integer(raw_until, -1, 9007199254740991.)) {
+            return fail();
+        }
+        if (const auto* value = find_member(*entry, "muted_until_ms");
+            value && std::holds_alternative<double>(value->storage)) {
             exception.muted_until_ms = extract_number(*entry, "muted_until_ms");
-        if (const auto* value = find_member(*entry, "preview_enabled"); value && std::holds_alternative<bool>(value->storage))
+        }
+        if (const auto* value = find_member(*entry, "preview_enabled");
+            value && std::holds_alternative<bool>(value->storage)) {
             exception.preview_enabled = std::get<bool>(value->storage);
+        }
         exception.sound_enabled = extract_bool(*entry, "sound_enabled", true);
         result.exceptions.push_back(std::move(exception));
     }
     result.ok = true;
     return result;
+}
+
+std::optional<backend::NotificationRules>
+parse_notification_rules_event(const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    JsonValue value;
+    if (session_id.empty() || user_id.empty() || !JsonParser(envelope).parse(value) || !value.is_object()) {
+        return std::nullopt;
+    }
+    const auto& event = *value.as_object();
+    if (extract_string(event, "type") != "notification_rules_changed" ||
+        extract_string(event, "session_id") != session_id || extract_string(event, "actor_user_id") != user_id) {
+        return std::nullopt;
+    }
+    const auto* payload = find_member(event, "payload");
+    if (!payload || !payload->is_object()) {
+        return std::nullopt;
+    }
+    const auto& body = *payload->as_object();
+    for (const auto key : {"account_enabled", "account_previews"}) {
+        const auto* flag = find_member(body, key);
+        if (!flag || !std::holds_alternative<bool>(flag->storage)) {
+            return std::nullopt;
+        }
+    }
+    const auto* categories = find_member(body, "categories");
+    if (!categories || !categories->is_object()) {
+        return std::nullopt;
+    }
+    for (const auto key : {"private", "groups", "channels"}) {
+        const auto* flag = find_member(*categories->as_object(), key);
+        if (!flag || !std::holds_alternative<bool>(flag->storage)) {
+            return std::nullopt;
+        }
+    }
+    auto rules = read_notification_rules(body);
+    return rules.ok ? std::optional(std::move(rules)) : std::nullopt;
+}
+
+backend::NotificationRules
+ControlPlaneClient::notification_rules(const std::optional<backend::NotificationRulesUpdate>& update) {
+    std::string payload = "{}";
+    if (update) {
+        const auto boolean = [](const std::optional<bool>& value) {
+            return value ? (*value ? "true" : "false") : "null";
+        };
+        payload = "{\"revision\":" + std::to_string(update->revision) + ",\"category\":" + quote(update->category) +
+                  ",\"enabled\":" + boolean(update->enabled);
+        if (update->category_muted_until_ms) {
+            payload += ",\"category_muted_until_ms\":" + std::to_string(*update->category_muted_until_ms);
+        }
+        if (update->clear_exceptions) {
+            payload += ",\"clear_exceptions\":true";
+        }
+        payload += ",\"exceptions\":[";
+        bool first = true;
+        for (const auto& entry : update->exceptions) {
+            if (!first) {
+                payload += ',';
+            }
+            first = false;
+            payload += "{\"conversation_id\":" + quote(entry.conversation_id) +
+                       ",\"remove\":" + (entry.remove ? "true" : "false") + ",\"muted_until_ms\":" +
+                       (entry.muted_until_ms ? std::to_string(*entry.muted_until_ms) : "null") +
+                       ",\"sound_enabled\":" + (entry.sound_enabled ? "true" : "false") +
+                       ",\"preview_enabled\":" + boolean(entry.preview_enabled) + '}';
+        }
+        payload += "]}";
+    }
+    backend::NotificationRules result;
+    const auto response =
+        send_and_wait(update ? "notification_rules_update_request" : "notification_rules_get_request", payload);
+    const auto body = parse_domain_response(response, "notification_rules_response", result);
+    if (!body) {
+        return result;
+    }
+    return read_notification_rules(*body);
 }
 
 static bool read_business_week(const JsonObject& body, std::vector<backend::BusinessHoursInterval>& result) {

@@ -35,6 +35,8 @@ class MutationRequestCache;
 [[nodiscard]] backend::ConferenceResult parse_conference_state_event(const std::string& envelope);
 [[nodiscard]] backend::ConferenceCallInvitation parse_conference_invitation_event(const std::string& envelope);
 [[nodiscard]] std::optional<backend::PresenceUser> parse_presence_event(const std::string& envelope);
+[[nodiscard]] std::optional<backend::NotificationRules> parse_notification_rules_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 enum class SessionEndReason { DeviceRevoked, PasswordReset, AccountDeleted };
 [[nodiscard]] std::optional<SessionEndReason> parse_session_end_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);

@@ -166,7 +166,9 @@ target_sources(app_desktop PRIVATE
     app_desktop/notifications/notification_sound_player.cpp
     app_desktop/notifications/notification_sound_player.h
     app_desktop/tests/notification_sound_smoke.cpp
-    app_desktop/tests/notification_sound_smoke.h)
+    app_desktop/tests/notification_sound_smoke.h
+    app_desktop/tests/notification_rules_smoke.cpp
+    app_desktop/tests/notification_rules_smoke.h)
 add_executable(app_desktop_notification_sound_test
     app_desktop/notifications/notification_sound_player.cpp
     app_desktop/notifications/notification_sound_player_test.cpp)

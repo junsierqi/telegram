@@ -1332,6 +1332,7 @@ class ServerApplication:
                     "proxy_port": max(0, min(int(payload.proxy_port), 65535)),
                     "proxy_secret": payload.proxy_secret.strip()[:128],
                 }
+                settings = self.notification_rules.with_account_preferences_revision(previous, settings)
                 self.state.account_settings[session.user_id] = settings
                 try:
                     self.state.save_runtime_state()

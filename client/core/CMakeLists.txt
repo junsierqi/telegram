@@ -73,3 +73,7 @@ target_link_libraries(call_message_test PRIVATE client_core)
 
 add_executable(support_chat_test "${core_sources}/chat/support_chat_test.cpp")
 target_link_libraries(support_chat_test PRIVATE client_core)
+
+add_executable(notification_rules_test "${core_sources}/chat/notification_rules_test.cpp")
+
+target_link_libraries(notification_rules_test PRIVATE client_core)

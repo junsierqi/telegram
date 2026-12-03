@@ -1,6 +1,9 @@
 """Validate durable categories and conversation exceptions through TCP."""
 from __future__ import annotations
 
+import argparse
+import os
+import subprocess
 import sys
 import tempfile
 import time
@@ -96,9 +99,106 @@ def verify(**storage):
     assert not cancelled["category_mutes"] and cancelled["exceptions"] == removed["exceptions"]
 
 
-if __name__ == "__main__":
+def verify_account_versions(**storage) -> None:
+    app = ServerApplication(**storage)
+    get = MessageType.NOTIFICATION_RULES_GET_REQUEST
+    change = MessageType.NOTIFICATION_RULES_UPDATE_REQUEST
+    with local_server(app) as address, Peer(address) as owner, Peer(address) as observer:
+        owner.login("alice")
+        login = observer.request(MessageType.LOGIN_REQUEST, {
+            "username": "alice", "password": "alice_pw", "device_id": "notification-version-observer",
+        })["payload"]
+        observer.credential, observer.actor = login["session_id"], login["user_id"]
+        initial = owner.request(get, {})["payload"]
+        assert initial["revision"] == 0
+        assert owner.request(change, {"revision": 0, "category": "private", "enabled": False})["type"] == "notification_rules_response"
+        exception = {"conversation_id": "conv_alice_bob", "muted_until_ms": -1,
+                     "sound_enabled": False, "preview_enabled": False}
+        assert owner.request(change, {"revision": 1, "exceptions": [exception]})["type"] == "notification_rules_response"
+        until = int(time.time() * 1000) + 60_000
+        before = owner.request(change, {"revision": 2, "category": "groups", "category_muted_until_ms": until})["payload"]
+        assert before["revision"] == 3
+        flags = {"notifications_enabled": False, "message_preview_enabled": False}
+        assert owner.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, flags)["type"] == "account_settings_response"
+        saved = owner.request(get, {})["payload"]
+        assert saved["revision"] == 4 and not saved["account_enabled"] and not saved["account_previews"]
+        for key in ("categories", "exceptions", "category_mutes"):
+            assert saved[key] == before[key]
+        assert observer.request(get, {})["payload"] == saved
+        assert any(frame["type"] == "notification_rules_changed" and frame["payload"] == saved
+                   and frame["actor_user_id"] == owner.actor and frame["session_id"] == observer.credential
+                   for frame in observer.pending)
+        observer.pending.clear()
+        assert owner.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, {**flags, "proxy_mode": "none"})["type"] == "account_settings_response"
+        assert owner.request(get, {})["payload"] == saved
+        assert observer.request(get, {})["payload"] == saved
+        assert not any(frame["type"] == "notification_rules_changed" for frame in observer.pending)
+        failed = False
+        original_save = app.state.save_runtime_state
+
+        def fail_changed_revision():
+            nonlocal failed
+            candidate = app.state.account_settings.get("u_alice", {})
+            if candidate.get("notification_rules", {}).get("revision") == 5 and candidate.get("notifications_enabled"):
+                failed = True
+                raise OSError("Owned account notification save failure")
+            return original_save()
+
+        with patch.object(app.state, "save_runtime_state", side_effect=fail_changed_revision):
+            assert owner.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, {
+                "notifications_enabled": True, "message_preview_enabled": True,
+            })["type"] == "error"
+        assert failed, "Failure did not reach changed account data/revision"
+        assert owner.request(get, {})["payload"] == saved
+        assert observer.request(get, {})["payload"] == saved
+        assert not any(frame["type"] == "notification_rules_changed" for frame in observer.pending)
+        stale = owner.request(change, {"revision": 3, "category": "private", "enabled": True})
+        assert stale["type"] == "error" and stale["payload"]["code"] == "notification_rules_conflict"
+        assert observer.request(get, {}, actor="u_bob")["type"] == "error"
+        assert owner.request(get, {})["payload"] == saved
+    restored = ServerApplication(**storage)
+    assert restored.notification_rules.get("u_alice") == saved
+    assert restored.state.account_settings["u_alice"]["proxy_mode"] == "none"
+    with local_server(restored) as address, Peer(address) as owner:
+        owner.login("alice")
+        assert owner.request(MessageType.ACCOUNT_SETTINGS_UPDATE_REQUEST, {
+            "notifications_enabled": True, "message_preview_enabled": True,
+        })["type"] == "account_settings_response"
+        enabled = owner.request(get, {})["payload"]
+        assert enabled["revision"] == 5 and enabled["account_enabled"] and enabled["account_previews"]
+        assert owner.request(change, {"revision": 4, "category": "private", "enabled": True})["payload"]["code"] == "notification_rules_conflict"
+        assert owner.request(change, {"revision": 5, "category": "private", "enabled": True})["payload"]["revision"] == 6
+    assert ServerApplication(**storage).notification_rules.get("u_alice")["revision"] == 6
+
+
+def verify_sdk(binary: Path, **storage) -> None:
+    app = ServerApplication(**storage)
+    with local_server(app) as address:
+        child = subprocess.run([str(binary.resolve()), address[0], str(address[1])],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        if child.returncode:
+            print(child.stdout, child.stderr)
+        assert child.returncode == 0, "Actual Qt-free notification SDK/parser failed"
+        assert "actual Qt-free SDK notification push/version/conflict ok" in child.stdout
+    rules = ServerApplication(**storage).notification_rules.get("u_alice")
+    assert rules["revision"] == 1 and not rules["account_enabled"] and not rules["account_previews"]
+    print("[ok] actual Qt-free SDK typed push, account revision, conflict and reload")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=os.environ.get("TELEGRAM_NOTIFICATION_RULES_TEST_BINARY"))
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="telegram-notifications-") as directory:
-        verify(db_file=str(Path(directory) / "notifications.sqlite"))
-        print("[ok ] SQLite rules, live device sync, private scope, rollback, preview and sound delivery")
-        verify(state_file=str(Path(directory) / "notifications.json"))
-        print("[ok ] JSON rules, live device sync, private scope, rollback, preview and sound delivery")
+        folder = Path(directory)
+        for label, key, suffix in (("SQLite", "db_file", ".sqlite"), ("JSON", "state_file", ".json")):
+            verify(**{key: str(folder / ("notifications" + suffix))})
+            verify_account_versions(**{key: str(folder / ("notification-versions" + suffix))})
+            print("[ok]", label, "rules/version, device sync, scope, failed-save rollback and reload")
+            if args.binary:
+                verify_sdk(args.binary, **{key: str(folder / ("notification-sdk" + suffix))})
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
