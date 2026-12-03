@@ -162,9 +162,28 @@ target_link_libraries(app_desktop_native_media_layout_test PRIVATE Qt6::Core)
 target_compile_features(app_desktop_native_media_layout_test PRIVATE cxx_std_20)
 target_compile_definitions(app_desktop_native_media_layout_test PRIVATE
     NATIVE_MEDIA_LAYOUT_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/native_media_layout_cases.json")
+target_sources(app_desktop PRIVATE
+    app_desktop/notifications/notification_sound_player.cpp
+    app_desktop/notifications/notification_sound_player.h
+    app_desktop/tests/notification_sound_smoke.cpp
+    app_desktop/tests/notification_sound_smoke.h)
+add_executable(app_desktop_notification_sound_test
+    app_desktop/notifications/notification_sound_player.cpp
+    app_desktop/notifications/notification_sound_player_test.cpp)
+target_include_directories(app_desktop_notification_sound_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(app_desktop_notification_sound_test PRIVATE Qt6::Core)
+target_compile_features(app_desktop_notification_sound_test PRIVATE cxx_std_20)
+foreach(notification_target IN ITEMS app_desktop app_desktop_notification_sound_test)
+    qt_add_resources(${notification_target} desktop_notification_assets
+        PREFIX "/application/notifications"
+        BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/notifications"
+        FILES "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/notifications/msg_incoming.mp3")
+endforeach()
 find_package(Qt6 QUIET COMPONENTS Multimedia)
 if(TARGET Qt6::Multimedia)
     target_link_libraries(app_desktop PRIVATE Qt6::Multimedia)
+    target_link_libraries(app_desktop_notification_sound_test PRIVATE Qt6::Multimedia)
+    target_compile_definitions(app_desktop_notification_sound_test PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
     target_compile_definitions(app_desktop PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/DesktopCalls.cmake")

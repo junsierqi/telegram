@@ -37,6 +37,8 @@
 #include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/interface_scale_smoke.h"
 #include "app_desktop/tests/support_chat_smoke.h"
+#include "app_desktop/tests/notification_sound_smoke.h"
+#include "app_desktop/notifications/notification_sound_player.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
@@ -390,6 +392,7 @@ struct Args {
     bool ui_call_message_smoke = false;
     bool ui_interface_scale_smoke = false;
     bool ui_support_chat_smoke = false;
+    bool ui_notification_sound_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3484,6 +3487,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-notification-sound-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_notification_sound_smoke = true;
         } else if (arg == "--ui-support-chat-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_support_chat_smoke = true;
@@ -9894,7 +9900,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_support_chat_smoke) {
+                if (args_.ui_notification_sound_smoke) {
+                    run_notification_sound_workflow_smoke();
+                } else if (args_.ui_support_chat_smoke) {
                     run_support_chat_workflow_smoke();
                 } else if (args_.ui_interface_scale_smoke) {
                     run_interface_scale_workflow_smoke();
@@ -10214,6 +10222,7 @@ public:
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
         if(native_shortcut_bindings_) native_shortcut_bindings_->changed={};
         if(voice_playback_) voice_playback_->stop();
+        if(notification_sound_player_) notification_sound_player_->stop();
         if(modal_host_) modal_host_->dismissAll();
         if(native_call_window_) delete native_call_window_.data();
         qApp->removeEventFilter(this);
@@ -10489,7 +10498,8 @@ private:
     }
 
     void refresh_native_notifications() {
-        if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke) return;
+        if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke ||
+            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke)) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
         if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
         QSettings prefs; const auto now=QDateTime::currentMSecsSinceEpoch();
@@ -10505,7 +10515,7 @@ private:
             const bool enabled=until==0 || ((!until || (*until>0 && *until<=now)) && inherited);
             if(!enabled || (rules && !rules->account_enabled)) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) QApplication::beep(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
+            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) notification_sound_player().play(); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
             if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
             auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
             QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
@@ -23708,12 +23718,61 @@ protected:
         sheet.body->addSpacing(14); title(sheet.body,"Global settings");
         auto* desktop=toggle(sheet.body,"Desktop notifications","notifications/Desktop notifications","notifications");
         toggle(sheet.body,"Flash the taskbar icon","notifications/Flash the taskbar icon","notify_flash");
-        toggle(sheet.body,"Allow sound","notifications/Play a sound","unmute");
-        if(fixture) {
-            title(sheet.body,"Volume"); auto* volumeRow=new QHBoxLayout(); volumeRow->setContentsMargins(21,7,21,4); volumeRow->setSpacing(8);
-            auto* volume=new NativeSettingsScaleSlider(); volume->setObjectName("notificationVolume"); volume->setAccessibleName("Notification volume"); volume->setRange(1,100); volume->setValue(QSettings().value("preview/notifications/volume",100).toInt());
-            auto* value=new QLabel(QString::number(volume->value())+"%"); value->setFixedWidth(value->fontMetrics().horizontalAdvance("100%")); value->setProperty("nativeSourceActiveText",true); volumeRow->addWidget(volume,1); volumeRow->addWidget(value); sheet.body->addLayout(volumeRow);
-            QObject::connect(volume,&QSlider::valueChanged,sheet.dialog,[value](int amount) { value->setText(QString::number(amount)+"%"); QSettings().setValue("preview/notifications/volume",amount); });
+        auto* sound = toggle(sheet.body, "Allow sound", "notifications/Play a sound", "unmute");
+        if (fixture || desktop_ui::NotificationSoundPlayer::volume_supported()) {
+            auto* volume_body = new QWidget();
+            auto* volume_layout = new QVBoxLayout(volume_body);
+            volume_layout->setContentsMargins(0, 0, 0, 0);
+            volume_layout->setSpacing(0);
+            title(volume_layout, "Volume");
+            auto* volume_row = new QHBoxLayout();
+            volume_row->setContentsMargins(21, 7, 21, 4);
+            volume_row->setSpacing(8);
+            auto* volume = new NativeSettingsScaleSlider();
+            volume->setObjectName("notificationVolume");
+            volume->setAccessibleName("Notification volume");
+            volume->setProperty("nativePseudoDiscreteSlider", true);
+            volume->setRange(1, 100);
+            volume->setValue(fixture ? std::clamp(QSettings().value("preview/notifications/volume", 100).toInt(), 1, 100)
+                                     : desktop_ui::NotificationSoundPlayer::master_volume());
+            auto* value = new QLabel(QString::number(volume->value()) + "%");
+            value->setFixedWidth(value->fontMetrics().horizontalAdvance("100%"));
+            value->setProperty("nativeSourceActiveText", true);
+            volume_row->addWidget(volume, 1);
+            volume_row->addWidget(value);
+            volume_layout->addLayout(volume_row);
+            auto* volume_wrap = new NativeSlideWrap(volume_body);
+            volume_wrap->setObjectName("notificationVolumeWrap");
+            volume_wrap->setShown(sound->isChecked(), false);
+            sheet.body->addWidget(volume_wrap);
+            QObject::connect(sound, &QPushButton::toggled, sheet.dialog, [volume_wrap](bool enabled) {
+                volume_wrap->setShown(enabled);
+            });
+            QObject::connect(volume, &QSlider::valueChanged, sheet.dialog, [value](int amount) {
+                value->setText(QString::number(amount) + "%");
+            });
+            const auto context = account_dialog_context(sheet.dialog);
+            const QPointer<NativeSettingsScaleSlider> slider(volume);
+            const QPointer<QDialog> owner(sheet.dialog);
+            const auto commit_volume = [this, context, owner, slider, fixture] {
+                if (!slider || !context() || !owner->isVisible() || !modal_host_ ||
+                    modal_host_->activeDialog() != owner) {
+                    return;
+                }
+                if (!desktop_ui::NotificationSoundPlayer::save_master_volume(slider->value())) {
+                    slider->setValue(desktop_ui::NotificationSoundPlayer::master_volume());
+                    QMessageBox::warning(this, "Notification volume", "The volume could not be saved. Please try again.");
+                    return;
+                }
+                if (fixture) {
+                    QSettings().setValue("preview/notifications/volume", slider->value());
+                }
+                if (QSettings().value("notifications/Play a sound", true).toBool()) {
+                    notification_sound_player().play();
+                }
+            };
+            volume->interaction_finished = commit_volume;
+            QObject::connect(volume, &QSlider::sliderReleased, sheet.dialog, commit_volume);
         }
         sheet.body->addSpacing(6);
         if(!QSettings().value("notifications/Show sender names",true).toBool()) QSettings().setValue("notifications/Show message previews",false);
@@ -37538,6 +37597,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!logged_in_ || !client_) {
             throw std::runtime_error("The desktop workflow could not sign in.");
+        }
+    }
+
+    desktop_ui::NotificationSoundPlayer& notification_sound_player() {
+        if (!notification_sound_player_) {
+            notification_sound_player_ = std::make_unique<desktop_ui::NotificationSoundPlayer>(
+                args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke);
+        }
+        return *notification_sound_player_;
+    }
+
+    void run_notification_sound_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::NotificationSoundSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.player = &notification_sound_player();
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.open_page = [this] {
+                if (modal_host_) modal_host_->dismissAll();
+                show_native_notifications_page();
+                return qobject_cast<QDialog*>(first_top_level("notificationSettingsModal"));
+            };
+            actions.prepare_incoming = [this] {
+                if (modal_host_) modal_host_->dismissAll();
+                hide();
+                QApplication::setActiveWindow(nullptr);
+                store_.set_selected_conversation("");
+                notification_seeded_ = false;
+                render_store();
+            };
+            actions.refresh = [this] {
+                save_project_notification_snapshot(client_->notification_rules());
+                const auto sync = client_->conversation_sync();
+                if (!sync.ok) throw std::runtime_error("Notification workflow sync failed");
+                store_.apply_sync(sync);
+                render_store();
+            };
+            actions.received = [this](const QString& text) {
+                for (const auto& conversation : store_.conversations()) {
+                    for (const auto& message : conversation.messages) {
+                        if (qstr(message.text) == text) return true;
+                    }
+                }
+                return false;
+            };
+            desktop_ui::verify_notification_sound(actions);
+            std::cout << "[ok] actual desktop notification master volume and incoming policies\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop notification sound workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
         }
     }
 
@@ -52741,6 +52859,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QBoxLayout* detail_profile_layout_=nullptr;
     QVBoxLayout* detail_header_layout_=nullptr;
     QWidget* detail_cover_controls_=nullptr;
+    std::unique_ptr<desktop_ui::NotificationSoundPlayer> notification_sound_player_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
     bool notification_seeded_=false;
