@@ -2997,39 +2997,41 @@ class ChatService:
         message_id: str,
         emoji: str,
     ) -> MessageReactionUpdatedPayload:
-        conversation = self._require_participant(conversation_id, actor_user_id)
-        message = self._find_visible_message(conversation, message_id, actor_user_id)
-        if message.get("deleted"):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        if call_message_payload(message.get("call_action")) is not None:
-            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Reactions are not available for call messages.")
-        emoji = emoji.strip()
-        if not emoji or len(emoji) > 16:
-            raise ServiceError(ErrorCode.EMPTY_MESSAGE)
-        reactions = message.setdefault("reactions", {})
-        if not isinstance(reactions, dict):
-            reactions = {}
-            message["reactions"] = reactions
-        users = reactions.setdefault(emoji, [])
-        if not isinstance(users, list):
-            users = []
-            reactions[emoji] = users
-        if actor_user_id in users:
-            users.remove(actor_user_id)
-            if not users:
-                reactions.pop(emoji, None)
-        else:
-            users.append(actor_user_id)
-            users.sort()
-        summary = self._reaction_summary(message)
-        self._record_change(
-            conversation,
-            kind="message_reaction_updated",
-            message_id=message_id,
-            sender_user_id=actor_user_id,
-            reaction_summary=summary,
-        )
-        self._state.save_runtime_state()
+        with self._delivery_lock:
+            conversation = self._require_participant(conversation_id, actor_user_id)
+            message = self._find_visible_message(conversation, message_id, actor_user_id)
+            if message.get("deleted"):
+                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            if call_message_payload(message.get("call_action")) is not None:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Reactions are not available for call messages.")
+            emoji = emoji.strip()
+            if not emoji or len(emoji) > 16:
+                raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+            existing = message.get("reactions", {})
+            reactions = dict(existing) if isinstance(existing, dict) else {}
+            previous_users = reactions.get(emoji, [])
+            users = list(previous_users) if isinstance(previous_users, list) else []
+            if actor_user_id in users:
+                users.remove(actor_user_id)
+                if users:
+                    reactions[emoji] = users
+                else:
+                    reactions.pop(emoji, None)
+            else:
+                users.append(actor_user_id)
+                users.sort()
+                reactions[emoji] = users
+            # Keep the transaction's previous nested values intact until save succeeds.
+            with self._save_message_mutation(conversation, message):
+                message["reactions"] = reactions
+                summary = self._reaction_summary(message)
+                self._record_change(
+                    conversation,
+                    kind="message_reaction_updated",
+                    message_id=message_id,
+                    sender_user_id=actor_user_id,
+                    reaction_summary=summary,
+                )
         return MessageReactionUpdatedPayload(
             conversation_id=conversation_id,
             message_id=message_id,
