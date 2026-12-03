@@ -1,8 +1,12 @@
 """Reproduce current Telegram settings security illustrations with pinned rlottie."""
-from desktop_asset_paths import desktop_asset_path
 from pathlib import Path
 import argparse,gzip,hashlib,json,os,subprocess,tempfile
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/application/security'

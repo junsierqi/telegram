@@ -1,8 +1,12 @@
 """Import pinned QR gift-empty artwork and reproducible original animation frames."""
-from desktop_asset_paths import desktop_asset_path, catalog_file_names
 from pathlib import Path
 import argparse,gzip,hashlib,json,os,subprocess,tempfile
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path, catalog_file_names
+else:
+    from desktop_asset_paths import desktop_asset_path, catalog_file_names
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/application/peer_qr'

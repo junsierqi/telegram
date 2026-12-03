@@ -16,10 +16,14 @@ What this validates:
      libraries (ws2_32 / secur32) for non-Windows builds.
 """
 from __future__ import annotations
-from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 REPO = Path(__file__).resolve().parent.parent
 NET_DIR = REPO / "client" / "src" / "net"

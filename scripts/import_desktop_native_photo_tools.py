@@ -1,6 +1,5 @@
 """Reproduce pinned Telegram photo brush animations without runtime rlottie."""
 from __future__ import annotations
-from desktop_asset_paths import desktop_asset_path
 import argparse
 import gzip
 import hashlib
@@ -10,6 +9,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'

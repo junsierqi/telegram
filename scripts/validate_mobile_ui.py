@@ -16,10 +16,14 @@ Verifies the QML / C++ bridge surface without launching the binary.
      size and is >= the chat-only desktop APK.
 """
 from __future__ import annotations
-from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 REPO = Path(__file__).resolve().parent.parent
 MOBILE_DIR = REPO / "client" / "src" / "app_mobile"

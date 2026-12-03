@@ -13,11 +13,15 @@ Qt for iOS on a real macOS host is structurally complete:
   guards still appear in CMakeLists.txt.
 """
 from __future__ import annotations
-from client_build_sources import client_cmake_text
 
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 REPO = Path(__file__).resolve().parent.parent
 

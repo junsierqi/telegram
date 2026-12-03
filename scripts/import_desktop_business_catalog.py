@@ -2,7 +2,11 @@
 from pathlib import Path
 import argparse,base64,gzip,json,os,re,subprocess,tempfile
 from PIL import Image
-import import_desktop_business_hours as hours
+
+if __package__:
+    from . import import_desktop_business_hours as hours
+else:
+    import import_desktop_business_hours as hours
 
 TARGET=hours.TARGET
 

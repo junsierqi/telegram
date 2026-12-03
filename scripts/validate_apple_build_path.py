@@ -21,11 +21,15 @@ Scenarios:
      (anything Cocoa/Foundation/UIKit must stay out of cross-platform code).
 """
 from __future__ import annotations
-from client_build_sources import client_cmake_text
 
 import re
 import sys
 from pathlib import Path
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 REPO = Path(__file__).resolve().parent.parent
 MACOS_PLIST = REPO / "deploy" / "macos" / "Info.plist.in"

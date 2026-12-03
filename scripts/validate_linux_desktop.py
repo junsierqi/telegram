@@ -10,10 +10,14 @@ attempt the actual Qt build — that's the linux-desktop CI job's job.
   5. ci.yml has a linux-desktop job that installs qt6-base-dev/declarative.
 """
 from __future__ import annotations
-from client_build_sources import client_cmake_text
 
 import sys
 from pathlib import Path
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 REPO = Path(__file__).resolve().parent.parent
 LINUX_README = REPO / "deploy" / "linux" / "README.md"

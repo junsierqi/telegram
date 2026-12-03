@@ -1,9 +1,13 @@
 """Render all original pinned report details animation frames, unchanged."""
 from __future__ import annotations
-from desktop_asset_paths import desktop_asset_path
 import argparse, gzip, hashlib, io, json, os, subprocess, tempfile
 from pathlib import Path
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
 
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/native'

@@ -7,7 +7,11 @@ import json
 import os
 from pathlib import Path
 
-from validate_desktop_image_diff import PngImage, diff_images, read_image, _Image
+if __package__:
+    from .validate_desktop_image_diff import PngImage, diff_images, read_image, _Image
+else:
+    from validate_desktop_image_diff import PngImage, diff_images, read_image, _Image
+
 
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_MAP = REPO / "docs/architecture/desktop-reference-map.json"

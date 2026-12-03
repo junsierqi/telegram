@@ -1,5 +1,4 @@
 """Reproduce pinned Story toast Lottie samples without a runtime renderer."""
-from desktop_asset_paths import desktop_asset_path, catalog_file_names
 from pathlib import Path
 import argparse
 import gzip
@@ -9,6 +8,11 @@ import os
 import subprocess
 import tempfile
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path, catalog_file_names
+else:
+    from desktop_asset_paths import desktop_asset_path, catalog_file_names
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/application/story_toasts'

@@ -29,8 +29,16 @@ import sys
 import tempfile
 from pathlib import Path
 
-from validate_desktop_image_diff import DEFAULT_FILES
-from desktop_capture_diagnostics import preserve_failed_capture
+if __package__:
+    from .validate_desktop_image_diff import DEFAULT_FILES
+else:
+    from validate_desktop_image_diff import DEFAULT_FILES
+
+if __package__:
+    from .desktop_capture_diagnostics import preserve_failed_capture
+else:
+    from desktop_capture_diagnostics import preserve_failed_capture
+
 
 
 REPO = Path(__file__).resolve().parent.parent

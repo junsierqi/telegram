@@ -10,7 +10,11 @@ sys.path.insert(0, str(REPO))
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 from server.server.state import ConversationRecord
-from validate_tdesktop_parity_backend import dispatch, login
+
+if __package__:
+    from .validate_tdesktop_parity_backend import dispatch, login
+else:
+    from validate_tdesktop_parity_backend import dispatch, login
 
 
 def main() -> int:
