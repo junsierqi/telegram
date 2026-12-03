@@ -32758,7 +32758,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         click(list->viewport(),QPoint(95,list->peerRowRect(list->item(0)).center().y())); require(store_.selected_conversation_id()=="ref_user_hello_blake" && !first_top_level("callsModal"),"Calls row did not open peer chat");
         QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); list=dynamic_cast<NativeConversationList*>(dialog->findChild<QListWidget*>("callsHistoryList")); require(wait([list] { return list->count()==3; }),"Calls redial fixture missing");
         click(list->viewport(),QPoint(list->viewport()->width()-36,list->peerRowRect(list->item(1)).center().y()));
-        require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"video redial did not use unavailable preview provider");
+        require(wait([this] { return native_call_window_ && native_call_window_->findChild<QLabel*>("callStateLabel")->text().contains("unavailable"); }),"video-history voice redial did not use unavailable preview provider");
         auto checkCallPanel=[&](bool video,bool incoming) {
             auto* window=native_call_window_.data(); require(window,"call window missing");
             auto* body=dynamic_cast<NativeCallBody*>(window->centralWidget()); require(body,"native call layout missing");
@@ -32809,7 +32809,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const auto size=window->size(); window->resize(window->minimumSize()); geometry(); capture(body,"call-panel-minimum"); const auto name=body->title->property("callPeerTitle"); body->title->setProperty("callPeerTitle",QString(100,QLatin1Char('W'))); body->syncGeometry(); require(body->title->text().endsWith(QChar(0x2026)) && body->title->fontMetrics().horizontalAdvance(body->title->text())<=body->width()-24,"long call peer name was clipped instead of elided"); capture(body,"call-panel-long-name"); body->title->setProperty("callPeerTitle",name); window->resize(size); geometry();
         };
-        checkCallPanel(true,false); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
+        checkCallPanel(false,false); native_call_window_->close(); QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);
         show_calls_dialog(); dialog=qobject_cast<QDialog*>(first_top_level("callsModal")); dialog->findChild<QPushButton*>("callsStartNew")->click(); auto* picker=qobject_cast<QDialog*>(first_top_level("newCallModal")); require(picker && picker->width()==364,"New Call selector missing");
         auto* peers=dynamic_cast<NativeConversationList*>(picker->findChild<QListWidget*>("newCallPeers")); require(peers && wait([peers] { return peers->count()>0; }),"New Call contacts not loaded");
         auto* search=picker->findChild<QLineEdit*>("newCallSearch"); auto* submit=picker->findChild<QPushButton*>("newCallSubmit"); require(search && submit && submit->text()=="Create","New Call source initial action missing");

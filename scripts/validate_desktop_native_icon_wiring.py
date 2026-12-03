@@ -1,13 +1,16 @@
 """Check direct literal native-icon bindings; dynamic keys need runtime checks."""
 from __future__ import annotations
-from client_build_sources import client_cmake_text
-
 import argparse
 import base64
 import hashlib
 import json
 from pathlib import Path
 import re
+
+if __package__:
+    from .client_build_sources import client_cmake_text
+else:
+    from client_build_sources import client_cmake_text
 
 ROOT = Path(__file__).resolve().parents[1]
 PATTERNS = {
@@ -49,6 +52,27 @@ def inspect(root: Path) -> dict:
     help_overrides = re.findall(
         r'if\(key_=="([^"]+)"\)\s*\{\s*desktop_ui::nativeSettingsHelpIcon\("([^"]+)"', main)
     cmake = client_cmake_text(root / 'client/src/CMakeLists.txt')
+    shared_media = root / 'client/src/app_desktop/assets/application/shared_media'
+    shared_media_manifest = json.loads((shared_media / 'manifest.json').read_text(encoding='utf-8'))
+    shared_media_overrides = re.findall(
+        r'if\s*\(\s*key\s*==\s*QLatin1String\("([^"]+)"\)\s*\)\s*'
+        r'return\s+QStringLiteral\("(:/application/shared_media/[^"]+)"\);', resolver)
+    for key, resource in shared_media_overrides:
+        relative = resource.removeprefix(':/application/shared_media/')
+        variants = [relative] if Path(relative).suffix else [
+            relative + suffix + '.png' for suffix in ('', '@2x', '@3x')
+        ]
+        assert 'PREFIX "/application/shared_media"' in cmake, 'Shared-media resource prefix missing'
+        for variant in variants:
+            assert variant in shared_media_manifest['files'], f'Shared-media provenance missing: {variant}'
+            expected = shared_media_manifest['files'][variant]['sha256']
+            assert hashlib.sha256((shared_media / variant).read_bytes()).hexdigest() == expected, (
+                f'Shared-media resource differs: {key}: {variant}'
+            )
+            assert f'app_desktop/assets/application/shared_media/{variant}' in cmake, (
+                f'Shared-media resource is not packaged: {variant}'
+            )
+        icons[key] = resource
     help_renderer = (root / 'client/src/app_desktop/desktop_keys_legend.cpp').read_text(encoding='utf-8')
     for key, slot in help_overrides:
         assert 'desktop_keys_legend_assets PREFIX "/keys_legend"' in cmake
@@ -79,6 +103,7 @@ def inspect(root: Path) -> dict:
                 control_overrides_verified=len(overrides),
                 spoiler_overrides_verified=len(spoiler_overrides),
                 source_help_overrides_verified=len(help_overrides),
+                shared_media_overrides_verified=len(shared_media_overrides),
                 unique_keys=len({site['key'] for site in sites}), unmapped=missing,
                 dynamic_keys_verified=False, pixel_parity_accepted=False)
 
