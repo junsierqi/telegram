@@ -352,3 +352,7 @@ add_executable(message_anchor_navigator_test
 target_include_directories(message_anchor_navigator_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(message_anchor_navigator_test PRIVATE Qt6::Core)
 target_compile_features(message_anchor_navigator_test PRIVATE cxx_std_20)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/session_end_smoke.cpp
+    app_desktop/tests/session_end_smoke.h)

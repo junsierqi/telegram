@@ -32,6 +32,7 @@
 #include "calls/call_history_groups.h"
 #include "app_desktop/history/message_anchor_navigator.h"
 #include "app_desktop/tests/message_anchor_smoke.h"
+#include "app_desktop/tests/session_end_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -377,6 +378,7 @@ struct Args {
     bool ui_workflow_smoke = false;
     bool ui_call_history_smoke = false;
     bool ui_message_anchor_smoke = false;
+    bool ui_session_end_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -3427,6 +3429,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-session-end-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_session_end_smoke = true;
         } else if (arg == "--ui-message-anchor-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_message_anchor_smoke = true;
@@ -9822,7 +9827,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_message_anchor_smoke) {
+                if (args_.ui_session_end_smoke) {
+                    run_session_end_workflow_smoke();
+                } else if (args_.ui_message_anchor_smoke) {
                     run_message_anchor_workflow_smoke();
                 } else if (args_.ui_call_history_smoke) {
                     run_call_history_workflow_smoke();
@@ -23622,10 +23629,15 @@ protected:
         finish_voice_capture(false);
         stop_voice_playback();
         ++session_generation_;
+        if (message_anchor_navigator_) {
+            message_anchor_navigator_->cancel();
+        }
         if (photo_viewer_) photo_viewer_->close();
         if (native_call_window_) native_call_window_->close();
         for (const auto& notice:desktop_notices_) if (notice) notice->close();
-        modal_host_->dismissAll();
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
         if (login_dialog_) login_dialog_->reject();
         client_->disconnect();
         client_.reset();
@@ -37139,6 +37151,46 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!logged_in_ || !client_) {
             throw std::runtime_error("The desktop workflow could not sign in.");
+        }
+    }
+
+    void run_session_end_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::SessionEndSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.cold = [this] { return modal_host_ == nullptr; };
+            actions.start_history = [this] {
+                const auto* peer = store_.selected_conversation();
+                if (!peer || peer->messages.size() < 2) {
+                    return false;
+                }
+                const auto target = qstr(peer->messages.front().message_id);
+                const auto page = client_->conversation_history_page("conv_alice_bob", {}, 1);
+                if (!page.ok || page.conversations.size() != 1) {
+                    return false;
+                }
+                store_.apply_sync(page);
+                store_.set_selected_conversation("conv_alice_bob");
+                render_store();
+                navigate_to_message("conv_alice_bob", target);
+                return modal_host_ == nullptr && message_anchor_navigator_ && message_anchor_navigator_->active() &&
+                       !history_loading_.empty();
+            };
+            actions.signed_out = [this] {
+                return !logged_in_ && !client_ && store_.current_user_id().empty() && store_.account_scope().empty() &&
+                       store_.conversations().empty() && login_dialog_ && login_dialog_->isVisible() &&
+                       (!message_anchor_navigator_ || !message_anchor_navigator_->active());
+            };
+            actions.history_idle = [this] { return history_loading_.empty(); };
+            desktop_ui::verify_cold_session_end(actions);
+            std::cout
+                << "[ok] cold session end cleared account/history and displayed login without a modal-host crash\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Cold session workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
         }
     }
 
