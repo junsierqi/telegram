@@ -36,11 +36,14 @@ enum class ErrorCode : std::uint16_t {
     kGifLibraryConflict,
     kGifLibraryLimit,
     kStickerLibraryConflict,
-    kStickerLibraryLimit
+    kStickerLibraryLimit,
+    kSupportUnavailable
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
     switch (code) {
+    case ErrorCode::kSupportUnavailable:
+        return "support_unavailable";
     case ErrorCode::kStickerLibraryConflict: return "sticker_library_conflict";
     case ErrorCode::kStickerLibraryLimit: return "sticker_library_limit";
     case ErrorCode::kGifLibraryConflict: return "gif_library_conflict";
@@ -101,6 +104,9 @@ enum class ErrorCode : std::uint16_t {
     if (wire == "sticker_library_limit") return ErrorCode::kStickerLibraryLimit;
     if (wire == "gif_library_conflict") return ErrorCode::kGifLibraryConflict;
     if (wire == "gif_library_limit") return ErrorCode::kGifLibraryLimit;
+    if (wire == "support_unavailable") {
+        return ErrorCode::kSupportUnavailable;
+    }
     return ErrorCode::kUnknown;
 }
 

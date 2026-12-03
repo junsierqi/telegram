@@ -12,6 +12,7 @@ class ErrorCode(StrEnum):
     """
 
     UNKNOWN = "unknown"
+    SUPPORT_UNAVAILABLE = "support_unavailable"
     INVALID_CREDENTIALS = "invalid_credentials"
     INVALID_SESSION = "invalid_session"
     SESSION_ACTOR_MISMATCH = "session_actor_mismatch"
@@ -172,6 +173,7 @@ class ErrorCode(StrEnum):
 
 _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.UNKNOWN: "Unknown error.",
+    ErrorCode.SUPPORT_UNAVAILABLE: "Support chat is unavailable on this server.",
     ErrorCode.INVALID_CREDENTIALS: "The username or password is invalid.",
     ErrorCode.INVALID_SESSION: "The session id is unknown or has expired.",
     ErrorCode.SESSION_ACTOR_MISMATCH: "The actor user does not own this session.",
@@ -377,6 +379,7 @@ class MessageType(StrEnum):
     CONVERSATION_CREATE = "conversation_create"
     CONVERSATION_CREATE_WITH_AVATAR = "conversation_create_with_avatar"
     CONVERSATION_OPEN_DIRECT_REQUEST = "conversation_open_direct_request"
+    SUPPORT_CHAT_REQUEST = "support_chat_request"
     SAVED_MESSAGES_HISTORY_UPDATE_REQUEST = "saved_messages_history_update_request"
     SAVED_MESSAGES_HISTORY_UPDATED = "saved_messages_history_updated"
     CONVERSATION_HISTORY_UPDATE_REQUEST = "conversation_history_update_request"
@@ -3072,6 +3075,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         MessageType.DEVICE_LIST_REQUEST,
         MessageType.CONTACT_LIST_REQUEST,
         MessageType.PROFILE_GET_REQUEST,
+        MessageType.SUPPORT_CHAT_REQUEST,
         MessageType.ACCOUNT_SETTINGS_GET_REQUEST,
         MessageType.ACCOUNT_FEATURES_GET_REQUEST,
     ):

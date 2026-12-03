@@ -366,3 +366,7 @@ target_sources(app_desktop PRIVATE
 target_sources(app_desktop PRIVATE
     app_desktop/tests/preview_document_media_test.cpp
     app_desktop/tests/preview_document_media_test.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/support_chat_smoke.cpp
+    app_desktop/tests/support_chat_smoke.h)

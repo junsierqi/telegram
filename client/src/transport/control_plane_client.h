@@ -263,6 +263,7 @@ public:
     [[nodiscard]] backend::ChannelLookupResult lookup_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult join_channel(const std::string& username) override;
     [[nodiscard]] ConversationActionResult open_direct_conversation(const std::string& target_user_id) override;
+    [[nodiscard]] ConversationActionResult open_support_conversation() override;
     [[nodiscard]] backend::CreateConversationInviteResult create_conversation_invite(
         const std::string& conversation_id, bool approval_required, long long expires_at_ms) override;
     [[nodiscard]] backend::ConversationInvitesResult conversation_invites(const std::string& conversation_id) override;

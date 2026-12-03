@@ -61,11 +61,14 @@ enum class MessageType : std::uint16_t {
     kStickerSetWithdrawRequest = 53,
     kStickerSetWithdrawResponse = 54,
     kMessageDeleteBatchRequest = 55,
-    kMessageDeleteBatchResponse = 56
+    kMessageDeleteBatchResponse = 56,
+    kSupportChatRequest = 57
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
     switch (type) {
+    case MessageType::kSupportChatRequest:
+        return "support_chat_request";
     case MessageType::kLoginRequest:
         return "login_request";
     case MessageType::kLoginResponse:

@@ -247,7 +247,11 @@ class ServerApplication:
         email_update_sender: Callable[[str, str], None] | None = None,
         call_relay_endpoint: str = "",
         call_membership_clock: Callable[[], float] = time.monotonic,
+        support_user_id: str = "",
     ) -> None:
+        if not isinstance(support_user_id, str) or len(support_user_id) > 256 or "\0" in support_user_id:
+            raise ValueError("Support account must be a bounded service user ID.")
+        self.support_user_id = support_user_id
         self.state = InMemoryState(
             state_file=state_file,
             db_file=db_file,
@@ -2725,10 +2729,16 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
-        if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
+        if message_type in (MessageType.CONVERSATION_OPEN_DIRECT_REQUEST, MessageType.SUPPORT_CHAT_REQUEST):
             try:
-                assert isinstance(payload, ConversationOpenDirectRequestPayload)
-                descriptor, updates = self.chat_service.open_direct(session.user_id, payload.target_user_id)
+                if message_type == MessageType.SUPPORT_CHAT_REQUEST:
+                    target = self.support_user_id
+                    if not target or target == session.user_id or target not in self.state.users:
+                        raise ServiceError(ErrorCode.SUPPORT_UNAVAILABLE)
+                else:
+                    assert isinstance(payload, ConversationOpenDirectRequestPayload)
+                    target = payload.target_user_id
+                descriptor, updates = self.chat_service.open_direct(session.user_id, target)
                 self._apply_conversation_preferences(session.user_id, descriptor)
                 for user_id, update in updates:
                     self._apply_conversation_preferences(user_id, update)
@@ -4766,6 +4776,7 @@ def create_app(
     password_reset_sender: Callable[[str, str], None] | None = None,
     email_update_sender: Callable[[str, str], None] | None = None,
     call_relay_endpoint: str = "",
+    support_user_id: str = "",
 ) -> ServerApplication:
     return ServerApplication(
         state_file=state_file,
@@ -4780,4 +4791,5 @@ def create_app(
         password_reset_sender=password_reset_sender,
         email_update_sender=email_update_sender,
         call_relay_endpoint=call_relay_endpoint,
+        support_user_id=support_user_id,
     )

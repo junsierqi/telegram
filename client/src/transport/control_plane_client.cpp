@@ -1977,6 +1977,14 @@ ConversationActionResult ControlPlaneClient::create_group_request(const std::vec
     return parse_conversation_action_response(*response);
 }
 
+ConversationActionResult ControlPlaneClient::open_support_conversation() {
+    const auto response = send_and_wait("support_chat_request", "{}");
+    if (!response) {
+        return {false, {}, "transport_error", {}};
+    }
+    return parse_conversation_action_response(*response);
+}
+
 ConversationActionResult ControlPlaneClient::open_direct_conversation(const std::string& target_user_id) {
     const auto response = send_and_wait("conversation_open_direct_request", "{\"target_user_id\":" + quote(target_user_id) + "}");
     if (!response) return {false, {}, "transport_error", {}};

@@ -36,6 +36,7 @@
 #include "app_desktop/tests/message_deletion_smoke.h"
 #include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/interface_scale_smoke.h"
+#include "app_desktop/tests/support_chat_smoke.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
@@ -388,6 +389,7 @@ struct Args {
     bool ui_message_deletion_smoke = false;
     bool ui_call_message_smoke = false;
     bool ui_interface_scale_smoke = false;
+    bool ui_support_chat_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3482,6 +3484,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-support-chat-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_support_chat_smoke = true;
         } else if (arg == "--ui-interface-scale-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_interface_scale_smoke = true;
@@ -9889,7 +9894,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_interface_scale_smoke) {
+                if (args_.ui_support_chat_smoke) {
+                    run_support_chat_workflow_smoke();
+                } else if (args_.ui_interface_scale_smoke) {
                     run_interface_scale_workflow_smoke();
                 } else if (args_.ui_call_message_smoke) {
                     run_call_message_workflow_smoke();
@@ -23966,24 +23973,115 @@ protected:
     }
 
     void show_settings_support_confirmation(QPointer<QDialog> page) {
-        const auto valid=[this,page,provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
-            return page && page->isVisible() && provider==client_ && generation==session_generation_
-                && actor==store_.current_user_id() && scope==store_.account_scope();
-        };
-        if(!valid())return;
-        NativeMessageDialog dialog(this,{},desktop_ui::nativeSettingsHelpText("lng_settings_ask_sure"),
-            QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,
-            desktop_ui::nativeSettingsHelpText("lng_settings_ask_ok"),desktop_ui::nativeSettingsHelpText("lng_settings_faq_button"));
-        dialog.setObjectName("settingsSupportConfirmModal");
-        bool faqClicked=false;
-        connect(dialog.standardButton(QMessageBox::No),&QPushButton::clicked,&dialog,[&faqClicked]{faqClicked=true;});
-        exec_sheet(&dialog,320);
-        if(!valid())return;
-        if(faqClicked)open_settings_help_url(page,"lng_settings_faq_link");
-        else if(dialog.selectedButton()==QMessageBox::Yes) {
-            page->setProperty("settingsSupportUnavailable",true);
-            show_native_toast("Support chat is unavailable on this server.",page);
+        if (!page) {
+            return;
         }
+        const auto live = account_dialog_context(page);
+        if (!page || !live() || !modal_host_ || modal_host_->activeDialog() != page) {
+            return;
+        }
+        const auto provider = client_;
+        const bool own_service =
+            args_.backend_provider == "project" && provider && !desktop_ui::is_preview_backend(*provider);
+        const auto support_text =
+            own_service ? QStringLiteral("Contact the support team for your account.\n\n"
+                                         "For help using the interface, you can also read the Telegram FAQ.")
+                        : desktop_ui::nativeSettingsHelpText("lng_settings_ask_sure");
+        const auto support_action =
+            own_service ? QStringLiteral("Contact Support") : desktop_ui::nativeSettingsHelpText("lng_settings_ask_ok");
+        auto* dialog =
+            new NativeMessageDialog(this, {}, support_text, QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton,
+                                    support_action, desktop_ui::nativeSettingsHelpText("lng_settings_faq_button"));
+        dialog->setObjectName("settingsSupportConfirmModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setFixedWidth(320);
+        const QPointer<NativeMessageDialog> confirmation(dialog);
+        const auto actor = store_.current_user_id();
+        page->setProperty("settingsSupportUnavailable", false);
+        struct PendingSupport {
+            std::optional<backend::ConversationActionResult> result;
+        };
+        const auto pending = std::make_shared<PendingSupport>();
+        const auto complete = [this, page, live, confirmation, actor, pending] {
+            if (!pending->result || !confirmation || !live() || !confirmation->isVisible() || !modal_host_ ||
+                modal_host_->activeDialog() != confirmation) {
+                return;
+            }
+            const auto result = std::move(*pending->result);
+            pending->result.reset();
+            confirmation->setProperty("supportBusy", false);
+            confirmation->standardButton(QMessageBox::Yes)->setEnabled(true);
+            const auto& members = result.conversation.participant_user_ids;
+            const bool valid_chat = result.ok && !result.conversation.conversation_id.empty() &&
+                                    result.conversation.peer_kind == "user" && members.size() == 2 &&
+                                    std::count(members.begin(), members.end(), actor) == 1 &&
+                                    members.front() != members.back();
+            if (!valid_chat) {
+                const auto code = result.ok ? std::string("bad_response") : result.error_code;
+                confirmation->setProperty("supportErrorCode", qstr(code));
+                page->setProperty("settingsSupportUnavailable", code == "support_unavailable");
+                confirmation->setErrorMessage(result.error_message.empty()
+                                                  ? QString("Could not open support. Try again.")
+                                                  : qstr(result.error_message));
+                return;
+            }
+            confirmation->accept();
+            modal_host_->dismissAll();
+            select_project_direct_chat(result);
+        };
+        QObject::connect(
+            modal_host_, &DesktopModalHost::depthChanged, dialog, [complete](int) { complete(); },
+            Qt::QueuedConnection);
+        dialog->setConfirmationHandler([this, page, live, confirmation, provider, pending, complete] {
+            if (!confirmation || !live() || !page || !page->isVisible() || !modal_host_ ||
+                modal_host_->activeDialog() != confirmation) {
+                if (confirmation) {
+                    confirmation->reject();
+                }
+                return;
+            }
+            if (confirmation->property("supportBusy").toBool()) {
+                return;
+            }
+            if (provider && desktop_ui::is_preview_backend(*provider)) {
+                page->setProperty("settingsSupportUnavailable", true);
+                confirmation->accept();
+                show_native_toast("Support chat is unavailable on this server.", page);
+                return;
+            }
+            if (!provider || !provider->is_connected()) {
+                confirmation->setProperty("supportErrorCode", "support_unavailable");
+                confirmation->setErrorMessage("Support chat is unavailable on this server.");
+                return;
+            }
+            confirmation->setProperty("supportBusy", true);
+            confirmation->standardButton(QMessageBox::Yes)->setEnabled(false);
+            confirmation->setErrorMessage({});
+            const QPointer<DesktopWindow> window(this);
+            std::thread([this, window, live, confirmation, provider, pending, complete] {
+                const auto result = provider->open_support_conversation();
+                QMetaObject::invokeMethod(
+                    qApp,
+                    [this, window, live, confirmation, provider, pending, complete, result] {
+                        if (window && args_.ui_support_chat_smoke) {
+                            desktop_ui::note_support_chat_response();
+                        }
+                        if (!window || shutting_down_ || client_ != provider || !confirmation || !live()) {
+                            return;
+                        }
+                        pending->result = result;
+                        complete();
+                    },
+                    Qt::QueuedConnection);
+            }).detach();
+        });
+        QObject::connect(dialog->standardButton(QMessageBox::No), &QPushButton::clicked, page, [this, page, live] {
+            if (live() && page && modal_host_ && modal_host_->activeDialog() == page) {
+                open_settings_help_url(page, "lng_settings_faq_link");
+            }
+        });
+        QObject::connect(page, &QDialog::finished, dialog, &QDialog::reject);
+        present_dialog(dialog);
     }
 
     bool apply_native_settings_stars_balance(QPointer<NativeSettingsRow> row,
@@ -35162,10 +35260,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* legendScroll=legend->findChild<QScrollArea*>("keysLegendScroll");require(legendScroll->horizontalScrollBar()->maximum()==0&&legendScroll->verticalScrollBar()->maximum()>0,"actual narrow legend scroll");capture(legend,"keys-legend-narrow-runtime");
         legend->findChild<QToolButton*>("keysLegendClose")->click();settle();resize(originalSize);settle();require(hub->isVisible(),"legend Close lost Settings underlay");
         const auto answer=[&](QMessageBox::StandardButton id,bool stale){QTimer::singleShot(0,this,[&,id,stale]{auto* confirm=dynamic_cast<NativeMessageDialog*>(first_top_level("settingsSupportConfirmModal"));if(!confirm)return;capture(confirm,"settings-support-confirm-runtime");if(stale)++session_generation_;if(id==QMessageBox::NoButton)confirm->reject();else if(auto* action=confirm->standardButton(id))action->click();});};
-        hub->setProperty("settingsHelpLastUrl",QVariant());answer(QMessageBox::NoButton,false);ask->click();require(!hub->property("settingsHelpLastUrl").isValid()&&!hub->property("settingsSupportUnavailable").toBool(),"support Escape opened FAQ or contacted support");
-        answer(QMessageBox::No,false);ask->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_settings_faq_link")),"source support FAQ alternate missing");
-        answer(QMessageBox::Yes,true);ask->click();require(!hub->property("settingsSupportUnavailable").toBool(),"stale support confirmation dispatched");session_generation_=generation;
-        answer(QMessageBox::Yes,false);ask->click();require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
+        const auto support_closed=[this] { auto* dialog=first_top_level("settingsSupportConfirmModal"); return !dialog || !dialog->isVisible(); };
+        const auto await_support_closed = [support_closed] {
+            QElapsedTimer elapsed;
+            elapsed.start();
+            while (!support_closed() && elapsed.elapsed() < 5000) {
+                qApp->processEvents(QEventLoop::AllEvents, 20);
+                QThread::msleep(5);
+            }
+            return support_closed();
+        };
+        hub->setProperty("settingsHelpLastUrl",QVariant());answer(QMessageBox::NoButton,false);ask->click();require(await_support_closed(),"support confirmation did not finish");require(!hub->property("settingsHelpLastUrl").isValid()&&!hub->property("settingsSupportUnavailable").toBool(),"support Escape opened FAQ or contacted support");
+        answer(QMessageBox::No,false);ask->click();require(await_support_closed(),"support confirmation did not finish");require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_settings_faq_link")),"source support FAQ alternate missing");
+        answer(QMessageBox::Yes,true);ask->click();require(await_support_closed(),"support confirmation did not finish");require(!hub->property("settingsSupportUnavailable").toBool(),"stale support confirmation dispatched");session_generation_=generation;
+        answer(QMessageBox::Yes,false);ask->click();require(await_support_closed(),"support confirmation did not finish");require(hub->property("settingsSupportUnavailable").toBool()&&client_==provider&&store_.current_user_id()==actor,"unsupported support route replaced current account");
         const QPointer<NativeSettingsRow> closedRow(stars);hub->reject();settle();require(!apply_native_settings_stars_balance(closedRow,provider,generation,actor,balance),"closed Root accepted Stars metadata");
         std::cout<<"[ok] actual Settings Help/source-links-keyboard-legend/live-bindings-readonly/narrow-scroll/support-Escape-FAQ-unavailable-stale/Stars-short-unknown-zero-invalid-provider-session-actor-scope-result-owner\n";
     }
@@ -37430,6 +37538,77 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!logged_in_ || !client_) {
             throw std::runtime_error("The desktop workflow could not sign in.");
+        }
+    }
+
+    void run_support_chat_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::SupportChatSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.close_all = [this] {
+                if (modal_host_) {
+                    modal_host_->dismissAll();
+                }
+                qApp->processEvents();
+            };
+            actions.open_settings = [this, close = actions.close_all] {
+                close();
+                show_settings_hub();
+                return qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
+            };
+            actions.invoke = [this](QDialog* page) { show_settings_support_confirmation(page); };
+            actions.confirmation = [this] {
+                return qobject_cast<QDialog*>(first_top_level("settingsSupportConfirmModal"));
+            };
+            actions.choose = [](QDialog* dialog, bool submit) {
+                auto* native = dynamic_cast<NativeMessageDialog*>(dialog);
+                auto* button = native ? native->standardButton(submit ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                if (!button) {
+                    throw std::runtime_error("Actual support action missing");
+                }
+                button->click();
+            };
+            actions.submission_enabled = [](QDialog* dialog) {
+                auto* native = dynamic_cast<NativeMessageDialog*>(dialog);
+                return native && native->standardButton(QMessageBox::Yes)->isEnabled();
+            };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setObjectName("supportOwnedCover");
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.barrier = [this] { return client_->profile_get().ok; };
+            actions.selected_conversation = [this] { return qstr(store_.selected_conversation_id()); };
+            actions.selected_members = [this] {
+                QStringList result;
+                if (const auto* peer = store_.selected_conversation()) {
+                    for (const auto& member : peer->participant_user_ids) {
+                        result.push_back(qstr(member));
+                    }
+                }
+                return result;
+            };
+            actions.send_question = [this] {
+                composer_->setText("Owned desktop support question");
+                send_->click();
+            };
+            actions.question_sent = [this] {
+                const auto* peer = store_.selected_conversation();
+                return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                           return message.text == "Owned desktop support question" && message.delivery_state == "sent";
+                       });
+            };
+            desktop_ui::verify_support_chat(actions);
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Support desktop workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
         }
     }
 

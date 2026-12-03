@@ -127,6 +127,11 @@ def main() -> None:
         help="Optional UDP media-plane echo port. 0 = disabled.",
     )
     parser.add_argument(
+        "--support-user-id",
+        default=os.getenv("TELEGRAM_SUPPORT_USER_ID", ""),
+        help="Existing service user ID for Settings support; empty disables support chat.",
+    )
+    parser.add_argument(
         "--call-relay-endpoint",
         default=os.getenv("TELEGRAM_CALL_RELAY_ENDPOINT", ""),
         help="Reachable host:port to advertise to callers when binding UDP to a wildcard address.",
@@ -233,6 +238,7 @@ def main() -> None:
         password_reset_sender=password_reset_sender,
         email_update_sender=email_update_sender,
         call_relay_endpoint=relay_endpoint if args.udp_port else "",
+        support_user_id=args.support_user_id,
     )
 
     screen_source = None

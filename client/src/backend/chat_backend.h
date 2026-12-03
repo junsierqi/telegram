@@ -236,6 +236,9 @@ public:
     virtual ConversationActionResult open_direct_conversation(const std::string&) {
         return {false, {}, "unsupported_provider", {}};
     }
+    virtual ConversationActionResult open_support_conversation() {
+        return {false, {}, "unsupported_provider", "Support chat is unavailable for this provider."};
+    }
     virtual ConversationActionResult create_channel(const std::string&, const std::string&, const std::string&) {
         return {false, {}, "unsupported", "Channel creation is unavailable."};
     }
