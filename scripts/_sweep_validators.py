@@ -45,6 +45,7 @@ BINARY_ARGUMENTS = {
     "validate_desktop_call_history.py": "app_desktop",
     "validate_desktop_call_messages.py": "app_desktop",
     "validate_desktop_interface_scale.py": "app_desktop",
+    "validate_preview_document_media.py": "app_desktop",
     "validate_desktop_message_anchor.py": "app_desktop",
     "validate_desktop_message_deletion.py": "app_desktop",
     "validate_desktop_cold_session_end.py": "app_desktop",

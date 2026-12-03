@@ -217,6 +217,7 @@ MessageResult message_result(const SyncedMessage& message) {
     result.attachment_id = message.attachment_id;
     result.filename = message.filename;
     result.mime_type = message.mime_type;
+    result.document_media = message.document_media;
     result.size_bytes = message.size_bytes;
     result.reply_to_message_id = message.reply_to_message_id;
     result.forwarded_from_conversation_id = message.forwarded_from_conversation_id;
@@ -603,6 +604,7 @@ public:
             message->attachment_id = original.attachment_id;
             message->filename = original.filename;
             message->mime_type = original.mime_type;
+            message->document_media = original.document_media;
             message->size_bytes = original.size_bytes;
             result = message_result(*message);
         }
@@ -655,6 +657,43 @@ public:
         if (progress) progress(0, content.size());
         auto result = send_attachment(id, caption, filename, mime, content);
         if (result.ok && progress) progress(content.size(), content.size());
+        return result;
+    }
+
+    MessageResult send_attachment_with_document_media(
+        const std::string& id, const std::string& caption, const std::string& filename,
+        const std::string& mime, const std::string& content, const media::DocumentMedia& attributes) override {
+        std::lock_guard lock(mutex_);
+        if (!media::valid_document_media_for_mime(attributes, mime) ||
+            (attributes.kind == media::DocumentMediaKind::Sticker &&
+             (content.empty() || content.size() > media::maximum_sticker_bytes))) {
+            return preview_error<MessageResult>("invalid_document_media", "Invalid document media attributes.");
+        }
+        auto result = send_attachment(id, caption, filename, mime, content);
+        if (!result.ok) {
+            return result;
+        }
+        auto* message = find_message(id, result.message_id);
+        message->document_media = attributes;
+        return message_result(*message);
+    }
+
+    MessageResult send_attachment_chunked_with_document_media(
+        const std::string& id, const std::string& caption, const std::string& filename,
+        const std::string& mime, const std::string& content, const media::DocumentMedia& attributes,
+        ChunkedUploadProgressCallback progress, std::size_t) override {
+        if (!media::valid_document_media_for_mime(attributes, mime) ||
+            (attributes.kind == media::DocumentMediaKind::Sticker &&
+             (content.empty() || content.size() > media::maximum_sticker_bytes))) {
+            return preview_error<MessageResult>("invalid_document_media", "Invalid document media attributes.");
+        }
+        if (progress) {
+            progress(0, content.size());
+        }
+        auto result = send_attachment_with_document_media(id, caption, filename, mime, content, attributes);
+        if (result.ok && progress) {
+            progress(content.size(), content.size());
+        }
         return result;
     }
 

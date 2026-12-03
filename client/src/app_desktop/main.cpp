@@ -36,6 +36,7 @@
 #include "app_desktop/tests/message_deletion_smoke.h"
 #include "app_desktop/tests/call_message_smoke.h"
 #include "app_desktop/tests/interface_scale_smoke.h"
+#include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -387,6 +388,7 @@ struct Args {
     bool ui_message_deletion_smoke = false;
     bool ui_call_message_smoke = false;
     bool ui_interface_scale_smoke = false;
+    bool preview_document_media = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -3425,6 +3427,10 @@ bool parse_args(int argc, char** argv, Args& out) {
         };
         if (arg == "--smoke") {
             out.smoke = true;
+        } else if (arg == "--ui-preview-document-media-smoke") {
+            out.ui_preview = true;
+            out.preview_smoke = true;
+            out.preview_document_media = true;
         } else if (arg == "--backend") {
             const auto* value = next("--backend");
             if (!value) return false;
@@ -9880,7 +9886,7 @@ public:
         if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
                 if (args_.ui_interface_scale_smoke) {
@@ -37243,6 +37249,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             check_native_scale_pixels(general_scale);
             const int beforeWheelScale=general_scale->value(); const QPointF wheelPoint(general_scale->rect().center()); QWheelEvent scaleWheel(wheelPoint,QPointF(general_scale->mapToGlobal(wheelPoint.toPoint())),QPoint(),QPoint(0,120),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false); QApplication::sendEvent(general_scale,&scaleWheel); require(general_scale->value()==beforeWheelScale,"scrolling over General scale changed interface scaling");
             general_scale->setValue(103); require(general_scale->value()==105,"General scale slider is not snapped to five percent");
+            // Keep the effective scale unchanged for the row hit-test. The scale
+            // workflow separately verifies confirmation for changed proportions.
+            general_scale->setValue(100);
             auto* general_default=general_themes->findChild<QPushButton*>("settingsToggleOn");
             auto* defaultRow=qobject_cast<NativeSettingsRow*>(general_default->parentWidget()); require(defaultRow && defaultRow->height()==38 && general_default->focusPolicy()==Qt::NoFocus,"General default scale lost its native row/single focus stop");
             for(int i=0;i<2;++i) { const bool rowWasChecked=general_default->isChecked(); const QPointF at(40,19),global=defaultRow->mapToGlobal(at.toPoint()); QMouseEvent down(QEvent::MouseButtonPress,at,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier); QApplication::sendEvent(defaultRow,&down); QMouseEvent up(QEvent::MouseButtonRelease,at,global,Qt::LeftButton,Qt::NoButton,Qt::NoModifier); QApplication::sendEvent(defaultRow,&up); require(general_default->isChecked()!=rowWasChecked && QSettings().value("appearance/default_interface_scale").toBool()==general_default->isChecked(),"General default-scale row did not toggle exactly once and persist"); }

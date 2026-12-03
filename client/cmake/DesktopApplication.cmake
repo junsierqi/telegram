@@ -362,3 +362,7 @@ target_compile_features(message_anchor_navigator_test PRIVATE cxx_std_20)
 target_sources(app_desktop PRIVATE
     app_desktop/tests/session_end_smoke.cpp
     app_desktop/tests/session_end_smoke.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/preview_document_media_test.cpp
+    app_desktop/tests/preview_document_media_test.h)
