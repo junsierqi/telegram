@@ -35,6 +35,7 @@
 #include "app_desktop/tests/session_end_smoke.h"
 #include "app_desktop/tests/message_deletion_smoke.h"
 #include "app_desktop/tests/call_message_smoke.h"
+#include "app_desktop/tests/interface_scale_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
@@ -172,6 +173,8 @@
 #include <QTextBoundaryFinder>
 #include <QAbstractTextDocumentLayout>
 #include <QProgressBar>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QPainter>
 #include <QPainterPath>
@@ -383,6 +386,7 @@ struct Args {
     bool ui_session_end_smoke = false;
     bool ui_message_deletion_smoke = false;
     bool ui_call_message_smoke = false;
+    bool ui_interface_scale_smoke = false;
 };
 
 QColor native_settings_header_ink() { return QColor(desktop_ui::design::native_settings_colors().header_icon); }
@@ -800,6 +804,7 @@ private:
 // 3px bar. Keep QSlider's accessible keyboard/mouse/value implementation.
 class NativeSettingsScaleSlider final : public QSlider {
 public:
+    std::function<void()> interaction_finished;
     NativeSettingsScaleSlider() : QSlider(Qt::Horizontal) {
         setProperty("nativeSettingsScale",true);
         setStyleSheet("QSlider::groove:horizontal {height:3px;} QSlider::handle:horizontal {width:15px;height:15px;margin:-6px 0;}");
@@ -815,6 +820,15 @@ protected:
     void mousePressEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && e->button()==Qt::LeftButton) { setSliderDown(true); setValue(qRound(std::clamp((e->position().x()-7.5)/std::max(1,width()-15),0.,1.)*(maximum()-minimum()))+minimum()); e->accept(); } else QSlider::mousePressEvent(e); }
     void mouseMoveEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && isSliderDown()) { setValue(qRound(std::clamp((e->position().x()-7.5)/std::max(1,width()-15),0.,1.)*(maximum()-minimum()))+minimum()); e->accept(); } else QSlider::mouseMoveEvent(e); }
     void mouseReleaseEvent(QMouseEvent* e) override { if(property("nativePseudoDiscreteSlider").toBool() && e->button()==Qt::LeftButton && isSliderDown()) { setSliderDown(false); e->accept(); } else QSlider::mouseReleaseEvent(e); }
+    void keyReleaseEvent(QKeyEvent* event) override {
+        QSlider::keyReleaseEvent(event);
+        const auto key = event->key();
+        if (!event->isAutoRepeat() && interaction_finished &&
+            (key == Qt::Key_Left || key == Qt::Key_Right || key == Qt::Key_Up || key == Qt::Key_Down ||
+             key == Qt::Key_PageUp || key == Qt::Key_PageDown || key == Qt::Key_Home || key == Qt::Key_End)) {
+            interaction_finished();
+        }
+    }
     // MakeSliderWithLabel uses MediaSliderWheelless for interface scaling.
     void wheelEvent(QWheelEvent* event) override { event->ignore(); }
     void paintEvent(QPaintEvent*) override {
@@ -3462,6 +3476,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-interface-scale-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_interface_scale_smoke = true;
         } else if (arg == "--ui-call-message-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_call_message_smoke = true;
@@ -9866,7 +9883,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_call_message_smoke) {
+                if (args_.ui_interface_scale_smoke) {
+                    run_interface_scale_workflow_smoke();
+                } else if (args_.ui_call_message_smoke) {
                     run_call_message_workflow_smoke();
                 } else if (args_.ui_message_deletion_smoke) {
                     run_message_deletion_workflow_smoke();
@@ -14431,6 +14450,180 @@ private:
         set_right_info_mode(RightInfoMode::Profile);
         update_details_profile_panel();
     }
+
+    struct InterfaceScaleSelection {
+        bool automatic = true;
+        int percent = 100;
+        bool operator==(const InterfaceScaleSelection&) const = default;
+    };
+
+    static InterfaceScaleSelection current_interface_scale() {
+        QSettings settings;
+        return {settings.value("appearance/default_interface_scale", true).toBool(),
+                std::clamp(settings.value("appearance/interface_scale", 100).toInt(), 100, 400)};
+    }
+
+    static int effective_interface_scale(const InterfaceScaleSelection& selection) {
+        return selection.automatic ? 100 : selection.percent;
+    }
+
+    bool apply_interface_scale_settings(const InterfaceScaleSelection& selection, bool restart) {
+        QSettings settings;
+        const QString mode_key = "appearance/default_interface_scale";
+        const QString scale_key = "appearance/interface_scale";
+        const bool had_mode = settings.contains(mode_key), had_scale = settings.contains(scale_key);
+        const auto old_mode = settings.value(mode_key), old_scale = settings.value(scale_key);
+        const auto rollback = [&] {
+            if (had_mode) {
+                settings.setValue(mode_key, old_mode);
+            } else {
+                settings.remove(mode_key);
+            }
+            if (had_scale) {
+                settings.setValue(scale_key, old_scale);
+            } else {
+                settings.remove(scale_key);
+            }
+            settings.sync();
+        };
+        const int percent = selection.automatic ? 100 : std::clamp(selection.percent, 100, 400);
+        settings.setValue(mode_key, selection.automatic);
+        settings.setValue(scale_key, percent);
+        settings.sync();
+        if (settings.status() != QSettings::NoError) {
+            rollback();
+            statusBar()->showMessage("Could not save interface scale. Your previous scale was kept.", 4000);
+            return false;
+        }
+        if (!restart) {
+            return true;
+        }
+        if (args_.preview_smoke || args_.gui_smoke || args_.ui_workflow_smoke) {
+            if (property("previewScaleRestartFailure").toBool()) {
+                rollback();
+                statusBar()->showMessage("Could not restart the application. Your previous scale was kept.", 4000);
+                return false;
+            }
+            setProperty("previewScaleRestartRequested", true);
+            setProperty("previewScaleRestartAutomatic", selection.automatic);
+            setProperty("previewScaleRestartPercent", percent);
+            return true;
+        }
+        QProcess process;
+        process.setProgram(QCoreApplication::applicationFilePath());
+        process.setArguments(QCoreApplication::arguments().mid(1));
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.remove("QT_SCALE_FACTOR");
+        process.setProcessEnvironment(environment);
+        if (!process.startDetached()) {
+            rollback();
+            statusBar()->showMessage("Could not restart the application. Your previous scale was kept.", 4000);
+            return false;
+        }
+        quitting_ = true;
+        QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+        return true;
+    }
+
+    void bind_interface_scale_controls(QDialog* page, NativeSettingsScaleSlider* slider, QAbstractButton* toggle,
+                                       std::function<void(int)> update_label) {
+        struct ScaleState {
+            InterfaceScaleSelection configured;
+            QPointer<NativeMessageDialog> confirmation;
+        };
+        const auto state = std::make_shared<ScaleState>();
+        const auto live = account_dialog_context(page);
+        const QPointer<QDialog> owner(page);
+        const QPointer<NativeSettingsScaleSlider> scale_slider(slider);
+        const QPointer<QAbstractButton> scale_toggle(toggle);
+        const auto paint_selection = [scale_slider, scale_toggle, update_label](const InterfaceScaleSelection& value) {
+            if (!scale_slider || !scale_toggle) {
+                return;
+            }
+            const QSignalBlocker block_slider(scale_slider.data()), block_toggle(scale_toggle.data());
+            scale_toggle->setChecked(value.automatic);
+            scale_slider->setValue(effective_interface_scale(value));
+            update_label(effective_interface_scale(value));
+        };
+        const auto restore = [state, paint_selection] {
+            state->configured = current_interface_scale();
+            paint_selection(state->configured);
+        };
+        restore();
+        const auto propose = [this, owner, live, state, paint_selection, restore](InterfaceScaleSelection selection) {
+            if (!owner || !live() || !owner->isVisible() || !modal_host_ || modal_host_->activeDialog() != owner) {
+                restore();
+                return;
+            }
+            if (current_interface_scale() != state->configured) {
+                restore();
+                show_native_toast("Interface scale settings changed. Try again.", owner);
+                return;
+            }
+            selection.percent = selection.automatic ? 100 : std::clamp(selection.percent, 100, 400);
+            const auto configured = state->configured;
+            paint_selection(selection);
+            if (selection == configured) {
+                return;
+            }
+            if (effective_interface_scale(selection) == effective_interface_scale(configured)) {
+                apply_interface_scale_settings(selection, false);
+                restore();
+                return;
+            }
+            auto* dialog = new NativeMessageDialog(
+                this, {}, "You need to restart for applying some of the new settings. Restart now?",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Restart", "Cancel");
+            dialog->setObjectName("interfaceScaleRestartModal");
+            dialog->setAttribute(Qt::WA_DeleteOnClose);
+            const QPointer<NativeMessageDialog> confirmation(dialog);
+            state->confirmation = dialog;
+            dialog->setConfirmationHandler([this, owner, live, confirmation, configured, selection] {
+                if (!confirmation || !confirmation->isVisible() || !owner || !owner->isVisible() || !live() ||
+                    !modal_host_ || modal_host_->activeDialog() != confirmation) {
+                    if (confirmation) {
+                        confirmation->setErrorMessage("This settings page is no longer active.");
+                    }
+                    return;
+                }
+                if (current_interface_scale() != configured) {
+                    confirmation->setErrorMessage("Interface scale settings changed. Cancel and try again.");
+                    return;
+                }
+                auto* restart = confirmation->standardButton(QMessageBox::Yes);
+                restart->setEnabled(false);
+                if (!apply_interface_scale_settings(selection, true)) {
+                    restart->setEnabled(true);
+                    confirmation->setErrorMessage("Could not apply interface scale. Your previous scale was kept.");
+                    return;
+                }
+                confirmation->accept();
+            });
+            QObject::connect(dialog, &QDialog::finished, owner, [state, restore] {
+                state->confirmation = nullptr;
+                restore();
+            });
+            QObject::connect(owner, &QDialog::finished, dialog, &QDialog::reject);
+            present_dialog(dialog);
+            dialog->standardButton(QMessageBox::No)->setFocus();
+        };
+        slider->interaction_finished = [scale_slider, propose] {
+            if (scale_slider) {
+                propose({false, scale_slider->value()});
+            }
+        };
+        QObject::connect(slider, &QSlider::sliderReleased, page, [scale_slider] {
+            if (scale_slider && scale_slider->interaction_finished) {
+                scale_slider->interaction_finished();
+            }
+        });
+        QObject::connect(toggle, &QAbstractButton::clicked, page, [scale_slider, propose](bool automatic) {
+            if (scale_slider) {
+                propose({automatic, scale_slider->value()});
+            }
+        });
+    }
+
 
     void show_account_drawer() {
         if (local_desktop_locked_) return;
@@ -23967,11 +24160,12 @@ protected:
         layout->addSpacing(6); divider(); layout->addSpacing(6);
         auto* scale=new QWidget(); scale->setFixedHeight(69); auto* scale_layout=new QVBoxLayout(scale); scale_layout->setContentsMargins(0,0,0,0); scale_layout->setSpacing(0);
         auto* scale_top=new NativeSettingsRow("Default interface scale",{},line_icon("settings_scale",24,native_settings_body_ink())); scale_top->setObjectName("settingsHubScaleRow"); scale_top->setProperty("nativeSettingsIcon","settings_scale"); scale_top->setProperty("nativeSettingsIconTone","body");
-        auto* toggle=new NightModeToggle(); toggle->setChecked(QSettings().value("appearance/default_interface_scale",true).toBool()); auto* toggle_layout=new QHBoxLayout(scale_top); toggle_layout->setContentsMargins(0,0,20,0); toggle_layout->addStretch(); toggle_layout->addWidget(toggle); scale_layout->addWidget(scale_top); QObject::connect(scale_top,&QPushButton::clicked,toggle,&QPushButton::toggle);
+        auto* toggle=new NightModeToggle(); toggle->setChecked(QSettings().value("appearance/default_interface_scale",true).toBool()); auto* toggle_layout=new QHBoxLayout(scale_top); toggle_layout->setContentsMargins(0,0,20,0); toggle_layout->addStretch(); toggle_layout->addWidget(toggle); scale_layout->addWidget(scale_top); QObject::connect(scale_top,&QPushButton::clicked,toggle,&QPushButton::click);
         auto* slider_row=new QHBoxLayout(); slider_row->setContentsMargins(60,7,22,4); slider_row->setSpacing(8); auto* slider=new NativeSettingsScaleSlider(); slider->setObjectName("settingsHubScaleSlider"); slider->setAccessibleName("Interface scale"); slider->setRange(100,400); slider->setSingleStep(5); slider->setPageStep(5); slider->setValue(args_.gui_smoke ? 200 : QSettings().value("appearance/interface_scale",100).toInt()); slider_row->addWidget(slider,1); auto* value=new QLabel(QString::number(slider->value())+"%"); value->setStyleSheet("color:#168acd;font-size:13px;"); value->setFixedWidth(value->fontMetrics().horizontalAdvance("300%")); slider_row->addWidget(value); scale_layout->addLayout(slider_row); layout->addWidget(scale);
         QObject::connect(slider,&QSlider::valueChanged,value,[slider,value](int number) { const int snapped=qRound(number/5.0)*5; if(number!=snapped) { slider->setValue(snapped); return; } value->setText(QString::number(number)+"%"); });
-        QObject::connect(slider,&QSlider::sliderReleased,dialog,[this,slider,toggle] { QSettings().setValue("appearance/interface_scale",slider->value()); toggle->setChecked(false); show_information(this,"Interface scale","Restart the application to apply the new interface scale."); });
-        QObject::connect(toggle,&QPushButton::toggled,dialog,[](bool checked) { QSettings().setValue("appearance/default_interface_scale",checked); });
+        bind_interface_scale_controls(dialog, slider, toggle, [value](int percent) {
+            value->setText(QString::number(percent) + "%");
+        });
         layout->addSpacing(6); divider(); layout->addSpacing(6);
         NativeSettingsRow* starsRow=nullptr;
         const auto accountProvider=client_;const auto accountGeneration=session_generation_;const auto accountActor=store_.current_user_id();const auto accountScope=store_.account_scope();
@@ -26450,21 +26644,7 @@ protected:
             if(value!=snapped) { slider->setValue(snapped); return; }
             updateScaleValue(value);
         });
-        QObject::connect(slider,&QSlider::sliderReleased,scale,[this,slider,scale_toggle] {
-            QSettings prefs; prefs.setValue("appearance/interface_scale",slider->value()); prefs.setValue("appearance/default_interface_scale",false);
-            scale_toggle->setChecked(false); show_information(this,"Interface scale","Restart the application to apply the new interface scale.");
-        });
-        QObject::connect(scale_toggle, &QPushButton::clicked, scale, [this, slider, scale_toggle] {
-            const bool enabled = scale_toggle->isChecked();
-            // The native slider remains usable in automatic mode; dragging it
-            // chooses a custom scale on release. Automatic mode is read at startup.
-            QSettings prefs;
-            prefs.setValue(QStringLiteral("appearance/default_interface_scale"), enabled);
-            statusBar()->showMessage(enabled
-                ? QStringLiteral("Default interface scale enabled; restart to apply")
-                : QStringLiteral("Custom interface scale enabled; restart to apply"),
-                1600);
-        });
+        bind_interface_scale_controls(dlg, slider, scale_toggle, updateScaleValue);
         auto* theme_row = new QHBoxLayout(); theme_row->setContentsMargins(22,0,22,0);
         theme_row->setSpacing(9);
         auto* theme_group=new QButtonGroup(dlg); QFile themes(":/native/themes/theme-map.json"); themes.open(QIODevice::ReadOnly);
@@ -37241,6 +37421,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!logged_in_ || !client_) {
             throw std::runtime_error("The desktop workflow could not sign in.");
+        }
+    }
+
+    void run_interface_scale_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::InterfaceScaleSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.close_all = [this] {
+                if (modal_host_) {
+                    modal_host_->dismissAll();
+                }
+                qApp->processEvents();
+            };
+            actions.open_page = [this, close = actions.close_all](bool hub) {
+                close();
+                if (hub) {
+                    show_settings_hub();
+                } else {
+                    show_general_settings_dialog();
+                }
+                return qobject_cast<QDialog*>(first_top_level(hub ? "settingsHubModal" : "settingsModal"));
+            };
+            actions.confirmation = [this] {
+                return qobject_cast<QDialog*>(first_top_level("interfaceScaleRestartModal"));
+            };
+            actions.choose = [](QDialog* dialog, bool restart) {
+                auto* page = dynamic_cast<NativeMessageDialog*>(dialog);
+                auto* button = page ? page->standardButton(restart ? QMessageBox::Yes : QMessageBox::No) : nullptr;
+                if (!button || !button->isEnabled()) {
+                    throw std::runtime_error("Scale confirmation action missing");
+                }
+                button->click();
+                qApp->processEvents();
+            };
+            actions.cover = [this] {
+                auto* page = new QDialog(this);
+                page->setObjectName("interfaceScaleOwnedCover");
+                page->setAttribute(Qt::WA_DeleteOnClose);
+                page->resize(220, 120);
+                present_dialog(page);
+                return page;
+            };
+            actions.invalidate = [this] { ++session_generation_; };
+            desktop_ui::verify_interface_scale(actions);
+            std::cout << "[ok] actual interface-scale confirmation and local restart transaction\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Interface scale workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
         }
     }
 
