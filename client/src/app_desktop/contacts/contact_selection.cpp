@@ -11,6 +11,8 @@
 #include <QSignalBlocker>
 #include <QTimer>
 
+#include <algorithm>
+
 namespace telegram_like::client::app_desktop {
 ContactSelectionController::ContactSelectionController(QListWidget* list)
     : QObject(list), list_(list), viewport_(list->viewport()) {
@@ -113,6 +115,35 @@ void ContactSelectionController::leave_mode(bool preserve_gesture) {
     }
     updating_ = false;
     publish();
+}
+
+void ContactSelectionController::restore_selection(const std::vector<std::string>& ids) {
+    const auto normalized = backend::normalized_contact_selection(ids);
+    if (busy_ || !list_ || !viewport_ || !normalized) {
+        return;
+    }
+    enter_mode();
+    updating_ = true;
+    {
+        const QSignalBlocker blocked(list_);
+        list_->clearSelection();
+        for (int index = 0; index < list_->count(); ++index) {
+            auto* item = list_->item(index);
+            if (eligible(item) &&
+                std::find(normalized->begin(), normalized->end(),
+                          item->data(Qt::UserRole).toString().toUtf8().toStdString()) != normalized->end()) {
+                item->setSelected(true);
+            }
+        }
+    }
+    updating_ = false;
+    block_open_ = true;
+    if (selected_count() == 0) {
+        leave_mode(true);
+        release_gesture();
+    } else {
+        publish();
+    }
 }
 
 void ContactSelectionController::clear() { leave_mode(false); }

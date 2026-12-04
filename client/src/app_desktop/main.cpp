@@ -52,6 +52,7 @@
 #include "app_desktop/tests/text_outbox_smoke.h"
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
+#include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/media/video_details_probe.h"
@@ -9943,6 +9944,16 @@ public:
         QObject::connect(native_toast_fade_,&QPropertyAnimation::finished,this,[this] { if(native_toast_fade_->endValue().toReal()==0.) native_toast_->hide(); });
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
+        contact_updates_ = new desktop_ui::ContactUpdatesController(
+            this, [this] { return contact_update_context(); }, [this](const auto& result) { remember_contacts(result, true); });
+        contact_updates_->scope_changed = [this] {
+            contact_cache_owner_.reset();
+            contact_cache_loaded_ = false;
+            contact_cache_attempted_ = false;
+            contact_ids_.clear();
+            contact_bar_dismissed_.clear();
+            ++contact_cache_generation_;
+        };
         QObject::connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
             if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke && !args_.ui_text_outbox_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
             show_native_toast(message);
@@ -17665,7 +17676,7 @@ protected:
                               status = QPointer<QLabel>(status),
                               selection = QPointer<desktop_ui::ContactSelectionController>(selection),
                               search = QPointer<QLineEdit>(search)](
-                                 const telegram_like::client::transport::ContactListResult& result) {
+                                 const telegram_like::client::transport::ContactListResult& result, bool preserve_selection = false) {
             if (!context_valid() || !dlg || !list || !status || !selection || client_ != client) {
                 return;
             }
@@ -17674,10 +17685,13 @@ protected:
                 status->setText("Could not load contacts. Please try again.");
                 return;
             }
+            const auto selected = preserve_selection ? selection->selected_ids() : std::nullopt;
             selection->clear();
             list->clear();
             status->hide();
-            remember_contacts(result);
+            if (!preserve_selection) {
+                remember_contacts(result);
+            }
             for (const auto& contact : result.contacts) {
                 sender_names_[qstr(contact.user_id)] = qstr(contact.display_name);
                 const QString label =
@@ -17708,29 +17722,23 @@ protected:
                 empty->setSizeHint(QSize(0, 54));
                 list->addItem(empty);
             }
+            if (selected) {
+                selection->restore_selection(*selected);
+            }
         };
-        auto load_contacts = [this, dlg, context_valid, render_result] {
-            // This capture has an explicit one-contact fixture below.
+        contact_updates_->observe(dlg, context_valid,
+            [selection = QPointer<desktop_ui::ContactSelectionController>(selection)] {
+                return selection && !selection->busy();
+            }, [render_result](const auto& result) { render_result(result, true); });
+        auto load_contacts = [this, context_valid, render_result] {
             if (!context_valid() || !client_ || args_.gui_smoke) {
                 return;
             }
-            auto client = client_;
-            std::thread([window_guard = QPointer<DesktopWindow>(this), this, dlg, client, context_valid,
-                         render_result] {
-                const auto result = client->list_contacts();
-                QMetaObject::invokeMethod(
-                    qApp,
-                    [this, client, dlg, context_valid, result, render_result, window_guard] {
-                        if (!window_guard || !context_valid() || client_ != client) {
-                            return;
-                        }
-                        if (!dlg || client_ != client) {
-                            return;
-                        }
-                        render_result(result);
-                    },
-                    Qt::QueuedConnection);
-            }).detach();
+            if (desktop_ui::is_preview_backend(*client_)) {
+                render_result(client_->list_contacts());
+            } else {
+                contact_updates_->request_refresh();
+            }
         };
         const auto add_request = [this, dlg, context_valid, owner = client_, search = QPointer<QLineEdit>(search),
                                   status = QPointer<QLabel>(status), render_result](
@@ -49407,17 +49415,40 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void remember_contacts(const transport::ContactListResult& result) {
-        if(!result.ok || !client_) return;
-        contact_cache_owner_=client_; contact_cache_loaded_=true; contact_cache_attempted_=true;
-        sync_typing_scope();
-        contact_ids_.clear(); for(const auto& entry:result.contacts) {
-            const auto id=qstr(entry.user_id),name=qstr(entry.display_name);
-            contact_ids_.insert(id); sender_names_[id]=name.isEmpty()?id:name;
-            if(name.trimmed().isEmpty()) typing_names_.remove(id); else typing_names_[id]=name;
+    desktop_ui::ContactUpdateContext contact_update_context() const {
+        if (!client_ || shutting_down_ || desktop_ui::is_preview_backend(*client_)) {
+            return {};
         }
-        messages_->setSenderNames(sender_names_); render_conversation_list();
-        refresh_composer_reply_preview(); update_chat_header(); update_details_profile_panel();
+        return {client_, store_.current_user_id(), store_.account_scope(), session_generation_};
+    }
+
+    void remember_contacts(const transport::ContactListResult& result, bool from_updates = false) {
+        if (!result.ok || !client_) {
+            return;
+        }
+        if (!from_updates && contact_updates_) {
+            contact_updates_->note_local_apply();
+        }
+        contact_cache_owner_ = client_;
+        contact_cache_loaded_ = true;
+        contact_cache_attempted_ = true;
+        sync_typing_scope();
+        contact_ids_.clear();
+        for (const auto& entry : result.contacts) {
+            const auto id = qstr(entry.user_id), name = qstr(entry.display_name);
+            contact_ids_.insert(id);
+            sender_names_[id] = name.isEmpty() ? id : name;
+            if (name.trimmed().isEmpty()) {
+                typing_names_.remove(id);
+            } else {
+                typing_names_[id] = name;
+            }
+        }
+        messages_->setSenderNames(sender_names_);
+        render_conversation_list();
+        refresh_composer_reply_preview();
+        update_chat_header();
+        update_details_profile_panel();
     }
 
     std::optional<bool> selected_peer_contact() {
@@ -49433,15 +49464,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if(desktop_ui::is_preview_backend(*client_)) return desktop_ui::preview_peer_details(*client_,conversation->conversation_id).contact;
         if(contact_cache_loaded_) return contact_ids_.contains(target);
-        if(!contact_cache_attempted_) {
-            contact_cache_attempted_=true; const auto generation=contact_cache_generation_; const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),client,generation] {
-                const auto result=client->list_contacts();
-                QMetaObject::invokeMethod(qApp,[guard,client,generation,result] {
-                    if(!guard || guard->client_!=client || guard->contact_cache_generation_!=generation) return;
-                    guard->remember_contacts(result);
-                },Qt::QueuedConnection);
-            }).detach();
+        if (!contact_cache_attempted_ && contact_updates_) {
+            contact_cache_attempted_ = true;
+            contact_updates_->request_refresh();
         }
         return std::nullopt;
     }
@@ -56366,6 +56391,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 project_username_generation_ {0};
     OwnPhotoPreview own_photo_preview_;
     QWidget* contact_status_bar_=nullptr;
+    desktop_ui::ContactUpdatesController* contact_updates_ = nullptr;
     std::weak_ptr<backend::ChatBackend> contact_cache_owner_;
     QSet<QString> contact_ids_,contact_bar_dismissed_;
     bool contact_cache_loaded_=false,contact_cache_attempted_=false;

@@ -85,3 +85,27 @@ notes, save rollback and restart reload. Malformed-envelope/parser and injected
 save-failure checks are fixture-only boundaries. This protocol/core checkpoint
 does not itself accept automatic desktop refresh; the following desktop task must
 coalesce async reads, preserve selected IDs and guard closed/stale/busy dialogs.
+
+
+## Desktop owner refresh
+
+The desktop contact controller coalesces directory reads after owner invalidation.
+Provider, actor, account scope, session generation, remote change sequence and
+local application generation guard each response. Failed reads retain the last
+good projection and retry with a bounded backoff. QObject guards prevent a closed
+or stale page from receiving a callback. The shared core remains independent of Qt.
+
+The global contact cache/header and open Contacts page use this controller. Remote
+rerenders preserve selected eligible user IDs, active search and sort. A removed
+selected row is reconciled by ID; removal of the final selection does not navigate
+or block the next normal interaction. A busy deletion confirmation/request defers
+the refresh; Cancel allows it to resume. Closing Contacts removes its observer
+without stopping global contact/header updates. Open edit-form drafts remain local
+and are not overwritten by this observer.
+
+`contact_updates_controller_test` uses declared delayed/error/context/lifetime
+fixtures. `contact_selection_widget_test` covers restored/filtered/removed IDs and
+next-input navigation. `scripts/validate_desktop_contact_updates.py` drives an
+actual second SDK device, real native Contacts/header controls and SQLite reload.
+These are feature checks; final full-page alignment, shared-session separate
+windows and public-user name projection beyond this directory remain separate.

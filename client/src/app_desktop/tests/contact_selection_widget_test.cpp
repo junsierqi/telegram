@@ -127,6 +127,19 @@ int main(int argc, char** argv) {
         list.item(0)->setHidden(false);
         delete list.takeItem(0);
         require(!selection->selecting(), "Removing the last selected contact left stale selection mode");
+        selection->restore_selection({"u_carol", "u_dana"});
+        require(selection->selected_count() == 2 && opened == 1, "Remote restore changed selection/navigation");
+        list.item(0)->setHidden(true);
+        selection->restore_selection({"u_carol", "missing"});
+        require(selection->selected_count() == 1 && list.item(0)->isSelected() && list.item(0)->isHidden(),
+                "Remote restore dropped a filtered ID or selected an absent contact");
+        selection->restore_selection({"missing"});
+        settle();
+        require(!selection->selecting() && !selection->blocks_navigation() && opened == 1,
+                "Last selected remote removal navigated or blocked the next interaction");
+        list.item(0)->setHidden(false);
+        click(list, 1);
+        require(opened == 2, "Normal navigation did not recover after remote selected removal");
         std::cout << "Contact selection Qt input/navigation/busy/hidden/malformed/removal boundaries passed\n";
         return 0;
     } catch (const std::exception& error) {

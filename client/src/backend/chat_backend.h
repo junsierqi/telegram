@@ -56,7 +56,7 @@ public:
         std::uint64_t, const media::GifItem&, bool) {
         return false;
     }
-    // Local invalidation sequence; the server's catalogue revision stays in GifPage.
+    // Local invalidation sequences; durable server revisions remain in domain models.
     [[nodiscard]] virtual std::uint64_t contacts_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual std::uint64_t gif_catalog_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;

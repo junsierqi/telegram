@@ -289,8 +289,49 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             profile_media_queries.append((kwargs["conversation_id"], kwargs["kind"], kwargs["offset"], kwargs["limit"]))
         return shared_media(**kwargs)
 
+    register_account = app.auth_service.register
+    deletion_owners: list[str] = []
+
+    def register_fixture_account(*args: object, **kwargs: object) -> dict[str, object]:
+        result = register_account(*args, **kwargs)
+        if kwargs.get("username") == "desktop_delete_fixture":
+            owner = result["user_id"]
+            assert isinstance(owner, str) and owner not in ("u_alice", "u_bob")
+            deletion_owners.append(owner)
+        return result
+
+    app.auth_service.register = register_fixture_account
+
+    contact_context = threading.local()
+    contact_frames: list[tuple[str, str, str, tuple[str, ...]]] = []
+    unscoped_contact_reads: list[str] = []
+    dispatch = app.dispatch
+
+    def observe_contact_frame(message: dict[str, object], **kwargs: object) -> dict[str, object]:
+        previous = getattr(contact_context, "reads", None)
+        reads: list[str] = []
+        contact_context.reads = reads
+        try:
+            response = dispatch(message, **kwargs)
+        finally:
+            contact_context.reads = previous
+        contact_frames.append((
+            str(message.get("actor_user_id", "")),
+            str(response.get("type", "")),
+            str(response.get("actor_user_id", "")),
+            tuple(reads),
+        ))
+        return response
+
+    app.dispatch = observe_contact_frame
+
     def delayed_contacts(owner_user_id):
         contact_calls.append(owner_user_id)
+        reads = getattr(contact_context, "reads", None)
+        if reads is None:
+            unscoped_contact_reads.append(owner_user_id)
+        else:
+            reads.append(owner_user_id)
         time.sleep(0.3)
         return list_contacts(owner_user_id)
 
@@ -693,13 +734,25 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
-            # Profile sharing no longer opens an extra Contacts list first.
-            # Privacy pickers each load Alice's directory once. The final
-            # post-deletion sign-in opens Bob's session and loads it once.
-            alice_contact_requests = 18 + int(conference_links) + int(conference_create) + int(conference_cancel)
-            assert contact_calls == ["u_alice"] * alice_contact_requests + ["u_bob"], (
-                f"Unexpected contact list requests: {contact_calls}"
-            )
+            # Background owner initialization may coalesce with a page read.
+            # Check every authenticated response exactly, rather than coupling
+            # all independent pages to one timing-dependent aggregate. The
+            # dedicated live contact-updates driver checks exact notification
+            # deltas and the Close boundary against real wire requests.
+            assert len(deletion_owners) == 1 and deletion_owners[0] not in app.state.users
+            contact_owners = {"u_alice", "u_bob", deletion_owners[0]}
+            assert not unscoped_contact_reads, unscoped_contact_reads
+            assert sum(len(reads) for _, _, _, reads in contact_frames) == len(contact_calls)
+            for actor, response_type, response_actor, reads in contact_frames:
+                if response_type == "contact_list_response":
+                    assert actor in contact_owners and response_actor == actor and reads == (actor,), (
+                        "Contact response did not read exactly its authenticated owner's directory",
+                        actor, response_type, response_actor, reads,
+                    )
+                else:
+                    assert not reads, ("Unexpected directory read in another operation", actor, reads)
+            assert set(contact_calls) == contact_owners
+            assert contact_calls.count(deletion_owners[0]) == 1 and contact_calls.count("u_bob") == 1
             email_dir = Path(tmp) / "email"
             email_dir.mkdir()
             mailbox = email_dir / "mailbox.txt"

@@ -1,4 +1,5 @@
 #include "app_desktop/tests/contact_selection_smoke.h"
+#include "app_desktop/tests/contact_updates_smoke.h"
 
 #include <QApplication>
 #include <QContextMenuEvent>
@@ -110,6 +111,10 @@ void verify_contact_selection(const ContactSelectionSmokeActions& actions) {
         return nullptr;
     };
     require(wait([&] { return row(first) && row(second) && row(kept); }), "Service contacts did not populate");
+    if (mode == "remote-updates") {
+        verify_contact_updates(actions, page, config);
+        return;
+    }
     list->scrollToItem(row(first));
     settle();
     const auto position = list->visualItemRect(row(first)).center();

@@ -26,6 +26,7 @@ public:
     [[nodiscard]] std::optional<std::vector<std::string>> selected_ids() const;
     void begin(QListWidgetItem* item);
     void clear();
+    void restore_selection(const std::vector<std::string>& ids);
     void set_busy(bool busy);
 
     std::function<void()> changed;
