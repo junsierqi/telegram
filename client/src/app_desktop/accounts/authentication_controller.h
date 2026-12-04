@@ -107,4 +107,35 @@ private:
     std::shared_ptr<std::atomic<unsigned>> cleanups_;
     std::shared_ptr<std::atomic<unsigned>> cleanup_errors_;
 };
+struct AccountSignOutProgress {
+    bool working = false;
+    bool ended = false;
+    std::string error_code;
+    QString error;
+};
+
+struct AccountSignOutUi {
+    std::function<bool()> current;
+    std::function<void(const AccountSignOutProgress&)> changed;
+    std::function<void()> ended;
+    std::function<void()> settled;
+};
+
+struct AccountSignOutWork;
+
+class AccountSignOutController final : public QObject {
+public:
+    explicit AccountSignOutController(QObject* parent = nullptr);
+    ~AccountSignOutController() override;
+    void sign_out(std::shared_ptr<backend::ChatBackend> provider, AccountConnection connection, AccountSignOutUi ui);
+    void cancel();
+    [[nodiscard]] const AccountSignOutProgress& progress() const;
+    [[nodiscard]] unsigned pending() const;
+
+private:
+    async::QtRequestContext requests_;
+    std::shared_ptr<AccountSignOutWork> active_;
+    AccountSignOutProgress progress_;
+    AccountSignOutUi ui_;
+};
 } // namespace telegram_like::client::app_desktop

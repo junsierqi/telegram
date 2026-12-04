@@ -263,4 +263,131 @@ unsigned SecondarySignInController::pending() const {
 }
 unsigned SecondarySignInController::cleanup_errors() const { return cleanup_errors_->load(); }
 const AccountSignInProgress& SecondarySignInController::progress() const { return progress_; }
+
+struct AccountSignOutWork {
+    std::shared_ptr<backend::ChatBackend> provider;
+    AccountConnection connection;
+    std::atomic<bool> cancelled{false};
+};
+
+AccountSignOutController::AccountSignOutController(QObject* parent) : QObject(parent), requests_(this) {}
+
+AccountSignOutController::~AccountSignOutController() {
+    requests_.invalidate();
+    if (active_) {
+        active_->cancelled.store(true);
+    }
+}
+
+void AccountSignOutController::cancel() {
+    requests_.next_generation();
+    if (active_) {
+        active_->cancelled.store(true);
+    }
+    active_.reset();
+    progress_.working = false;
+    ui_ = {};
+}
+
+void AccountSignOutController::sign_out(std::shared_ptr<backend::ChatBackend> provider, AccountConnection connection,
+                                        AccountSignOutUi ui) {
+    if (progress_.working) {
+        return;
+    }
+    cancel();
+    progress_ = {};
+    ui_ = std::move(ui);
+    if (!provider || !ui_.current || !ui_.current()) {
+        ui_ = {};
+        return;
+    }
+    active_ = std::make_shared<AccountSignOutWork>();
+    active_->provider = std::move(provider);
+    active_->connection = std::move(connection);
+    const auto work = active_;
+    const auto token = requests_.capture();
+    progress_.working = true;
+    const auto guard = QPointer<AccountSignOutController>(this);
+    if (ui_.changed) {
+        ui_.changed(progress_);
+    }
+    if (!guard || active_ != work || work->cancelled.load()) {
+        return;
+    }
+    requests_.run([this, token, work] {
+        backend::AckResult result{false, "transport_error", "Could not confirm logout. Try again."};
+        for (int attempt = 0; attempt != 3 && !work->cancelled.load(); ++attempt) {
+            try {
+                const auto& api = work->provider;
+                if (!api->is_connected()) {
+                    api->disconnect();
+                    if (work->cancelled.load()) {
+                        return;
+                    }
+                    const auto& endpoint = work->connection;
+                    const auto connected = endpoint.tls
+                                               ? api->connect_tls(endpoint.host, endpoint.port,
+                                                                  endpoint.insecure_skip_verify, endpoint.server_name)
+                                               : api->connect(endpoint.host, endpoint.port);
+                    if (connected && !work->cancelled.load()) {
+                        api->start_heartbeat(10000);
+                    }
+                }
+                if (work->cancelled.load()) {
+                    return;
+                }
+                if (api->is_connected()) {
+                    result = api->request_current_session_end();
+                } else {
+                    result = {false, "transport_error", "Could not reconnect to confirm logout. Try again."};
+                }
+            } catch (const std::exception&) {
+                result = {false, "transport_error", "Could not confirm logout. Try again."};
+            }
+            if (result.ok || result.error_code == "invalid_session" ||
+                (result.error_code != "transport_error" && result.error_code != "unknown" &&
+                 result.error_code != "bad_response")) {
+                break;
+            }
+            if (attempt != 2 && !work->cancelled.load()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+        }
+        if (work->cancelled.load()) {
+            return;
+        }
+        async::QtRequestContext::post(token, [this, work, result = std::move(result)] {
+            if (active_ != work) {
+                return;
+            }
+            active_.reset();
+            progress_.working = false;
+            const bool current = ui_.current && ui_.current();
+            progress_.ended = result.ok || result.error_code == "invalid_session";
+            progress_.error_code = progress_.ended ? std::string{} : result.error_code;
+            progress_.error = progress_.ended ? QString{} : QString::fromStdString(result.error_message);
+            if (!progress_.ended && progress_.error.isEmpty()) {
+                progress_.error = "Could not confirm logout. Try again.";
+            }
+            const auto progress = progress_;
+            const auto ui = std::move(ui_);
+            ui_ = {};
+            const auto guard = QPointer<AccountSignOutController>(this);
+            // Release this request's UI busy state even if its account changed.
+            // Account data and messages still require their captured owner.
+            if (ui.settled) {
+                ui.settled();
+            }
+            if (guard && current && ui.changed) {
+                ui.changed(progress);
+            }
+            if (guard && current && progress.ended && ui.ended) {
+                ui.ended();
+            }
+        });
+    });
+}
+
+const AccountSignOutProgress& AccountSignOutController::progress() const { return progress_; }
+unsigned AccountSignOutController::pending() const { return requests_.pending() + unsigned(progress_.working); }
 } // namespace telegram_like::client::app_desktop

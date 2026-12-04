@@ -65,6 +65,9 @@ public:
     virtual void set_push_handler(PushHandler handler) = 0;
     virtual void start_heartbeat(unsigned interval_ms) = 0;
     virtual void set_timeout_ms(unsigned ms) = 0;
+    virtual AckResult request_current_session_end() {
+        return {false, "unsupported_provider", "Requesting session termination is unavailable."};
+    }
     virtual AckResult end_current_session() {
         return {false, "unsupported_provider", "Ending this session is unavailable."};
     }

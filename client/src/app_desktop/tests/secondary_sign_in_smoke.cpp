@@ -12,6 +12,7 @@
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRawFont>
 #include <QThread>
 #include <QSpinBox>
 #include <QEvent>
@@ -81,6 +82,10 @@ void verify_secondary_sign_in(const SecondarySignInSmokeActions& actions) {
                 "Account step did not open");
         form.identifier->setText(identifier);
         form.password->setText(password);
+        form.password->ensurePolished();
+        require(!form.password->displayText().isEmpty() && form.password->displayText().at(0).unicode() == 0x2022 &&
+                    QRawFont::fromFont(form.password->font()).supportsCharacter(uint(0x2022)),
+                "Actual account password mask is missing from the native font");
         require(actions.current_unchanged(), "Editing secondary inputs contaminated the active account");
         return form;
     };

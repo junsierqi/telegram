@@ -45,6 +45,37 @@ is reported and is never represented as successful remote revocation. A credenti
 never received after a lost authentication reply cannot be ended by this local
 path; authoritative expiry/device controls and later recovery work remain relevant.
 
+## Explicit user logout
+
+User confirmation is separate from local retirement for a server-ended or deleted
+account. The native account sign-out controller sends the existing authenticated
+self-session request off the GUI thread, using the captured active provider and
+accepted endpoint. It retries bounded recoverable failures with that credential;
+advanced input edits cannot redirect a credential to another server. A confirmed
+ACK or authoritative invalid-session result permits local retirement. Failed save,
+unsupported operation or unconfirmed transport does not fabricate server logout.
+
+The additive SDK `request_current_session_end()` verifies server confirmation but
+leaves the caller-owned connection and identity alone. Existing
+`end_current_session()` retains its combined request/disconnect/identity-clearing
+behavior for abandoned new sign-in sessions. The desktop worker uses the request-
+only operation, and the GUI owner performs local view cleanup. Private connection
+lifecycle synchronization prevents concurrent connect/disconnect/heartbeat joins.
+`client_core` remains independent of Qt and platform credential storage.
+
+Busy-state settlement and account mutation have different guards: completing an
+old request releases its own disabled UI, while errors and retirement still require
+the captured account/provider/generation. Closing settings cannot undo a confirmed
+server termination. Preview providers retain explicitly disposable local logout;
+that path cannot establish support in a real provider. The actual native logout
+runner inspects the service credential and durable reload, rather than inferring
+server completion from an empty local chat list. Its baseline captured local
+retirement with no server request and a still-valid authoritative credential.
+
+Authentication styling uses the native Open Sans-supported U+2022 password mask.
+The former Qt default U+25CF lacks a glyph in that font in the verified environment.
+Native field and screenshot checks remain necessary for acceptance.
+
 ## Acceptance boundaries
 
 `validate_session_end.py` exercises real TCP authorization, strict payload shape,

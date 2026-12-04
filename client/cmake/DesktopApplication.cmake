@@ -31,6 +31,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/notification_activity_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/secondary_sign_in_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/secondary_sign_in_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_sign_out_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_sign_out_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.h"

@@ -400,6 +400,7 @@ ControlPlaneClient::~ControlPlaneClient() {
 }
 
 bool ControlPlaneClient::connect(const std::string& host, unsigned short port) {
+    std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     if (!tcp_.connect(host, port)) {
         return false;
     }
@@ -412,6 +413,7 @@ bool ControlPlaneClient::connect_tls(const std::string& host,
                                      unsigned short port,
                                      bool insecure_skip_verify,
                                      const std::string& server_name) {
+    std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     const auto verify_mode = insecure_skip_verify
         ? net::TcpLineClient::TlsVerifyMode::InsecureSkipVerify
         : net::TcpLineClient::TlsVerifyMode::SystemDefault;
@@ -424,6 +426,7 @@ bool ControlPlaneClient::connect_tls(const std::string& host,
 }
 
 void ControlPlaneClient::disconnect() {
+    std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     {
         std::lock_guard lock(heartbeat_mutex_);
         running_.store(false);
@@ -445,6 +448,7 @@ void ControlPlaneClient::set_push_handler(PushHandler handler) {
 }
 
 void ControlPlaneClient::start_heartbeat(unsigned interval_ms) {
+    std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     {
         std::lock_guard lock(heartbeat_mutex_);
         heartbeat_interval_ms_.store(interval_ms);
@@ -569,7 +573,7 @@ LoginResult ControlPlaneClient::login_with_two_factor(const std::string& usernam
     return result;
 }
 
-AckResult ControlPlaneClient::end_current_session() {
+AckResult ControlPlaneClient::request_current_session_end() {
     const auto response = send_and_wait("session_end_request", "{}");
     auto result = parse_ack_response(response, "session_end_response");
     if (result.ok) {
@@ -579,6 +583,13 @@ AckResult ControlPlaneClient::end_current_session() {
         if (!value || !*value) {
             return {false, "bad_response", "The server did not confirm session termination."};
         }
+    }
+    return result;
+}
+
+AckResult ControlPlaneClient::end_current_session() {
+    auto result = request_current_session_end();
+    if (result.ok) {
         disconnect();
         bind_authenticated_session({}, {});
     }

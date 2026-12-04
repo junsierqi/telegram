@@ -249,9 +249,8 @@ long long TcpLineClient::transport_recv(void* data, std::size_t size) {
 }
 
 void TcpLineClient::shutdown_reader() {
-    if (!running_.exchange(false)) {
-        return;
-    }
+    // EOF stops the loop before disconnect; the finished thread still needs joining.
+    running_.store(false);
     // Shut down the socket to unblock recv() on the reader thread.
 #if defined(_WIN32)
     if (socket_.valid()) {

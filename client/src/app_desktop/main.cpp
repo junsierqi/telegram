@@ -47,6 +47,7 @@
 #include "app_desktop/notifications/activity_notifications.h"
 #include "app_desktop/tests/notification_activity_smoke.h"
 #include "app_desktop/tests/secondary_sign_in_smoke.h"
+#include "app_desktop/tests/account_sign_out_smoke.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
@@ -411,6 +412,7 @@ struct Args {
     bool ui_reaction_settings_smoke = false;
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
+    bool ui_account_sign_out_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3505,6 +3507,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-account-sign-out-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_account_sign_out_smoke = true;
         } else if (arg == "--ui-secondary-sign-in-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_secondary_sign_in_smoke = true;
@@ -9940,7 +9945,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_secondary_sign_in_smoke) {
+                if (args_.ui_account_sign_out_smoke) {
+                    run_account_sign_out_workflow_smoke();
+                } else if (args_.ui_secondary_sign_in_smoke) {
                     run_secondary_sign_in_workflow_smoke();
                 } else if (args_.ui_notification_activity_smoke) {
                     run_notification_activity_workflow_smoke();
@@ -10268,6 +10275,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if (account_sign_out_) account_sign_out_->cancel();
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
         if (activity_notifications_) activity_notifications_->reset();
         if (secondary_sign_in_) secondary_sign_in_->cancel();
@@ -14181,6 +14189,7 @@ private:
             QLabel#profileIdentity { font-size:13px; color:{text_primary}; }
             QGroupBox#detailsGroup { border:1px solid {border}; border-radius:10px; margin-top:8px; padding-top:8px; background:{surface}; color:{text_primary}; }
             QGroupBox#detailsGroup::title { subcontrol-origin:margin; left:12px; padding:0 4px; color:{link}; font-weight:600; }
+            QLineEdit { lineedit-password-character:8226; }
             QLineEdit, QSpinBox, QPlainTextEdit { background:{surface}; color:{text_primary}; border:1px solid {border_input}; border-radius:8px; padding:6px 9px; selection-background-color:{input_selection_bg}; selection-color:{input_selection_fg}; }
             QLineEdit#sidebarSearchInput { background:{surface_muted}; border:none; border-radius:17px; padding:7px 12px; color:{text_primary}; font-size:13px; min-height:21px; max-height:21px; }
             QTextEdit#composerInput, QTextEdit#composerInput:focus { border:none; border-radius:0; padding:5px 7px; font-size:13px; }
@@ -16009,7 +16018,7 @@ protected:
     }
 
     void activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
-        if (!prepared || !prepared->can_activate() || local_desktop_locked_) {
+        if (account_sign_out_pending() || !prepared || !prepared->can_activate() || local_desktop_locked_) {
             return;
         }
         desktop_ui::AccountActivation activation;
@@ -16075,6 +16084,7 @@ protected:
     void show_login_dialog() { show_login_dialog(false); }
 
     void show_login_dialog(bool secondary) {
+        if (account_sign_out_pending()) return;
         if (local_desktop_locked_) return;
         if (connecting_ || (logged_in_ && !secondary)) return;
         if (login_dialog_) {
@@ -25414,7 +25424,83 @@ protected:
         return phone;
     }
 
+    bool account_sign_out_pending() const { return account_sign_out_ && account_sign_out_->progress().working; }
+
+    void begin_account_sign_out() {
+        if (account_sign_out_pending() || !logged_in_ || !client_) {
+            return;
+        }
+        // Preview providers own only disposable local UI state.
+        if (desktop_ui::is_preview_backend(*client_)) {
+            finish_local_sign_out();
+            return;
+        }
+        if (!active_account_connection_) {
+            show_native_toast("The account connection could not be verified. Try reconnecting.");
+            return;
+        }
+        if (secondary_sign_in_) {
+            secondary_sign_in_->cancel();
+        }
+        if (!account_sign_out_) {
+            account_sign_out_ = std::make_unique<desktop_ui::AccountSignOutController>(this);
+        }
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto current = [owner, provider, generation, actor, scope] {
+            return owner && !owner->shutting_down_ && owner->logged_in_ && owner->client_ == provider &&
+                   owner->session_generation_ == generation && owner->store_.current_user_id() == actor &&
+                   owner->store_.account_scope() == scope;
+        };
+        const bool central_enabled = centralWidget()->isEnabled();
+        const bool modal_enabled = !modal_host_ || modal_host_->isEnabled();
+        desktop_ui::AccountSignOutUi ui;
+        ui.current = current;
+        ui.changed = [owner, current, central_enabled,
+                      modal_enabled](const desktop_ui::AccountSignOutProgress& progress) {
+            if (!current()) {
+                return;
+            }
+            owner->setProperty("accountSignOutWorking", progress.working);
+            owner->setProperty("accountSignOutError", qstr(progress.error_code));
+            if (progress.working) {
+                owner->centralWidget()->setEnabled(false);
+                if (owner->modal_host_) {
+                    owner->modal_host_->setEnabled(false);
+                }
+                owner->statusBar()->showMessage("Logging out...");
+            } else if (!progress.ended) {
+                owner->show_native_toast(progress.error);
+            }
+        };
+        ui.settled = [owner, central_enabled, modal_enabled] {
+            if (!owner || owner->shutting_down_) {
+                return;
+            }
+            owner->setProperty("accountSignOutWorking", false);
+            owner->centralWidget()->setEnabled(central_enabled && !owner->local_desktop_locked_);
+            if (owner->modal_host_) {
+                owner->modal_host_->setEnabled(modal_enabled);
+            }
+            if (owner->statusBar()->currentMessage() == "Logging out...") {
+                owner->statusBar()->clearMessage();
+            }
+        };
+        ui.ended = [owner, current] {
+            if (current()) {
+                owner->finish_local_sign_out();
+            }
+        };
+        account_sign_out_->sign_out(provider, *active_account_connection_, std::move(ui));
+    }
+
     void show_logout_confirmation() {
+        if (account_sign_out_pending()) {
+            return;
+        }
         const auto current=[this,provider=client_,generation=session_generation_,
                             actor=store_.current_user_id(),scope=store_.account_scope()] {
             return logged_in_ && provider && client_==provider && session_generation_==generation
@@ -25424,10 +25510,14 @@ protected:
         if (ask_confirmation(this,{},desktop_ui::nativePromoSourceLabel("lng_sure_logout"),
                 desktop_ui::nativePromoSourceLabel("lng_settings_logout"),true)!=QMessageBox::Yes
                 || !current()) return;
-        finish_local_sign_out();
+        begin_account_sign_out();
     }
 
     void finish_local_sign_out(bool account_deleted = false) {
+        if (account_sign_out_) account_sign_out_->cancel();
+        setProperty("accountSignOutWorking", false);
+        centralWidget()->setEnabled(!local_desktop_locked_);
+        if (modal_host_) modal_host_->setEnabled(true);
         if (secondary_sign_in_) secondary_sign_in_->cancel();
         (void)temporary_downloads_.retire(temporary_download_owner(), temporary_download_parent());
         if (account_deleted) {
@@ -25452,6 +25542,7 @@ protected:
         if (login_dialog_) login_dialog_->reject();
         client_->disconnect();
         client_.reset();
+        active_account_connection_.reset();
         active_prepared_session_.reset();
         logged_in_=false; connecting_=false; has_remembered_login_=false;
         last_connection_error_.clear(); current_device_id_.clear();
@@ -39065,6 +39156,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_account_sign_out_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Account logout requires the actual service");
+            }
+            desktop_ui::AccountSignOutSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open_settings = [this] { show_settings_dialog(); };
+            actions.active_dialog = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.logged_in = [this] { return logged_in_; };
+            actions.client = [this] { return client_; };
+            desktop_ui::verify_account_sign_out(actions);
+            std::cout << "[ok] actual authoritative account logout\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop account logout failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_secondary_sign_in_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -50033,6 +50146,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void connect_and_sync() {
+        if (account_sign_out_pending()) return;
         authenticate_and_sync(false);
     }
 
@@ -50056,6 +50170,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        active_account_connection_ = activation.connection;
         const auto generation = session_generation_;
         client_ = activation.provider;
         if (active_prepared_session_ && active_prepared_session_->provider() != client_) {
@@ -50136,6 +50251,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
+        if (account_sign_out_pending()) return;
         if (local_desktop_locked_) return;
         if (secondary_sign_in_) secondary_sign_in_->cancel();
         const auto auth_generation = ++session_generation_;
@@ -51979,6 +52095,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
+        if (account_sign_out_pending()) return;
         if(!client_) return;
         NativeRichTextState formatted;
         const bool rich=composer_->requiresRichSubmission();
@@ -54658,6 +54775,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::unique_ptr<desktop_ui::ReactionSettingsController> reaction_settings_controller_;
     std::unique_ptr<desktop_ui::ActivityNotificationController> activity_notifications_;
     std::unique_ptr<desktop_ui::SecondarySignInController> secondary_sign_in_;
+    std::unique_ptr<desktop_ui::AccountSignOutController> account_sign_out_;
+    std::optional<desktop_ui::AccountConnection> active_account_connection_;
     std::unique_ptr<desktop_ui::PreparedAccountSession> active_prepared_session_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
