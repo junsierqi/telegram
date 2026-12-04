@@ -4,11 +4,13 @@
 #include "app_desktop/desktop_local_passcode.h"
 
 #include <QApplication>
+#include <QAbstractAnimation>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QLabel>
@@ -17,6 +19,7 @@
 #include <QTimer>
 #include <QPushButton>
 #include <QThread>
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 
@@ -43,6 +46,21 @@ bool wait_for(const std::function<bool()>& predicate) {
         QThread::msleep(5);
     }
     return predicate();
+}
+
+void submit_account_form(QDialog* page, const QString& account, const QString& secret) {
+    require(page && page->isVisible(), "Actual account sign-in page missing");
+    auto* start = page->findChild<QPushButton*>("primary");
+    auto* identifier = page->findChild<QLineEdit*>("loginAccountUsername");
+    auto* password = page->findChild<QLineEdit*>("loginAccountPassword");
+    auto* next = page->findChild<QPushButton*>("loginAccountNext");
+    require(start && identifier && password && next, "Actual account sign-in controls missing");
+    start->click();
+    require(wait_for([&] { return identifier->isVisible() && next->isVisible(); }),
+            "Actual account sign-in step did not become visible");
+    identifier->setText(account);
+    password->setText(secret);
+    next->click();
 }
 
 class DeletionBlocker final {
@@ -149,19 +167,7 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         actions.primary_sign_in();
         assert_user("u_alice");
         actions.open_add_account();
-        auto* page = actions.login();
-        require(page, "Actual Add Account did not open");
-        auto* start = page->findChild<QPushButton*>("primary");
-        auto* identifier = page->findChild<QLineEdit*>("loginAccountUsername");
-        auto* password = page->findChild<QLineEdit*>("loginAccountPassword");
-        auto* next = page->findChild<QPushButton*>("loginAccountNext");
-        require(start && identifier && password && next, "Actual secondary sign-in controls missing");
-        start->click();
-        require(wait_for([&] { return identifier->isVisible() && next->isVisible(); }),
-                "Actual account sign-in step did not become visible");
-        identifier->setText("recovery-bob@example.test");
-        password->setText("bob_pw");
-        next->click();
+        submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
         assert_user("u_bob");
         capture("account-recovery-added");
         const auto scenario = config.value("case").toString();
@@ -227,19 +233,7 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                 require(!QFile::exists(vault.fileName()) &&
                             QSettings().value("security/localCacheKeyRecord").toByteArray().isEmpty(),
                         "Confirmed local reset retained unusable saved accounts or the old key record");
-                auto* login = actions.login();
-                require(login && login->isVisible(), "Confirmed local reset did not open sign-in");
-                auto* start = login->findChild<QPushButton*>("primary");
-                auto* identifier = login->findChild<QLineEdit*>("loginAccountUsername");
-                auto* password = login->findChild<QLineEdit*>("loginAccountPassword");
-                auto* next = login->findChild<QPushButton*>("loginAccountNext");
-                require(start && identifier && password && next, "Actual post-reset sign-in controls missing");
-                start->click();
-                require(wait_for([&] { return identifier->isVisible() && next->isVisible(); }),
-                        "Post-reset account step did not open");
-                identifier->setText("alice");
-                password->setText("alice_pw");
-                next->click();
+                submit_account_form(actions.login(), "alice", "alice_pw");
                 assert_user("u_alice");
                 auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
                 QString error;
@@ -332,9 +326,81 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
             } else {
                 assert_user("u_alice");
                 capture("account-recovery-switched");
-                actions.sign_out();
-                assert_user("u_bob");
-                capture("account-recovery-logout-fallback");
+                if (phase == "credential-save-failure") {
+                    require(wait_for([&] {
+                                for (auto* animation :
+                                     actions.host->findChildren<QAbstractAnimation*>("drawerSlideAnimation")) {
+                                    if (animation->state() == QAbstractAnimation::Running) {
+                                        return false;
+                                    }
+                                }
+                                return true;
+                            }),
+                            "Account drawer did not finish closing before replacement sign-in");
+                    QFile vault(folder.filePath("accounts.dat"));
+                    require(vault.open(QIODevice::ReadOnly), "Remembered accounts missing before replacement");
+                    const auto retained = vault.readAll();
+                    vault.close();
+                    auto old_key =
+                        restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+                    QString old_error;
+                    const auto previous = AccountRegistry(vault.fileName()).load(old_key, old_error);
+                    clear_local_passcode_key(old_key);
+                    require(previous.has_value(), "Could not inspect the remembered credential before replacement");
+                    const auto old_bob = std::find_if(previous->accounts.begin(), previous->accounts.end(),
+                                                      [](const auto& account) { return account.user_id == "u_bob"; });
+                    require(old_bob != previous->accounts.end(), "Original remembered Bob credential was missing");
+                    const auto old_bob_session = old_bob->session_id;
+                    DeletionBlocker blocker(vault.fileName());
+                    actions.open_add_account();
+                    submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
+                    assert_user("u_bob");
+                    require(vault.open(QIODevice::ReadOnly) && vault.readAll() == retained,
+                            "Owned deny-delete handle did not preserve the original catalogue");
+                    vault.close();
+                    capture("account-recovery-replacement-write-failed");
+                    blocker.release();
+                    actions.sign_out();
+                    assert_user("u_alice");
+                    auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+                    QString error;
+                    const auto catalogue = AccountRegistry(vault.fileName()).load(key, error);
+                    clear_local_passcode_key(key);
+                    capture("account-recovery-replacement-logout");
+                    require(catalogue.has_value(),
+                            "Could not inspect the protected catalogue after replacement logout");
+                    const bool old_bob_retained =
+                        std::any_of(catalogue->accounts.begin(), catalogue->accounts.end(), [&](const auto& account) {
+                            return account.user_id == "u_bob" && account.session_id == old_bob_session;
+                        });
+                    QJsonArray actors;
+                    for (const auto& account : catalogue->accounts) {
+                        actors.append(QString::fromStdString(account.user_id));
+                    }
+                    QFile observation(folder.filePath("credential-retirement-observation.json"));
+                    const auto bytes = QJsonDocument(QJsonObject{{"account_count", int(catalogue->accounts.size())},
+                                                                 {"actors", actors},
+                                                                 {"older_bob_credential_retained", old_bob_retained}})
+                                           .toJson();
+                    require(observation.open(QIODevice::WriteOnly) && observation.write(bytes) == bytes.size(),
+                            "Could not record redacted native credential-retirement evidence");
+                    observation.close();
+                    require(!old_bob_retained,
+                            "Older remembered Bob credential survived logout after failed replacement write");
+                    require(catalogue->accounts.size() == 1 && catalogue->accounts.front().user_id == "u_alice",
+                            "Local retirement changed an unrelated remembered account");
+                    auto* retired_drawer = actions.open_drawer();
+                    require(retired_drawer &&
+                                wait_for([&] { return retired_drawer->isVisible() && retired_drawer->x() == 0; }),
+                            "Account drawer did not open after replacement logout");
+                    require(retired_drawer->findChildren<QPushButton*>("drawerAccountRow").isEmpty(),
+                            "Retired Bob remained selectable in the actual account drawer");
+                    capture("account-recovery-replacement-retired-drawer");
+                } else {
+                    actions.sign_out();
+                    assert_user("u_bob");
+                    capture("account-recovery-logout-fallback");
+                }
             }
         }
     }

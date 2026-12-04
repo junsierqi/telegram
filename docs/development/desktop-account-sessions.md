@@ -101,6 +101,12 @@ credentials and connection metadata are not stored in plaintext preferences. Acc
 identity combines immutable accepted provider/host/port/TLS configuration with the
 actual user ID, so email changes preserve identity and different origins stay separate.
 Atomic writes reject malformed/duplicate accounts and report persistence errors.
+The active account key comes from accepted authentication and origin metadata,
+independently of whether its catalogue replacement succeeds. When file access
+recovers, logging out a newer credential also removes that account's older local
+remembered entry; the server still ends only the current authorization. The native
+`credential-save-failure` case checks both local retirement and retained remote
+authorizations after a real failed replacement write.
 A locked desktop does not open the catalogue or initiate saved-session recovery.
 Forgotten-passcode reset explicitly removes the local saved-account catalogue.
 If removal fails, the previous protected key record is restored and the lock stays

@@ -15158,13 +15158,17 @@ private:
     }
 
     void remember_authenticated_account(const desktop_ui::AccountActivation& activation) {
-        if (!load_saved_accounts() || activation.connection.provider != "project") {
+        if (activation.connection.provider != "project") {
             return;
         }
         desktop_ui::SavedAccount account{activation.connection, activation.authentication.user_id,
             activation.authentication.session_id, activation.authentication.display_name,
             activation.identifier, activation.authentication.device_id};
         const auto key = desktop_ui::saved_account_key(account);
+        active_saved_account_key_ = key;
+        if (!load_saved_accounts()) {
+            return;
+        }
         auto updated = saved_accounts_;
         const auto found = std::find_if(updated.accounts.begin(), updated.accounts.end(), [&](const auto& entry) {
             return desktop_ui::saved_account_key(entry) == key;
@@ -15175,9 +15179,7 @@ private:
             *found = std::move(account);
         }
         updated.active = key;
-        if (write_saved_accounts(updated)) {
-            active_saved_account_key_ = key;
-        }
+        write_saved_accounts(updated);
     }
 
     void forget_saved_account(const QString& key) {

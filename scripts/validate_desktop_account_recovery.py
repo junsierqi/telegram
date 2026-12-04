@@ -20,7 +20,7 @@ from scripts.validate_connection_resume import local_server
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, ServiceError
 
-CASES = ("success", "failed-switch", "revoked", "locked", "cancel-switch", "reset", "reset-write-failure")
+CASES = ("success", "failed-switch", "revoked", "locked", "cancel-switch", "reset", "reset-write-failure", "credential-save-failure")
 
 
 def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
@@ -155,6 +155,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 text = re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>",
                               log.read_text(encoding="utf-8", errors="replace"))
                 log.write_text(text, encoding="utf-8")
+                observation = capture / "credential-retirement-observation.json"
+                if observation.exists():
+                    (evidence / observation.name).write_bytes(observation.read_bytes())
                 for picture in capture.glob("*.png"):
                     (evidence / picture.name).write_bytes(picture.read_bytes())
                 assert code == 0, text[-7000:]
@@ -182,6 +185,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 added = set(remaining) - set(initial)
                 assert len(added) == 1 and set(initial) <= set(remaining) and not ended
                 assert remaining[next(iter(added))].user_id == "u_alice" and recoveries == 0
+            elif scenario == "credential-save-failure":
+                assert set(remaining) == set(initial) and len(ended) == 1 and ended[0] not in initial
+                assert recoveries == 3, "Replacement logout did not resume the preserved Alice credential"
             else:
                 assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
             if scenario in ("success", "locked", "reset-write-failure"):
@@ -195,7 +201,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             elif scenario == "revoked":
                 assert len(remaining) == 1 and not ended and recoveries == 1
                 assert all(session.user_id == "u_alice" for session in remaining.values())
-        private_values = ("alice_pw", "bob_pw", "Owned-passcode-112", *initial, *remaining)
+        private_values = ("alice_pw", "bob_pw", "Owned-passcode-112", *initial, *remaining, *ended)
         local_settings = settings.read_text(encoding="utf-8-sig")
         assert all(value not in local_settings for value in private_values), "Local settings exposed a secret"
         if (capture / "accounts.dat").exists():
@@ -213,6 +219,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "cancelled_candidate_connection_closed": cancelled_disconnected.is_set(),
             "recovery_reply_held_until_cancellation": held_until_cancellation,
             "credentials_added_after_local_reset": int(scenario == "reset"),
+            "replacement_write_failure_retired_locally": scenario == "credential-save-failure",
             "durable_remaining_credentials": len(remaining), "expected_qt": expected_qt,
             "compiled_qt": versions[-1][0], "runtime_qt": versions[-1][1],
             "process_qt_versions": versions,
