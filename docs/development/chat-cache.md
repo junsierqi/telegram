@@ -13,6 +13,24 @@ local number from messages and deletion IDs; allocation checks live/deleted IDs
 and guards the numeric limit before incrementing. Opaque and out-of-range IDs stay
 unchanged. No new serialized counter or wire field is required for older caches.
 
+Full synchronization replaces server-backed history while retaining the current
+actor's local pending or failed text and attachments in conversations still returned
+by the server. Per-conversation replacements use the same rule. Exact authoritative IDs,
+removals, deletion markers and scheduled-message boundaries take precedence;
+retained local work does not increase unread totals or replace the last delivered
+message. It remains undelivered and is never automatically resent.
+
+The native `cached-pending` and `cached-pending-locked` recovery cases explicitly enable an absolute
+cache base inside its temporary artifact directory; canonical parent checks reject
+escaping paths. It also records that the owned pending ID was loaded before the
+verified full replacement. Other preview/workflow cache
+I/O stays disabled. This case uses the actual Send control and protected file, an
+explicit service interruption before mutation, process restart and verified saved
+session recovery. It checks the exact local ID/body and the absence of server or
+SQLite delivery. The locked variant also checks that no credential recovery occurs
+before the actual local passcode is entered. These checks do not establish lost-ACK
+reconciliation or safe resend.
+
 A local pending ID identifies one client state entry. It does not authenticate a
 user or make a server send request idempotent. Failures and ACKs target the exact
 local ID. Server request idempotency remains a separate service contract.

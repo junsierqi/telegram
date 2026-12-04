@@ -64,6 +64,37 @@ std::string next_local_message_id(int& counter, const std::vector<Conversation>&
     }
 }
 
+std::vector<Message> owned_local_pending(const Conversation& conversation, std::string_view user_id) {
+    std::vector<Message> result;
+    if (user_id.empty()) {
+        return result;
+    }
+    for (const auto& message : conversation.messages) {
+        if (message.sender_user_id == user_id && message.conversation_id == conversation.conversation_id &&
+            message.message_id.starts_with("local_") && !message.deleted && !message.scheduled &&
+            (message.delivery_state == "pending" || message.delivery_state == "failed")) {
+            result.push_back(message);
+        }
+    }
+    return result;
+}
+
+void append_local_pending(Conversation& conversation, const std::vector<Message>& pending,
+                          const std::unordered_map<std::string, std::unordered_set<std::string>>& deleted_ids) {
+    const auto deleted = deleted_ids.find(conversation.conversation_id);
+    for (const auto& message : pending) {
+        if (deleted != deleted_ids.end() && deleted->second.contains(message.message_id)) {
+            continue;
+        }
+        if (std::any_of(conversation.messages.begin(), conversation.messages.end(),
+                        [&](const auto& existing) { return existing.message_id == message.message_id; })) {
+            continue;
+        }
+        // Local outbox entries do not change authoritative unread/last-message facts.
+        conversation.messages.push_back(message);
+    }
+}
+
 std::string extract_payload_string(const std::string& envelope, std::string_view key) {
     JsonParser parser(envelope);
     JsonValue root;
@@ -344,6 +375,13 @@ void ChatStore::ensure_local_conversation(
 }
 
 void ChatStore::apply_sync(const backend::SyncResult& sync) {
+    std::unordered_map<std::string, std::vector<Message>> local_pending;
+    for (const auto& conversation : conversations_) {
+        auto pending = owned_local_pending(conversation, current_user_id_);
+        if (!pending.empty()) {
+            local_pending.emplace(conversation.conversation_id, std::move(pending));
+        }
+    }
     conversations_.clear();
     for (const auto& source : sync.conversations) {
         Conversation conversation;
@@ -372,6 +410,9 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         if (!conversation.messages.empty()) {
             conversation.last_message_id = conversation.messages.back().message_id;
         }
+        if (const auto pending = local_pending.find(conversation.conversation_id); pending != local_pending.end()) {
+            append_local_pending(conversation, pending->second, deleted_message_ids_);
+        }
         conversations_.push_back(std::move(conversation));
     }
     if (selected_conversation_id_.empty() && !conversations_.empty()) {
@@ -398,6 +439,8 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
     }
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
+        const auto pending = source.full_snapshot
+            ? owned_local_pending(conversation, current_user_id_) : std::vector<Message>{};
         if (source.full_snapshot) {
             conversation = Conversation{};
             conversation.conversation_id = source.conversation_id;
@@ -458,6 +501,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                 conversation.sync_version = change.version;
             }
         }
+        append_local_pending(conversation, pending, deleted_message_ids_);
     }
     if (selected_conversation_id_.empty() && !conversations_.empty()) {
         selected_conversation_id_ = conversations_.front().conversation_id;

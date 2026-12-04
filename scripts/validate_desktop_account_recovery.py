@@ -20,12 +20,17 @@ from scripts.validate_connection_resume import local_server
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, ServiceError
 
-CASES = ("success", "failed-switch", "revoked", "locked", "cancel-switch", "reset", "reset-write-failure", "credential-save-failure")
+CASES = (
+    "success", "failed-switch", "revoked", "locked", "cancel-switch", "reset",
+    "reset-write-failure", "credential-save-failure", "cached-pending", "cached-pending-locked",
+)
+CACHE_CASES = ("cached-pending", "cached-pending-locked")
 
 
 def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
            theme: str, expected_qt: str | None) -> None:
     sources = ["scripts/validate_desktop_account_recovery.py", "client/src/app_desktop/main.cpp",
+               "client/src/chat/chat_store.cpp", "client/src/chat/chat_store.h",
                "client/src/app_desktop/accounts/account_registry.cpp",
                "client/src/app_desktop/accounts/account_registry.h",
                "client/src/app_desktop/accounts/authentication_controller.cpp",
@@ -48,7 +53,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
         env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
     with tempfile.TemporaryDirectory(prefix="account-recovery-") as temporary:
-        directory = Path(temporary)
+        # Keep the harness root and cache base on the same Windows long-path spelling.
+        directory = Path(temporary).resolve()
         capture = directory / "ui"
         preferences = capture / "Telegram-like"
         preferences.mkdir(parents=True)
@@ -69,6 +75,12 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         cancelled_disconnected = threading.Event()
         held_session = ""
         held_until_cancellation = False
+        release_pending_send = threading.Event()
+        pending_send_count = 0
+        pending_fault_injected = False
+        pending_reply_held_until_capture = False
+        operation_counts: dict[str, int] = {}
+        protocol_errors: list[dict[str, str]] = []
         unregister_original = app.connection_registry.unregister
         register_original = app.connection_registry.register
         recovery_writer = None
@@ -89,8 +101,30 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
 
         app.connection_registry.unregister = unregister
 
+        def observe_response(operation: str, response: dict) -> dict:
+            if response.get("type") == "error":
+                payload = response.get("payload", {})
+                code = payload.get("code", payload.get("error_code", "unknown"))
+                protocol_errors.append({"operation": operation, "code": str(code)})
+            return response
+
         def dispatch(message, **options):
-            nonlocal failed_sync, recoveries, held_session
+            nonlocal failed_sync, recoveries, held_session, pending_send_count, pending_fault_injected
+            operation = str(message.get("type", ""))
+            operation_counts[operation] = operation_counts.get(operation, 0) + 1
+            if (scenario in CACHE_CASES and message.get("type") == "message_send"
+                    and message.get("payload", {}).get("text") == "Owned cached pending text"):
+                pending_send_count += 1
+                if current_phase == "seed":
+                    def interrupt_pending_send(*args, **kwargs):
+                        nonlocal pending_fault_injected
+                        (capture / "account-cache-send-held").write_text("ready", encoding="utf-8")
+                        assert release_pending_send.wait(35), "Owned pending send barrier timed out"
+                        pending_fault_injected = True
+                        raise ServiceError(ErrorCode.UNKNOWN, "Owned pre-mutation interruption.")
+
+                    with patch.object(app.chat_service, "send_message", side_effect=interrupt_pending_send):
+                        return observe_response(operation, dispatch_original(message, **options))
             if message.get("type") == "session_info_request":
                 recoveries += 1
             if (current_phase == "failed-switch" and message.get("type") == "conversation_sync"
@@ -98,8 +132,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 failed_sync = True
                 with patch.object(app.chat_service, "sync_for_user_since",
                                   side_effect=ServiceError(ErrorCode.UNKNOWN, "Owned recovery sync failure.")):
-                    return dispatch_original(message, **options)
+                    return observe_response(operation, dispatch_original(message, **options))
             response = dispatch_original(message, **options)
+            observe_response(operation, response)
             if (current_phase == "cancel-switch" and message.get("type") == "session_info_request"
                     and message.get("actor_user_id") == "u_alice"):
                 assert not release_recovery.is_set(), "Recovery barrier was released before cancellation"
@@ -113,7 +148,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         app.dispatch = dispatch
         with local_server(app) as address:
             def launch(phase: str) -> None:
-                nonlocal current_phase, held_until_cancellation
+                nonlocal current_phase, held_until_cancellation, pending_reply_held_until_capture
                 current_phase = phase
                 release_recovery.clear()
                 (capture / "account-recovery-input.json").write_text(json.dumps({"phase": phase, "case": scenario}), encoding="utf-8")
@@ -121,11 +156,28 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                            "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
                            "--device", "account-recovery-desktop", "--cache-file", "",
                            "--smoke-save-dir", str(capture)]
+                if scenario in CACHE_CASES:
+                    command[command.index("--cache-file") + 1] = str((capture / "owned-chat-cache").resolve())
                 log = evidence / (phase + ".log")
+                started = time.monotonic()
                 with log.open("wb") as output:
                     child = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
                     try:
-                        if phase == "locked":
+                        if scenario in CACHE_CASES and phase == "seed":
+                            deadline = time.monotonic() + 30
+                            passed = capture / "account-recovery-passed-seed"
+                            while (not passed.exists() and child.poll() is None
+                                   and time.monotonic() < deadline):
+                                if "workflow failed:" in log.read_text(encoding="utf-8", errors="replace"):
+                                    break
+                                time.sleep(.005)
+                            if passed.exists():
+                                assert (capture / "account-cache-send-held").exists()
+                                assert not release_pending_send.is_set()
+                                pending_reply_held_until_capture = True
+                            # Unblock an aborting fixture too; acceptance requires the captured flag below.
+                            release_pending_send.set()
+                        if phase in ("locked", "cached-pending-locked"):
                             deadline = time.monotonic() + 35
                             while not (capture / "account-recovery-locked").exists():
                                 assert child.poll() is None and time.monotonic() < deadline, "Startup lock not shown"
@@ -147,6 +199,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                             (capture / "account-recovery-cancel-checked").write_text("ready", encoding="utf-8")
                         code = child.wait(timeout=110)
                     finally:
+                        if scenario in CACHE_CASES and phase == "seed":
+                            release_pending_send.set()
                         if phase == "cancel-switch":
                             release_recovery.set()
                         if child.poll() is None:
@@ -160,6 +214,13 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     (evidence / observation.name).write_bytes(observation.read_bytes())
                 for picture in capture.glob("*.png"):
                     (evidence / picture.name).write_bytes(picture.read_bytes())
+                with app._access_state():
+                    actors = sorted(session.user_id for session in app.state.sessions.values())
+                (evidence / ("phase-" + phase + ".json")).write_text(json.dumps({
+                    "phase": phase, "exit_code": code, "seconds": time.monotonic() - started,
+                    "request_counts": dict(operation_counts), "protocol_errors": list(protocol_errors),
+                    "credential_actors": actors,
+                }, indent=2) + "\n", encoding="utf-8")
                 assert code == 0, text[-7000:]
                 assert (capture / ("account-recovery-passed-" + phase)).exists()
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", text)
@@ -175,6 +236,31 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             secrets = ("alice_pw", "bob_pw", *initial)
             assert all(secret.encode() not in (capture / "accounts.dat").read_bytes() for secret in secrets)
             assert all(secret not in settings.read_text(encoding="utf-8-sig") for secret in secrets)
+            if scenario in CACHE_CASES:
+                metadata = json.loads((capture / "account-cache-seed.json").read_text(encoding="utf-8"))
+                cache_path = Path(metadata["cache_file"]).resolve()
+                assert cache_path.is_relative_to(capture.resolve()) and cache_path.is_file()
+                encrypted_cache = cache_path.read_bytes()
+                assert b"Owned cached pending text" not in encrypted_cache
+                with app._access_state():
+                    seed_server_messages = sum(message.get("text") == "Owned cached pending text"
+                                               for peer in app.state.conversations.values() for message in peer.messages)
+                seed_persisted = ServerApplication(**storage)
+                seed_durable_messages = sum(message.get("text") == "Owned cached pending text"
+                                            for peer in seed_persisted.state.conversations.values()
+                                            for message in peer.messages)
+                assert seed_server_messages == seed_durable_messages == 0
+                (evidence / "seed-chat-cache.protected").write_bytes(encrypted_cache)
+                (evidence / "cache-seed-observation.json").write_text(json.dumps({
+                    "pending_fault_injected": pending_fault_injected,
+                    "reply_held_until_native_capture": pending_reply_held_until_capture,
+                    "server_matching_messages": seed_server_messages,
+                    "durable_matching_messages": seed_durable_messages,
+                    "pending_id": metadata["pending_id"], "protected_cache_sha256":
+                    hashlib.sha256(encrypted_cache).hexdigest(), "pending_send_requests": pending_send_count,
+                    "fault": "explicit injected pre-mutation failure; no successful delivery ACK",
+                }, indent=2) + "\n", encoding="utf-8")
+                assert pending_send_count == 1 and pending_fault_injected and pending_reply_held_until_capture
             if scenario == "revoked":
                 token = next(token for token, session in initial.items() if session.user_id == "u_bob")
                 app.auth_service.end_session(token)
@@ -190,6 +276,12 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 assert recoveries == 3, "Replacement logout did not resume the preserved Alice credential"
             else:
                 assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
+            if scenario in CACHE_CASES:
+                assert set(remaining) == set(initial) and not ended and recoveries == 1
+                assert pending_send_count == 1, "Recovery automatically resent an ambiguous cached message"
+                with app._access_state():
+                    assert all(message.get("text") != "Owned cached pending text"
+                               for peer in app.state.conversations.values() for message in peer.messages)
             if scenario in ("success", "locked", "reset-write-failure"):
                 assert len(remaining) == 1 and len(ended) == 1
                 assert all(session.user_id == "u_bob" for session in remaining.values())
@@ -209,6 +301,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             assert all(value.encode() not in encrypted for value in private_values), "Account file exposed a secret"
         persisted = ServerApplication(**storage)
         assert set(persisted.state.sessions) == set(remaining), "Durable account sessions differ"
+        if scenario in CACHE_CASES:
+            assert all(message.get("text") != "Owned cached pending text"
+                       for peer in persisted.state.conversations.values() for message in peer.messages)
         assert hashes == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
         assert binary_hash == hashlib.sha256(binary.read_bytes()).hexdigest()
         (evidence / "verification.json").write_text(json.dumps({
@@ -220,6 +315,12 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "recovery_reply_held_until_cancellation": held_until_cancellation,
             "credentials_added_after_local_reset": int(scenario == "reset"),
             "replacement_write_failure_retired_locally": scenario == "credential-save-failure",
+            "cache_io_enabled": scenario in CACHE_CASES,
+            "cached_pending_survived_verified_full_sync": scenario in CACHE_CASES,
+            "cached_pending_send_requests": pending_send_count,
+            "pending_fault_injected": pending_fault_injected,
+            "reply_held_until_native_capture": pending_reply_held_until_capture,
+            "cached_pending_passcode_gate": scenario == "cached-pending-locked",
             "durable_remaining_credentials": len(remaining), "expected_qt": expected_qt,
             "compiled_qt": versions[-1][0], "runtime_qt": versions[-1][1],
             "process_qt_versions": versions,

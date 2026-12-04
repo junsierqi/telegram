@@ -16254,6 +16254,22 @@ protected:
         display_name_->setText(qstr(activation.authentication.display_name));
         conversation_->clear();
         load_cache();
+        if (args_.ui_account_recovery_smoke) {
+            QStringList pending_ids;
+            for (const auto& peer : store_.conversation_view()) {
+                for (const auto& message : peer.messages) {
+                    if (message.sender_user_id == activation.authentication.user_id &&
+                        message.message_id.starts_with("local_") &&
+                        (message.delivery_state == "pending" || message.delivery_state == "failed")) {
+                        pending_ids.push_back(qstr(message.message_id));
+                    }
+                }
+            }
+            setProperty("accountRecoveryCacheLoadedOwner", qstr(store_.current_user_id()));
+            setProperty("accountRecoveryCacheLoadedPending", pending_ids);
+            setProperty("accountRecoveryCacheReplacesSnapshot", !activation.incremental ||
+                activation.synchronization.full_snapshot);
+        }
         activate_authenticated_account(std::move(activation));
         if (!active_prepared_session_) {
             return;
@@ -39403,6 +39419,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 local_passcode_enabled_ = true;
                 lock_local_desktop();
             };
+            actions.cached_store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.cache_path = [this] { return qstr(active_cache_file_); };
+            actions.open_cached_conversation = [this](const QString& peer) {
+                store_.set_selected_conversation(str(peer));
+                conversation_->setText(peer);
+                render_store();
+            };
+            actions.send_cached_text = [this, select = actions.open_cached_conversation](
+                const QString& peer, const QString& text) {
+                select(peer);
+                if (!send_->isEnabled()) {
+                    throw std::runtime_error("Actual cached send button is unavailable");
+                }
+                composer_->setText(text);
+                send_->click();
+            };
             desktop_ui::verify_account_recovery(actions);
             std::cout << "[ok] actual saved-account restart/switch/protection workflow\n";
             qApp->exit(0);
@@ -54921,6 +54953,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }, Qt::QueuedConnection);
     }
 
+    bool owned_recovery_cache_enabled() const {
+        if (!args_.ui_account_recovery_smoke || args_.cache_file.empty() ||
+            !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
+            return false;
+        }
+        const auto root = QDir(qstr(args_.smoke_save_dir)).canonicalPath();
+        const auto parent = QFileInfo(qstr(args_.cache_file)).dir().canonicalPath();
+        if (root.isEmpty() || parent.isEmpty()) {
+            return false;
+        }
+        const auto relative = QDir(root).relativeFilePath(parent);
+        return !QDir::isAbsolutePath(relative) && relative != QLatin1String("..") &&
+            !relative.startsWith(QLatin1String("../"));
+    }
+
     void configure_cache_scope() {
         const QJsonArray identity {
             qstr(args_.backend_provider), tls_->isChecked() ? QStringLiteral("tls") : QStringLiteral("tcp"),
@@ -54939,7 +54986,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             composer_reply_mode_.clear();
         }
         active_cache_file_.clear();
-        if (!args_.cache_file.empty() && !args_.gui_smoke && !args_.ui_preview) {
+        if (!args_.cache_file.empty() && !args_.gui_smoke && !args_.ui_preview &&
+            (!args_.ui_workflow_smoke || owned_recovery_cache_enabled())) {
             const auto suffix = QCryptographicHash::hash(scope.toUtf8(), QCryptographicHash::Sha256).toHex();
             active_cache_file_ = args_.cache_file + "." + str(QString::fromLatin1(suffix)) + ".json";
         }

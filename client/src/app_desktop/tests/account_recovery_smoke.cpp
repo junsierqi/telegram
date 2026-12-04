@@ -2,6 +2,7 @@
 
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/desktop_local_passcode.h"
+#include "chat/chat_store.h"
 
 #include <QApplication>
 #include <QAbstractAnimation>
@@ -93,6 +94,57 @@ private:
 #endif
 };
 
+constexpr auto cached_pending_text = "Owned cached pending text";
+
+std::string cached_pending_id(const AccountRecoverySmokeActions& actions) {
+    require(bool(actions.cached_store), "Native cached store adapter missing");
+    for (const auto& peer : actions.cached_store().conversation_view()) {
+        if (peer.conversation_id != "conv_alice_bob") {
+            continue;
+        }
+        for (const auto& message : peer.messages) {
+            if (message.text == cached_pending_text && message.sender_user_id == "u_bob" &&
+                (message.delivery_state == "pending" || message.delivery_state == "failed")) {
+                return message.message_id;
+            }
+        }
+    }
+    return {};
+}
+
+void verify_protected_pending_cache(const AccountRecoverySmokeActions& actions, const std::string& id) {
+    require(bool(actions.cache_path) && !actions.cache_path().isEmpty(), "Native cache I/O remained disabled");
+    QFile file(actions.cache_path());
+    require(file.open(QIODevice::ReadOnly), "Actual pending cache was not written");
+    const auto bytes = file.readAll();
+    require(!bytes.contains(cached_pending_text) && !bytes.startsWith('{'),
+            "Actual pending cache was written without protection");
+    const auto key_record = QSettings().value("security/localCacheKeyRecord").toByteArray();
+    auto key = restore_local_cache_key(key_record);
+    if (key.isEmpty()) {
+        key = unlock_local_passcode(key_record, QStringLiteral("Owned-passcode-112"));
+    }
+    require(key.size() == 32, "Actual pending cache key was unavailable");
+    auto plaintext = open_local_cache(bytes, key);
+    clear_local_passcode_key(key);
+    require(plaintext.has_value(), "Actual pending cache could not be opened with its owned key");
+    const auto cache = QJsonDocument::fromJson(*plaintext).object();
+    clear_local_passcode_key(*plaintext);
+    require(cache.value("current_user_id").toString() == "u_bob", "Pending cache belongs to a different actor");
+    bool found = false;
+    for (const auto& peer : cache.value("conversations").toArray()) {
+        if (peer.toObject().value("conversation_id").toString() != "conv_alice_bob") {
+            continue;
+        }
+        for (const auto& item : peer.toObject().value("messages").toArray()) {
+            const auto message = item.toObject();
+            found = found || (message.value("message_id").toString().toStdString() == id &&
+                              message.value("text").toString() == QString::fromLatin1(cached_pending_text));
+        }
+    }
+    require(found, "Actual protected cache lost the exact pending ID/body");
+}
+
 void verify_protected_registry(const QDir& folder) {
     const auto key = create_local_cache_key();
     const auto wrong_key = create_local_cache_key();
@@ -164,14 +216,34 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
     };
     if (phase == "seed") {
         verify_protected_registry(folder);
-        actions.primary_sign_in();
+        try {
+            actions.primary_sign_in();
+        } catch (...) {
+            capture("account-recovery-primary-sign-in-failure");
+            throw;
+        }
         assert_user("u_alice");
         actions.open_add_account();
         submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
         assert_user("u_bob");
         capture("account-recovery-added");
         const auto scenario = config.value("case").toString();
-        if (scenario == "locked" || scenario == "reset" || scenario == "reset-write-failure") {
+        if (scenario == "cached-pending" || scenario == "cached-pending-locked") {
+            require(bool(actions.send_cached_text), "Native cache Send adapter missing");
+            actions.send_cached_text(QStringLiteral("conv_alice_bob"), QString::fromLatin1(cached_pending_text));
+            require(wait_for([&] { return QFile::exists(folder.filePath("account-cache-send-held")); }),
+                    "Actual pending send never reached the owned service barrier");
+            const auto id = cached_pending_id(actions);
+            require(!id.empty(), "Native Send did not create a pending bubble");
+            verify_protected_pending_cache(actions, id);
+            QFile metadata(folder.filePath("account-cache-seed.json"));
+            const auto encoded = QJsonDocument(QJsonObject{{"pending_id", QString::fromStdString(id)}, {"cache_file", actions.cache_path()}}).toJson();
+            require(metadata.open(QIODevice::WriteOnly) && metadata.write(encoded) == encoded.size(),
+                    "Owned pending identity evidence was not saved");
+            capture("account-cache-pending-before-restart");
+        }
+        if (scenario == "locked" || scenario == "reset" || scenario == "reset-write-failure" ||
+            scenario == "cached-pending-locked") {
             actions.lock_fixture();
             require(actions.host->findChild<QWidget*>("localPasscodeLockPage"), "Actual lock page missing");
             capture("account-recovery-lock-installed");
@@ -246,7 +318,7 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                 return;
             }
         }
-        if (phase == "locked") {
+        if (phase == "locked" || phase == "cached-pending-locked") {
             auto* page = actions.host->findChild<QWidget*>("localPasscodeLockPage");
             require(page && page->isVisible() && !actions.logged_in(), "Startup bypassed the local lock");
             QFile locked(folder.filePath("account-recovery-locked"));
@@ -275,6 +347,25 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         } else {
             assert_user("u_bob");
             capture("account-recovery-restarted");
+            if (phase == "cached-pending" || phase == "cached-pending-locked") {
+                QFile metadata(folder.filePath("account-cache-seed.json"));
+                require(metadata.open(QIODevice::ReadOnly), "Original pending identity evidence missing");
+                const auto original_id = QJsonDocument::fromJson(metadata.readAll()).object()
+                    .value("pending_id").toString().toStdString();
+                require(!original_id.empty(), "Original pending ID was empty");
+                require(actions.host->property("accountRecoveryCacheLoadedOwner").toString() == "u_bob" &&
+                            actions.host->property("accountRecoveryCacheLoadedPending").toStringList().contains(
+                                QString::fromStdString(original_id)) &&
+                            actions.host->property("accountRecoveryCacheReplacesSnapshot").toBool(),
+                        "Actual recovery did not load the owned pending ID before full synchronization");
+                actions.open_cached_conversation(QStringLiteral("conv_alice_bob"));
+                capture("account-cache-pending-after-restart");
+                require(cached_pending_id(actions) == original_id,
+                        "Verified full synchronization dropped the cached pending message");
+                verify_protected_pending_cache(actions, original_id);
+                mark_passed();
+                return;
+            }
             auto* drawer = actions.open_drawer();
             require(drawer, "Actual saved-account drawer missing");
             QPushButton* saved = nullptr;

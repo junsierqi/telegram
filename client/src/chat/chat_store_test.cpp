@@ -34,6 +34,113 @@ const chat::Message& cached_message(const chat::ChatStore& store, const std::str
     throw std::runtime_error("Expected pending cache message missing");
 }
 
+bool has_cached_message(const chat::ChatStore& store, const std::string& room, const std::string& id) {
+    return std::any_of(store.conversation_view().begin(), store.conversation_view().end(), [&](const auto& peer) {
+        return peer.conversation_id == room &&
+               std::any_of(peer.messages.begin(), peer.messages.end(),
+                           [&](const auto& message) { return message.message_id == id; });
+    });
+}
+
+void verify_pending_full_sync() {
+    chat::ChatStore base;
+    base.set_account_scope("sync-pending");
+    base.set_current_user("alice");
+    base.set_selected_read_active(false);
+    base.ensure_local_conversation("room", "Room", {"alice", "bob"});
+    base.ensure_local_conversation("removed", "Removed room", {"alice", "bob"});
+    const auto text = base.add_pending_message("room", "Unsent original", 1000, "original-reply");
+    backend::MessageSendOptions options;
+    options.silent = true;
+    options.reply_to_message_id = text;
+    const auto attachment = base.add_pending_attachment_message("room", "Unsent attachment", "preserved.txt",
+                                                                "text/plain", 9, 2000, {}, options);
+    base.fail_pending_message("room", attachment, "Interrupted upload");
+    const auto removed = base.add_pending_message("removed", "Must not revive removed room", 2500);
+    base.set_selected_conversation("room");
+
+    backend::SyncResult complete;
+    complete.ok = complete.full_snapshot = true;
+    backend::SyncedConversation room;
+    room.conversation_id = "room";
+    room.title = "Authoritative room";
+    room.participant_user_ids = {"alice", "bob"};
+    room.unread_count = 5;
+    backend::SyncedMessage remote;
+    remote.message_id = "cloud-message";
+    remote.sender_user_id = "bob";
+    remote.text = "Delivered remotely";
+    remote.created_at_ms = 3000;
+    room.messages.push_back(remote);
+    complete.conversations.push_back(room);
+
+    auto global = base;
+    global.apply_incremental_sync(complete);
+    require(cached_message(global, "room", text).text == "Unsent original" &&
+                cached_message(global, "room", text).reply_to_message_id == "original-reply",
+            "Authoritative full sync discarded local pending text/reply");
+    const auto& retained = cached_message(global, "room", attachment);
+    require(retained.delivery_state == "failed" && retained.delivery_error == "Interrupted upload" &&
+                retained.filename == "preserved.txt" && retained.silent && retained.reply_to_message_id == text,
+            "Authoritative full sync changed local attachment/error/options");
+    require(global.conversation_view().size() == 1 && !has_cached_message(global, "removed", removed),
+            "Pending outbox revived a conversation absent from authoritative sync");
+    require(global.selected_conversation()->unread_count == 5 &&
+                global.selected_conversation()->last_message_id == remote.message_id,
+            "Local pending entries changed authoritative unread/last-delivered facts");
+    global.apply_sync(complete);
+    require(global.selected_conversation()->messages.size() == 3, "Repeated full sync duplicated pending entries");
+
+    auto canonical = complete;
+    auto delivered = remote;
+    delivered.message_id = text;
+    delivered.sender_user_id = "alice";
+    delivered.text = "Canonical server content";
+    canonical.conversations.front().messages.push_back(delivered);
+    auto collided = base;
+    collided.apply_sync(canonical);
+    require(cached_message(collided, "room", text).text == "Canonical server content" &&
+                collided.selected_conversation()->messages.size() == 3,
+            "Pending preservation overwrote or duplicated an authoritative ID");
+
+    auto partial = complete;
+    partial.full_snapshot = false;
+    partial.conversations.front().full_snapshot = true;
+    partial.removed_conversation_ids.push_back("removed");
+    auto refreshed = base;
+    refreshed.apply_incremental_sync(partial);
+    require(has_cached_message(refreshed, "room", text) && has_cached_message(refreshed, "room", attachment) &&
+                !has_cached_message(refreshed, "removed", removed),
+            "Per-conversation replacement lost outbox or ignored authoritative removal");
+    backend::SyncedChange deletion;
+    deletion.kind = "message_deleted";
+    deletion.message_id = text;
+    partial.conversations.front().changes.push_back(deletion);
+    auto deleted = base;
+    deleted.apply_incremental_sync(partial);
+    require(!has_cached_message(deleted, "room", text) && has_cached_message(deleted, "room", attachment),
+            "Outbox restoration revived an explicitly deleted local ID");
+
+    chat::ChatStore foreign;
+    foreign.set_account_scope("sync-pending");
+    std::istringstream untrusted(R"({"account_scope":"sync-pending","current_user_id":"alice",
+        "conversations":[{"conversation_id":"room","messages":[
+        {"message_id":"local_90","sender_user_id":"bob","text":"Foreign","delivery_state":"pending"},
+        {"message_id":"local_91","sender_user_id":"alice","text":"Already sent","delivery_state":"sent"},
+        {"message_id":"local_92","sender_user_id":"alice","text":"Scheduled","delivery_state":"pending","scheduled":true},
+        {"message_id":"local_93","sender_user_id":"alice","text":"Deleted","delivery_state":"failed","deleted":true},
+        {"message_id":"server-opaque","sender_user_id":"alice","text":"Cloud ID","delivery_state":"failed"},
+        {"message_id":"local_94","conversation_id":"other","sender_user_id":"alice","text":"Wrong room","delivery_state":"pending"}
+        ]}]})");
+    require(foreign.load_from_stream(untrusted), "Outbox boundary snapshot failed to decode");
+    foreign.apply_sync(complete);
+    require(foreign.conversation_view().front().messages.size() == 1 &&
+                foreign.conversation_view().front().messages.front().message_id == remote.message_id,
+            "Full sync preserved foreign, terminal, scheduled, deleted or inconsistent cached work");
+    std::cout << "[ok] full/per-conversation sync preserves owned local outbox and metadata; "
+                 "server IDs/unread/removals/deletions win; foreign/terminal/scheduled work excluded\n";
+}
+
 void verify_pending_cache_recovery(const std::string& path) {
     chat::ChatStore original;
     original.set_account_scope("pending-recovery");
@@ -146,6 +253,7 @@ void verify_pending_cache_recovery(const std::string& path) {
 int main(int argc,char** argv){
     try{
         require(argc==2,"Expected isolated cache path");
+        verify_pending_full_sync();
         verify_pending_cache_recovery(std::string(argv[1]) + ".pending");
         {
             chat::ChatStore unread_store;
