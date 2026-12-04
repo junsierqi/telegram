@@ -1,6 +1,12 @@
 from __future__ import annotations
 
-from ..protocol import ContactCardPayload, ContactDescriptor, ErrorCode, ServiceError
+from ..protocol import (
+    ContactCardPayload,
+    ContactDescriptor,
+    ErrorCode,
+    ServiceError,
+    contact_selection_ids,
+)
 from ..state import InMemoryState
 from .presence import PresenceService
 
@@ -99,6 +105,25 @@ class ContactsService:
             aliases.pop(target_user_id, None)
             self._save_owner(owner_user_id, [user for user in owned if user != target_user_id], aliases,
                              self._updated_notes(owner_user_id, target_user_id, {"text": ""}))
+            return self.list(owner_user_id)
+
+    def remove_many(
+        self, *, owner_user_id: str, target_user_ids: list[str]
+    ) -> list[ContactDescriptor]:
+        selected = set(contact_selection_ids(target_user_ids))
+        with self._lock:
+            owned = self._state.contacts.get(owner_user_id, [])
+            aliases = self._state.contact_aliases.get(owner_user_id, {})
+            notes = self._state.contact_notes.get(owner_user_id, {})
+            remaining = [target for target in owned if target not in selected]
+            remaining_aliases = {
+                target: alias for target, alias in aliases.items() if target not in selected
+            }
+            remaining_notes = {
+                target: note for target, note in notes.items() if target not in selected
+            }
+            if remaining != owned or remaining_aliases != aliases or remaining_notes != notes:
+                self._save_owner(owner_user_id, remaining, remaining_aliases, remaining_notes)
             return self.list(owner_user_id)
 
     def edit(

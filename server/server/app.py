@@ -45,6 +45,7 @@ from .protocol import (
     ContactShareRequestPayload,
     ContactShareResponsePayload,
     ContactTargetRequestPayload,
+    ContactSelectionRequestPayload,
     ConversationCreateRequestPayload,
     ConversationOpenDirectRequestPayload,
     ConversationHistoryUpdateRequestPayload,
@@ -1145,6 +1146,37 @@ class ServerApplication:
                     )
                     self._refresh_presence_visibility(before)
                     self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                return make_response(
+                    MessageType.CONTACT_LIST_RESPONSE,
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=ContactListResponsePayload(contacts=contacts),
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    message=exc,
+                )
+
+        if message_type == MessageType.CONTACT_REMOVE_MANY:
+            try:
+                assert isinstance(payload, ContactSelectionRequestPayload)
+                with self._presence_updates:
+                    before = self._presence_visibility(session.user_id, payload.target_user_ids)
+                    profile_values = {
+                        (session.user_id, target): self._profile_values(session.user_id, target)
+                        for target in payload.target_user_ids
+                        if target in self.state.users
+                    }
+                    contacts = self.contacts_service.remove_many(
+                        owner_user_id=session.user_id,
+                        target_user_ids=payload.target_user_ids,
+                    )
+                    self._refresh_presence_visibility(before)
+                    self._refresh_profile_visibility(profile_values)
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,

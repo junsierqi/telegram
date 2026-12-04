@@ -115,6 +115,7 @@ class ErrorCode(StrEnum):
     CONTACT_SELF_NOT_ALLOWED = "contact_self_not_allowed"
     CONTACT_ALREADY_ADDED = "contact_already_added"
     CONTACT_NOT_PRESENT = "contact_not_present"
+    INVALID_CONTACT_SELECTION = "invalid_contact_selection"
     REPORT_REASON_REQUIRED = "report_reason_required"
     MESSAGE_REPORT_DENIED = "message_report_denied"
     INVALID_REPORT_PAYLOAD = "invalid_report_payload"
@@ -283,6 +284,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CONTACT_SELF_NOT_ALLOWED: "A user cannot add themselves as a contact.",
     ErrorCode.CONTACT_ALREADY_ADDED: "That user is already in your contact list.",
     ErrorCode.CONTACT_NOT_PRESENT: "That user is not in your contact list.",
+    ErrorCode.INVALID_CONTACT_SELECTION: "The selected contacts are invalid. Refresh the list and try again.",
     ErrorCode.REPORT_REASON_REQUIRED: "A report must include a reason.",
     ErrorCode.MESSAGE_REPORT_DENIED: "You can report visible messages written by another account.",
     ErrorCode.INVALID_REPORT_PAYLOAD: "The report details or selected messages are invalid.",
@@ -474,6 +476,7 @@ class MessageType(StrEnum):
     DEVICE_TRUST_UPDATE_REQUEST = "device_trust_update_request"
     CONTACT_ADD = "contact_add"
     CONTACT_REMOVE = "contact_remove"
+    CONTACT_REMOVE_MANY = "contact_remove_many"
     CONTACT_EDIT = "contact_edit"
     CONTACT_SHARE_REQUEST = "contact_share_request"
     CONTACT_SHARE_RESPONSE = "contact_share_response"
@@ -1169,6 +1172,29 @@ class ContactTargetRequestPayload:
     target_user_id: str
     display_name: str | None = None
     note: dict[str, object] | None = None
+
+
+MAX_CONTACT_SELECTION = 10000
+MAX_CONTACT_ID_LENGTH = 128
+
+
+def contact_selection_ids(value: object) -> list[str]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_CONTACT_SELECTION:
+        raise ServiceError(ErrorCode.INVALID_CONTACT_SELECTION)
+    for target in value:
+        if (
+            not isinstance(target, str)
+            or not 1 <= len(target) <= MAX_CONTACT_ID_LENGTH
+            or target != target.strip()
+            or any(ord(char) < 32 or 127 <= ord(char) <= 159 or 0xD800 <= ord(char) <= 0xDFFF for char in target)
+        ):
+            raise ServiceError(ErrorCode.INVALID_CONTACT_SELECTION)
+    return list(dict.fromkeys(value))
+
+
+@dataclass(slots=True)
+class ContactSelectionRequestPayload:
+    target_user_ids: list[str]
 
 
 @dataclass(slots=True)
@@ -3245,6 +3271,10 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type in (MessageType.CONTACT_ADD, MessageType.CONTACT_REMOVE):
         return ContactTargetRequestPayload(target_user_id=payload["target_user_id"],
                                            display_name=payload.get("display_name"), note=payload.get("note"))
+    if message_type == MessageType.CONTACT_REMOVE_MANY:
+        return ContactSelectionRequestPayload(
+            target_user_ids=contact_selection_ids(payload.get("target_user_ids")),
+        )
     if message_type == MessageType.CONTACT_EDIT:
         return ContactEditRequestPayload(
             target_user_id=payload["target_user_id"],
