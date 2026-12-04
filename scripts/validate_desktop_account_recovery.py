@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,8 +24,15 @@ from server.server.protocol import ErrorCode, ServiceError
 CASES = (
     "success", "failed-switch", "revoked", "locked", "cancel-switch", "reset",
     "reset-write-failure", "credential-save-failure", "cached-pending", "cached-pending-locked",
+    "cached-pending-email", "cached-pending-email-locked", "cached-pending-legacy",
 )
-CACHE_CASES = ("cached-pending", "cached-pending-locked")
+CACHE_CASES = (
+    "cached-pending", "cached-pending-locked", "cached-pending-email",
+    "cached-pending-email-locked", "cached-pending-legacy",
+)
+EMAIL_CACHE_CASES = ("cached-pending-email", "cached-pending-email-locked")
+LOCKED_CACHE_CASES = ("cached-pending-locked", "cached-pending-email-locked")
+REPEATED_CACHE_CASES = (*EMAIL_CACHE_CASES, "cached-pending-legacy")
 
 
 def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
@@ -32,7 +40,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
     sources = ["scripts/validate_desktop_account_recovery.py", "client/src/app_desktop/main.cpp",
                "client/src/chat/chat_store.cpp", "client/src/chat/chat_store.h",
                "client/src/storage/chat_cache.cpp", "client/src/storage/chat_cache.h",
-               "client/cmake/DesktopApplication.cmake",
+               "client/cmake/DesktopApplication.cmake", "client/cmake/DesktopAccountCache.cmake",
+               "client/src/app_desktop/accounts/account_cache.cpp",
+               "client/src/app_desktop/accounts/account_cache.h",
                "client/src/app_desktop/accounts/account_registry.cpp",
                "client/src/app_desktop/accounts/account_registry.h",
                "client/src/app_desktop/accounts/authentication_controller.cpp",
@@ -153,7 +163,14 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 nonlocal current_phase, held_until_cancellation, pending_reply_held_until_capture
                 current_phase = phase
                 release_recovery.clear()
-                (capture / "account-recovery-input.json").write_text(json.dumps({"phase": phase, "case": scenario}), encoding="utf-8")
+                recoveries_before_phase = recoveries
+                for marker in ("account-recovery-passed-" + phase,
+                               "account-recovery-locked", "account-recovery-lock-checked"):
+                    (capture / marker).unlink(missing_ok=True)
+                iteration = recoveries + 1 if scenario in CACHE_CASES and phase != "seed" else 0
+                (capture / "account-recovery-input.json").write_text(json.dumps({
+                    "phase": phase, "case": scenario, "recovery_iteration": iteration,
+                }), encoding="utf-8")
                 command = [str(binary.resolve()), "--ui-account-recovery-smoke", "--host", address[0],
                            "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
                            "--device", "account-recovery-desktop", "--cache-file", "",
@@ -179,12 +196,12 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                                 pending_reply_held_until_capture = True
                             # Unblock an aborting fixture too; acceptance requires the captured flag below.
                             release_pending_send.set()
-                        if phase in ("locked", "cached-pending-locked"):
+                        if phase == "locked" or phase in LOCKED_CACHE_CASES:
                             deadline = time.monotonic() + 35
                             while not (capture / "account-recovery-locked").exists():
                                 assert child.poll() is None and time.monotonic() < deadline, "Startup lock not shown"
                                 time.sleep(.005)
-                            assert recoveries == 0, "Locked startup sent the protected saved credential"
+                            assert recoveries == recoveries_before_phase, "Locked startup sent the protected saved credential"
                             (capture / "account-recovery-lock-checked").write_text("ready", encoding="utf-8")
                         if phase == "cancel-switch":
                             deadline = time.monotonic() + 35
@@ -267,10 +284,46 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     "fault": "explicit injected pre-mutation failure; no successful delivery ACK",
                 }, indent=2) + "\n", encoding="utf-8")
                 assert pending_send_count == 1 and pending_fault_injected and pending_reply_held_until_capture
+                if scenario == "cached-pending-legacy":
+                    legacy_path = Path(metadata["legacy_file"]).resolve()
+                    assert legacy_path.is_relative_to(capture.resolve()) and legacy_path != cache_path
+                    assert not legacy_path.exists(), "Declared legacy destination was already occupied"
+                    legacy_fixture = (capture / "account-cache-legacy-fixture.protected").read_bytes()
+                    assert legacy_fixture.startswith(b"TLCC\x01")
+                    legacy_path.write_bytes(legacy_fixture)
+                    (evidence / "declared-legacy-chat-cache.protected").write_bytes(legacy_fixture)
+                    cache_path.unlink()
+                if scenario in EMAIL_CACHE_CASES:
+                    # This owned fixture represents an address changed elsewhere;
+                    # the separate account-editor workflow covers its UI/challenge.
+                    app.auth_service.update_verified_email(
+                        "u_bob", "cache-renamed-bob@example.test", "bob_pw", "")
+                    changed = ServerApplication(**storage)
+                    assert changed.state.users["u_bob"].email == "cache-renamed-bob@example.test"
             if scenario == "revoked":
                 token = next(token for token, session in initial.items() if session.user_id == "u_bob")
                 app.auth_service.end_session(token)
             launch(scenario)
+            if scenario in REPEATED_CACHE_CASES:
+                # A second process must use the persisted namespace/current email,
+                # not a one-off hint remaining in the previous window's memory.
+                shutil.copy2(evidence / (scenario + ".log"), evidence / "first-recovery.log")
+                shutil.copy2(evidence / ("phase-" + scenario + ".json"), evidence / "phase-first-recovery.json")
+                for image in list(evidence.glob("*.png")):
+                    shutil.copy2(image, image.with_name("first-recovery-" + image.name))
+                shutil.copy2(capture / "account-cache-resumed.json", evidence / "first-cache-resumed.json")
+                launch(scenario)
+            if scenario in CACHE_CASES:
+                resumed = json.loads((capture / "account-cache-resumed.json").read_text(encoding="utf-8"))
+                assert Path(resumed["cache_file"]).resolve() == cache_path
+                assert resumed["cache_scope"] == metadata["cache_scope"]
+                assert resumed["cache_owner"] == metadata["cache_owner"]
+                assert resumed["pending_id"] == metadata["pending_id"] and resumed["preference_retained"]
+                (evidence / "cache-resumed.json").write_text(json.dumps(resumed, indent=2) + "\n", encoding="utf-8")
+                if scenario in EMAIL_CACHE_CASES:
+                    assert resumed["identifier"] == "cache-renamed-bob@example.test"
+                if scenario == "cached-pending-legacy":
+                    assert legacy_path.read_bytes() == legacy_fixture, "Legacy migration altered its retained source"
             with app._access_state():
                 remaining = dict(app.state.sessions)
             if scenario == "reset":
@@ -283,7 +336,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             else:
                 assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
             if scenario in CACHE_CASES:
-                assert set(remaining) == set(initial) and not ended and recoveries == 1
+                assert set(remaining) == set(initial) and not ended
+                assert recoveries == (2 if scenario in REPEATED_CACHE_CASES else 1)
                 assert pending_send_count == 1, "Recovery automatically resent an ambiguous cached message"
                 with app._access_state():
                     assert all(message.get("text") != "Owned cached pending text"
@@ -333,7 +387,11 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "cached_pending_send_requests": pending_send_count,
             "pending_fault_injected": pending_fault_injected,
             "reply_held_until_native_capture": pending_reply_held_until_capture,
-            "cached_pending_passcode_gate": scenario == "cached-pending-locked",
+            "cached_pending_passcode_gate": scenario in LOCKED_CACHE_CASES,
+            "cache_owner_and_namespace_retained": scenario in CACHE_CASES,
+            "cache_email_change_fixture": scenario in EMAIL_CACHE_CASES,
+            "cache_legacy_file_fixture": scenario == "cached-pending-legacy",
+            "cache_recovery_processes": (2 if scenario in REPEATED_CACHE_CASES else 1) if scenario in CACHE_CASES else 0,
             "durable_remaining_credentials": len(remaining), "expected_qt": expected_qt,
             "compiled_qt": versions[-1][0], "runtime_qt": versions[-1][1],
             "process_qt_versions": versions,

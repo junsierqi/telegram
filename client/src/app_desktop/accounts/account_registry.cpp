@@ -36,6 +36,9 @@ QJsonObject account_record(const SavedAccount& account) {
     record.insert("display_name", text(account.display_name));
     record.insert("identifier", text(account.identifier));
     record.insert("device_id", text(account.device_id));
+    if (!account.cache_scope.empty()) {
+        record.insert("cache_scope", text(account.cache_scope));
+    }
     return record;
 }
 
@@ -67,6 +70,14 @@ std::optional<SavedAccount> parse_account(const QJsonObject& record) {
         account.user_id.size() > 256 || account.session_id.empty() || account.session_id.size() > 1024 ||
         account.device_id.empty()) {
         return std::nullopt;
+    }
+    if (record.contains("cache_scope")) {
+        const auto scope = record.value("cache_scope");
+        if (!scope.isString() || scope.toString().size() > 16384 ||
+            (!scope.toString().isEmpty() && !valid_account_cache_scope(account, scope.toString()))) {
+            return std::nullopt;
+        }
+        account.cache_scope = scope.toString().toStdString();
     }
     return account;
 }
@@ -104,6 +115,44 @@ QString saved_account_key(const SavedAccount& account) {
     return QString::fromLatin1(
         QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact), QCryptographicHash::Sha256)
             .toHex());
+}
+
+QString account_cache_namespace(const SavedAccount& account) {
+    return QStringLiteral("account:") + saved_account_key(account);
+}
+
+QString legacy_account_cache_scope(const AccountConnection& connection, const std::string& identifier) {
+    const QJsonArray scope{text(connection.provider),
+                           connection.tls ? QStringLiteral("tls") : QStringLiteral("tcp"),
+                           text(connection.host).trimmed().toLower(),
+                           int(connection.port),
+                           text(connection.server_name),
+                           text(identifier).trimmed()};
+    return QString::fromUtf8(QJsonDocument(scope).toJson(QJsonDocument::Compact));
+}
+
+bool valid_account_cache_scope(const SavedAccount& account, const QString& scope) {
+    if (scope.isEmpty() || scope.size() > 16384 || scope.contains(QChar(u'\0'))) {
+        return false;
+    }
+    if (scope == account_cache_namespace(account)) {
+        return true;
+    }
+    QJsonParseError error;
+    const auto document = QJsonDocument::fromJson(scope.toUtf8(), &error);
+    if (error.error != QJsonParseError::NoError || !document.isArray()) {
+        return false;
+    }
+    const auto values = document.array();
+    if (values.size() != 6 || !values[0].isString() || !values[1].isString() || !values[2].isString() ||
+        !values[3].isDouble() || !values[4].isString() || !values[5].isString()) {
+        return false;
+    }
+    return values[0].toString() == text(account.connection.provider) &&
+           values[1].toString() == (account.connection.tls ? "tls" : "tcp") &&
+           values[2].toString() == text(account.connection.host).trimmed().toLower() &&
+           values[3].toDouble() == account.connection.port &&
+           values[4].toString() == text(account.connection.server_name);
 }
 
 AccountRegistry::AccountRegistry(QString path) : path_(std::move(path)) {}

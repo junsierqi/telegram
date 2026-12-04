@@ -3,6 +3,8 @@
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "chat/chat_store.h"
+#include "storage/chat_cache.h"
+#include <QCryptographicHash>
 
 #include <QApplication>
 #include <QAbstractAnimation>
@@ -97,6 +99,51 @@ private:
 };
 
 constexpr auto cached_pending_text = "Owned cached pending text";
+
+bool cached_recovery(const QString& value) {
+    return value == "cached-pending" || value == "cached-pending-locked" || value == "cached-pending-email" ||
+           value == "cached-pending-email-locked" || value == "cached-pending-legacy";
+}
+
+bool locked_cached_recovery(const QString& value) {
+    return value == "cached-pending-locked" || value == "cached-pending-email-locked";
+}
+
+QByteArray fixture_cache_key() {
+    const auto record = QSettings().value("security/localCacheKeyRecord").toByteArray();
+    auto key = restore_local_cache_key(record);
+    if (key.isEmpty()) {
+        key = unlock_local_passcode(record, QStringLiteral("Owned-passcode-112"));
+    }
+    require(key.size() == 32, "Owned account cache key unavailable");
+    return key;
+}
+
+SavedAccount fixture_account(const QDir& folder, const std::string& actor) {
+    auto key = fixture_cache_key();
+    QString error;
+    const auto catalogue = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+    clear_local_passcode_key(key);
+    require(catalogue.has_value(), "Owned account catalogue could not be opened");
+    const auto found = std::find_if(catalogue->accounts.begin(), catalogue->accounts.end(),
+                                    [&](const auto& account) { return account.user_id == actor; });
+    require(found != catalogue->accounts.end(), "Owned actor missing from account catalogue");
+    return *found;
+}
+
+QString namespace_preference_key(const std::string& actor, const QString& scope) {
+    const auto identity =
+        QJsonDocument(QJsonArray{QString::fromStdString(actor), scope}).toJson(QJsonDocument::Compact);
+    return "window/archive/" +
+           QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex()) +
+           "/in_main_menu";
+}
+
+void write_fixture_json(const QDir& folder, const QString& name, const QJsonObject& object) {
+    QFile file(folder.filePath(name));
+    const auto bytes = QJsonDocument(object).toJson();
+    require(file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size(), "Owned cache metadata write failed");
+}
 
 std::string cached_pending_id(const AccountRecoverySmokeActions& actions) {
     require(bool(actions.cached_store), "Native cached store adapter missing");
@@ -251,14 +298,14 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         }
         assert_user("u_alice");
         const auto scenario = config.value("case").toString();
-        if (scenario == "cached-pending" || scenario == "cached-pending-locked") {
+        if (cached_recovery(scenario)) {
             verify_first_authenticated_cache(actions, folder);
         }
         actions.open_add_account();
         submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
         assert_user("u_bob");
         capture("account-recovery-added");
-        if (scenario == "cached-pending" || scenario == "cached-pending-locked") {
+        if (cached_recovery(scenario)) {
             require(bool(actions.send_cached_text), "Native cache Send adapter missing");
             actions.send_cached_text(QStringLiteral("conv_alice_bob"), QString::fromLatin1(cached_pending_text));
             require(wait_for([&] { return QFile::exists(folder.filePath("account-cache-send-held")); }),
@@ -266,14 +313,56 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
             const auto id = cached_pending_id(actions);
             require(!id.empty(), "Native Send did not create a pending bubble");
             verify_protected_pending_cache(actions, id);
-            QFile metadata(folder.filePath("account-cache-seed.json"));
-            const auto encoded = QJsonDocument(QJsonObject{{"pending_id", QString::fromStdString(id)}, {"cache_file", actions.cache_path()}}).toJson();
-            require(metadata.open(QIODevice::WriteOnly) && metadata.write(encoded) == encoded.size(),
-                    "Owned pending identity evidence was not saved");
+            const auto account = fixture_account(folder, "u_bob");
+            const auto owner = saved_account_key(account);
+            const auto canonical = storage::cache_locations(account_cache_namespace(account), {}, folder.absolutePath(),
+                                                            folder.filePath("owned-chat-cache"))
+                                       .path;
+            require(actions.cache_path() == canonical &&
+                        actions.host->property("accountRecoveryCacheOwnerKey").toString() == owner,
+                    "Authenticated cache filename did not use the accepted full origin/UID");
+            auto scope = QString::fromStdString(actions.cached_store().account_scope());
+            QJsonObject metadata{{"pending_id", QString::fromStdString(id)},
+                                 {"cache_file", actions.cache_path()},
+                                 {"cache_scope", scope},
+                                 {"cache_owner", owner}};
+            if (scenario == "cached-pending-legacy") {
+                // Explicit old-client version2 file fixture; do not rebind the
+                // active Core model or claim an old executable produced it.
+                scope = legacy_account_cache_scope(account.connection, account.identifier);
+                std::ostringstream output;
+                require(actions.cached_store().save_to_stream(output), "Legacy fixture serialization failed");
+                auto legacy = QJsonDocument::fromJson(QByteArray::fromStdString(output.str())).object();
+                legacy["account_scope"] = scope;
+                const auto plain = QJsonDocument(legacy).toJson(QJsonDocument::Compact);
+                chat::ChatStore checked;
+                checked.set_account_scope(scope.toStdString());
+                std::istringstream input(plain.toStdString());
+                require(checked.load_from_stream(input) && checked.current_user_id() == "u_bob",
+                        "Declared legacy fixture changed actor or codec");
+                auto key = fixture_cache_key();
+                const auto sealed = protect_local_cache(plain, key);
+                clear_local_passcode_key(key);
+                QFile fixture(folder.filePath("account-cache-legacy-fixture.protected"));
+                require(!sealed.isEmpty() && fixture.open(QIODevice::WriteOnly) &&
+                            fixture.write(sealed) == sealed.size(),
+                        "Declared legacy fixture could not be protected");
+                metadata["cache_scope"] = scope;
+                metadata["legacy_file"] =
+                    storage::cache_locations(scope, {}, folder.absolutePath(), folder.filePath("owned-chat-cache"))
+                        .path;
+            }
+            const auto preference = namespace_preference_key("u_bob", scope);
+            QSettings settings;
+            settings.setValue(preference, true);
+            settings.sync();
+            require(settings.status() == QSettings::NoError, "Owned namespace preference fixture failed");
+            metadata["preference_key"] = preference;
+            write_fixture_json(folder, "account-cache-seed.json", metadata);
             capture("account-cache-pending-before-restart");
         }
         if (scenario == "locked" || scenario == "reset" || scenario == "reset-write-failure" ||
-            scenario == "cached-pending-locked") {
+            locked_cached_recovery(scenario)) {
             actions.lock_fixture();
             require(actions.host->findChild<QWidget*>("localPasscodeLockPage"), "Actual lock page missing");
             capture("account-recovery-lock-installed");
@@ -348,7 +437,7 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                 return;
             }
         }
-        if (phase == "locked" || phase == "cached-pending-locked") {
+        if (phase == "locked" || locked_cached_recovery(phase)) {
             auto* page = actions.host->findChild<QWidget*>("localPasscodeLockPage");
             require(page && page->isVisible() && !actions.logged_in(), "Startup bypassed the local lock");
             QFile locked(folder.filePath("account-recovery-locked"));
@@ -377,15 +466,16 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         } else {
             assert_user("u_bob");
             capture("account-recovery-restarted");
-            if (phase == "cached-pending" || phase == "cached-pending-locked") {
+            if (cached_recovery(phase)) {
                 QFile metadata(folder.filePath("account-cache-seed.json"));
                 require(metadata.open(QIODevice::ReadOnly), "Original pending identity evidence missing");
-                const auto original_id = QJsonDocument::fromJson(metadata.readAll()).object()
-                    .value("pending_id").toString().toStdString();
+                const auto seed = QJsonDocument::fromJson(metadata.readAll()).object();
+                const auto original_id = seed.value("pending_id").toString().toStdString();
                 require(!original_id.empty(), "Original pending ID was empty");
                 require(actions.host->property("accountRecoveryCacheLoadedOwner").toString() == "u_bob" &&
-                            actions.host->property("accountRecoveryCacheLoadedPending").toStringList().contains(
-                                QString::fromStdString(original_id)) &&
+                            actions.host->property("accountRecoveryCacheLoadedPending")
+                                .toStringList()
+                                .contains(QString::fromStdString(original_id)) &&
                             actions.host->property("accountRecoveryCacheReplacesSnapshot").toBool(),
                         "Actual recovery did not load the owned pending ID before full synchronization");
                 actions.open_cached_conversation(QStringLiteral("conv_alice_bob"));
@@ -393,6 +483,32 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                 require(cached_pending_id(actions) == original_id,
                         "Verified full synchronization dropped the cached pending message");
                 verify_protected_pending_cache(actions, original_id);
+                const auto scope = QString::fromStdString(actions.cached_store().account_scope());
+                const auto account = fixture_account(folder, "u_bob");
+                require(scope == seed.value("cache_scope").toString() && account.cache_scope == scope.toStdString() &&
+                            actions.cache_path() == seed.value("cache_file").toString() &&
+                            saved_account_key(account) == seed.value("cache_owner").toString(),
+                        "Email/legacy recovery changed cache path, namespace or authenticated owner");
+                require(namespace_preference_key("u_bob", scope) == seed.value("preference_key").toString() &&
+                            QSettings().value(seed.value("preference_key").toString()).toBool(),
+                        "Cache identity migration orphaned the existing account preference");
+                if (phase == "cached-pending-email" || phase == "cached-pending-email-locked") {
+                    require(account.identifier == "cache-renamed-bob@example.test",
+                            "Verified recovery did not retain the current email in its account row");
+                }
+                if (phase == "cached-pending-legacy") {
+                    require(actions.host->property("accountRecoveryCacheMigrated").toBool() ==
+                                (config.value("recovery_iteration").toInt() == 1),
+                            "Legacy source was not migrated once or canonical data was replaced on repeat");
+                }
+                write_fixture_json(folder, "account-cache-resumed.json",
+                                   QJsonObject{{"cache_file", actions.cache_path()},
+                                               {"cache_scope", scope},
+                                               {"cache_owner", saved_account_key(account)},
+                                               {"identifier", QString::fromStdString(account.identifier)},
+                                               {"pending_id", QString::fromStdString(original_id)},
+                                               {"preference_retained", true},
+                                               {"iteration", config.value("recovery_iteration")}});
                 mark_passed();
                 return;
             }

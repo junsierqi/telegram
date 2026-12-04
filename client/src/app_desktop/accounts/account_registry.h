@@ -16,9 +16,14 @@ struct SavedAccount {
     std::string display_name;
     std::string identifier;
     std::string device_id;
+    // Device-local namespace; never an authentication identity.
+    std::string cache_scope;
 };
 
 [[nodiscard]] QString saved_account_key(const SavedAccount& account);
+[[nodiscard]] QString account_cache_namespace(const SavedAccount& account);
+[[nodiscard]] QString legacy_account_cache_scope(const AccountConnection& connection, const std::string& identifier);
+[[nodiscard]] bool valid_account_cache_scope(const SavedAccount& account, const QString& scope);
 
 struct SavedAccountCatalogue {
     std::vector<SavedAccount> accounts;

@@ -51,6 +51,7 @@
 #include "app_desktop/tests/account_recovery_smoke.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
+#include "app_desktop/accounts/account_cache.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
@@ -15138,10 +15139,7 @@ private:
         return true;
     }
 
-    bool write_saved_accounts(const desktop_ui::SavedAccountCatalogue& catalogue) {
-        if (!load_saved_accounts()) {
-            return false;
-        }
+    bool ensure_local_cache_key() {
         if (local_cache_key_.isEmpty()) {
             // Never replace a passcode-protected record with a device-only key.
             if (!local_passcode_record_.isEmpty() || local_passcode_enabled_) {
@@ -15156,6 +15154,16 @@ private:
             }
             local_passcode_record_ = record;
             local_cache_key_ = std::move(key);
+        }
+        return true;
+    }
+
+    bool write_saved_accounts(const desktop_ui::SavedAccountCatalogue& catalogue) {
+        if (!load_saved_accounts()) {
+            return false;
+        }
+        if (!ensure_local_cache_key()) {
+            return false;
         }
         QString error;
         if (!account_registry().save(catalogue, local_cache_key_, error)) {
@@ -15173,6 +15181,9 @@ private:
         desktop_ui::SavedAccount account{activation.connection, activation.authentication.user_id,
             activation.authentication.session_id, activation.authentication.display_name,
             activation.identifier, activation.authentication.device_id};
+        if (desktop_ui::valid_account_cache_scope(account, qstr(store_.account_scope()))) {
+            account.cache_scope = store_.account_scope();
+        }
         const auto key = desktop_ui::saved_account_key(account);
         active_saved_account_key_ = key;
         if (!load_saved_accounts()) {
@@ -16262,23 +16273,6 @@ protected:
         device_->setText(qstr(activation.authentication.device_id));
         display_name_->setText(qstr(activation.authentication.display_name));
         conversation_->clear();
-        load_cache();
-        if (args_.ui_account_recovery_smoke) {
-            QStringList pending_ids;
-            for (const auto& peer : store_.conversation_view()) {
-                for (const auto& message : peer.messages) {
-                    if (message.sender_user_id == activation.authentication.user_id &&
-                        message.message_id.starts_with("local_") &&
-                        (message.delivery_state == "pending" || message.delivery_state == "failed")) {
-                        pending_ids.push_back(qstr(message.message_id));
-                    }
-                }
-            }
-            setProperty("accountRecoveryCacheLoadedOwner", qstr(store_.current_user_id()));
-            setProperty("accountRecoveryCacheLoadedPending", pending_ids);
-            setProperty("accountRecoveryCacheReplacesSnapshot", !activation.incremental ||
-                activation.synchronization.full_snapshot);
-        }
         activate_authenticated_account(std::move(activation));
         if (!active_prepared_session_) {
             return;
@@ -22444,6 +22438,9 @@ protected:
     }
 
     bool save_protected_chat_cache(const telegram_like::client::chat::ChatStore& snapshot, QByteArrayView key) {
+        if (cache_writes_blocked_) {
+            return false;
+        }
         if (active_cache_file_.empty()) {
             return true;
         }
@@ -25799,7 +25796,11 @@ protected:
         active_prepared_session_.reset();
         logged_in_=false; connecting_=false; has_remembered_login_=false;
         last_connection_error_.clear(); current_device_id_.clear();
-        store_.clear(); store_.set_account_scope({}); active_cache_file_.clear();
+        store_.clear();
+        store_.set_account_scope({});
+        active_cache_file_.clear();
+        active_cache_owner_key_.clear();
+        cache_writes_blocked_ = false;
         thumbnail_cache_.clear(); video_preview_durations_.clear(); gif_preview_infos_.clear();
         gif_assets_.clear(); gif_asset_bytes_=0; inline_gifs_.clear(); manual_gif_pending_.clear();
         thumbnail_inflight_.clear(); sender_names_.clear(); preview_calls_.clear();
@@ -45710,7 +45711,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(wait_for([] { return !first_top_level("securitySetupModal"); }),
                             "the desktop did not save the local passcode");
                 };
+                require(active_cache_owner_key_.isEmpty(), "Manual passcode fixture inherited authenticated cache routing");
                 save_cache();
+                require(!QFileInfo::exists(qstr(active_cache_file_)),
+                        "An unowned fixture model was automatically persisted");
+                // Declared legacy input for the real passcode conversion path;
+                // ordinary pre-auth saves must remain blocked.
+                QString seed_error;
+                require(telegram_like::client::storage::save_chat_cache(store_, qstr(active_cache_file_), &seed_error),
+                        "Could not prepare the owned legacy passcode fixture");
                 require(cache_bytes().startsWith('{'), "the fixture did not start with its legacy cache");
                 show_native_security_form("Local Passcode");
                 submit_passcode(passcode);
@@ -50494,6 +50503,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         connecting_ = false;
         logged_in_ = true;
         last_connection_error_.clear();
+        load_authenticated_cache(activation);
+        if (args_.ui_account_recovery_smoke) {
+            QStringList pending_ids;
+            for (const auto& peer : store_.conversation_view()) {
+                for (const auto& message : peer.messages) {
+                    if (message.sender_user_id == activation.authentication.user_id &&
+                        message.message_id.starts_with("local_") &&
+                        (message.delivery_state == "pending" || message.delivery_state == "failed")) {
+                        pending_ids.push_back(qstr(message.message_id));
+                    }
+                }
+            }
+            setProperty("accountRecoveryCacheLoadedOwner", qstr(store_.current_user_id()));
+            setProperty("accountRecoveryCacheLoadedPending", pending_ids);
+            setProperty("accountRecoveryCacheReplacesSnapshot", !activation.incremental ||
+                activation.synchronization.full_snapshot);
+        }
         store_.set_current_user(activation.authentication.user_id);
         current_device_id_ = activation.authentication.device_id;
         if (!activation.incremental) {
@@ -54983,13 +55009,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (local_desktop_locked_) {
             return false;
         }
+        if (active_cache_file_.empty()) {
+            cache_writes_blocked_ = false;
+            return true;
+        }
+        if (!active_cache_owner_key_.isEmpty() &&
+            (QFileInfo(qstr(active_cache_file_)).isSymLink() ||
+             (desktop_ui::local_passcode_supported() && local_cache_key_.size() != 32))) {
+            return false;
+        }
+        QScopedValueRollback write_guard(cache_writes_blocked_, false);
+        bool cleared = false;
         if (!local_cache_key_.isEmpty()) {
             telegram_like::client::chat::ChatStore empty;
             empty.set_account_scope(store_.account_scope());
-            return save_protected_chat_cache(empty, local_cache_key_);
+            cleared = save_protected_chat_cache(empty, local_cache_key_);
+        } else {
+            cleared = telegram_like::client::storage::clear_chat_cache(
+                qstr(store_.account_scope()), qstr(active_cache_file_));
         }
-        return active_cache_file_.empty() ||
-               telegram_like::client::storage::clear_chat_cache(qstr(store_.account_scope()), qstr(active_cache_file_));
+        if (cleared) {
+            write_guard.commit();
+        }
+        return cleared;
     }
 
     QString cache_data_root() const {
@@ -55045,13 +55087,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             !relative.startsWith(QLatin1String("../"));
     }
 
-    void configure_cache_scope() {
-        const QJsonArray identity{
-            qstr(args_.backend_provider),      tls_->isChecked() ? QStringLiteral("tls") : QStringLiteral("tcp"),
-            host_->text().trimmed().toLower(), port_->value(),
-            qstr(args_.tls_server_name),       user_->text().trimmed()};
-        const auto scope = QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
-        const auto owner = str(scope);
+    void set_cache_model_scope(const std::string& owner) {
         if (store_.account_scope() != owner) {
             store_.set_account_scope(owner);
             thumbnail_cache_.clear();
@@ -55070,11 +55106,106 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             composer_reply_target_id_.clear();
             composer_reply_mode_.clear();
         }
+    }
+
+    desktop_ui::AccountConnection requested_cache_connection() const {
+        return {args_.backend_provider, str(host_->text().trimmed()), static_cast<unsigned short>(port_->value()),
+                tls_->isChecked(), tls_insecure_->isChecked(), args_.tls_server_name};
+    }
+
+    bool keep_live_account_cache() const {
+        if (active_cache_owner_key_.isEmpty() || store_.current_user_id().empty()) {
+            return false;
+        }
+        const desktop_ui::SavedAccount identity{requested_cache_connection(), store_.current_user_id(), {}, {}, {}, {}};
+        return desktop_ui::saved_account_key(identity) == active_cache_owner_key_;
+    }
+
+    bool account_cache_enabled() const {
+        return !(args_.ui_preview || args_.preview_smoke || args_.gui_smoke ||
+                 (args_.ui_workflow_smoke && !owned_recovery_cache_enabled()) || args_.smoke);
+    }
+
+    void load_authenticated_cache(const desktop_ui::AccountActivation& activation) {
+        if (activation.connection.provider != "project" || !activation.provider ||
+            desktop_ui::is_preview_backend(*activation.provider)) {
+            return;
+        }
+        const desktop_ui::SavedAccount identity{activation.connection, activation.authentication.user_id,
+                                                {}, {}, activation.identifier, {}};
+        const auto owner = desktop_ui::saved_account_key(identity);
+        if (active_cache_owner_key_ == owner && store_.current_user_id() == identity.user_id) {
+            return;
+        }
+        desktop_ui::AccountCacheRequest request;
+        request.connection = activation.connection;
+        request.user_id = activation.authentication.user_id;
+        request.app_data_root = cache_data_root();
+        request.working_directory = cache_legacy_directory();
+        request.explicit_base = args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
+        request.enabled = account_cache_enabled();
+        request.require_protection = desktop_ui::local_passcode_supported();
+        request.preferred_scope = desktop_ui::account_cache_namespace(identity);
+        if (load_saved_accounts()) {
+            const auto previous = std::find_if(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),
+                [&](const auto& account) { return desktop_ui::saved_account_key(account) == owner; });
+            if (previous != saved_accounts_.accounts.end()) {
+                request.preferred_scope = previous->cache_scope.empty()
+                    ? desktop_ui::legacy_account_cache_scope(previous->connection, previous->identifier)
+                    : qstr(previous->cache_scope);
+                request.legacy_scopes.push_back(request.preferred_scope);
+                request.legacy_scopes.push_back(
+                    desktop_ui::legacy_account_cache_scope(previous->connection, previous->identifier));
+            }
+        }
+        if (store_.current_user_id() == identity.user_id &&
+            desktop_ui::valid_account_cache_scope(identity, qstr(store_.account_scope()))) {
+            request.legacy_scopes.push_back(qstr(store_.account_scope()));
+        }
+        request.legacy_scopes.push_back(
+            desktop_ui::legacy_account_cache_scope(activation.connection, str(user_->text())));
+        request.legacy_scopes.push_back(
+            desktop_ui::legacy_account_cache_scope(activation.connection, activation.identifier));
+        // A plain legacy snapshot must never be republished before its owned key
+        // has been initialized; the later catalogue write reuses this key.
+        if (request.enabled && (!request.explicit_base || !request.explicit_base->isEmpty())) {
+            (void)ensure_local_cache_key();
+        }
+        request.key = local_cache_key_;
+        auto result = desktop_ui::read_account_cache(request);
+        set_cache_model_scope(str(result.scope));
+        // Initial activation has no unsaved authenticated work. A missing or
+        // rejected disk snapshot cannot inherit a pre-auth actor/cursor/outbox.
+        store_.clear();
+        if (result.store) {
+            static_cast<telegram_like::client::chat::ChatStore&>(store_) = std::move(*result.store);
+        }
+        active_cache_owner_key_ = owner;
+        active_cache_file_ = str(result.path);
+        cache_writes_blocked_ = result.write_blocked;
+        if (args_.ui_account_recovery_smoke) {
+            setProperty("accountRecoveryCacheOwnerKey", owner);
+            setProperty("accountRecoveryCacheMigrated", result.migrated);
+        }
+        if (!result.error.isEmpty()) {
+            std::cerr << "[account-cache] " << result.error.toStdString() << '\n';
+            show_native_toast(result.write_blocked
+                ? "The local cache could not be opened. Existing data was kept."
+                : "Some older local data could not be restored. It was kept.");
+        }
+    }
+
+    void configure_cache_scope() {
+        const QJsonArray identity{
+            qstr(args_.backend_provider),      tls_->isChecked() ? QStringLiteral("tls") : QStringLiteral("tcp"),
+            host_->text().trimmed().toLower(), port_->value(),
+            qstr(args_.tls_server_name),       user_->text().trimmed()};
+        const auto scope = QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
+        const auto owner = str(scope);
+        set_cache_model_scope(owner);
         const std::optional<QString> base =
             args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
-        const bool recovery_cache = owned_recovery_cache_enabled();
-        const bool enabled = !(args_.ui_preview || args_.preview_smoke || args_.gui_smoke ||
-                               (args_.ui_workflow_smoke && !recovery_cache) || args_.smoke);
+        const bool enabled = account_cache_enabled();
         const auto locations = telegram_like::client::storage::cache_locations(scope, cache_data_root(),
                                                                                cache_legacy_directory(), base, enabled);
         active_cache_file_ = str(locations.path);
@@ -55117,9 +55248,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void load_cache() {
-        if (local_desktop_locked_) {
+        if (local_desktop_locked_ || keep_live_account_cache()) {
             return;
         }
+        active_cache_owner_key_.clear();
+        cache_writes_blocked_ = false;
         configure_cache_scope();
         if (active_cache_file_.empty()) {
             return;
@@ -55146,7 +55279,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void save_cache() {
-        if (local_desktop_locked_ || active_cache_file_.empty()) {
+        if (local_desktop_locked_ || active_cache_file_.empty() || cache_writes_blocked_ ||
+            (!args_.cache_storage_smoke && active_cache_owner_key_.isEmpty())) {
             return;
         }
         if (!local_cache_key_.isEmpty()) {
@@ -55656,6 +55790,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 contact_cache_generation_=0;
     quint64 session_generation_ {0};
     std::string active_cache_file_;
+    QString active_cache_owner_key_;
+    bool cache_writes_blocked_ = false;
     QToolButton* local_lock_button_ = nullptr;
     QPointer<QWidget> local_lock_page_;
     QByteArray local_passcode_record_;

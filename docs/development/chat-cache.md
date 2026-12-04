@@ -81,7 +81,7 @@ a later send or shutdown. A native first-login observation reproduced that gap
 with only Alice authenticated, the key record present, and Bob's authentication
 held before mutation while the window remained open.
 
-Both cached recovery cases now open the first snapshot with the owned native key
+Cache-enabled recovery cases open the first snapshot with the owned native key
 and check its exact scope, Alice actor and current model immediately after primary
 login, before adding Bob, sending or exiting. The driver retains the sealed first
 snapshot and hashes alongside the existing protected pending/restart proof.
@@ -94,3 +94,33 @@ with settled opacity and that the old vault file is retained, then verifies logo
 retires the active account and preserves the other one. The hidden debug status
 summary is not the user-facing error indicator. Other generic workflow tests keep
 their existing toast suppression; no new feedback framework or public API is needed.
+
+Authenticated project accounts route their cache file using the existing saved
+account key: the full service connection and authenticated user ID. The login
+email is not part of that key. The model namespace remains separate: new accounts
+use the canonical account namespace, while valid imported accounts keep their
+previous namespace so archive and download preferences remain attached.
+
+The encrypted version-1 account catalogue accepts an optional `cache_scope` hint;
+older records without it remain readable. The snapshot also carries its scope and
+actor through the existing Core cache format. The desktop-only account-cache
+adapter checks both before installing the model. It introduces no Qt dependency
+in `client_core` and no protocol or server schema change.
+
+An existing canonical file always wins, including an empty clear marker. A failed
+canonical read blocks automatic writes and cannot fall back to an older snapshot.
+Legacy publication preserves source bytes and refuses to replace an occupied
+canonical destination. Plain imports are sealed before publication when a key is
+available. Legacy TLS scopes omit verification policy, so ambiguous TLS imports
+are retained without assuming a trust configuration. Explicitly empty cache bases
+continue to disable persistence.
+
+The focused `desktop_account_cache_test` covers routing, catalogue compatibility,
+actor and origin isolation, protected import, canonical precedence, clear markers,
+publication failure and retained source data. The native recovery driver adds an
+externally verified email-change fixture and an explicitly declared legacy-file
+fixture. Repeated real desktop processes must retain the pending ID, namespace,
+archive preference and protected canonical file without resending. The locked
+email case checks the credential gate on each restart. The external email fixture
+is not acceptance of an email challenge or account-editor UI; those workflows are
+verified separately.

@@ -424,3 +424,5 @@ target_sources(app_desktop PRIVATE
 target_sources(app_desktop PRIVATE
     app_desktop/tests/support_chat_smoke.cpp
     app_desktop/tests/support_chat_smoke.h)
+
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountCache.cmake")
