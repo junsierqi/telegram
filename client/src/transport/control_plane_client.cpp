@@ -4734,12 +4734,38 @@ PollActionResult ControlPlaneClient::close_poll(const std::string& conversation_
     return parse_poll_action(send_and_wait("poll_close_request", payload));
 }
 
+bool is_contacts_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    if (session_id.empty() || !backend::valid_contact_user_id(user_id)) {
+        return false;
+    }
+    JsonValue value;
+    JsonParser parser(envelope);
+    if (!parser.parse(value) || !value.is_object()) {
+        return false;
+    }
+    const auto& root = *value.as_object();
+    const auto* payload = find_member(root, "payload");
+    return extract_string(root, "type") == "contacts_changed" &&
+           extract_string(root, "session_id") == session_id &&
+           extract_string(root, "actor_user_id") == user_id &&
+           extract_string(root, "correlation_id").starts_with("push_") && payload && payload->is_object() &&
+           extract_string(*payload->as_object(), "user_id") == user_id;
+}
+
 void ControlPlaneClient::dispatcher_loop() {
     auto push_predicate = [](const std::string& line) { return is_push_line(line); };
     while (running_.load()) {
         auto frame = tcp_.wait_for(push_predicate, 500);
         if (!frame) continue;
         const std::string type = extract_type(*frame);
+        if (type == "contacts_changed") {
+            std::lock_guard lock(conference_membership_mutex_);
+            if (!is_contacts_changed_event(*frame, session_id_, user_id_)) {
+                continue;
+            }
+            ++contacts_change_sequence_;
+        }
         if (type == "gif_library_changed") {
             ++gif_catalog_change_sequence_;
         }
@@ -5513,6 +5539,7 @@ void ControlPlaneClient::bind_authenticated_session(const std::string& session_i
     std::lock_guard lock(conference_membership_mutex_);
     if (session_id != session_id_ || user_id != user_id_) {
         conference_memberships_.clear();
+        ++contacts_change_sequence_;
     }
     session_id_ = session_id;
     user_id_ = user_id;

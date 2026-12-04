@@ -1111,14 +1111,24 @@ class ServerApplication:
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
                     profile_values = self._profile_values(session.user_id, payload.target_user_id)
-                    contacts = self.contacts_service.add(
-                        owner_user_id=session.user_id,
-                        target_user_id=payload.target_user_id,
-                        display_name=payload.display_name,
-                        note=payload.note,
-                    )
+                    with self.contacts_service.track_changes(session.user_id) as change:
+                        contacts = self.contacts_service.add(
+                            owner_user_id=session.user_id,
+                            target_user_id=payload.target_user_id,
+                            display_name=payload.display_name,
+                            note=payload.note,
+                        )
                     self._refresh_presence_visibility(before)
                     self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                if change.changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id],
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONTACTS_CHANGED,
+                        payload={"user_id": session.user_id},
+                        correlation_id=f"push_contacts_{correlation_id}",
+                    )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -1140,12 +1150,22 @@ class ServerApplication:
                 with self._presence_updates:
                     before = self._presence_visibility(session.user_id, (payload.target_user_id,))
                     profile_values = self._profile_values(session.user_id, payload.target_user_id)
-                    contacts = self.contacts_service.remove(
-                        owner_user_id=session.user_id,
-                        target_user_id=payload.target_user_id,
-                    )
+                    with self.contacts_service.track_changes(session.user_id) as change:
+                        contacts = self.contacts_service.remove(
+                            owner_user_id=session.user_id,
+                            target_user_id=payload.target_user_id,
+                        )
                     self._refresh_presence_visibility(before)
                     self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                if change.changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id],
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONTACTS_CHANGED,
+                        payload={"user_id": session.user_id},
+                        correlation_id=f"push_contacts_{correlation_id}",
+                    )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -1171,12 +1191,22 @@ class ServerApplication:
                         for target in payload.target_user_ids
                         if target in self.state.users
                     }
-                    contacts = self.contacts_service.remove_many(
-                        owner_user_id=session.user_id,
-                        target_user_ids=payload.target_user_ids,
-                    )
+                    with self.contacts_service.track_changes(session.user_id) as change:
+                        contacts = self.contacts_service.remove_many(
+                            owner_user_id=session.user_id,
+                            target_user_ids=payload.target_user_ids,
+                        )
                     self._refresh_presence_visibility(before)
                     self._refresh_profile_visibility(profile_values)
+                if change.changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id],
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONTACTS_CHANGED,
+                        payload={"user_id": session.user_id},
+                        correlation_id=f"push_contacts_{correlation_id}",
+                    )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,
@@ -1195,12 +1225,22 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_EDIT:
             try:
                 assert isinstance(payload, ContactEditRequestPayload)
-                contacts = self.contacts_service.edit(
-                    owner_user_id=session.user_id,
-                    target_user_id=payload.target_user_id,
-                    display_name=payload.display_name,
-                    note=payload.note,
-                )
+                with self.contacts_service.track_changes(session.user_id) as change:
+                    contacts = self.contacts_service.edit(
+                        owner_user_id=session.user_id,
+                        target_user_id=payload.target_user_id,
+                        display_name=payload.display_name,
+                        note=payload.note,
+                    )
+                if change.changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id],
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONTACTS_CHANGED,
+                        payload={"user_id": session.user_id},
+                        correlation_id=f"push_contacts_{correlation_id}",
+                    )
                 return make_response(
                     MessageType.CONTACT_LIST_RESPONSE,
                     correlation_id=correlation_id,

@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Iterator
+
 from ..protocol import (
     ContactCardPayload,
     ContactDescriptor,
@@ -11,11 +16,32 @@ from ..state import InMemoryState
 from .presence import PresenceService
 
 
+@dataclass
+class ContactChange:
+    changed: bool = False
+
+
 class ContactsService:
     def __init__(self, state: InMemoryState, presence: PresenceService) -> None:
         self._state = state
         self._presence = presence
         self._lock = state.contacts_lock
+
+    @contextmanager
+    def track_changes(self, owner_user_id: str) -> Iterator[ContactChange]:
+        """Observe successful mutations under the same lock as durable contact writes."""
+        with self._lock:
+            before = deepcopy(self._owner_state(owner_user_id))
+            change = ContactChange()
+            yield change
+            change.changed = before != self._owner_state(owner_user_id)
+
+    def _owner_state(self, owner: str) -> tuple[list[str], dict, dict]:
+        return (
+            self._state.contacts.get(owner, []),
+            self._state.contact_aliases.get(owner, {}),
+            self._state.contact_notes.get(owner, {}),
+        )
 
     def describe(self) -> str:
         return "contacts service ready for directed contact lists"

@@ -62,3 +62,26 @@ These checks cover this selection workflow. Cross-device contact-list pushes,
 separate chat windows and the final complete Contacts layout audit remain tracked
 follow-ups; they must not be inferred from batch acceptance. Live PostgreSQL and
 external official-network behavior are not claimed by local fixture tests.
+
+
+## Owner contact invalidation
+
+The Python service emits `contacts_changed` only after a successful mutation changes
+the authenticated owner's contacts, aliases or notes. Existing add/edit/remove and
+batch response lists stay compatible. Idempotent clean batch replay and unchanged
+edit emit no event; failed persistence rolls back without fanout. Change capture
+uses the existing contacts lock, inside the existing presence lock where required.
+
+The event contains only `user_id`, targets that owner's other sessions and excludes
+the originating session. It contains no names or private notes. `client_core`
+checks event type, recipient session, actor and payload owner before incrementing
+`contacts_change_sequence()`. This is a local invalidation sequence, not a durable
+server revision. Account rebinding invalidates it too. Unsupported backends return
+zero. RPCs remain the authority for the refreshed contact directory.
+
+`scripts/validate_contact_updates.py --sdk-exe <contact_updates_test.exe>` exercises
+actual multi-session TCP/SQLite, no-op/error boundaries, isolated owners, private
+notes, save rollback and restart reload. Malformed-envelope/parser and injected
+save-failure checks are fixture-only boundaries. This protocol/core checkpoint
+does not itself accept automatic desktop refresh; the following desktop task must
+coalesce async reads, preserve selected IDs and guard closed/stale/busy dialogs.
