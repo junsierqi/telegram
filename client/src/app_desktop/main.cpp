@@ -9931,7 +9931,7 @@ public:
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
         QObject::connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message.startsWith("Waiting for network")) return;
+            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
             show_native_toast(message);
         });
         statusBar()->showMessage("Disconnected");
@@ -50607,7 +50607,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         logged_in_ = false;
         last_connection_error_.clear();
         statusBar()->showMessage(create_account ? "Registering..." : "Connecting...");
-        append_line(create_account ? "[system] registering" : "[system] connecting");
+        std::cerr << (create_account ? "[system] registering" : "[system] connecting") << '\n';
 
         const auto host = str(host_->text());
         const auto port = static_cast<unsigned short>(port_->value());

@@ -19,6 +19,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QSettings>
+#include <QStatusBar>
 #include <QGraphicsOpacityEffect>
 #include <QTimer>
 #include <QPushButton>
@@ -277,7 +278,42 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
     require(configuration.open(QIODevice::ReadOnly), "Account recovery input missing");
     const auto config = QJsonDocument::fromJson(configuration.readAll()).object();
     const auto phase = config.value("phase").toString();
+    auto* status = actions.host->findChild<QStatusBar*>();
+    require(status, "Actual account status bridge missing");
+    QStringList lifecycle_statuses;
+    QStringList diagnostic_toasts;
+    QObject feedback_observer;
+    QObject::connect(status, &QStatusBar::messageChanged, &feedback_observer, [&](const QString& message) {
+        const bool lifecycle = message == "Connecting..." || message == "Registering...";
+        if (lifecycle) {
+            lifecycle_statuses.push_back(message);
+        }
+        auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+        if (toast && !toast->isHidden() && toast->text() == message && (lifecycle || message.startsWith("[system]"))) {
+            diagnostic_toasts.push_back(message);
+        }
+    });
+    const bool registering_status_probe = phase == "seed";
+    if (registering_status_probe) {
+        // Status-adapter fixture only; this does not exercise registration UI.
+        status->showMessage("Registering...");
+    }
     const auto mark_passed = [&] {
+        write_fixture_json(folder, "account-feedback-observation.json",
+                           {{"phase", phase},
+                            {"iteration", config.value("recovery_iteration")},
+                            {"registering_status_probe", registering_status_probe},
+                            {"lifecycle_statuses", QJsonArray::fromStringList(lifecycle_statuses)},
+                            {"diagnostic_toasts", QJsonArray::fromStringList(diagnostic_toasts)}});
+        if (!diagnostic_toasts.isEmpty()) {
+            require(actions.host->grab().save(folder.filePath("account-feedback-diagnostic-failure.png")),
+                    "Diagnostic feedback failure capture failed");
+        }
+        require(diagnostic_toasts.isEmpty(), "Authentication lifecycle diagnostics reached the native toast");
+        if (phase == "seed") {
+            require(lifecycle_statuses.contains("Connecting...") && lifecycle_statuses.contains("Registering..."),
+                    "Actual primary login or declared status probe was not observed");
+        }
         QFile passed(folder.filePath("account-recovery-passed-" + phase));
         require(passed.open(QIODevice::WriteOnly) && passed.write("ready") == 5, "Recovery evidence marker failed");
     };

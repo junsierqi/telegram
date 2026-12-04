@@ -81,6 +81,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         failed_sync = False
         recoveries = 0
         versions: list[tuple[str, str]] = []
+        feedback_observations: list[dict] = []
         ended: list[str] = []
         dispatch_original = app.dispatch
         release_recovery = threading.Event()
@@ -165,7 +166,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 release_recovery.clear()
                 recoveries_before_phase = recoveries
                 for marker in ("account-recovery-passed-" + phase,
-                               "account-recovery-locked", "account-recovery-lock-checked"):
+                               "account-recovery-locked", "account-recovery-lock-checked",
+                               "account-feedback-observation.json"):
                     (capture / marker).unlink(missing_ok=True)
                 iteration = recoveries + 1 if scenario in CACHE_CASES and phase != "seed" else 0
                 (capture / "account-recovery-input.json").write_text(json.dumps({
@@ -240,7 +242,18 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     "request_counts": dict(operation_counts), "protocol_errors": list(protocol_errors),
                     "credential_actors": actors,
                 }, indent=2) + "\n", encoding="utf-8")
+                feedback_file = capture / "account-feedback-observation.json"
+                if feedback_file.exists():
+                    (evidence / ("feedback-" + phase + ".json")).write_bytes(feedback_file.read_bytes())
                 assert code == 0, text[-7000:]
+                assert feedback_file.exists(), "Native feedback observation missing"
+                feedback = json.loads(feedback_file.read_text(encoding="utf-8"))
+                assert feedback["phase"] == phase and feedback["diagnostic_toasts"] == []
+                assert feedback["registering_status_probe"] == (phase == "seed")
+                if phase == "seed":
+                    assert "Connecting..." in feedback["lifecycle_statuses"]
+                    assert "Registering..." in feedback["lifecycle_statuses"]
+                feedback_observations.append(feedback)
                 assert (capture / ("account-recovery-passed-" + phase)).exists()
                 version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", text)
                 assert version and version[1] == version[2]
@@ -370,6 +383,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite/Windows-DPAPI",
             "source_sha256": hashes, "binary_sha256": binary_hash, "recoveries": recoveries,
             "new_credentials_during_recovery": 0, "ended_credentials": len(ended),
+            "native_lifecycle_feedback_checked": True,
+            "registering_adapter_probe_is_fixture_only": True,
+            "native_feedback_observations": feedback_observations,
             "cancelled_existing_credential_retained": scenario == "cancel-switch",
             "cancelled_candidate_connection_closed": cancelled_disconnected.is_set(),
             "recovery_reply_held_until_cancellation": held_until_cancellation,
