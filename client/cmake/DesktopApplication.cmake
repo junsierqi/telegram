@@ -24,6 +24,7 @@ else()
     )
 endif()
 target_sources(app_desktop PRIVATE
+    app_desktop/tests/cache_storage_smoke.cpp app_desktop/tests/cache_storage_smoke.h
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.h"
@@ -285,6 +286,7 @@ qt_add_resources(app_desktop desktop_qrcode_legal PREFIX "/native/qrcodegen"
 target_link_libraries(app_desktop
     PRIVATE
         chat_desktop_presentation
+        chat_client_storage
     client_qrcode
         Qt6::Widgets
 )

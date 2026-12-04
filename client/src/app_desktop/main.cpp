@@ -88,6 +88,8 @@
 #include "app_desktop/prepared_archive.h"
 #include "app_desktop/native_media_layout.h"
 #include "app_desktop/desktop_chat_store.h"
+#include "storage/chat_cache.h"
+#include "app_desktop/tests/cache_storage_smoke.h"
 #include "app_desktop/typing_indicator.h"
 #include "app_desktop/native_typing.h"
 #include "transport/control_plane_client.h"
@@ -351,7 +353,9 @@ struct Args {
     bool tls_insecure = false;
     std::string tls_server_name;
     std::string conversation;
-    std::string cache_file = ".tmp_app_desktop_cache.json";
+    std::string cache_file;
+    bool cache_file_set = false;
+    bool cache_storage_smoke = false;
     std::string smoke_save_dir;
     std::string smoke_reference_map;
     bool smoke_dark_theme {false};
@@ -3506,6 +3510,8 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.password = "preview";
             out.display_name = "XZMQ";
             out.cache_file.clear();
+        } else if (arg == "--cache-storage-smoke") {
+            out.cache_storage_smoke = true;
         } else if (arg == "--gui-smoke") {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
@@ -3606,6 +3612,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const char* v = next("--cache-file");
             if (!v) return false;
             out.cache_file = v;
+            out.cache_file_set = true;
         } else if (arg == "--smoke-theme") {
             const char* v = next("--smoke-theme");
             if (v == nullptr || (std::string(v) != "light" && std::string(v) != "dark")) return false;
@@ -9945,7 +9952,9 @@ public:
         load_cache();
         update_chat_header();
         render_store();
-        if (args_.ui_preview) {
+        if (args_.cache_storage_smoke) {
+            QTimer::singleShot(0, this, [this] { run_cache_storage_smoke(); });
+        } else if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
@@ -22434,26 +22443,42 @@ protected:
         return settings.status() == QSettings::NoError;
     }
 
-    bool save_protected_chat_cache(QByteArrayView key) {
-        if (active_cache_file_.empty()) return true;
+    bool save_protected_chat_cache(const telegram_like::client::chat::ChatStore& snapshot, QByteArrayView key) {
+        if (active_cache_file_.empty()) {
+            return true;
+        }
         std::ostringstream stream;
-        if (!store_.save_to_stream(stream)) return false;
+        if (!snapshot.save_to_stream(stream)) {
+            return false;
+        }
         auto plaintext = std::move(stream).str();
-        const auto sealed = desktop_ui::protect_local_cache(QByteArrayView(plaintext.data(), qsizetype(plaintext.size())), key);
+        const auto sealed =
+            desktop_ui::protect_local_cache(QByteArrayView(plaintext.data(), qsizetype(plaintext.size())), key);
         std::fill(plaintext.begin(), plaintext.end(), '\0');
-        if (sealed.isEmpty()) return false;
-        QSaveFile file(qstr(active_cache_file_));
-        return file.open(QIODevice::WriteOnly) && file.write(sealed) == sealed.size() && file.commit();
+        if (sealed.isEmpty()) {
+            return false;
+        }
+        return telegram_like::client::storage::save_cache_snapshot(sealed, qstr(active_cache_file_));
     }
 
+    bool save_protected_chat_cache(QByteArrayView key) { return save_protected_chat_cache(store_, key); }
+
     std::optional<bool> load_protected_chat_cache() {
-        if (local_cache_key_.isEmpty()) return std::nullopt;
+        if (local_cache_key_.isEmpty()) {
+            return std::nullopt;
+        }
         QFile file(qstr(active_cache_file_));
-        if (!file.open(QIODevice::ReadOnly)) return std::nullopt;
+        if (!file.open(QIODevice::ReadOnly)) {
+            return std::nullopt;
+        }
         const auto bytes = file.readAll();
-        if (bytes.startsWith('{')) return std::nullopt;
+        if (bytes.trimmed().startsWith('{')) {
+            return std::nullopt;
+        }
         auto plaintext = desktop_ui::open_local_cache(bytes, local_cache_key_);
-        if (!plaintext) return false;
+        if (!plaintext) {
+            return false;
+        }
         std::istringstream stream(plaintext->toStdString());
         desktop_ui::clear_local_passcode_key(*plaintext);
         return store_.load_from_stream(stream);
@@ -23130,7 +23155,7 @@ protected:
         if(usage) {
             qint64 decoded=0; for(auto it=thumbnail_cache_.cbegin();it!=thumbnail_cache_.cend();++it) decoded+=it.value().toImage().sizeInBytes(); const qint64 cache=active_cache_file_.empty() ? 0 : QFileInfo(qstr(active_cache_file_)).size();
             native_settings_section(sheet.body,"Local storage"); native_settings_row(sheet.body,"Chat index",QLocale().formattedDataSize(cache))->setEnabled(false); native_settings_row(sheet.body,"Images in memory",QLocale().formattedDataSize(decoded))->setEnabled(false);
-            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear(); messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_); const bool ok=active_cache_file_.empty() || !QFile::exists(qstr(active_cache_file_)) || QFile::remove(qstr(active_cache_file_)); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
+            auto* clear=native_settings_row(sheet.body,"Clear Local Cache"); QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[this,dialog=QPointer<QDialog>(sheet.dialog)] { if(ask_confirmation(this,"Clear Cache","Remove the local chat index and cached image previews? Your cloud messages will be kept.","Clear",false)!=QMessageBox::Yes) return; thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear(); messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_); const bool ok=clear_cache_snapshot(); statusBar()->showMessage(ok ? "Local cache cleared" : "The local cache could not be removed",3500); if(dialog) dialog->accept(); show_native_storage_page(true); });
             native_settings_help(sheet.body,"Shared media sizes are not local storage usage. Images can be downloaded again when needed.");
         } else {
             auto* storage=native_settings_row(sheet.body,"Storage Usage",{},"battery"); QObject::connect(storage,&QPushButton::clicked,sheet.dialog,[this] { show_native_storage_page(true); });
@@ -54953,6 +54978,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }, Qt::QueuedConnection);
     }
 
+    bool clear_cache_snapshot() {
+        if (local_desktop_locked_) {
+            return false;
+        }
+        if (!local_cache_key_.isEmpty()) {
+            telegram_like::client::chat::ChatStore empty;
+            empty.set_account_scope(store_.account_scope());
+            return save_protected_chat_cache(empty, local_cache_key_);
+        }
+        return active_cache_file_.empty() ||
+               telegram_like::client::storage::clear_chat_cache(qstr(store_.account_scope()), qstr(active_cache_file_));
+    }
+
+    QString cache_data_root() const {
+        return args_.cache_storage_smoke ? QDir(qstr(args_.smoke_save_dir)).filePath("cache-app-data")
+                                         : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    }
+
+    QString cache_legacy_directory() const {
+        return args_.cache_storage_smoke ? QDir(qstr(args_.smoke_save_dir)).filePath("legacy") : QDir::currentPath();
+    }
+
+    void run_cache_storage_smoke() {
+        try {
+            desktop_ui::CacheStorageSmokeActions actions;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.data_root = cache_data_root();
+            actions.legacy_directory = cache_legacy_directory();
+            actions.active_path = [this] { return qstr(active_cache_file_); };
+            actions.set_key = [this](QByteArray key) {
+                desktop_ui::clear_local_passcode_key(local_cache_key_);
+                local_cache_key_ = std::move(key);
+            };
+            actions.load = [this] { load_cache(); };
+            actions.save = [this] { save_cache(); };
+            actions.clear = [this] { return clear_cache_snapshot(); };
+            actions.override_base = [this](std::optional<QString> base) {
+                args_.cache_file_set = base.has_value();
+                args_.cache_file = base ? str(*base) : std::string{};
+            };
+            actions.set_host = [this](QString host) { host_->setText(host); };
+            actions.set_preview = [this](bool enabled) { args_.ui_preview = enabled; };
+            actions.connected = [this] { return client_ && client_->is_connected(); };
+            desktop_ui::run_cache_storage_smoke(store_, actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "[cache-storage-smoke] " << error.what() << "\n";
+            qApp->exit(1);
+        }
+    }
+
     bool owned_recovery_cache_enabled() const {
         if (!args_.ui_account_recovery_smoke || args_.cache_file.empty() ||
             !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
@@ -54969,58 +55045,118 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void configure_cache_scope() {
-        const QJsonArray identity {
-            qstr(args_.backend_provider), tls_->isChecked() ? QStringLiteral("tls") : QStringLiteral("tcp"),
-            host_->text().trimmed().toLower(), port_->value(), qstr(args_.tls_server_name), user_->text().trimmed()
-        };
+        const QJsonArray identity{
+            qstr(args_.backend_provider),      tls_->isChecked() ? QStringLiteral("tls") : QStringLiteral("tcp"),
+            host_->text().trimmed().toLower(), port_->value(),
+            qstr(args_.tls_server_name),       user_->text().trimmed()};
         const auto scope = QString::fromUtf8(QJsonDocument(identity).toJson(QJsonDocument::Compact));
         const auto owner = str(scope);
         if (store_.account_scope() != owner) {
             store_.set_account_scope(owner);
-            thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;inline_gifs_.clear();manual_gif_pending_.clear();
+            thumbnail_cache_.clear();
+            video_preview_durations_.clear();
+            gif_preview_infos_.clear();
+            gif_assets_.clear();
+            gif_asset_bytes_ = 0;
+            inline_gifs_.clear();
+            manual_gif_pending_.clear();
             thumbnail_inflight_.clear();
             media_request_generations_.clear();
             ++media_view_generation_;
-            if (composer_) composer_->clear();
+            if (composer_) {
+                composer_->clear();
+            }
             composer_reply_target_id_.clear();
             composer_reply_mode_.clear();
         }
-        active_cache_file_.clear();
-        if (!args_.cache_file.empty() && !args_.gui_smoke && !args_.ui_preview &&
-            (!args_.ui_workflow_smoke || owned_recovery_cache_enabled())) {
-            const auto suffix = QCryptographicHash::hash(scope.toUtf8(), QCryptographicHash::Sha256).toHex();
-            active_cache_file_ = args_.cache_file + "." + str(QString::fromLatin1(suffix)) + ".json";
+        const std::optional<QString> base =
+            args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
+        const bool recovery_cache = owned_recovery_cache_enabled();
+        const bool enabled = !(args_.ui_preview || args_.preview_smoke || args_.gui_smoke ||
+                               (args_.ui_workflow_smoke && !recovery_cache) || args_.smoke);
+        const auto locations = telegram_like::client::storage::cache_locations(scope, cache_data_root(),
+                                                                               cache_legacy_directory(), base, enabled);
+        active_cache_file_ = str(locations.path);
+        if (!locations.error.isEmpty()) {
+            append_line("[cache] " + locations.error);
+        }
+        const auto imported = telegram_like::client::storage::import_legacy_cache(
+            locations, scope, [this, &scope](QIODevice& staged, QString* error) {
+                auto bytes = staged.readAll();
+                if (bytes.size() != staged.size()) {
+                    if (error) {
+                        *error = "legacy_cache_read_failed";
+                    }
+                    return false;
+                }
+                if (!bytes.trimmed().startsWith('{')) {
+                    auto plaintext = desktop_ui::open_local_cache(bytes, local_cache_key_);
+                    if (!plaintext) {
+                        if (error) {
+                            *error = "legacy_cache_protection_failed";
+                        }
+                        return false;
+                    }
+                    bytes = std::move(*plaintext);
+                }
+                telegram_like::client::chat::ChatStore candidate;
+                candidate.set_account_scope(str(scope));
+                std::istringstream input(bytes.toStdString());
+                desktop_ui::clear_local_passcode_key(bytes);
+                std::string reason;
+                const bool valid = candidate.load_from_stream(input, &reason);
+                if (!valid && error) {
+                    *error = qstr(reason);
+                }
+                return valid;
+            });
+        if (imported.state == telegram_like::client::storage::LegacyCacheState::Failed) {
+            append_line("[cache] import failed: " + imported.error);
         }
     }
 
     void load_cache() {
-        if (local_desktop_locked_) return;
-        configure_cache_scope();
-        if (active_cache_file_.empty()) return;
-        if (const auto protected_cache = load_protected_chat_cache()) {
-            if (!*protected_cache) append_line("[cache] could not read the protected chat cache");
-            else store_.set_selected_conversation(str(conversation_->text()));
+        if (local_desktop_locked_) {
             return;
         }
-        std::string error;
-        if (!store_.load_from_file(active_cache_file_, &error)) {
-            if (error != "open_for_read_failed") append_line("[cache] load failed: " + qstr(error));
+        configure_cache_scope();
+        if (active_cache_file_.empty()) {
+            return;
+        }
+        if (const auto protected_cache = load_protected_chat_cache()) {
+            if (!*protected_cache) {
+                append_line("[cache] could not read the protected chat cache");
+            } else {
+                store_.set_selected_conversation(str(conversation_->text()));
+            }
+            return;
+        }
+        QString error;
+        if (!telegram_like::client::storage::load_chat_cache(store_, qstr(active_cache_file_), &error)) {
+            if (error != "open_for_read_failed") {
+                append_line("[cache] load failed: " + error);
+            }
             return;
         }
         store_.set_selected_conversation(str(conversation_->text()));
-        if (!local_cache_key_.isEmpty()) save_cache();
+        if (!local_cache_key_.isEmpty()) {
+            save_cache();
+        }
     }
 
     void save_cache() {
-        if (local_desktop_locked_ || active_cache_file_.empty()) return;
-        if (!local_cache_key_.isEmpty()) {
-            if (!save_protected_chat_cache(local_cache_key_))
-                append_line("[cache] could not save the protected chat cache");
+        if (local_desktop_locked_ || active_cache_file_.empty()) {
             return;
         }
-        std::string error;
-        if (!store_.save_to_file(active_cache_file_, &error)) {
-            append_line("[cache] save failed: " + qstr(error));
+        if (!local_cache_key_.isEmpty()) {
+            if (!save_protected_chat_cache(local_cache_key_)) {
+                append_line("[cache] could not save the protected chat cache");
+            }
+            return;
+        }
+        QString error;
+        if (!telegram_like::client::storage::save_chat_cache(store_, qstr(active_cache_file_), &error)) {
+            append_line("[cache] save failed: " + error);
         }
     }
 
@@ -55543,29 +55679,33 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    if (args.cache_storage_smoke && (args.smoke_save_dir.empty() || !QDir::isAbsolutePath(qstr(args.smoke_save_dir)))) {
+        std::cerr << "cache-storage-smoke requires an absolute isolated --smoke-save-dir\n";
+        return 2;
+    }
     if (args.smoke) {
         return run_smoke(args);
     }
 
-    if(args.gui_smoke || args.ui_workflow_smoke || args.preview_smoke) std::cout.setf(std::ios::unitbuf);
-    if(!args.gui_smoke && !args.ui_workflow_smoke && !args.preview_smoke && qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) {
+    if(args.gui_smoke || args.ui_workflow_smoke || args.preview_smoke || args.cache_storage_smoke) std::cout.setf(std::ios::unitbuf);
+    if(!args.gui_smoke && !args.ui_workflow_smoke && !args.preview_smoke && !args.cache_storage_smoke && qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR")) {
         QSettings scale_prefs("Telegram-like",args.ui_preview ? "app_desktop_ui_preview" : "app_desktop");
         if(!scale_prefs.value("appearance/default_interface_scale",true).toBool()) {
             const int scale=std::clamp(scale_prefs.value("appearance/interface_scale",100).toInt(),100,400);
             qputenv("QT_SCALE_FACTOR",QByteArray::number(scale/100.0));
         }
     }
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication begin\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] QApplication begin\n";
     QApplication app(argc, argv);
     app.setWindowIcon(native_application_icon());
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] QApplication ready\n";
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[qt-version] compile=" << QT_VERSION_STR << " runtime=" << qVersion() << "\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] QApplication ready\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[qt-version] compile=" << QT_VERSION_STR << " runtime=" << qVersion() << "\n";
     if(args.preview_smoke) std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << "\n";
     QApplication::setOrganizationName(QStringLiteral("Telegram-like"));
-    QApplication::setApplicationName(args.preview_smoke ? QStringLiteral("app_desktop_ui_preview_test") : args.ui_preview ? QStringLiteral("app_desktop_ui_preview") : args.ui_workflow_smoke
+    QApplication::setApplicationName(args.cache_storage_smoke ? QStringLiteral("app_desktop_cache_test") : args.preview_smoke ? QStringLiteral("app_desktop_ui_preview_test") : args.ui_preview ? QStringLiteral("app_desktop_ui_preview") : args.ui_workflow_smoke
         ? QStringLiteral("app_desktop_workflow_test")
         : args.gui_smoke ? QStringLiteral("app_desktop_capture_test") : QStringLiteral("app_desktop"));
-    if ((args.ui_workflow_smoke || args.gui_smoke || args.preview_smoke) && !args.smoke_save_dir.empty()) {
+    if ((args.ui_workflow_smoke || args.gui_smoke || args.preview_smoke || args.cache_storage_smoke) && !args.smoke_save_dir.empty()) {
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, qstr(args.smoke_save_dir));
     }
@@ -55586,19 +55726,19 @@ int main(int argc, char** argv) {
                 prefs.value(QStringLiteral("appearance/dark_theme")).toBool());
         }
     }
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] fonts begin\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] fonts begin\n";
     const auto native_fonts = desktop_assets::register_native_fonts();
     QFont app_font(native_fonts.family);
     app_font.setPixelSize(13);
     QApplication::setFont(app_font);
     app.setStyle(new NativeMenuStyle(app.style()->objectName()));
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] window begin\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] window begin\n";
     for(const auto variant:{desktop_ui::design::ThemeVariant::Classic,desktop_ui::design::ThemeVariant::Day,desktop_ui::design::ThemeVariant::Tinted,desktop_ui::design::ThemeVariant::Night}) {
         const QColor accent(QSettings().value("appearance/accent/"+desktop_ui::design::theme_name(variant)).toString());
         if(accent.isValid()) desktop_ui::design::set_theme_accent(variant,accent);
     }
     DesktopWindow window(args);
-    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke) std::cout << "[startup] window ready\n";
+    if(args.gui_smoke || args.preview_smoke || args.ui_workflow_smoke || args.cache_storage_smoke) std::cout << "[startup] window ready\n";
     if (args.ui_preview) window.setWindowTitle(QStringLiteral("UI Preview — local sample data"));
     // Window shortcuts, including Quit, are owned by the configurable native dispatcher.
     window.show();

@@ -47,3 +47,30 @@ recovery, clear-cache no-resurrection and actual cache-enabled desktop/service
 restart workflows require their own acceptance. Ordinary desktop workflow tests
 that disable cache I/O do not prove those paths. Preserve original legacy files,
 existing canonical snapshots and explicit clear tombstones when adding migration.
+
+The desktop frontend uses Qt platform application-data storage by default; explicit
+cache bases retain the existing scope-hash suffix, and an explicitly empty base
+disables persistence. Preview/workflow I/O remains disabled except for the owned
+recovery fixture. The native cache-storage fixture uses its own absolute data,
+legacy and settings roots and never opens a network connection.
+
+Protected snapshots use the same nested-directory and atomic replacement policy
+as plain snapshots. Migration stages original bytes, then the frontend validates
+the exact scope and its protection key before publication. Encrypted data is
+opened only in memory; staged and published protected bytes remain sealed.
+Missing/wrong keys, damaged data and foreign scopes cannot publish a destination.
+Legacy sources remain untouched and existing canonical destinations always win.
+The original plain JSON format, including surrounding whitespace, remains readable;
+an active key reseals a successfully loaded plain snapshot.
+
+Clear Local Cache keeps the active in-memory model and writes an empty scoped
+snapshot. With an active key that tombstone remains protected. Atomic failure
+retains the previous file; retained legacy files cannot replace a clear tombstone.
+This clears the persisted local snapshot, including local pending work: a separate
+durable outbox/clear policy and safe resend still require their own acceptance.
+
+`validate_desktop_cache_storage.py` drives the actual frontend save/load/import/clear
+adapters and platform encryption under owned temporary roots. Its seeded model is
+a filesystem fixture, not evidence of service integration or complete UI parity.
+The separate cached-pending recovery cases cover real Send/SDK/service/process
+restart and the local passcode gate.
