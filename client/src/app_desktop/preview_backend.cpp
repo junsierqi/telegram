@@ -1,4 +1,5 @@
 #include "app_desktop/preview_backend.h"
+#include "backend/contact_selection.h"
 #include "app_desktop/desktop_business.h"
 
 #include <QString>
@@ -841,6 +842,18 @@ public:
     ContactListResult remove_contact(const std::string& id) override {
         std::lock_guard lock(mutex_);
         std::erase_if(contacts_, [&](const auto& contact) { return contact.user_id == id; });
+        return list_contacts();
+    }
+
+    ContactListResult remove_contacts(const std::vector<std::string>& ids) override {
+        const auto selected = backend::normalized_contact_selection(ids);
+        if (!selected) {
+            return preview_error<ContactListResult>("invalid_contact_selection", "Choose valid preview contacts.");
+        }
+        std::lock_guard lock(mutex_);
+        std::erase_if(contacts_, [&](const auto& contact) {
+            return std::find(selected->begin(), selected->end(), contact.user_id) != selected->end();
+        });
         return list_contacts();
     }
 

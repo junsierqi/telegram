@@ -418,6 +418,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 "actual drawer creator menus and service-owned group/channel lists, "
                 "navigation, Close, empty and stale permission guards"
             ) in result.stdout
+            assert "desktop shared a contact into another chat and opened the card's profile" in result.stdout
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
@@ -692,9 +693,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             settings = app.state.account_settings["u_alice"]
             assert settings["who_can_add_to_groups"] == "contacts" and not settings["notifications_enabled"]
             assert settings["group_invite_always_allow_user_ids"] == ["u_bob"]
+            # Profile sharing no longer opens an extra Contacts list first.
             # Privacy pickers each load Alice's directory once. The final
             # post-deletion sign-in opens Bob's session and loads it once.
-            alice_contact_requests = 19 + int(conference_links) + int(conference_create) + int(conference_cancel)
+            alice_contact_requests = 18 + int(conference_links) + int(conference_create) + int(conference_cancel)
             assert contact_calls == ["u_alice"] * alice_contact_requests + ["u_bob"], (
                 f"Unexpected contact list requests: {contact_calls}"
             )

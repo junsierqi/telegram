@@ -26,7 +26,39 @@ push protocol or claim cross-device list synchronization. Existing JSON,
 SQLite and PostgreSQL contact/alias/note mappings require no schema changes;
 live PostgreSQL acceptance requires a configured service.
 
-This service contract is the first part of the Contacts selection feature.
-The Qt-free shared SDK method and actual desktop Select/multiselect/Delete/
-Cancel integration are mandatory immediate follow-ups. Service tests alone
-do not accept the missing native workflow or full-page visual parity.
+The Qt-free `client_core` exposes `ChatBackend::remove_contacts` with an explicit
+unsupported-provider default. The control-plane adapter submits one batch, validates
+the complete authoritative response and rejects wrong actors, malformed rows,
+duplicate IDs, selected survivors and malformed rich notes. It does not implement
+atomicity by looping the legacy single-contact call. The desktop preview backend
+implements an explicit in-memory fixture; it is not a durable service.
+
+The Contacts page uses the reference Select context action, Ctrl-click entry,
+multiple selection, selected-count title and Delete/Cancel footer. Selection does
+not open a chat. Search preserves hidden selected contacts. Confirmation Cancel
+preserves the draft selection; selection Cancel leaves the service untouched.
+Confirmed submission disables duplicate sends. A service error retains the
+selection for retry, and successful acknowledgement renders the returned list
+while preserving the search. Dialog/provider/generation/account guards prevent
+late callbacks from modifying a different session or destroyed page. Profile
+actions retain contact editing and sharing; they are not extra Contacts row-menu
+entries in the reference.
+
+Validation entry points:
+
+- `validate_contact_batch.py`: real service batch, rollback, authorization,
+  persistence, concurrency, replay and restarted-service scenarios.
+- `validate_contact_selection_sdk.py`: actual Qt-free SDK, strict response
+  validation, lost committed reply and process restart against JSON/SQLite.
+- `contact_selection_widget_test`: native Qt mouse/keyboard, drag, hidden IDs,
+  removal and destruction boundaries; this is a component test, not service proof.
+- `validate_desktop_contact_selection.py`: actual native drawer/page events
+  against an owned TCP/SQLite service, normal/failure/retry/close/stale-context
+  paths, both themes, with explicit injected save failure and response delay.
+- `validate_desktop_ui_workflows.py`: overall real-service regression, including
+  contact-note persistence and the actual profile sharing action.
+
+These checks cover this selection workflow. Cross-device contact-list pushes,
+separate chat windows and the final complete Contacts layout audit remain tracked
+follow-ups; they must not be inferred from batch acceptance. Live PostgreSQL and
+external official-network behavior are not claimed by local fixture tests.

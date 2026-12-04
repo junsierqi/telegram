@@ -38,6 +38,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/text_outbox_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/owned_conversations_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/owned_conversations_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/contact_selection_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/contact_selection_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.cpp"
@@ -428,5 +430,15 @@ target_sources(app_desktop PRIVATE
 target_sources(app_desktop PRIVATE
     app_desktop/tests/support_chat_smoke.cpp
     app_desktop/tests/support_chat_smoke.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/contacts/contact_selection.cpp
+    app_desktop/contacts/contact_selection.h)
+add_executable(contact_selection_widget_test
+    app_desktop/contacts/contact_selection.cpp
+    app_desktop/tests/contact_selection_widget_test.cpp)
+target_include_directories(contact_selection_widget_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(contact_selection_widget_test PRIVATE Qt6::Widgets)
+target_compile_features(contact_selection_widget_test PRIVATE cxx_std_20)
 
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountCache.cmake")

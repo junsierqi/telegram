@@ -44,11 +44,14 @@ enum class ErrorCode : std::uint16_t {
     kNotificationToneLimit,
     kNotificationToneUnavailable,
     kNotificationToneNotFound,
-    kReactionNotificationSettingsConflict
+    kReactionNotificationSettingsConflict,
+    kInvalidContactSelection
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
     switch (code) {
+    case ErrorCode::kInvalidContactSelection:
+        return "invalid_contact_selection";
     case ErrorCode::kNotificationToneInvalid:
         return "notification_tone_invalid";
     case ErrorCode::kNotificationToneTooBig:
@@ -127,6 +130,9 @@ enum class ErrorCode : std::uint16_t {
     if (wire == "gif_library_limit") return ErrorCode::kGifLibraryLimit;
     if (wire == "support_unavailable") {
         return ErrorCode::kSupportUnavailable;
+    }
+    if (wire == "invalid_contact_selection") {
+        return ErrorCode::kInvalidContactSelection;
     }
     if (wire == "notification_tone_invalid") {
         return ErrorCode::kNotificationToneInvalid;

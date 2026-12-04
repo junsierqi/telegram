@@ -226,6 +226,7 @@ public:
     [[nodiscard]] ContactListResult save_contact_with_note(const std::string& target_user_id, const std::string& display_name,
                                                          const backend::ContactNote& note, bool editing) override;
     [[nodiscard]] ContactListResult remove_contact(const std::string& target_user_id);
+    [[nodiscard]] ContactListResult remove_contacts(const std::vector<std::string>& target_user_ids) override;
     [[nodiscard]] ContactListResult edit_contact(const std::string& target_user_id,
                                                  const std::string& display_name);
     [[nodiscard]] ContactShareResult share_contact(const std::string& target_user_id);

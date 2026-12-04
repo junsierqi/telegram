@@ -1,4 +1,6 @@
 #include "transport/control_plane_client.h"
+#include "backend/contact_selection.h"
+#include "shared/protocol/errors.h"
 #include "transport/mutation_request_cache.h"
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
@@ -1510,6 +1512,69 @@ backend::ContactNote read_contact_note(const JsonObject& value) {
     return note;
 }
 
+bool valid_contact_note_payload(const JsonObject& note) {
+    const auto valid_text = [](std::string_view value, std::size_t limit, std::set<int>* boundaries) {
+        std::size_t offset = 0;
+        std::size_t count = 0;
+        int units = 0;
+        if (boundaries) {
+            boundaries->insert(0);
+        }
+        while (offset < value.size()) {
+            std::uint32_t scalar = 0;
+            if (!backend::detail::read_contact_scalar(value, offset, scalar) || scalar == 0 || ++count > limit) {
+                return false;
+            }
+            units += scalar > 0xffff ? 2 : 1;
+            if (boundaries) {
+                boundaries->insert(units);
+            }
+        }
+        return true;
+    };
+    const auto integer = [](const JsonObject& value, const char* name) -> std::optional<int> {
+        const auto* field = find_member(value, name);
+        const auto* number = field ? std::get_if<double>(&field->storage) : nullptr;
+        if (!number || !std::isfinite(*number) || *number < 0 || *number > (std::numeric_limits<int>::max)() ||
+            std::floor(*number) != *number) {
+            return std::nullopt;
+        }
+        return static_cast<int>(*number);
+    };
+    const auto* text = find_member(note, "text");
+    std::set<int> boundaries;
+    if (!text || !text->is_string() || !valid_text(*text->as_string(), 128, &boundaries)) {
+        return false;
+    }
+    const int total = *boundaries.rbegin();
+    for (const auto field : {"spans", "blocks"}) {
+        const auto* parts = find_member(note, field);
+        if (!parts) {
+            continue;
+        }
+        if (!parts->is_array() || parts->as_array()->size() > 128) {
+            return false;
+        }
+        const bool block = std::string_view(field) == "blocks";
+        for (const auto& part : *parts->as_array()) {
+            const auto* span = part.as_object();
+            const auto* tag = span ? find_member(*span, block ? "tag" : "tags") : nullptr;
+            if (!tag || !tag->is_string() || tag->as_string()->empty() ||
+                !valid_text(*tag->as_string(), 2048, nullptr)) {
+                return false;
+            }
+            const auto position = integer(*span, block ? "position" : "offset");
+            const auto length = integer(*span, "length");
+            if (!position || !length || (!block && *length == 0) || *position > total || *length > total ||
+                *position + *length > total || !boundaries.contains(*position) ||
+                !boundaries.contains(*position + *length) || (block && !integer(*span, "quote_id"))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 ContactListResult parse_contact_list(const std::string& response) {
     ContactListResult result;
     auto payload_obj = parse_payload(response);
@@ -1851,6 +1916,84 @@ ContactListResult ControlPlaneClient::save_contact_with_note(const std::string& 
     payload << "]}}";
     const auto response = send_and_wait(editing ? "contact_edit" : "contact_add", payload.str());
     return response ? parse_contact_list(*response) : ContactListResult{false, {}, "transport_error", {}};
+}
+
+ContactListResult ControlPlaneClient::remove_contacts(const std::vector<std::string>& target_user_ids) {
+    const auto selected = backend::normalized_contact_selection(target_user_ids);
+    if (!selected) {
+        return {false,
+                {},
+                std::string(telegram_like::shared::protocol::to_wire(
+                    telegram_like::shared::protocol::ErrorCode::kInvalidContactSelection)),
+                "The selected contacts are invalid."};
+    }
+    const auto owner = user_id_;
+    if (owner.empty()) {
+        return {false, {}, "invalid_session", {}};
+    }
+    std::ostringstream payload;
+    payload << "{\"target_user_ids\":[";
+    for (std::size_t index = 0; index < selected->size(); ++index) {
+        if (index) {
+            payload << ',';
+        }
+        payload << quote((*selected)[index]);
+    }
+    payload << "]}";
+    using WireType = telegram_like::shared::protocol::MessageType;
+    const auto response = send_and_wait(
+        std::string(telegram_like::shared::protocol::to_string(WireType::kContactRemoveMany)), payload.str());
+    if (!response) {
+        return {false, {}, "transport_error", "Could not confirm removal. Reconnect and try again."};
+    }
+    const auto body = parse_payload(*response);
+    if (!body) {
+        return {false, {}, "bad_response", "The server did not confirm the selected contacts."};
+    }
+    const auto type = extract_type(*response);
+    if (type == "error") {
+        auto result = parse_contact_list(*response);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto bad_response = [] {
+        return ContactListResult{
+            false, {}, "bad_response", "The server did not confirm the complete contact selection."};
+    };
+    JsonValue root;
+    JsonParser parser(*response);
+    if (type != "contact_list_response" || !parser.parse(root) || !root.is_object() ||
+        string_or_empty(*root.as_object(), "actor_user_id") != owner || user_id_ != owner) {
+        return bad_response();
+    }
+    const auto* contacts = find_member(*body, "contacts");
+    if (!contacts || !contacts->is_array()) {
+        return bad_response();
+    }
+    const std::set<std::string> removed(selected->begin(), selected->end());
+    std::set<std::string> returned;
+    for (const auto& value : *contacts->as_array()) {
+        const auto* entry = value.as_object();
+        if (!entry) {
+            return bad_response();
+        }
+        const auto* id = find_member(*entry, "user_id");
+        const auto* name = find_member(*entry, "display_name");
+        const auto* online = find_member(*entry, "online");
+        if (!id || !id->is_string() || !backend::valid_contact_user_id(*id->as_string()) || !name ||
+            !name->is_string() || !online || !std::holds_alternative<bool>(online->storage) ||
+            removed.contains(*id->as_string()) || !returned.insert(*id->as_string()).second) {
+            return bad_response();
+        }
+        const auto* note = find_member(*entry, "note");
+        if (note && !std::holds_alternative<std::nullptr_t>(note->storage) &&
+            (!note->is_object() || !valid_contact_note_payload(*note->as_object()))) {
+            return bad_response();
+        }
+    }
+    return parse_contact_list(*response);
 }
 
 ContactListResult ControlPlaneClient::edit_contact(const std::string& target_user_id,

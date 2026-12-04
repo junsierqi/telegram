@@ -227,6 +227,9 @@ public:
     virtual ContactListResult list_contacts() = 0;
     virtual ContactListResult add_contact(const std::string& target_user_id) = 0;
     virtual ContactListResult remove_contact(const std::string& target_user_id) = 0;
+    virtual ContactListResult remove_contacts(const std::vector<std::string>&) {
+        return {false, {}, "unsupported_provider", "Removing selected contacts is unavailable for this provider."};
+    }
     virtual ContactListResult edit_contact(const std::string& target_user_id, const std::string& display_name) = 0;
     virtual ContactListResult add_contact_with_alias(const std::string& target_user_id, const std::string& display_name) {
         auto result = add_contact(target_user_id);
