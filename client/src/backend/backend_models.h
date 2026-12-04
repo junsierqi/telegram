@@ -222,6 +222,8 @@ struct MessageResult {
     std::string conversation_id;
     std::string forwarded_from_name;
     std::optional<calls::CallMessage> call_action;
+    std::string request_id;
+    bool replayed {false};
 };
 
 struct MessageReactionResult {

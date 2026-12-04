@@ -914,11 +914,34 @@ MessageResult ControlPlaneClient::send_formatted_message(const std::string& conv
     return send_text(conversation_id, reply_to, text, silent, scheduled_at_ms, &formatting);
 }
 
+MessageResult ControlPlaneClient::send_text_once(const std::string& conversation_id, const std::string& text,
+    const std::string& request_id, const backend::MessageSendOptions& options,
+    const backend::TextFormatting& formatting) {
+    if (!backend::valid_text_send_request_id(request_id) || !backend::valid_message_send_options(options)) {
+        MessageResult result;
+        result.error_code = "invalid_input_payload";
+        result.error_message = "Invalid text send operation.";
+        return result;
+    }
+    if (user_id_.empty()) {
+        MessageResult result;
+        result.error_code = "invalid_session";
+        return result;
+    }
+    return send_text(conversation_id, options.reply_to_message_id, text, options.silent,
+                     options.scheduled_at_ms, formatting.empty() ? nullptr : &formatting, request_id);
+}
+
 MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, const std::string& reply_to_message_id,
-    const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting) {
+    const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting,
+    const std::string& request_id) {
     MessageResult result;
+    const std::string expected_user_id = user_id_;
     std::string payload = "{\"conversation_id\":" + quote(conversation_id)
                         + ",\"text\":" + quote(text);
+    if (!request_id.empty()) {
+        payload += ",\"request_id\":" + quote(request_id);
+    }
     if (!reply_to_message_id.empty()) {
         payload += ",\"reply_to_message_id\":" + quote(reply_to_message_id);
     }
@@ -948,9 +971,26 @@ MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, 
     if (type != "message_deliver") {
         result.error_code = extract_string(*payload_obj, "code");
         result.error_message = extract_string(*payload_obj, "message");
+        if (!request_id.empty() && (type != "error" || result.error_code.empty())) {
+            result.error_code = "bad_response";
+        }
         return result;
     }
-    result.ok = true;
+    if (!request_id.empty()) {
+        const auto* replay_value = find_member(*payload_obj, "replayed");
+        const auto* replayed = replay_value ? std::get_if<bool>(&replay_value->storage) : nullptr;
+        if (extract_string(*payload_obj, "request_id") != request_id || !replayed ||
+            extract_string(*payload_obj, "conversation_id") != conversation_id ||
+            extract_string(*payload_obj, "sender_user_id") != expected_user_id ||
+            extract_string(*payload_obj, "message_id").empty()) {
+            result.error_code = "bad_response";
+            result.error_message = "The server did not confirm this text send operation.";
+            return result;
+        }
+        result.request_id = request_id;
+        result.replayed = *replayed;
+        result.conversation_id = conversation_id;
+    }
     fill_message_result(result, *payload_obj);
     return result;
 }

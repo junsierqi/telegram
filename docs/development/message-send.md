@@ -46,6 +46,17 @@ fixtures are labelled explicitly. PostgreSQL live validation requires a disposab
 test DSN; without one it remains a source-only boundary, not a runtime pass.
 
 This backend contract is a dependency of the desktop reliable-send feature.
-Persistent `client_core` intent identity, SDK acknowledgement checks and actual
-desktop Retry, legacy pending policy, attachments and outbox-clear acceptance
-remain required follow-up. Python wire tests do not accept those UI or C++ flows.
+The Qt-free shared backend exposes optional `send_text_once(conversation_id,
+text, request_id, options, formatting)`. Unsupported providers return an explicit
+error and never fall back to an unkeyed send. Existing text and attachment APIs
+retain their behavior. `ControlPlaneClient` validates operation keys and options
+before transmission and accepts delivery only when the acknowledgement binds the
+same key, authenticated sender and conversation, a nonempty message ID and a
+boolean `replayed` value. Current edited content can differ from the original
+intent on replay. `MessageResult` appends `request_id` and `replayed` metadata.
+
+`validate_text_send_sdk.py` drives the actual Qt-free executable through owned
+TCP/SQLite and a real service process restart. Deliberately corrupted ACKs are
+separate fixtures. Persistent `client_core` intent identity and actual desktop
+Retry, legacy pending policy, attachments and outbox-clear acceptance remain
+required follow-up. Transport tests do not accept those UI or durable Core flows.

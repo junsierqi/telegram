@@ -145,6 +145,9 @@ public:
                                              const std::string& text,
                                              bool silent = false,
                                              long long scheduled_at_ms = 0);
+    [[nodiscard]] MessageResult send_text_once(const std::string& conversation_id, const std::string& text,
+        const std::string& request_id, const backend::MessageSendOptions& options = {},
+        const backend::TextFormatting& formatting = {}) override;
     [[nodiscard]] MessageResult send_contact_card(const std::string& conversation_id, const std::string& target_user_id) override;
     [[nodiscard]] MessageResult send_formatted_message(const std::string& conversation_id, const std::string& reply_to,
         const std::string& text, const backend::TextFormatting& formatting, bool silent, long long scheduled_at_ms) override;
@@ -537,7 +540,8 @@ private:
     [[nodiscard]] ConversationActionResult create_channel_request(const std::string& title,
         const std::string& description, const std::string& username, const std::string& photo_png);
     [[nodiscard]] MessageResult send_text(const std::string& conversation_id, const std::string& reply_to,
-        const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting);
+        const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting,
+        const std::string& request_id = {});
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
         const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();

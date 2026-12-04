@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
+#include "backend/text_send_operation.h"
 #include "media/gif_catalog.h"
 #include "media/sticker_catalog.h"
 #include "privacy/account_inactivity.h"
@@ -135,6 +136,15 @@ public:
                                                  const TextFormatting&, bool, long long) {
         MessageResult result;
         result.error_code = "unsupported_provider";
+        return result;
+    }
+    // Optional durable text contract. Unsupported providers must never send a
+    // replacement unkeyed message after an uncertain acknowledgement.
+    virtual MessageResult send_text_once(const std::string&, const std::string&, const std::string&,
+                                         const MessageSendOptions& = {}, const TextFormatting& = {}) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Reliable text sending is unavailable with this provider.";
         return result;
     }
     virtual MessageResult send_contact_card(const std::string&, const std::string&) {
