@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 33
+POSTGRES_SCHEMA_VERSION = 34
 
 
 class PostgresStateRepository:
@@ -295,6 +295,15 @@ class PostgresStateRepository:
                     )
                     """
                 )
+                # Receipts retain their message/conversation identity after deletion.
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS message_send_receipts (
+                      user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+                      request_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+                      message_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                      PRIMARY KEY (user_id, request_id)
+                    )"""
+                )
                 cur.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
                 if cur.fetchone()[0] < 27:
                     cur.execute("ALTER TABLE attachments ALTER COLUMN uploader_user_id DROP NOT NULL")
@@ -306,7 +315,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist account-owned custom notification tones",
+                        "persist authenticated text-send operation receipts",
                     ),
                 )
 
@@ -497,6 +506,7 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM attachments")
                 cur.execute("DELETE FROM avatar_blobs")
                 cur.execute("DELETE FROM contacts")
+                cur.execute("DELETE FROM message_send_receipts")
                 cur.execute("DELETE FROM sessions")
                 cur.execute("DELETE FROM devices")
                 cur.execute("DELETE FROM users")
@@ -684,6 +694,12 @@ class PostgresStateRepository:
                        VALUES (%(tone_id)s, %(user_id)s, %(file_name)s, %(mime_type)s, %(size_bytes)s,
                                %(duration_ms)s, %(sha256)s, %(storage_key)s, %(created_at_ms)s)""",
                     payload.get("notification_tones", []),
+                )
+                cur.executemany(
+                    """INSERT INTO message_send_receipts
+                       (user_id, request_id, conversation_id, message_id, fingerprint)
+                       VALUES (%(user_id)s, %(request_id)s, %(conversation_id)s, %(message_id)s, %(fingerprint)s)""",
+                    payload.get("message_send_receipts", []),
                 )
                 cur.execute(
                     """
@@ -948,7 +964,14 @@ class PostgresStateRepository:
                 ]
                 cur.execute("SELECT photo_id, user_id, conversation_id, content_b64 FROM avatar_blobs")
                 avatar_blobs = [dict(zip(("photo_id", "user_id", "conversation_id", "content_b64"), row)) for row in cur.fetchall()]
+                cur.execute("SELECT user_id, request_id, conversation_id, message_id, fingerprint "
+                            "FROM message_send_receipts")
+                message_send_receipts = [
+                    dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
+                    for row in cur.fetchall()
+                ]
                 return {
+                    "message_send_receipts": message_send_receipts,
                     "push_tokens": push_tokens,
                     "contact_aliases": contact_aliases,
                     "contact_notes": contact_notes,

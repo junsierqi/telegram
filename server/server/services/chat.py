@@ -50,6 +50,7 @@ from ..protocol import (
     SharedMediaEntryDescriptor,
     conversation_scope_ids,
 )
+from ..message_sends import MessageSendReceipt, send_intent_fingerprint, validate_send_request_id
 from ..notification_activity import (
     ACTIVITY_KEY, activity_records, record_poll_vote, record_reaction, replace_activity,
 )
@@ -667,42 +668,108 @@ class ChatService:
         scheduled_at_ms: int = 0,
         formatting: dict | None = None,
     ) -> MessageDeliverPayload:
-        conversation = self.require_message_delivery(conversation_id, sender_user_id)
-        if not text.strip():
-            raise ServiceError(ErrorCode.EMPTY_MESSAGE)
-        formatting = message_formatting(text, formatting)
-        if reply_to_message_id:
-            reply_to = self._find_visible_message(conversation, reply_to_message_id, sender_user_id)
-            if reply_to.get("deleted"):
-                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        now_ms = self._now_ms()
-        scheduled_at_ms = max(0, int(scheduled_at_ms or 0))
-        is_scheduled = scheduled_at_ms > now_ms
-        message = {
-            "message_id": self._allocate_message_id(conversation),
-            "sender_user_id": sender_user_id,
-            "text": text,
-            "created_at_ms": scheduled_at_ms if is_scheduled else now_ms,
-            "silent": bool(silent),
-            "scheduled_at_ms": scheduled_at_ms if is_scheduled else 0,
-            "scheduled": is_scheduled,
-        }
-        if reply_to_message_id:
-            message["reply_to_message_id"] = reply_to_message_id
-        if formatting:
-            message["formatting"] = formatting
-        self._commit_new_message(conversation, message, now_ms)
+        delivery, _ = self._send_text(
+            conversation_id=conversation_id, sender_user_id=sender_user_id, text=text,
+            reply_to_message_id=reply_to_message_id, silent=silent,
+            scheduled_at_ms=scheduled_at_ms, formatting=formatting, request_id="",
+        )
+        return delivery
+
+    def send_message_once(
+        self,
+        *,
+        request_id: str,
+        conversation_id: str,
+        sender_user_id: str,
+        text: str,
+        reply_to_message_id: str = "",
+        silent: bool = False,
+        scheduled_at_ms: int = 0,
+        formatting: dict | None = None,
+    ) -> tuple[MessageDeliverPayload, bool]:
+        if not validate_send_request_id(request_id):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A message operation identifier is required.")
+        return self._send_text(
+            conversation_id=conversation_id, sender_user_id=sender_user_id, text=text,
+            reply_to_message_id=reply_to_message_id, silent=silent,
+            scheduled_at_ms=scheduled_at_ms, formatting=formatting, request_id=request_id,
+        )
+
+    def _send_text(
+        self, *, conversation_id: str, sender_user_id: str, text: str,
+        reply_to_message_id: str, silent: bool, scheduled_at_ms: int,
+        formatting: dict | None, request_id: str,
+    ) -> tuple[MessageDeliverPayload, bool]:
+        if not all(isinstance(value, str) for value in (conversation_id, text, reply_to_message_id)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._delivery_lock:
+            key = (sender_user_id, request_id)
+            previous = self._state.message_send_receipts.get(key) if request_id else None
+            conversation = (self._require_participant(conversation_id, sender_user_id) if previous
+                            else self.require_message_delivery(conversation_id, sender_user_id))
+            if not text.strip():
+                raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+            formatting = message_formatting(text, formatting)
+            scheduled_at_ms = max(0, int(scheduled_at_ms or 0))
+            fingerprint = send_intent_fingerprint(
+                conversation_id, text, reply_to_message_id, silent, scheduled_at_ms, formatting,
+            ) if request_id else ""
+            if previous:
+                if previous.fingerprint != fingerprint or previous.conversation_id != conversation_id:
+                    raise ServiceError(
+                        ErrorCode.INVALID_INPUT_PAYLOAD,
+                        "This message operation was already used for different content.",
+                    )
+                try:
+                    message = self._find_visible_message(
+                        conversation, previous.message_id, sender_user_id, allow_schedule=True,
+                    )
+                except ServiceError as error:
+                    if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                        raise
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
+                if (message.get("deleted") or message.get("send_request_id") != request_id
+                        or message.get("sender_user_id") != sender_user_id):
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                return self._text_delivery(conversation_id, message), True
+            if reply_to_message_id:
+                reply_to = self._find_visible_message(conversation, reply_to_message_id, sender_user_id)
+                if reply_to.get("deleted"):
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            now_ms = self._now_ms()
+            is_scheduled = scheduled_at_ms > now_ms
+            message = {
+                "message_id": self._allocate_message_id(conversation),
+                "sender_user_id": sender_user_id,
+                "text": text,
+                "created_at_ms": scheduled_at_ms if is_scheduled else now_ms,
+                "silent": bool(silent),
+                "scheduled_at_ms": scheduled_at_ms if is_scheduled else 0,
+                "scheduled": is_scheduled,
+            }
+            if reply_to_message_id:
+                message["reply_to_message_id"] = reply_to_message_id
+            if formatting:
+                message["formatting"] = formatting
+            receipt = None
+            if request_id:
+                message["send_request_id"] = request_id
+                receipt = MessageSendReceipt(
+                    sender_user_id, request_id, conversation_id, message["message_id"], fingerprint,
+                )
+            self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
+            return self._text_delivery(conversation_id, message), False
+
+    @staticmethod
+    def _text_delivery(conversation_id: str, message: dict) -> MessageDeliverPayload:
         return MessageDeliverPayload(
             conversation_id=conversation_id,
-            message_id=message["message_id"],
-            sender_user_id=sender_user_id,
-            text=text,
-            created_at_ms=int(message["created_at_ms"]),
-            reply_to_message_id=reply_to_message_id,
+            message_id=message["message_id"], sender_user_id=message["sender_user_id"],
+            text=message["text"], created_at_ms=int(message.get("created_at_ms", 0)),
+            reply_to_message_id=message.get("reply_to_message_id", ""),
             silent=bool(message.get("silent", False)),
-            scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
-            scheduled=bool(message.get("scheduled", False)),
-            formatting=formatting,
+            scheduled_at_ms=int(message.get("scheduled_at_ms", 0)),
+            scheduled=bool(message.get("scheduled", False)), formatting=message.get("formatting"),
         )
 
     def send_contact_card(self, conversation_id: str, actor: str, contact: ContactCardPayload) -> MessageDeliverPayload:
@@ -723,8 +790,9 @@ class ChatService:
         card = message.get("contact_card")
         return ContactCardPayload(**card) if card and not message.get("deleted") else None
 
-    def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int) -> None:
-        self._commit_new_messages(conversation, [message], now_ms)
+    def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
+                            *, send_receipt: MessageSendReceipt | None = None) -> None:
+        self._commit_new_messages(conversation, [message], now_ms, send_receipt=send_receipt)
 
     def send_quick_reply(self, conversation_id: str, actor: str, reply: dict, send_key: str) -> tuple[list[MessageDeliverPayload], bool]:
         with self._delivery_lock:
@@ -787,7 +855,8 @@ class ChatService:
             ), updates, replayed
 
     def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int,
-                             *, forward_source: tuple[str, str] | None = None) -> None:
+                             *, forward_source: tuple[str, str] | None = None,
+                             send_receipt: MessageSendReceipt | None = None) -> None:
         first = messages[0]
         scheduled = first.get("scheduled")
         try:
@@ -815,15 +884,28 @@ class ChatService:
                     else nullcontext({})
                 )
                 reveal = nullcontext(()) if scheduled else self._reveal_history(conversation)
-                with preferences as changes, reveal as reopened:
+                with preferences as changes, reveal as reopened, self._state.persistence_guard():
                     if not scheduled and conversation.auto_delete_seconds:
                         for message in messages:
                             message["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
-                    conversation.messages.extend(messages)
+                    receipt_key = None
+                    if send_receipt is not None:
+                        receipt_key = (send_receipt.user_id, send_receipt.request_id)
+                        if (receipt_key in self._state.message_send_receipts
+                                or send_receipt.user_id != actor
+                                or send_receipt.conversation_id != conversation.conversation_id
+                                or send_receipt.message_id != first["message_id"]):
+                            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+                    previous_message_count = len(conversation.messages)
                     try:
+                        if receipt_key is not None:
+                            self._state.message_send_receipts[receipt_key] = send_receipt
+                        conversation.messages.extend(messages)
                         self._state.save_runtime_state()
                     except Exception:
-                        del conversation.messages[-len(messages):]
+                        del conversation.messages[previous_message_count:]
+                        if receipt_key is not None:
+                            self._state.message_send_receipts.pop(receipt_key, None)
                         raise
                 for message in messages:
                     if scheduled:
@@ -3775,6 +3857,7 @@ class ChatService:
     def _next_message_counter(self) -> int:
         known_ids = {message["message_id"] for record in self._state.conversations.values()
                      for message in record.messages if message.get("message_id")}
+        known_ids.update(receipt.message_id for receipt in self._state.message_send_receipts.values())
         for view in self._state.history_views.values():
             known_ids.update(view.hidden_message_ids)
         highest = 1

@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from threading import Condition, RLock
 from typing import Any, Callable
 
+from .message_sends import validate_send_request_id
 from .protocol import (
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
@@ -2036,7 +2037,8 @@ class ServerApplication:
             try:
                 assert isinstance(payload, MessageSendRequestPayload)
                 draft_before_send = self.drafts_service.get(session.user_id, payload.conversation_id)
-                message_result = self.chat_service.send_message(
+                request_id = validate_send_request_id(payload.request_id)
+                arguments = dict(
                     conversation_id=payload.conversation_id,
                     sender_user_id=session.user_id,
                     text=payload.text,
@@ -2045,24 +2047,33 @@ class ServerApplication:
                     scheduled_at_ms=payload.scheduled_at_ms,
                     formatting=payload.formatting,
                 )
-                if not message_result.scheduled:
-                    self._publish_sent_message(message_result, session_id)
+                replayed = False
+                if request_id:
+                    message_result, replayed = self.chat_service.send_message_once(request_id=request_id, **arguments)
                 else:
-                    self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
+                    message_result = self.chat_service.send_message(**arguments)
+                if not replayed:
+                    if not message_result.scheduled:
+                        self._publish_sent_message(message_result, session_id)
+                    else:
+                        self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
                 # M99: a successful send clears any draft this user had for
                 # the conversation — Telegram parity. Silent no-op if no
                 # draft exists.
                 try:
-                    self.drafts_service.clear_if_current(draft_before_send)
+                    if not replayed:
+                        self.drafts_service.clear_if_current(draft_before_send)
                 except ServiceError:
                     # The delivered message has already been committed and fanned out.
                     pass
+                acknowledgement = (dict(asdict(message_result), request_id=request_id, replayed=replayed)
+                                   if request_id else message_result)
                 return make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=message_result,
+                    payload=acknowledgement,
                 ).to_dict()
             except ValueError as exc:
                 return self._error_response(

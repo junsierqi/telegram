@@ -18,6 +18,7 @@ from .sticker_library import (
 )
 from .repositories import PostgresStateRepository
 from .notification_tones import NotificationToneRecord
+from .message_sends import MessageSendReceipt
 
 TOMBSTONE_USER_ID = "u_deleted"
 
@@ -348,6 +349,7 @@ class InMemoryState:
             ),
         } if seed_defaults else {}
         self.sessions: dict[str, SessionRecord] = {}
+        self.message_send_receipts: dict[tuple[str, str], MessageSendReceipt] = {}
         self.conversations: dict[str, ConversationRecord] = {
             "conv_alice_bob": ConversationRecord(
                 conversation_id="conv_alice_bob",
@@ -483,6 +485,7 @@ class InMemoryState:
             "conferences": [asdict(record) for record in self.conferences.values()],
             "history_views": [view.to_payload() for view in self.history_views.values()],
             "sessions": [asdict(session) for session in self.sessions.values()],
+            "message_send_receipts": [asdict(row) for row in self.message_send_receipts.values()],
             "contacts": {owner: list(targets) for owner, targets in self.contacts.items()},
             "contact_aliases": {
                 owner: dict(aliases)
@@ -609,6 +612,15 @@ class InMemoryState:
                 )
                 for entry in conversations
             }
+
+        receipts = {}
+        for entry in payload.get("message_send_receipts", []):
+            receipt = MessageSendReceipt(**entry)
+            key = (receipt.user_id, receipt.request_id)
+            if receipt.user_id not in self.users or key in receipts:
+                raise ValueError("Invalid message send receipt ownership or duplicate identifier.")
+            receipts[key] = receipt
+        self.message_send_receipts = receipts
 
         remote_sessions = payload.get("remote_sessions", [])
         if remote_sessions:
@@ -817,6 +829,12 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag));
+            CREATE TABLE IF NOT EXISTS message_send_receipts (
+              user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+              request_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+              message_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+              PRIMARY KEY (user_id, request_id)
+            );
             CREATE TABLE IF NOT EXISTS contact_aliases (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, display_name TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
             CREATE TABLE IF NOT EXISTS contact_notes (owner_user_id TEXT NOT NULL, target_user_id TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (owner_user_id, target_user_id));
             CREATE TABLE IF NOT EXISTS conversation_reports (report_index BIGINT PRIMARY KEY, conversation_id TEXT NOT NULL, reporter_user_id TEXT NOT NULL, reason TEXT NOT NULL, comment TEXT NOT NULL, created_at_ms BIGINT NOT NULL);
@@ -932,7 +950,8 @@ class InMemoryState:
                           "contacts", "attachments", "notification_tones", "blocked_users", "conversation_mutes",
                           "drafts", "conversation_flags", "contact_aliases", "contact_notes",
                           "conversation_reports", "account_settings", "account_features", "gif_libraries",
-                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens"):
+                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens",
+                          "message_send_receipts"):
                 conn.execute(f"DELETE FROM {table}")
             conn.executemany(
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
@@ -1134,6 +1153,12 @@ class InMemoryState:
                    VALUES (:tone_id, :user_id, :file_name, :mime_type, :size_bytes, :duration_ms,
                            :sha256, :storage_key, :created_at_ms)""",
                 [asdict(tone) for tone in self.notification_tones.values()],
+            )
+            conn.executemany(
+                """INSERT INTO message_send_receipts
+                   (user_id, request_id, conversation_id, message_id, fingerprint)
+                   VALUES (:user_id, :request_id, :conversation_id, :message_id, :fingerprint)""",
+                [asdict(row) for row in self.message_send_receipts.values()],
             )
             conn.execute("DELETE FROM avatar_blobs")
             conn.executemany("INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
@@ -1343,4 +1368,9 @@ class InMemoryState:
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
             payload["conferences"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM conferences")]
             payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]
+            payload["message_send_receipts"] = [
+                dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
+                for row in conn.execute(
+                    "SELECT user_id, request_id, conversation_id, message_id, fingerprint FROM message_send_receipts")
+            ]
             self._apply_payload(payload)

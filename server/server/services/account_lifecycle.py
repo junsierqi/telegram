@@ -47,7 +47,7 @@ _DELETION_FIELDS = (
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "notification_tones", "conferences", "conference_rooms",
-    "conference_media_routes", "conference_invitations",
+    "conference_media_routes", "conference_invitations", "message_send_receipts",
 )
 
 
@@ -518,6 +518,9 @@ class AccountLifecycleService:
             if key[0] == user_id:
                 state.conversation_mutes.pop(key, None)
 
+        for key in list(state.message_send_receipts):
+            if key[0] == user_id:
+                state.message_send_receipts.pop(key, None)
         for key in list(state.drafts):
             if key[0] == user_id:
                 state.drafts.pop(key, None)

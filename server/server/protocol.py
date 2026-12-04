@@ -964,6 +964,7 @@ class MessageSendRequestPayload:
     silent: bool = False
     scheduled_at_ms: int = 0
     formatting: dict[str, Any] | None = None
+    request_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3279,6 +3280,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             silent=bool(payload.get("silent", False)),
             scheduled_at_ms=int(payload.get("scheduled_at_ms", 0) or 0),
             formatting=payload["formatting"] if message_type == MessageType.MESSAGE_SEND_FORMATTED else None,
+            request_id=payload.get("request_id", ""),
         )
     if message_type == MessageType.SERVICE_COMMAND:
         return ServiceCommandRequestPayload(
