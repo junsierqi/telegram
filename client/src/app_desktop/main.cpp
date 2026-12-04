@@ -49,6 +49,7 @@
 #include "app_desktop/tests/secondary_sign_in_smoke.h"
 #include "app_desktop/tests/account_sign_out_smoke.h"
 #include "app_desktop/tests/account_recovery_smoke.h"
+#include "app_desktop/tests/text_outbox_smoke.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_cache.h"
@@ -421,6 +422,7 @@ struct Args {
     bool ui_secondary_sign_in_smoke = false;
     bool ui_account_sign_out_smoke = false;
     bool ui_account_recovery_smoke = false;
+    bool ui_text_outbox_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3517,6 +3519,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-text-outbox-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_text_outbox_smoke = true;
         } else if (arg == "--ui-account-recovery-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_account_recovery_smoke = true;
@@ -9931,7 +9936,7 @@ public:
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
         QObject::connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
+            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke && !args_.ui_text_outbox_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message == "Registering..." || message.startsWith("Waiting for network")) return;
             show_native_toast(message);
         });
         statusBar()->showMessage("Disconnected");
@@ -9961,7 +9966,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_account_recovery_smoke) {
+                if (args_.ui_text_outbox_smoke) {
+                    run_text_outbox_workflow_smoke();
+                } else if (args_.ui_account_recovery_smoke) {
                     run_account_recovery_workflow_smoke();
                 } else if (args_.ui_account_sign_out_smoke) {
                     run_account_sign_out_workflow_smoke();
@@ -12985,8 +12992,69 @@ private:
                 Qt::QueuedConnection);
         }).detach();
     }
+    bool populate_text_outbox_menu(QMenu* menu, const QString& message_id) {
+        const auto* peer = store_.selected_conversation();
+        if (!peer || !client_) {
+            return false;
+        }
+        const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& value) {
+            return qstr(value.message_id) == message_id && !value.deleted;
+        });
+        if (message == peer->messages.end() || !message->message_id.starts_with("local_") ||
+            (message->delivery_state != "pending" && message->delivery_state != "failed")) {
+            return false;
+        }
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope(), peer_id = peer->conversation_id;
+        const auto local = message->message_id, request_id = message->send_request_id;
+        const auto valid = [this, provider, generation, actor, scope, peer_id, local, request_id] {
+            if (shutting_down_ || client_ != provider || session_generation_ != generation ||
+                store_.current_user_id() != actor || store_.account_scope() != scope ||
+                store_.selected_conversation_id() != peer_id) {
+                return false;
+            }
+            const auto* current = store_.selected_conversation();
+            return current && std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& value) {
+                       return value.message_id == local && value.send_request_id == request_id && !value.deleted &&
+                              (value.delivery_state == "pending" || value.delivery_state == "failed");
+                   });
+        };
+        if (message->delivery_state == "failed" && store_.pending_text_send(peer_id, local) &&
+            has_project_direct_chat_service()) {
+            auto* retry = add_peer_menu_action(menu, "Retry", "scheduled_send_now", [this, valid, peer_id, local] {
+                if (valid()) {
+                    retry_text_send(peer_id, local);
+                }
+            });
+            retry->setObjectName("retryTextSendAction");
+        }
+        if (!message->text.empty()) {
+            const auto text = qstr(message->text);
+            add_peer_menu_action(menu, "Copy Text", "copy", [valid, text] {
+                if (valid()) {
+                    QApplication::clipboard()->setText(text);
+                }
+            });
+        }
+        auto* remove = add_peer_menu_action(
+            menu, "Remove from Outbox", "delete",
+            [this, valid, peer_id, local] {
+                if (!valid()) {
+                    return;
+                }
+                store_.apply_message_deleted(peer_id, local);
+                save_cache();
+                render_store();
+            },
+            true);
+        remove->setObjectName("removeTextOutboxAction");
+        return true;
+    }
+
     void populate_message_context_menu(QMenu* menu,const QString& messageId) {
         menu->setObjectName("messageContextMenu"); configure_telegram_menu(menu);
+        if (populate_text_outbox_menu(menu, messageId)) return;
         const auto* peer=store_.selected_conversation(); if(!peer || !client_) return;
         const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==messageId && !m.deleted; });
         if(message==peer->messages.end()) return;
@@ -15110,12 +15178,12 @@ private:
 
     bool saved_accounts_enabled() const {
         return !args_.ui_preview && !args_.gui_smoke &&
-               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke) &&
+               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke || args_.ui_text_outbox_smoke) &&
                desktop_ui::local_passcode_supported();
     }
 
     desktop_ui::AccountRegistry account_registry() const {
-        const auto directory = args_.ui_account_recovery_smoke
+        const auto directory = (args_.ui_account_recovery_smoke || args_.ui_text_outbox_smoke)
             ? qstr(args_.smoke_save_dir)
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
         return desktop_ui::AccountRegistry(QDir(directory).filePath("accounts.dat"));
@@ -39410,6 +39478,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_text_outbox_workflow_smoke() {
+        try {
+            desktop_ui::TextOutboxSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.primary_sign_in = [this] { connect_for_direct_workflow_smoke(); };
+            actions.restore = [this] { start_saved_account_or_login(); };
+            actions.logged_in = [this] { return logged_in_; };
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.cache_path = [this] { return qstr(active_cache_file_); };
+            actions.disconnect_provider = [this] { client_->disconnect(); };
+            actions.composer_text = [this] { return composer_->text(); };
+            actions.send = [this](bool scheduled) {
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+                composer_->setText(QString::fromUtf8("Owned reliable send: "
+                                                     "\xe4\xb8\xad\xe6\x96\x87"
+                                                     " "
+                                                     "\xf0\x9f\x99\x82"));
+                if (!send_->isEnabled()) {
+                    throw std::runtime_error("Actual text send button unavailable");
+                }
+                if (scheduled) {
+                    show_schedule_message_dialog();
+                    auto* page = dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMessageModal"));
+                    if (!page || !page->isVisible()) {
+                        throw std::runtime_error("Actual scheduled send page missing");
+                    }
+                    if (!page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("text-outbox-schedule.png"))) {
+                        throw std::runtime_error("Scheduled send frame failed");
+                    }
+                    page->submitButton()->click();
+                } else {
+                    send_->click();
+                }
+            };
+            actions.open_menu = [this](const std::string& local) {
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                const auto intent = store_.pending_text_send("conv_alice_bob", local);
+                if (intent && intent->options.scheduled_at_ms > 0) {
+                    show_scheduled_history();
+                }
+                render_store();
+                auto* menu = new QMenu(this);
+                populate_message_context_menu(menu, qstr(local));
+                menu->popup(mapToGlobal(QPoint(440, 220)));
+                return menu;
+            };
+            desktop_ui::verify_text_outbox(actions);
+            std::cout << "[ok] actual desktop protected text outbox and native retry workflow\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop text outbox workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_account_recovery_workflow_smoke() {
         try {
             desktop_ui::AccountRecoverySmokeActions actions;
@@ -42390,8 +42517,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto initialTime = picker->collect();
                 require(initialTime > QDateTime::currentMSecsSinceEpoch(), "could not choose a valid future send time");
                 picker->submitButton()->click();
-                require(wait_for([this] { return scheduled_button_ && scheduled_button_->isVisible(); }),
-                    "a persisted scheduled message did not expose the scheduled queue");
+                require(wait_for([this, peer, text] {
+                    if (!scheduled_button_ || !scheduled_button_->isVisible()) {
+                        return false;
+                    }
+                    for (const auto& conversation : store_.conversation_view()) {
+                        if (conversation.conversation_id != peer) {
+                            continue;
+                        }
+                        if (std::any_of(conversation.messages.begin(), conversation.messages.end(), [&](const auto& message) {
+                                return message.scheduled && message.text == text && message.delivery_state == "sent" &&
+                                       !message.message_id.starts_with("local_");
+                            })) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }), "a persisted scheduled message did not expose the scheduled queue");
                 const auto entries = client_->list_scheduled_messages(peer);
                 require(entries.ok && entries.messages.size() == 1 && entries.messages.front().text == text
                     && entries.messages.front().scheduled_at_ms == initialTime, "booking was not stored in the sender's queue");
@@ -50957,10 +51099,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto text=str(rich ? formatted.text : draft.text);
         const auto formatting=project_text_formatting(formatted);
         const auto reply=draft.mode=="Reply" ? str(draft.target) : std::string();
-        const auto pending=scheduled || service ? std::string() : store_.add_pending_message(peer,text,0,reply,formatting);
+        const bool reliable = !service && uses_project_text_outbox();
+        const auto intent = reliable ? start_project_text_send(peer, text, {reply, silent, scheduledAt}, formatting)
+                                     : std::optional<PendingTextSend>{};
+        if (reliable && !intent) {
+            return false;
+        }
+        const auto pending = intent ? intent->local_message_id : scheduled || service ? std::string()
+            : store_.add_pending_message(peer, text, 0, reply, formatting);
         it->sending=true; refresh_compose_stash(); save_cache(); render_store();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request,intent] {
             const auto result=service ? owner->service_command(peer,str(qstr(text).trimmed()))
+                : intent ? owner->send_text_once(peer, intent->text, intent->request_id, intent->options, intent->formatting)
                 : rich ? owner->send_formatted_message(peer,reply,text,formatting,silent,scheduledAt)
                 : reply.empty() ? owner->send_message(peer,text,silent,scheduledAt)
                 : owner->reply_message(peer,reply,text,silent,scheduledAt);
@@ -51197,6 +51347,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void show_scheduled_message_menu(const QString& messageId,const QPoint& globalPos) {
+        QMenu outbox(this);
+        outbox.setObjectName("scheduledTextOutboxMenu");
+        configure_telegram_menu(&outbox);
+        if (populate_text_outbox_menu(&outbox, messageId)) {
+            outbox.exec(globalPos);
+            return;
+        }
         const auto valid=scheduled_message_context({messageId}); if(!valid()) return;
         const auto selected=messages_->selectedMessageIds(); const bool overSelection=selected.contains(messageId);
         QMenu menu(this); menu.setObjectName("scheduledMessageMenu"); configure_telegram_menu(&menu);
@@ -52437,6 +52594,77 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         menu.exec(global_pos);
     }
 
+    using PendingTextSend = telegram_like::client::chat::PendingTextSend;
+
+    bool uses_project_text_outbox() const {
+        return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_) &&
+               !store_.current_user_id().empty();
+    }
+
+    std::optional<PendingTextSend> start_project_text_send(const std::string& peer, const std::string& text,
+                                                           const backend::MessageSendOptions& options,
+                                                           const backend::TextFormatting& formatting) {
+        const auto local = store_.add_pending_text_send(peer, text, options, formatting);
+        auto intent = store_.pending_text_send(peer, local);
+        // An explicitly disabled cache permits in-memory recovery only. An
+        // enabled cache must commit the original operation before any RPC.
+        if (!intent || (!active_cache_file_.empty() && !save_cache())) {
+            if (intent) {
+                store_.fail_pending_message(peer, local, "cache_save_failed");
+            }
+            render_store();
+            statusBar()->showMessage("Could not save this message. Your draft has been kept.");
+            return {};
+        }
+        return intent;
+    }
+
+    void retry_text_send(const std::string& peer, const std::string& local) {
+        if (account_sign_out_pending() || !has_project_direct_chat_service()) {
+            return;
+        }
+        const auto intent = store_.retry_pending_text_send(peer, local);
+        if (!intent) {
+            return;
+        }
+        if (!active_cache_file_.empty() && !save_cache()) {
+            store_.fail_pending_message(peer, local, "cache_save_failed");
+            render_store();
+            statusBar()->showMessage("Could not save this message. Try again after checking local storage.");
+            return;
+        }
+        render_store();
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto window = QPointer<DesktopWindow>(this);
+        std::thread([window, provider, generation, actor, scope, intent = *intent] {
+            const auto result = provider->send_text_once(intent.conversation_id, intent.text, intent.request_id,
+                                                         intent.options, intent.formatting);
+            QMetaObject::invokeMethod(
+                qApp,
+                [window, provider, generation, actor, scope, intent, result] {
+                    if (!window || window->shutting_down_ || window->client_ != provider ||
+                        window->session_generation_ != generation || window->store_.current_user_id() != actor ||
+                        window->store_.account_scope() != scope) {
+                        return;
+                    }
+                    if (result.ok) {
+                        window->store_.resolve_pending_message(intent.conversation_id, intent.local_message_id, result);
+                    } else {
+                        window->store_.fail_pending_message(intent.conversation_id, intent.local_message_id,
+                                                            result.error_code + " " + result.error_message);
+                        window->statusBar()->showMessage(result.error_message.empty() ? "Send failed"
+                                                                                      : qstr(result.error_message));
+                    }
+                    window->save_cache();
+                    window->render_store();
+                },
+                Qt::QueuedConnection);
+        }).detach();
+    }
+
     void send_message(bool silent = false, long long scheduled_at_ms = 0) {
         if (account_sign_out_pending()) return;
         if(!client_) return;
@@ -52479,9 +52707,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch();
-        const auto local_message_id = scheduled
-            ? std::string()
-            : store_.add_pending_message(conversation,text,0,{},formatting);
+        const bool reliable = uses_project_text_outbox();
+        const auto intent = reliable ? start_project_text_send(conversation, text, {{}, silent, scheduled_at_ms}, formatting)
+                                     : std::optional<PendingTextSend>{};
+        if (reliable && !intent) {
+            return;
+        }
+        const auto local_message_id = intent ? intent->local_message_id : scheduled
+            ? std::string() : store_.add_pending_message(conversation, text, 0, {}, formatting);
         const auto submitted=composer_snapshot(); const bool inScheduledView=scheduled_history_active();
         if(!scheduled && !keepUntilAck) { composer_->clear(); hide_composer_reply_bar(); }
         save_cache();
@@ -52489,16 +52722,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         send_->setEnabled(false);
 
         auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, conversation, text, local_message_id, silent, scheduled_at_ms,submitted,inScheduledView,scheduled,rich,formatting,keepUntilAck] {
-            const auto sent = rich ? client->send_formatted_message(conversation,{},text,formatting,silent,scheduled_at_ms)
-                                   : client->send_message(conversation,text,silent,scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client, generation, user,submitted,inScheduledView,scheduled,keepUntilAck] {
+        const auto scope = store_.account_scope();
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, scope, intent,
+                     conversation, text, local_message_id, silent, scheduled_at_ms, submitted, inScheduledView,
+                     scheduled, rich, formatting, keepUntilAck] {
+            const auto sent = intent
+                ? client->send_text_once(conversation, intent->text, intent->request_id, intent->options, intent->formatting)
+                : rich ? client->send_formatted_message(conversation, {}, text, formatting, silent, scheduled_at_ms)
+                       : client->send_message(conversation, text, silent, scheduled_at_ms);
+            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client,
+                                            generation, user, scope, submitted, inScheduledView, scheduled, keepUntilAck] {
                 if (window_guard && window_guard->args_.ui_secondary_sign_in_smoke) {
                     window_guard->setProperty("secondarySignInOldSendCompletions",
                         window_guard->property("secondarySignInOldSendCompletions").toInt() + 1);
                     window_guard->setProperty("secondarySignInOldSendSucceeded", sent.ok);
                 }
-                if (!window_guard || client_ != client || generation!=session_generation_ || user!=store_.current_user_id()) return;
+                if (!window_guard || client_ != client || generation != session_generation_ ||
+                    user != store_.current_user_id() || scope != store_.account_scope()) {
+                    return;
+                }
                 if (shutting_down_) return;
                 send_->setEnabled(true);
                 if (!sent.ok) {
@@ -52527,22 +52769,68 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     // Both the conversation composer and notification inline field use one
     // pending/resolve/fail path. Completion never selects a different peer.
-    void submit_reply_request(const std::string& conversation,const std::string& replyTo,const std::string& text,bool silent,long long scheduledAt,const std::function<void(const backend::MessageResult&)>& completed,
-                              std::optional<backend::TextFormatting> formatting={}) {
-        if(!client_ || conversation.empty() || replyTo.empty() || text.empty()) return;
-        const bool scheduled=scheduledAt>QDateTime::currentMSecsSinceEpoch();
-        const auto pending=scheduled ? std::string() : store_.add_pending_message(conversation,text,0,replyTo,formatting.value_or(backend::TextFormatting()));
-        save_cache(); render_store();
-        const auto client=client_; const auto generation=session_generation_;
-        std::thread([this,guard=QPointer<DesktopWindow>(this),client,generation,conversation,replyTo,text,pending,silent,scheduledAt,completed,formatting=std::move(formatting)] {
-            const auto sent=formatting ? client->send_formatted_message(conversation,replyTo,text,*formatting,silent,scheduledAt)
-                                       : client->reply_message(conversation,replyTo,text,silent,scheduledAt);
-            QMetaObject::invokeMethod(qApp,[this,guard,client,generation,conversation,pending,sent,completed] {
-                if(!guard || shutting_down_ || client_!=client || generation!=session_generation_) return;
-                if(!pending.empty()) { if(sent.ok) store_.resolve_pending_message(conversation,pending,sent); else store_.fail_pending_message(conversation,pending,sent.error_code+" "+sent.error_message); }
-                save_cache(); render_store(); if(completed) completed(sent);
-            },Qt::QueuedConnection);
+    bool submit_reply_request(const std::string& conversation, const std::string& replyTo, const std::string& text,
+                              bool silent, long long scheduledAt,
+                              const std::function<void(const backend::MessageResult&)>& completed,
+                              std::optional<backend::TextFormatting> formatting = {}) {
+        if (!client_ || conversation.empty() || replyTo.empty() || text.empty()) {
+            return false;
+        }
+        const bool scheduled = scheduledAt > QDateTime::currentMSecsSinceEpoch();
+        const bool reliable = uses_project_text_outbox();
+        const auto intent = reliable ? start_project_text_send(conversation, text, {replyTo, silent, scheduledAt},
+                                                               formatting.value_or(backend::TextFormatting{}))
+                                     : std::optional<PendingTextSend>{};
+        if (reliable && !intent) {
+            backend::MessageResult failed;
+            failed.error_code = "cache_save_failed";
+            failed.error_message = "Could not save this message. Your draft has been kept.";
+            if (completed) {
+                completed(failed);
+            }
+            return false;
+        }
+        const auto pending = intent      ? intent->local_message_id
+                             : scheduled ? std::string()
+                                         : store_.add_pending_message(conversation, text, 0, replyTo,
+                                                                      formatting.value_or(backend::TextFormatting{}));
+        save_cache();
+        render_store();
+        const auto client = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        std::thread([this, guard = QPointer<DesktopWindow>(this), client, generation, actor, scope, intent,
+                     conversation, replyTo, text, pending, silent, scheduledAt, completed,
+                     formatting = std::move(formatting)] {
+            const auto sent = intent       ? client->send_text_once(conversation, intent->text, intent->request_id,
+                                                                    intent->options, intent->formatting)
+                              : formatting ? client->send_formatted_message(conversation, replyTo, text, *formatting,
+                                                                            silent, scheduledAt)
+                                           : client->reply_message(conversation, replyTo, text, silent, scheduledAt);
+            QMetaObject::invokeMethod(
+                qApp,
+                [this, guard, client, generation, actor, scope, conversation, pending, sent, completed] {
+                    if (!guard || shutting_down_ || client_ != client || generation != session_generation_ ||
+                        actor != store_.current_user_id() || scope != store_.account_scope()) {
+                        return;
+                    }
+                    if (!pending.empty()) {
+                        if (sent.ok) {
+                            store_.resolve_pending_message(conversation, pending, sent);
+                        } else {
+                            store_.fail_pending_message(conversation, pending,
+                                                        sent.error_code + " " + sent.error_message);
+                        }
+                    }
+                    save_cache();
+                    render_store();
+                    if (completed) {
+                        completed(sent);
+                    }
+                },
+                Qt::QueuedConnection);
         }).detach();
+        return true;
     }
 
     void reply_message(bool silent = false, long long scheduled_at_ms = 0, const NativeRichTextState& formatted={}) {
@@ -52553,8 +52841,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto* peer=store_.selected_conversation();
         const bool keepUntilAck=rich || (peer && peer->peer_kind=="group" && !desktop_ui::is_preview_backend(*client_));
         if(keepUntilAck && !reply_->isEnabled()) return;
-        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); if(!scheduled && !keepUntilAck) { composer_->clear(); hide_composer_reply_bar(); } set_message_action_enabled(false);
-        submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,keepUntilAck](const backend::MessageResult& sent) {
+        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); set_message_action_enabled(false);
+        const bool accepted = submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,keepUntilAck](const backend::MessageResult& sent) {
             set_message_action_enabled(true);
             if(!sent.ok) { statusBar()->showMessage(sent.error_message.empty() ? "Reply failed" : qstr(sent.error_message)); return; }
             if(scheduled) store_.apply_sent_message(conversation,sent);
@@ -52562,6 +52850,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(store_.selected_conversation_id()==conversation) message_action_id_->setText(qstr(sent.message_id));
             if(sent.scheduled) statusBar()->showMessage("Message scheduled");
         },rich ? std::optional{project_text_formatting(formatted)} : std::nullopt);
+        if (accepted && !scheduled && !keepUntilAck) {
+            composer_->clear();
+            hide_composer_reply_bar();
+        }
     }
 
     void forward_message(const QString& explicitMessage={}) {
@@ -55073,7 +55365,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     bool owned_recovery_cache_enabled() const {
-        if (!args_.ui_account_recovery_smoke || args_.cache_file.empty() ||
+        if ((!args_.ui_account_recovery_smoke && !args_.ui_text_outbox_smoke) || args_.cache_file.empty() ||
             !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
             return false;
         }
@@ -55278,21 +55570,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
-    void save_cache() {
+    bool save_cache() {
         if (local_desktop_locked_ || active_cache_file_.empty() || cache_writes_blocked_ ||
             (!args_.cache_storage_smoke && active_cache_owner_key_.isEmpty())) {
-            return;
+            return false;
         }
         if (!local_cache_key_.isEmpty()) {
-            if (!save_protected_chat_cache(local_cache_key_)) {
+            const bool saved = save_protected_chat_cache(local_cache_key_);
+            if (!saved) {
                 append_line("[cache] could not save the protected chat cache");
             }
-            return;
+            return saved;
         }
         QString error;
-        if (!telegram_like::client::storage::save_chat_cache(store_, qstr(active_cache_file_), &error)) {
+        const bool saved = telegram_like::client::storage::save_chat_cache(store_, qstr(active_cache_file_), &error);
+        if (!saved) {
             append_line("[cache] save failed: " + error);
         }
+        return saved;
     }
 
     QPointer<NativeWalletPanel> wallet_panel_;

@@ -14,9 +14,12 @@
 #include <charconv>
 #include <chrono>
 #include <ctime>
+#include <cstdint>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -71,7 +74,8 @@ std::vector<Message> owned_local_pending(const Conversation& conversation, std::
     }
     for (const auto& message : conversation.messages) {
         if (message.sender_user_id == user_id && message.conversation_id == conversation.conversation_id &&
-            message.message_id.starts_with("local_") && !message.deleted && !message.scheduled &&
+            message.message_id.starts_with("local_") && !message.deleted &&
+            (!message.scheduled || backend::valid_text_send_request_id(message.send_request_id)) &&
             (message.delivery_state == "pending" || message.delivery_state == "failed")) {
             result.push_back(message);
         }
@@ -563,7 +567,11 @@ void ChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult&
     });
     if (conversation == conversations_.end()) return;
     auto& messages = conversation->messages;
-    std::erase_if(messages, [](const auto& message) { return message.scheduled; });
+    std::erase_if(messages, [](const auto& message) {
+        const bool owned_intent = backend::valid_text_send_request_id(message.send_request_id) &&
+                                  (message.delivery_state == "pending" || message.delivery_state == "failed");
+        return message.scheduled && !owned_intent;
+    });
     for (const auto& incoming : result.messages) {
         if (!incoming.scheduled || incoming.deleted || incoming.sender_user_id != current_user_id_ || incoming.message_id.empty()) continue;
         const auto exists = std::find_if(messages.begin(), messages.end(), [&](const auto& current) {
@@ -595,6 +603,93 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
     message.delivery_state = "pending";
     upsert_message(message, false);
     return message.message_id;
+}
+
+std::string ChatStore::add_pending_text_send(const std::string& conversation_id, const std::string& text,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
+    if (current_user_id_.empty() || conversation_id.empty() || text.empty() ||
+        !backend::valid_message_send_options(options)) {
+        return {};
+    }
+    std::string request_id;
+    try {
+        std::random_device random;
+        for (int attempt = 0; attempt < 4 && request_id.empty(); ++attempt) {
+            std::ostringstream encoded;
+            encoded << std::hex << std::setfill('0');
+            for (int word = 0; word < 4; ++word) {
+                encoded << std::setw(8) << static_cast<std::uint32_t>(random());
+            }
+            const auto candidate = encoded.str();
+            const bool used = std::any_of(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+                return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                    return message.send_request_id == candidate;
+                });
+            });
+            if (!used) {
+                request_id = candidate;
+            }
+        }
+    } catch (const std::exception&) {
+        return {};
+    }
+    if (request_id.empty()) {
+        return {};
+    }
+    const auto local_id = add_pending_message(conversation_id, text, 0, options.reply_to_message_id, formatting);
+    auto& messages = ensure_conversation(conversation_id).messages;
+    const auto pending = std::find_if(messages.begin(), messages.end(), [&](const auto& message) {
+        return message.message_id == local_id;
+    });
+    pending->send_request_id = std::move(request_id);
+    pending->silent = options.silent;
+    pending->scheduled_at_ms = options.scheduled_at_ms;
+    pending->scheduled = options.scheduled_at_ms > 0;
+    return local_id;
+}
+
+std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& conversation_id,
+    const std::string& local_message_id) const {
+    const auto peer = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+        return conversation.conversation_id == conversation_id;
+    });
+    if (peer == conversations_.end()) {
+        return {};
+    }
+    const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& candidate) {
+        return candidate.message_id == local_message_id;
+    });
+    if (message == peer->messages.end() || message->deleted || message->text.empty() ||
+        message->message_id.rfind("local_", 0) != 0 || message->sender_user_id != current_user_id_ ||
+        current_user_id_.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
+        (message->delivery_state != "pending" && message->delivery_state != "failed") ||
+        !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
+        message->contact_card || message->poll || message->checklist || message->call_action ||
+        !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
+        !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms})) {
+        return {};
+    }
+    return PendingTextSend{message->message_id, conversation_id, message->sender_user_id, message->send_request_id,
+                           message->text, {message->reply_to_message_id, message->silent, message->scheduled_at_ms},
+                           message->formatting};
+}
+
+std::optional<PendingTextSend> ChatStore::retry_pending_text_send(const std::string& conversation_id,
+    const std::string& local_message_id) {
+    auto intent = pending_text_send(conversation_id, local_message_id);
+    if (!intent) {
+        return {};
+    }
+    auto& messages = ensure_conversation(conversation_id).messages;
+    const auto message = std::find_if(messages.begin(), messages.end(), [&](const auto& candidate) {
+        return candidate.message_id == local_message_id;
+    });
+    if (message->delivery_state != "failed") {
+        return {};
+    }
+    message->delivery_state = "pending";
+    message->delivery_error.clear();
+    return intent;
 }
 
 std::string ChatStore::add_pending_attachment_message(const std::string& conversation_id,
@@ -632,16 +727,51 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
                                                const std::string& local_message_id,
                                                const backend::MessageResult& message) {
     if (!message.ok) return;
+    if (!message.request_id.empty() && std::none_of(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+            return peer.conversation_id == conversation_id;
+        })) {
+        return;
+    }
     auto& conversation = ensure_conversation(conversation_id);
     auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
         return m.message_id == local_message_id;
     });
+    if (it != conversation.messages.end() && !it->send_request_id.empty()) {
+        if (it->deleted || it->sender_user_id != current_user_id_ ||
+            (it->delivery_state != "pending" && it->delivery_state != "failed") ||
+            message.request_id != it->send_request_id || message.sender_user_id != it->sender_user_id ||
+            message.conversation_id != conversation_id || message.message_id.empty()) {
+            return;
+        }
+    } else if (!message.request_id.empty()) {
+        // A late completion cannot recreate an outbox entry removed or replaced
+        // by account switching, local clearing or a prior completion.
+        return;
+    }
     Message resolved = message_from_result(conversation_id, message);
+    preserve_message_deletion(resolved);
     if (it != conversation.messages.end()) {
-        if (resolved.created_at_ms <= 0) resolved.created_at_ms = it->created_at_ms;
+        if (resolved.created_at_ms <= 0) {
+            resolved.created_at_ms = it->created_at_ms;
+        }
+        const auto authoritative = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& existing) {
+            return existing.message_id == resolved.message_id && existing.message_id != local_message_id;
+        });
+        if (authoritative != conversation.messages.end()) {
+            resolved.edited = authoritative->edited;
+        }
+        // Sync/push may have installed the authoritative row before this ACK.
+        // Remove that duplicate before finding the local iterator again.
+        std::erase_if(conversation.messages, [&](const auto& existing) {
+            return existing.message_id == resolved.message_id && existing.message_id != local_message_id;
+        });
+        it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& existing) {
+            return existing.message_id == local_message_id;
+        });
         const auto resolved_id = resolved.message_id;
         *it = std::move(resolved);
-        if (!it->scheduled) {
+        if (!it->scheduled && (!message.replayed || conversation.last_message_id.empty() ||
+                               conversation.last_message_id.starts_with("local_"))) {
             conversation.last_message_id = resolved_id;
         }
         return;
@@ -650,15 +780,23 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
 }
 
 void ChatStore::fail_pending_message(const std::string& conversation_id,
-                                            const std::string& local_message_id,
-                                            const std::string& error) {
-    auto& conversation = ensure_conversation(conversation_id);
-    auto it = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& m) {
-        return m.message_id == local_message_id;
+                                     const std::string& local_message_id,
+                                     const std::string& error) {
+    const auto conversation = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+        return peer.conversation_id == conversation_id;
     });
-    if (it == conversation.messages.end()) return;
-    it->delivery_state = "failed";
-    it->delivery_error = error;
+    if (conversation == conversations_.end()) {
+        return;
+    }
+    const auto message = std::find_if(conversation->messages.begin(), conversation->messages.end(), [&](const auto& value) {
+        return value.message_id == local_message_id;
+    });
+    if (message == conversation->messages.end() || message->deleted ||
+        (!message->send_request_id.empty() && message->sender_user_id != current_user_id_)) {
+        return;
+    }
+    message->delivery_state = "failed";
+    message->delivery_error = error;
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
@@ -1153,6 +1291,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.delivery_state);
             out << ",\"delivery_error\":";
             write_string(out, message.delivery_error);
+            if (!message.send_request_id.empty()) {
+                out << ",\"send_request_id\":";
+                write_string(out, message.send_request_id);
+            }
             out << ",\"attachment_id\":";
             write_string(out, message.attachment_id);
             out << ",\"filename\":";
@@ -1259,6 +1401,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
         return false;
     }
     std::vector<Conversation> loaded;
+    std::unordered_set<std::string> send_request_ids;
+    const auto saved_user = string_or_empty(object, "current_user_id");
     const auto* conversations = find_member(object, "conversations");
     if (conversations && conversations->is_array()) {
         for (const auto& conv_value : *conversations->as_array()) {
@@ -1347,7 +1491,32 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.formatting = transport::read_text_formatting(msg_object);
                     message.poll = transport::read_poll(msg_object);
                     message.checklist = transport::read_checklist(msg_object);
-                    preserve_message_deletion(message); conversation.messages.push_back(std::move(message));
+                    if (const auto* key = find_member(msg_object, "send_request_id")) {
+                        const auto* value = key->as_string();
+                        if (!value || (!value->empty() &&
+                            (!backend::valid_text_send_request_id(*value) || saved_user.empty() ||
+                             (!current_user_id_.empty() && current_user_id_ != saved_user) ||
+                             message.sender_user_id != saved_user || message.deleted || message.text.empty() ||
+                             message.conversation_id != conversation.conversation_id ||
+                             message.message_id.rfind("local_", 0) != 0 ||
+                             (message.delivery_state != "pending" && message.delivery_state != "failed") ||
+                             !message.attachment_id.empty() || !message.filename.empty() || message.document_media ||
+                             message.contact_card || message.poll || message.checklist || message.call_action ||
+                             !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
+                             message.scheduled_at_ms < 0 || !send_request_ids.insert(*value).second))) {
+                            if (error) {
+                                *error = "invalid_text_send_intent";
+                            }
+                            return false;
+                        }
+                        message.send_request_id = *value;
+                        if (!value->empty() && message.delivery_state == "pending") {
+                            message.delivery_state = "failed";
+                            message.delivery_error = "Delivery was interrupted. Retry this message to check its status.";
+                        }
+                    }
+                    preserve_message_deletion(message);
+                    conversation.messages.push_back(std::move(message));
                 }
             }
             if (conversation.last_message_id.empty() && !conversation.messages.empty()) {
@@ -1396,6 +1565,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     if(message.deleted) deleted_message_ids_[message.conversation_id].insert(message.message_id);
     else if(const auto known=deleted_message_ids_.find(message.conversation_id);known!=deleted_message_ids_.end() && known->second.contains(message.message_id)) message.deleted=true;
     if(message.deleted) {
+        message.send_request_id.clear();
         message.text.clear();
         message.story_reply_to_id.clear();
         message.call_action.reset();

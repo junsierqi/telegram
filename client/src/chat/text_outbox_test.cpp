@@ -1,0 +1,278 @@
+#include "chat/chat_store.h"
+#include "transport/control_plane_client.h"
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+namespace backend = telegram_like::client::backend;
+namespace chat = telegram_like::client::chat;
+using telegram_like::client::transport::ControlPlaneClient;
+constexpr auto peer = "conv_alice_bob";
+const std::string process_text = "Owned reliable send: "
+                                 "\xe4\xb8\xad\xe6\x96\x87"
+                                 " "
+                                 "\xf0\x9f\x99\x82";
+
+void require(bool condition, const char* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+chat::ChatStore owned_store() {
+    chat::ChatStore store;
+    store.set_account_scope("owned-text-outbox");
+    store.set_current_user("u_alice");
+    return store;
+}
+
+std::string snapshot(const chat::ChatStore& store) {
+    std::ostringstream output;
+    require(store.save_to_stream(output), "Core intent save failed");
+    return output.str();
+}
+
+std::size_t message_count(const chat::ChatStore& store, const std::string& id) {
+    std::size_t count = 0;
+    for (const auto& conversation : store.conversations()) {
+        for (const auto& message : conversation.messages) {
+            count += message.message_id == id;
+        }
+    }
+    return count;
+}
+
+backend::MessageResult acknowledgement(const chat::PendingTextSend& intent) {
+    backend::MessageResult result;
+    result.ok = true;
+    result.message_id = "msg_owned_text";
+    result.request_id = intent.request_id;
+    result.conversation_id = intent.conversation_id;
+    result.sender_user_id = intent.sender_user_id;
+    result.text = intent.text;
+    result.reply_to_message_id = intent.options.reply_to_message_id;
+    result.silent = intent.options.silent;
+    result.scheduled_at_ms = intent.options.scheduled_at_ms;
+    result.scheduled = intent.options.scheduled_at_ms > 0;
+    result.formatting = intent.formatting;
+    return result;
+}
+
+void unit_checks() {
+    auto store = owned_store();
+    backend::MessageSendOptions options{"msg_reply", true, 123456789};
+    backend::TextFormatting formatting;
+    formatting.spans.push_back({0, 5, "**"});
+    const auto local = store.add_pending_text_send(peer, process_text, options, formatting);
+    const auto original = store.pending_text_send(peer, local);
+    require(original.has_value() && backend::valid_text_send_request_id(original->request_id), "New intent absent");
+    const auto distinct = store.add_pending_text_send(peer, process_text, options, formatting);
+    require(store.pending_text_send(peer, distinct)->request_id != original->request_id,
+            "Identical new sends collapsed");
+    require(!store.retry_pending_text_send(peer, local), "In-flight intent was retried");
+    const auto encoded = snapshot(store);
+    auto restored = owned_store();
+    std::istringstream input(encoded);
+    require(restored.load_from_stream(input), "Original intent did not reload");
+    const auto recovered = restored.retry_pending_text_send(peer, local);
+    require(recovered && recovered->request_id == original->request_id && recovered->text == process_text &&
+                recovered->options == options && recovered->formatting.spans.size() == 1 &&
+                recovered->formatting.spans[0].tags == "**",
+            "Reload changed original send metadata");
+    require(!restored.retry_pending_text_send(peer, local), "Repeated retry transition accepted");
+    backend::ScheduledMessagesResult queue;
+    queue.ok = true;
+    queue.conversation_id = peer;
+    restored.apply_scheduled_snapshot(queue);
+    require(restored.pending_text_send(peer, local).has_value(), "Scheduled list dropped uncertain local operation");
+    const auto expected = acknowledgement(*recovered);
+    for (int variant = 0; variant < 5; ++variant) {
+        auto bad = expected;
+        if (variant == 0) {
+            bad.request_id = "wrong";
+        }
+        if (variant == 1) {
+            bad.sender_user_id = "u_bob";
+        }
+        if (variant == 2) {
+            bad.conversation_id = "other";
+        }
+        if (variant == 3) {
+            bad.message_id.clear();
+        }
+        if (variant == 4) {
+            bad.ok = false;
+        }
+        restored.resolve_pending_message(peer, local, bad);
+        require(restored.pending_text_send(peer, local).has_value(), "Foreign or failed ACK consumed intent");
+    }
+    restored.apply_sent_message(peer, expected);
+    restored.resolve_pending_message(peer, local, expected);
+    require(message_count(restored, expected.message_id) == 1 && message_count(restored, local) == 0,
+            "Sync-first keyed ACK duplicated message");
+    restored.resolve_pending_message(peer, local, expected);
+    require(message_count(restored, expected.message_id) == 1, "Repeated keyed ACK recreated local row");
+    auto ordering = owned_store();
+    const auto older_local = ordering.add_pending_text_send(peer, "Old original intent");
+    auto old_ack = acknowledgement(*ordering.pending_text_send(peer, older_local));
+    old_ack.replayed = true;
+    old_ack.text = "Current edited text";
+    ordering.apply_sent_message(peer, old_ack);
+    ordering.apply_message_edited(peer, old_ack.message_id, old_ack.text);
+    auto newer = old_ack;
+    newer.message_id = "msg_newer";
+    newer.replayed = false;
+    newer.request_id.clear();
+    newer.text = "Newer authoritative message";
+    ordering.apply_sent_message(peer, newer);
+    ordering.resolve_pending_message(peer, older_local, old_ack);
+    require(ordering.conversation_view().front().last_message_id == newer.message_id,
+            "Older replay overwrote authoritative latest-message fact");
+    bool edited_marker = false;
+    for (const auto& value : ordering.conversation_view().front().messages) {
+        if (value.message_id == old_ack.message_id) {
+            edited_marker = value.edited;
+        }
+    }
+    require(edited_marker, "Replay removed existing authoritative edited marker");
+    const auto legacy = restored.add_pending_message(peer, "Legacy pending");
+    restored.fail_pending_message(peer, legacy, "Owned failure");
+    require(!restored.pending_text_send(peer, legacy) && !restored.retry_pending_text_send(peer, legacy),
+            "Legacy pending received a guessed operation key");
+    const auto attachment = restored.add_pending_attachment_message(peer, "Caption", "file.txt", "text/plain", 4);
+    restored.fail_pending_message(peer, attachment, "Owned failure");
+    require(!restored.retry_pending_text_send(peer, attachment), "Attachment entered text retry");
+    auto legacy_ack = expected;
+    legacy_ack.request_id.clear();
+    legacy_ack.message_id = "msg_legacy_order";
+    restored.apply_sent_message(peer, legacy_ack);
+    restored.resolve_pending_message(peer, legacy, legacy_ack);
+    require(message_count(restored, legacy_ack.message_id) == 1, "Original legacy ordering fixture still duplicates");
+    auto removed = owned_store();
+    const auto removed_id = removed.add_pending_text_send(peer, "Local cleared operation");
+    const auto removed_intent = removed.pending_text_send(peer, removed_id);
+    removed.apply_message_deleted(peer, removed_id);
+    removed.resolve_pending_message(peer, removed_id, acknowledgement(*removed_intent));
+    require(!removed.pending_text_send(peer, removed_id) && message_count(removed, "msg_owned_text") == 0,
+            "Removed pending operation was resurrected by late ACK");
+    auto deleted_reload = owned_store();
+    std::istringstream deleted_input(snapshot(removed));
+    require(deleted_reload.load_from_stream(deleted_input), "Deleted pending left an invalid cache key");
+    removed.set_current_user("u_bob");
+    removed.fail_pending_message(peer, removed_id, "Late failure after account/removal");
+    require(removed.conversations().empty(), "Late failure recreated a removed peer");
+    removed.resolve_pending_message(peer, removed_id, acknowledgement(*removed_intent));
+    require(message_count(removed, "msg_owned_text") == 0 && removed.conversations().empty(),
+            "Late ACK entered another account");
+    for (const auto& replacement : {std::string("_bad"), std::string(129, 'x')}) {
+        auto corrupted = encoded;
+        const auto position = corrupted.find(original->request_id);
+        require(position != corrupted.npos, "Expected operation absent from fixture");
+        corrupted.replace(position, original->request_id.size(), replacement);
+        auto safe = owned_store();
+        const auto kept = safe.add_pending_message(peer, "Keep existing model");
+        std::istringstream invalid(corrupted);
+        std::string error;
+        require(!safe.load_from_stream(invalid, &error) && error == "invalid_text_send_intent" &&
+                    message_count(safe, kept) == 1,
+                "Invalid cache replaced current model");
+    }
+    auto duplicate = encoded;
+    const auto second_key = store.pending_text_send(peer, distinct)->request_id;
+    duplicate.replace(duplicate.find(second_key), second_key.size(), original->request_id);
+    std::istringstream duplicate_input(duplicate);
+    auto safe = owned_store();
+    require(!safe.load_from_stream(duplicate_input), "Duplicate operation IDs accepted from cache");
+    auto foreign = owned_store();
+    foreign.set_current_user("u_bob");
+    std::istringstream foreign_input(encoded);
+    require(!foreign.load_from_stream(foreign_input), "Foreign keyed cache owner accepted");
+    backend::MessageSendOptions invalid_options;
+    invalid_options.scheduled_at_ms = -1;
+    require(store.add_pending_text_send(peer, "Invalid", invalid_options).empty(), "Invalid options created intent");
+    std::ostringstream failed;
+    failed.setstate(std::ios::badbit);
+    require(!store.save_to_stream(failed), "Failed durable write reported success");
+    std::cout << "portable text outbox ownership/intent/retry/cache/ACK/order/legacy/deletion boundaries passed\n";
+}
+
+void process_flow(const std::string& host, unsigned short port, const std::string& phase, const std::string& cache,
+                  const std::string& credentials) {
+    ControlPlaneClient client;
+    client.set_timeout_ms(1500);
+    require(client.connect(host, port), "Core process connection failed");
+    auto store = owned_store();
+    if (phase == "first" || phase == "first-scheduled") {
+        const auto login = client.login("alice", "alice_pw", "owned-core-text-outbox");
+        require(login.ok, "Core process login failed");
+        const auto reply = client.send_message(peer, "Owned durable reply target");
+        require(reply.ok, "Owned reply target unavailable");
+        backend::MessageSendOptions options{reply.message_id, true, 0};
+        if (phase == "first-scheduled") {
+            options.scheduled_at_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count() +
+                                      3600000;
+        }
+        backend::TextFormatting formatting;
+        formatting.spans.push_back({0, 5, "**"});
+        const auto local = store.add_pending_text_send(peer, process_text, options, formatting);
+        const auto intent = store.pending_text_send(peer, local);
+        require(intent && store.save_to_file(cache), "Original intent not durable before network send");
+        std::ofstream secret(credentials, std::ios::trunc);
+        secret << login.session_id << '\n' << login.user_id << '\n' << local << '\n';
+        secret.close();
+        require(secret.good(), "Owned recovery credential write failed");
+        const auto sent =
+            client.send_text_once(peer, intent->text, intent->request_id, intent->options, intent->formatting);
+        require(!sent.ok && sent.error_code == "transport_error", "Committed response-loss fixture not exercised");
+        store.fail_pending_message(peer, local, sent.error_code);
+        require(store.save_to_file(cache), "Failed pending intent not saved");
+    } else {
+        require(phase == "recover", "Unknown Core phase");
+        std::ifstream secret(credentials);
+        std::string session, actor, local;
+        require(static_cast<bool>(std::getline(secret, session)) && static_cast<bool>(std::getline(secret, actor)) &&
+                    static_cast<bool>(std::getline(secret, local)),
+                "Owned recovery fixture missing");
+        require(client.resume_session(session, actor).ok && store.load_from_file(cache), "Core recovery failed");
+        const auto intent = store.retry_pending_text_send(peer, local);
+        require(intent.has_value(), "Restored failed text is not retryable");
+        const auto sent =
+            client.send_text_once(peer, intent->text, intent->request_id, intent->options, intent->formatting);
+        require(sent.ok && sent.replayed && sent.silent &&
+                    sent.reply_to_message_id == intent->options.reply_to_message_id &&
+                    sent.scheduled_at_ms == intent->options.scheduled_at_ms && !sent.formatting.empty(),
+                "Recovered original intent did not replay authoritative operation");
+        const auto sync = client.conversation_sync();
+        require(sync.ok, "Core recovery sync failed");
+        store.apply_sync(sync);
+        store.resolve_pending_message(peer, local, sent);
+        require(message_count(store, sent.message_id) == 1 && message_count(store, local) == 0 &&
+                    !store.pending_text_send(peer, local),
+                "Recovered sync/ACK left duplicate outbox message");
+        require(store.save_to_file(cache), "Resolved model not durable");
+    }
+    client.disconnect();
+    std::cout << "actual Qt-free persistent text outbox process flow passed\n";
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        unit_checks();
+        if (argc != 1) {
+            require(argc == 6, "Expected host port phase cache credentials");
+            process_flow(argv[1], static_cast<unsigned short>(std::stoi(argv[2])), argv[3], argv[4], argv[5]);
+        }
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

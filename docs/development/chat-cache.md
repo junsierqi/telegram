@@ -124,3 +124,19 @@ archive preference and protected canonical file without resending. The locked
 email case checks the credential gate on each restart. The external email fixture
 is not acceptance of an email challenge or account-editor UI; those workflows are
 verified separately.
+
+Keyed text outbox entries add optional `send_request_id` to version 2. They retain
+the complete original text send intent and never derive identity from body or
+`local_N`. The portable loader rejects malformed keys, duplicate operation IDs,
+foreign keyed owners or non-text keyed entries before replacing the model.
+Interrupted keyed pending entries become explicitly retryable failed entries;
+legacy unkeyed pending entries retain their old representation. Both ordinary
+and scheduled sync preserve owned keyed outbox entries until acknowledged or
+explicitly removed. Removed entries lose their operation key and cannot be
+recreated by a late keyed completion.
+
+The production desktop writes an enabled owned cache before starting a keyed
+send/retry; storage failure keeps the composer and does not transmit. An
+explicitly disabled cache has no restart guarantee. The portable outbox driver
+uses raw JSON only as a fixture; the native outbox driver opens the actual
+protected file and checks the restored operation against its owner/scope.

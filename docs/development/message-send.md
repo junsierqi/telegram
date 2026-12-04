@@ -57,6 +57,30 @@ intent on replay. `MessageResult` appends `request_id` and `replayed` metadata.
 
 `validate_text_send_sdk.py` drives the actual Qt-free executable through owned
 TCP/SQLite and a real service process restart. Deliberately corrupted ACKs are
-separate fixtures. Persistent `client_core` intent identity and actual desktop
-Retry, legacy pending policy, attachments and outbox-clear acceptance remain
-required follow-up. Transport tests do not accept those UI or durable Core flows.
+separate fixtures. Transport tests alone do not accept desktop or durable Core flows.
+
+The portable store creates a new 128-bit random `send_request_id` for each new
+text intent, retaining text, reply, formatting, silent flag and original schedule.
+`pending_text_send` returns a copy of that intent; `retry_pending_text_send` moves
+only a failed owned text entry back to pending. Repeated retry clicks cannot
+start another request while it is pending. Interrupted keyed cache entries load
+as failed, retaining the same key; old unkeyed entries and attachments never
+receive a guessed operation key. Enabled cache writes must succeed before the
+desktop starts the operation. Explicitly disabled cache provides in-memory
+recovery only.
+
+Desktop regular, reply, scheduled and stashed text routes use this shared intent.
+The failed-message menu offers explicit `Retry`; a fresh Send represents a new
+intent. `Remove from Outbox` clears local tracking and does not undo a message
+already committed by the service. Late keyed ACKs cannot recreate a removed
+outbox or another account's model. Sync and scheduled-list replacement preserve
+owned uncertain intents, and ACK resolution reconciles an already-synced server
+row to one message ID.
+
+`validate_text_outbox.py` exercises portable state boundaries and real client
+and service process replacement after a deliberately dropped committed ACK on
+JSON/SQLite. Its raw Core JSON cache is a fixture. The separate
+`validate_desktop_text_outbox.py` uses real desktop controls, protected account
+cache, executable/service restart and native Retry with SQLite; its screenshots
+require inspection. Attachment upload retry and composite forward/comment
+recovery remain separate required work, not accepted by text transport tests.

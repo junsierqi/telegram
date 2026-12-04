@@ -136,7 +136,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                         pending_fault_injected = True
                         raise ServiceError(ErrorCode.UNKNOWN, "Owned pre-mutation interruption.")
 
-                    with patch.object(app.chat_service, "send_message", side_effect=interrupt_pending_send):
+                    entry = ("send_message_once" if message.get("payload", {}).get("request_id")
+                             else "send_message")
+                    with patch.object(app.chat_service, entry, side_effect=interrupt_pending_send):
                         return observe_response(operation, dispatch_original(message, **options))
             if message.get("type") == "session_info_request":
                 recoveries += 1

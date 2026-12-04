@@ -62,6 +62,9 @@ target_link_libraries(push_to_talk_test PRIVATE client_core)
 add_executable(call_history_groups_test "${core_sources}/calls/call_history_groups_test.cpp")
 target_link_libraries(call_history_groups_test PRIVATE client_core)
 
+add_executable(text_outbox_test "${core_sources}/chat/text_outbox_test.cpp")
+target_link_libraries(text_outbox_test PRIVATE client_core)
+
 add_executable(text_send_operation_test "${core_sources}/transport/text_send_operation_test.cpp")
 target_link_libraries(text_send_operation_test PRIVATE client_core)
 

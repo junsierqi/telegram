@@ -1947,7 +1947,7 @@ void BubbleDelegate::paint(QPainter* painter,
     {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         if (systemMessage || dateChipMessage || pollMessage) shownText.clear();
-        painter->setPen(failed ? QColor("#0f1419") : is_conference_invitation(index) ? accentText : primaryText);
+        painter->setPen(is_conference_invitation(index) ? accentText : primaryText);
         painter->setFont(base_font(13));
         QRect r(content.left(), y, content.width(), layout.textHeight);
         const auto formatting=index.data(BubbleMessageModel::TextFormattingRole);

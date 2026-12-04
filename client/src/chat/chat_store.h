@@ -2,10 +2,12 @@
 
 #include "backend/backend_models.h"
 #include "backend/message_send_options.h"
+#include "backend/text_send_operation.h"
 #include "media/document_media.h"
 
 #include <cstddef>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -45,10 +47,22 @@ struct Message {
     std::string story_reply_to_id;
     std::string forwarded_from_name;
     std::optional<calls::CallMessage> call_action;
+    std::string send_request_id;
 
     [[nodiscard]] std::string_view inline_mime() const noexcept {
         return media::inline_media_mime(document_media, mime_type);
     }
+};
+
+// A copy of one original text intent; retries never read the current composer.
+struct PendingTextSend {
+    std::string local_message_id;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string request_id;
+    std::string text;
+    backend::MessageSendOptions options;
+    backend::TextFormatting formatting;
 };
 
 struct Conversation {
@@ -120,6 +134,13 @@ public:
                                                   long long created_at_ms = 0,
                                                   const std::string& reply_to_message_id = {},
                                                   const backend::TextFormatting& formatting = {});
+    [[nodiscard]] std::string add_pending_text_send(const std::string& conversation_id, const std::string& text,
+                                                   const backend::MessageSendOptions& options = {},
+                                                   const backend::TextFormatting& formatting = {});
+    [[nodiscard]] std::optional<PendingTextSend> pending_text_send(const std::string& conversation_id,
+                                                                 const std::string& local_message_id) const;
+    [[nodiscard]] std::optional<PendingTextSend> retry_pending_text_send(const std::string& conversation_id,
+                                                                       const std::string& local_message_id);
     [[nodiscard]] std::string add_pending_attachment_message(const std::string& conversation_id,
                                                              const std::string& caption,
                                                              const std::string& filename,
