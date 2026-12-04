@@ -28,6 +28,7 @@ public:
         setMinimumSize(80, 92);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         setFixedHeight(100);
+        setProperty("gifPreviewState", "idle");
     }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -253,6 +254,7 @@ struct NativeGifPanel::Impl {
             if (!visible) {
                 cell->player.reset();
                 cell->requested = false;
+                cell->setProperty("gifPreviewState", "idle");
                 continue;
             }
             if (cell->requested) {
@@ -263,6 +265,8 @@ struct NativeGifPanel::Impl {
                 continue;
             }
             cell->requested = true;
+            cell->setProperty("gifPreviewState", "loading");
+            cell->setProperty("gifPreviewError", QString());
             auto item = *current;
             auto backend = provider.backend;
             QPointer<NativeGifPanel> life(owner);
@@ -280,19 +284,62 @@ struct NativeGifPanel::Impl {
                             return;
                         }
                         auto &s = *life->impl_;
-                        if (gen != s.generation || !s.valid() || !s.catalog->find(item.id) ||
-                            !QRect(target->mapTo(s.scroll->viewport(), QPoint()), target->size())
-                                 .intersects(s.scroll->viewport()->rect())) {
+                        QString discarded;
+                        if (gen != s.generation) {
+                            discarded = "generation";
+                        } else if (!s.valid()) {
+                            discarded = "context";
+                        } else if (!s.catalog->find(item.id)) {
+                            discarded = "catalog";
+                        } else if (!QRect(target->mapTo(s.scroll->viewport(), QPoint()), target->size())
+                                        .intersects(s.scroll->viewport()->rect())) {
+                            discarded = "viewport";
+                        }
+                        if (!discarded.isEmpty()) {
+                            if (target) {
+                                target->setProperty("gifPreviewState", "discarded");
+                                target->setProperty("gifPreviewError", discarded);
+                            }
                             return;
                         }
                         if (!result.ok || result.attachment_id != item.attachment_id || result.content.empty() ||
                             result.content.size() > maximum_preview_bytes || result.mime_type != item.mime_type) {
+                            target->setProperty("gifPreviewState", "failed");
+                            target->setProperty("gifPreviewError", QString::fromStdString(result.error_code));
                             return;
                         }
+                        target->setProperty("gifPreviewState", "decoding");
                         NativeCachedVideoPlayer::Callbacks callbacks;
+                        callbacks.ready = [target] {
+                            if (target) {
+                                target->setProperty("gifPreviewReady", true);
+                            }
+                        };
+                        callbacks.position = [target](qint64 value) {
+                            if (target) {
+                                target->setProperty("gifPreviewPosition", value);
+                            }
+                        };
+                        callbacks.duration = [target](qint64 value) {
+                            if (target) {
+                                target->setProperty("gifPreviewDuration", value);
+                            }
+                        };
+                        callbacks.waiting = [target](bool value) {
+                            if (target) {
+                                target->setProperty("gifPreviewWaiting", value);
+                            }
+                        };
+                        callbacks.error = [target](QString error) {
+                            if (target) {
+                                target->setProperty("gifPreviewState", "failed");
+                                target->setProperty("gifPreviewError", std::move(error));
+                            }
+                        };
                         callbacks.frame = [target](QImage image, qint64, qint64) {
                             if (target) {
                                 target->frame = std::move(image);
+                                target->setProperty("gifPreviewState", "playing");
                                 target->setProperty("gifFrameNumber", target->property("gifFrameNumber").toInt() + 1);
                                 target->update();
                             }

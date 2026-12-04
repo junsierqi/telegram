@@ -53,6 +53,8 @@
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
+#include "app_desktop/tests/gif_runtime_smoke.h"
+#include "app_desktop/media/video_details_probe.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_cache.h"
@@ -427,6 +429,7 @@ struct Args {
     bool ui_account_recovery_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
+    bool ui_gif_runtime_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3523,6 +3526,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-gif-runtime-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_gif_runtime_smoke = true;
         } else if (arg == "--ui-contact-selection-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_contact_selection_smoke = true;
@@ -7456,21 +7462,16 @@ bool prepared_video_can_have_cover(const PreparedDesktopFile& file) { return fil
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
 
 void prepare_desktop_video_details(PreparedDesktopFile& file) {
-    auto device=file.content.open(); if(!device) return;
-    QEventLoop loop; QVideoSink sink; QMediaPlayer player; QTimer timeout;
-    timeout.setSingleShot(true); timeout.setInterval(5000);
-    QObject::connect(&timeout,&QTimer::timeout,&loop,&QEventLoop::quit);
-    QObject::connect(&player,&QMediaPlayer::errorOccurred,&loop,[&](auto,const QString&) { loop.quit(); });
-    QObject::connect(&sink,&QVideoSink::videoFrameChanged,&loop,[&](const QVideoFrame& frame) {
-        auto image=desktop_ui::native_video_frame_image(frame); if(image.isNull()) return;
-        file.video=true; file.video_duration=player.duration(); file.video_has_audio=player.hasAudio();
-        const auto codec=player.metaData().value(QMediaMetaData::VideoCodec);
-        // media_clip_ffmpeg.h/.cpp: no audio,H.264,at most10MiB.
-        file.video_gifv=!file.video_has_audio && file.content.size()<=10*1024*1024 && codec.isValid() && codec.value<QMediaFormat::VideoCodec>()==QMediaFormat::VideoCodec::H264;
-        file.dimensions=image.size(); file.thumbnail=(image.width()>1024 || image.height()>1024)?image.scaled(1024,1024,Qt::KeepAspectRatio,Qt::SmoothTransformation):image; loop.quit();
-    });
-    player.setAudioOutput(nullptr); player.setVideoSink(&sink); player.setSourceDevice(device.get(),QUrl::fromLocalFile(file.path)); player.play(); timeout.start(); loop.exec();
-    player.stop(); player.setSource({});
+    const auto details = desktop_ui::probe_video_details(file.content, file.path);
+    if (!details) {
+        return;
+    }
+    file.video = true;
+    file.video_duration = details->duration_ms;
+    file.video_has_audio = details->has_audio;
+    file.video_gifv = details->gifv;
+    file.dimensions = details->dimensions;
+    file.thumbnail = details->thumbnail;
 }
 #endif
 
@@ -9973,7 +9974,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_contact_selection_smoke) {
+                if (args_.ui_gif_runtime_smoke) {
+                    run_gif_runtime_workflow_smoke();
+                } else if (args_.ui_contact_selection_smoke) {
                     run_contact_selection_workflow_smoke();
                 } else if (args_.ui_text_outbox_smoke) {
                     run_text_outbox_workflow_smoke();
@@ -39725,6 +39728,75 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void check_gif_runtime_workflow(const QString& factor = {}) {
+        const auto previous_peer = store_.selected_conversation_id();
+        const auto previous_draft = composer_snapshot();
+        const auto restore = qScopeGuard([&] {
+            discard_workflow_emoji_selector();
+            store_.set_selected_conversation(previous_peer);
+            conversation_->setText(qstr(previous_peer));
+            render_store();
+            apply_composer_snapshot(previous_draft);
+        });
+        desktop_ui::GifRuntimeSmokeActions actions;
+        actions.provider = client_;
+        actions.evidence = qstr(args_.smoke_save_dir);
+        actions.prepare = [this] {
+            store_.apply_sync(client_->conversation_sync());
+            store_.set_selected_conversation("conv_alice_bob");
+            conversation_->setText("conv_alice_bob");
+            render_store();
+        };
+        actions.open_selector = [this] {
+            show_emoji_sticker_panel(false);
+            return native_emoji_popup_.data();
+        };
+        actions.second_device = [this, factor] {
+            auto observer = backend::make_backend("project");
+            if (!observer || !observer->connect(str(host_->text()), static_cast<unsigned short>(port_->value())) ||
+                !observer->login_with_two_factor(args_.user, args_.password, "desktop-gif-second-device", str(factor))
+                     .ok) {
+                throw std::runtime_error("the second GIF device could not sign in");
+            }
+            return observer;
+        };
+        actions.animation_sent = [this](const std::string& source_id) {
+            if (attachment_uploads_ != 0) {
+                return false;
+            }
+            const auto* conversation = store_.selected_conversation();
+            return conversation &&
+                   std::any_of(conversation->messages.begin(), conversation->messages.end(), [&](const auto& message) {
+                       return message.filename == "desktop-library-animation.mp4" &&
+                              message.attachment_id != source_id &&
+                              client_media::is_gifv(message.document_media, message.mime_type);
+                   });
+        };
+        actions.context = [this] {
+            return QJsonObject{{"window_active", isActiveWindow()},
+                               {"application_state", int(qApp->applicationState())},
+                               {"logged_in", logged_in_},
+                               {"generation", qint64(session_generation_)},
+                               {"actor", qstr(store_.current_user_id())},
+                               {"peer", qstr(store_.selected_conversation_id())},
+                               {"read_only", selected_peer_read_only()},
+                               {"scheduled", scheduled_history_active()},
+                               {"emoji_docked", emoji_dock_enabled_}};
+        };
+        desktop_ui::verify_gif_runtime(actions);
+    }
+
+    void run_gif_runtime_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            check_gif_runtime_workflow();
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop GIF runtime failed: " << error.what() << std::endl;
+            qApp->exit(1);
+        }
+    }
+
     void run_contact_selection_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -40917,91 +40989,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             std::cout << "[ok ] visible account login and failed-attempt retry; no fake QR\n";
             check_owned_conversation_workflow();
 
-            {
-                const auto previous_peer = store_.selected_conversation_id();
-                const auto previous_draft = composer_snapshot();
-                const std::string gif_peer = "conv_alice_bob";
-                const auto discard_selector = [this] { discard_workflow_emoji_selector(); };
-                const auto restore = qScopeGuard([&] {
-                    discard_selector();
-                    store_.set_selected_conversation(previous_peer);
-                    conversation_->setText(qstr(previous_peer));
-                    render_store();
-                    apply_composer_snapshot(previous_draft);
-                });
-                const auto animation = QByteArray::fromBase64(desktop_ui::test_fixtures::animation_mp4_base64);
-                const client_media::DocumentMedia attributes{client_media::DocumentMediaKind::Animation, 64, 48, 1000};
-                const auto source = client_->send_attachment_with_document_media(gif_peer, "",
-                    "desktop-library-animation.mp4", "video/mp4", animation.toStdString(), attributes);
-                require(source.ok, "real GIF library source upload failed");
-                store_.apply_sync(client_->conversation_sync());
-                store_.set_selected_conversation(gif_peer);
-                conversation_->setText(qstr(gif_peer));
-                render_store();
-                show_emoji_sticker_panel(false);
-                auto* panel = native_emoji_popup_.data();
-                require(panel, "real GIF selector did not open");
-                panel->setHoverEnabled(false);
-                panel->resize(345, 320);
-                auto* tabs = panel->findChild<QTabBar*>("emojiPanelTabs");
-                require(tabs, "real GIF selector tabs were missing");
-                tabs->setCurrentIndex(2);
-                auto* gifs = dynamic_cast<desktop_ui::NativeGifPanel*>(panel->findChild<QWidget*>("nativeGifCatalog"));
-                auto* search = panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");
-                require(gifs && search, "real GIF search controls were missing");
-                const auto cells = [&] { return gifs->findChildren<QPushButton*>("gifCatalogItem"); };
-                search->setPlainText("desktop-library-animation");
-                require(wait_for([&] { return cells().size() == 1; }), "real GIF search did not return the uploaded document");
-                require(wait_for([&] { return cells().first()->property("gifFrameNumber").toInt() >= 2; }),
-                    "real GIF search result did not decode and animate");
-                const auto toggle = [&] {
-                    auto* cell = cells().first();
-                    QMetaObject::invokeMethod(cell, "customContextMenuRequested", Qt::DirectConnection,
-                        Q_ARG(QPoint, QPoint(10, 10)));
-                    auto* menu = cell->findChild<QMenu*>("gifCatalogMenu");
-                    auto* action = menu ? menu->findChild<QAction*>("gifCatalogSave") : nullptr;
-                    require(action, "real GIF context menu omitted its save/remove action");
-                    action->trigger();
-                    menu->close();
-                };
-                toggle();
-                search->clear();
-                require(wait_for([&] {
-                    return cells().size() == 1 && cells().first()->property("gifId").toString().startsWith("saved_gif_");
-                }), "saving a real GIF did not load its private copy");
-                require(wait_for([&] { return cells().size() == 1
-                    && cells().first()->property("gifFrameNumber").toInt() >= 2; }),
-                    "the real saved GIF copy did not decode and animate");
-                require(gifs->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("real-gif-library.png")),
-                    "real GIF library screenshot failed");
-                auto observer = backend::make_backend("project");
-                require(observer && observer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
-                    && observer->login_with_two_factor(args_.user, args_.password, "desktop-gif-second-device", str(expectedFactor)).ok,
-                    "the second GIF device could not sign in");
-                const auto saved = observer->gif_catalog_query({store_.current_user_id(), "", "", 1});
-                require(saved.items.size() == 1 && observer->gif_catalog_set_saved(store_.current_user_id(),
-                    saved.scope, saved.revision, saved.items.front(), false), "the second device could not remove the saved GIF");
-                require(wait_for([&] { return cells().empty(); }), "the open GIF selector did not refresh another device's removal");
-                search->setPlainText("desktop-library-animation");
-                require(wait_for([&] { return cells().size() == 1; }), "real GIF search did not recover after removal");
-                const auto source_id = qstr(source.attachment_id);
-                cells().first()->click();
-                require(wait_for([&] {
-                    if (attachment_uploads_ != 0) {
-                        return false;
-                    }
-                    const auto* conversation = store_.selected_conversation();
-                    if (!conversation) {
-                        return false;
-                    }
-                    return std::any_of(conversation->messages.begin(), conversation->messages.end(), [&](const auto& message) {
-                        return message.filename == "desktop-library-animation.mp4" && qstr(message.attachment_id) != source_id
-                            && client_media::is_gifv(message.document_media, message.mime_type);
-                    });
-                }), "clicking a real GIF search result did not send an animation through the upload service");
-                observer->disconnect();
-                std::cout << "[ok ] desktop searched, animated, saved, synchronized and sent real service GIFs\n";
-            }
+            check_gif_runtime_workflow(expectedFactor);
             {
                 const auto previous_peer = store_.selected_conversation_id();
                 const auto previous_draft = composer_snapshot();

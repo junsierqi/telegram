@@ -5097,14 +5097,7 @@ void NativePhotoEditor::keyPressEvent(QKeyEvent* event) {
     }
     if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->apply->isEnabled()) emit applyRequested(editedImage()); event->accept(); } else QWidget::keyPressEvent(event); }
 
-#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-QImage native_video_frame_image(const QVideoFrame& frame) {
-    auto image=frame.toImage();
-    if(frame.rotation()!=QtVideo::Rotation::None) image=image.transformed(QTransform().rotate(int(frame.rotation())));
-    if(frame.mirrored()) image=image.flipped(Qt::Horizontal);
-    return image;
-}
-#endif
+
 
 // Local decoder liveness,not an animation duration or native UI style token.
 constexpr auto kNativeLocalVideoWatchdogMs=10000;

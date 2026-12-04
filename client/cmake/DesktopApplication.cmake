@@ -40,6 +40,10 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/owned_conversations_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/contact_selection_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/contact_selection_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/gif_runtime_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/gif_runtime_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/media/video_details_probe.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/media/video_details_probe.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.cpp"
@@ -442,3 +446,14 @@ target_link_libraries(contact_selection_widget_test PRIVATE Qt6::Widgets)
 target_compile_features(contact_selection_widget_test PRIVATE cxx_std_20)
 
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountCache.cmake")
+
+if(TARGET Qt6::Multimedia)
+    add_executable(video_details_probe_test
+        app_desktop/media/video_details_probe.cpp
+        app_desktop/tests/video_details_probe_test.cpp
+        files/prepared_file_content.cpp)
+    target_include_directories(video_details_probe_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(video_details_probe_test PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
+    target_compile_features(video_details_probe_test PRIVATE cxx_std_20)
+    target_link_libraries(video_details_probe_test PRIVATE Qt6::Widgets Qt6::Multimedia)
+endif()
