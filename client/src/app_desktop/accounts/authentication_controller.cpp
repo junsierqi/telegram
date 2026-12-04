@@ -15,6 +15,7 @@ struct PreparedAccountWork {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> authenticated{false};
     std::atomic<bool> accepted{false};
+    bool owns_new_credential = true;
 
     ~PreparedAccountWork() {
         if (accepted.load() || !authenticated.load()) {
@@ -23,8 +24,9 @@ struct PreparedAccountWork {
         // The final shared owner disappears only after authentication work and
         // queued result callbacks release their leases. Cleanup cannot race login.
         ++*cleanups;
-        std::thread([api = std::move(provider), pending = cleanups, errors = cleanup_errors] {
-            bool ended = false;
+        std::thread([api = std::move(provider), pending = cleanups, errors = cleanup_errors,
+                     revoke = owns_new_credential] {
+            bool ended = !revoke;
             for (int attempt = 0; attempt != 3 && !ended; ++attempt) {
                 try {
                     const auto result = api->end_current_session();
@@ -151,7 +153,9 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
     if (!ui_.current || !ui_.current()) {
         return;
     }
-    if (request.identifier.empty() || request.password.empty() || request.device_id.empty()) {
+    const bool restoring = !request.saved_session_id.empty() || !request.saved_user_id.empty();
+    if (restoring ? (request.saved_session_id.empty() || request.saved_user_id.empty())
+                  : (request.identifier.empty() || request.password.empty() || request.device_id.empty())) {
         progress_.error_code = "invalid_credentials";
         progress_.error = "Enter your email or existing username and password.";
         publish();
@@ -170,6 +174,7 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
     metadata.identifier = request.identifier;
     candidate_.reset(new PreparedAccountSession(std::move(metadata), provider, cleanups_, cleanup_errors_));
     const auto work = candidate_->work_;
+    work->owns_new_credential = !restoring;
     const auto token = requests_.capture();
     progress_.working = true;
     publish();
@@ -191,8 +196,10 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
                 error_code = "transport_error";
                 error = "Could not connect to the account server. Try again.";
             } else {
-                authentication = api->login_with_two_factor(request.identifier, request.password, request.device_id,
-                                                            request.two_factor_code);
+                authentication = work->owns_new_credential
+                    ? api->login_with_two_factor(request.identifier, request.password, request.device_id,
+                                                 request.two_factor_code)
+                    : api->resume_session(request.saved_session_id, request.saved_user_id);
                 work->authenticated.store(authentication.ok);
                 if (!authentication.ok) {
                     error_code = authentication.error_code;
@@ -212,6 +219,7 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
             error_code = "transport_error";
             error = "Could not complete account sign-in. Try again.";
         }
+        std::fill(request.saved_session_id.begin(), request.saved_session_id.end(), '\0');
         std::fill(request.password.begin(), request.password.end(), '\0');
         std::fill(request.two_factor_code.begin(), request.two_factor_code.end(), '\0');
         if (work->cancelled.load()) {
@@ -232,6 +240,9 @@ void SecondarySignInController::sign_in(AccountSignInRequest request, SecondaryS
                 candidate_.reset();
                 publish();
                 return;
+            }
+            if (!work->owns_new_credential) {
+                candidate_->identifier_ = authentication.identifier;
             }
             candidate_->authentication_ = std::move(authentication);
             candidate_->synchronization_ = std::move(synchronization);

@@ -342,6 +342,23 @@ class AuthService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the username. Try again.") from None
             return user
 
+    def session_info(self, session_id: str) -> dict[str, str]:
+        """Inspect only the authenticated credential, using authoritative identities."""
+        with self._credentials_lock:
+            session = self.resolve_session(session_id)
+            user = self._state.users.get(session.user_id)
+            device = self._state.devices.get(session.device_id)
+            if (user is None or device is None or not device.active
+                    or device.user_id != session.user_id):
+                raise ServiceError(ErrorCode.INVALID_SESSION)
+            return {
+                "session_id": session.session_id,
+                "user_id": session.user_id,
+                "display_name": user.public_display_name,
+                "device_id": session.device_id,
+                "identifier": user.email or user.login_username,
+            }
+
     def end_session(self, session_id: str) -> None:
         """End only this credential; retain the device and its other sessions."""
         with self._credentials_lock, self._state.persistence_guard():

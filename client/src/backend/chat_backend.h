@@ -65,6 +65,12 @@ public:
     virtual void set_push_handler(PushHandler handler) = 0;
     virtual void start_heartbeat(unsigned interval_ms) = 0;
     virtual void set_timeout_ms(unsigned ms) = 0;
+    virtual LoginResult resume_session(const std::string&, const std::string&) {
+        LoginResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Restoring an account session is unavailable.";
+        return result;
+    }
     virtual AckResult request_current_session_end() {
         return {false, "unsupported_provider", "Requesting session termination is unavailable."};
     }

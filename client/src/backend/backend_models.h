@@ -20,6 +20,8 @@ struct LoginResult {
     std::string device_id;
     std::string error_code;
     std::string error_message;
+    // Preferred login identifier when supplied by authenticated session inspection.
+    std::string identifier;
 };
 
 using RegisterResult = LoginResult;

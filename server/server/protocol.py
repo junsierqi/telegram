@@ -377,6 +377,8 @@ class MessageType(StrEnum):
     REGISTER_RESPONSE = "register_response"
     SESSION_END_REQUEST = "session_end_request"
     SESSION_END_RESPONSE = "session_end_response"
+    SESSION_INFO_REQUEST = "session_info_request"
+    SESSION_INFO_RESPONSE = "session_info_response"
     PROFILE_GET_REQUEST = "profile_get_request"
     PROFILE_UPDATE_REQUEST = "profile_update_request"
     PROFILE_BIO_UPDATE_REQUEST = "profile_bio_update_request"
@@ -825,6 +827,15 @@ class LoginResponsePayload:
     user_id: str
     display_name: str
     device_id: str
+
+
+@dataclass(slots=True)
+class SessionInfoResponsePayload:
+    session_id: str
+    user_id: str
+    display_name: str
+    device_id: str
+    identifier: str
 
 
 @dataclass(slots=True)
@@ -3182,7 +3193,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 if payload.get("conversation_ids") is not None else None
             ),
         )
-    if message_type == MessageType.SESSION_END_REQUEST:
+    if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST):
         if not isinstance(payload, dict) or payload:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return EmptyPayload()

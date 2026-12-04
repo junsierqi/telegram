@@ -48,7 +48,9 @@
 #include "app_desktop/tests/notification_activity_smoke.h"
 #include "app_desktop/tests/secondary_sign_in_smoke.h"
 #include "app_desktop/tests/account_sign_out_smoke.h"
+#include "app_desktop/tests/account_recovery_smoke.h"
 #include "app_desktop/accounts/authentication_controller.h"
+#include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
@@ -413,6 +415,7 @@ struct Args {
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
     bool ui_account_sign_out_smoke = false;
+    bool ui_account_recovery_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3507,6 +3510,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-account-recovery-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_account_recovery_smoke = true;
         } else if (arg == "--ui-account-sign-out-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_account_sign_out_smoke = true;
@@ -9945,7 +9951,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_account_sign_out_smoke) {
+                if (args_.ui_account_recovery_smoke) {
+                    run_account_recovery_workflow_smoke();
+                } else if (args_.ui_account_sign_out_smoke) {
                     run_account_sign_out_workflow_smoke();
                 } else if (args_.ui_secondary_sign_in_smoke) {
                     run_secondary_sign_in_workflow_smoke();
@@ -9980,7 +9988,7 @@ public:
         } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
             QTimer::singleShot(150, this, [this] { connect_and_sync(); });
         } else if (!args_.gui_smoke) {
-            QTimer::singleShot(180, this, [this] { show_login_dialog(); });
+            QTimer::singleShot(180, this, [this] { start_saved_account_or_login(); });
         }
         if (args_.gui_smoke) {
             QTimer::singleShot(250, this, [this] { run_gui_interaction_smoke(); });
@@ -15090,6 +15098,169 @@ private:
     }
 
 
+    bool saved_accounts_enabled() const {
+        return !args_.ui_preview && !args_.gui_smoke &&
+               (!args_.ui_workflow_smoke || args_.ui_account_recovery_smoke) &&
+               desktop_ui::local_passcode_supported();
+    }
+
+    desktop_ui::AccountRegistry account_registry() const {
+        const auto directory = args_.ui_account_recovery_smoke
+            ? qstr(args_.smoke_save_dir)
+            : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        return desktop_ui::AccountRegistry(QDir(directory).filePath("accounts.dat"));
+    }
+
+    bool load_saved_accounts() {
+        if (!saved_accounts_enabled() || local_desktop_locked_) {
+            return false;
+        }
+        if (saved_accounts_loaded_) {
+            return true;
+        }
+        QString error;
+        auto loaded = account_registry().load(local_cache_key_, error);
+        if (!loaded) {
+            statusBar()->showMessage(error, 8000);
+            return false;
+        }
+        saved_accounts_ = std::move(*loaded);
+        saved_accounts_loaded_ = true;
+        return true;
+    }
+
+    bool write_saved_accounts(const desktop_ui::SavedAccountCatalogue& catalogue) {
+        if (!load_saved_accounts()) {
+            return false;
+        }
+        if (local_cache_key_.isEmpty()) {
+            // Never replace a passcode-protected record with a device-only key.
+            if (!local_passcode_record_.isEmpty() || local_passcode_enabled_) {
+                return false;
+            }
+            auto key = desktop_ui::create_local_cache_key();
+            const auto record = desktop_ui::protect_local_cache_key(key);
+            if (record.isEmpty() || !write_local_passcode_record(record)) {
+                desktop_ui::clear_local_passcode_key(key);
+                statusBar()->showMessage("Could not protect your saved accounts.", 8000);
+                return false;
+            }
+            local_passcode_record_ = record;
+            local_cache_key_ = std::move(key);
+        }
+        QString error;
+        if (!account_registry().save(catalogue, local_cache_key_, error)) {
+            statusBar()->showMessage(error, 8000);
+            return false;
+        }
+        saved_accounts_ = catalogue;
+        return true;
+    }
+
+    void remember_authenticated_account(const desktop_ui::AccountActivation& activation) {
+        if (!load_saved_accounts() || activation.connection.provider != "project") {
+            return;
+        }
+        desktop_ui::SavedAccount account{activation.connection, activation.authentication.user_id,
+            activation.authentication.session_id, activation.authentication.display_name,
+            activation.identifier, activation.authentication.device_id};
+        const auto key = desktop_ui::saved_account_key(account);
+        auto updated = saved_accounts_;
+        const auto found = std::find_if(updated.accounts.begin(), updated.accounts.end(), [&](const auto& entry) {
+            return desktop_ui::saved_account_key(entry) == key;
+        });
+        if (found == updated.accounts.end()) {
+            updated.accounts.push_back(std::move(account));
+        } else {
+            *found = std::move(account);
+        }
+        updated.active = key;
+        if (write_saved_accounts(updated)) {
+            active_saved_account_key_ = key;
+        }
+    }
+
+    void forget_saved_account(const QString& key) {
+        if (key.isEmpty() || !load_saved_accounts()) {
+            return;
+        }
+        auto updated = saved_accounts_;
+        std::erase_if(updated.accounts, [&](const auto& entry) {
+            return desktop_ui::saved_account_key(entry) == key;
+        });
+        if (updated.active == key) {
+            updated.active = updated.accounts.empty() ? QString()
+                : desktop_ui::saved_account_key(updated.accounts.front());
+        }
+        write_saved_accounts(updated);
+        if (active_saved_account_key_ == key) {
+            active_saved_account_key_.clear();
+        }
+    }
+
+    void restore_saved_account(const QString& key) {
+        if (account_sign_out_pending() || local_desktop_locked_ || !load_saved_accounts()) {
+            return;
+        }
+        const auto found = std::find_if(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),
+            [&](const auto& entry) { return desktop_ui::saved_account_key(entry) == key; });
+        if (found == saved_accounts_.accounts.end() || (logged_in_ && active_saved_account_key_ == key)) {
+            return;
+        }
+        if (!secondary_sign_in_) {
+            secondary_sign_in_ = std::make_unique<desktop_ui::SecondarySignInController>();
+        }
+        desktop_ui::AccountSignInRequest request;
+        request.connection = found->connection;
+        request.identifier = found->identifier;
+        request.saved_user_id = found->user_id;
+        request.saved_session_id = found->session_id;
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto current = [owner, provider, generation] {
+            return owner && !owner->shutting_down_ && !owner->local_desktop_locked_ &&
+                   owner->client_ == provider && owner->session_generation_ == generation;
+        };
+        desktop_ui::SecondarySignInUi ui;
+        ui.current = current;
+        ui.changed = [owner, current, key](const desktop_ui::AccountSignInProgress& progress) {
+            if (!current()) {
+                return;
+            }
+            owner->setProperty("accountRecoveryWorking", progress.working);
+            owner->setProperty("accountRecoveryError", qstr(progress.error_code));
+            if (progress.working) {
+                owner->statusBar()->showMessage("Connecting to saved account...");
+            } else if (!progress.error.isEmpty()) {
+                if (progress.error_code == "invalid_session") {
+                    owner->forget_saved_account(key);
+                }
+                owner->statusBar()->showMessage(progress.error, 8000);
+                if (!owner->logged_in_) {
+                    owner->show_login_dialog();
+                }
+            }
+        };
+        ui.ready = [owner, current](std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+            if (current() && prepared && prepared->can_activate()) {
+                owner->activate_secondary_account(std::move(prepared));
+            }
+        };
+        secondary_sign_in_->sign_in(std::move(request), std::move(ui));
+    }
+
+    void start_saved_account_or_login() {
+        if (local_desktop_locked_ || logged_in_ || connecting_) {
+            return;
+        }
+        if (load_saved_accounts() && !saved_accounts_.active.isEmpty()) {
+            restore_saved_account(saved_accounts_.active);
+        } else {
+            show_login_dialog();
+        }
+    }
+
     void show_account_drawer() {
         if (local_desktop_locked_) return;
         if (account_drawer_layer_ != nullptr && account_drawer_layer_->isVisible()) {
@@ -15172,6 +15343,21 @@ private:
             return row;
         };
         auto* current_account_row = add_account_row(drawer_display, "online", true);
+        if (load_saved_accounts()) {
+            for (const auto& saved : saved_accounts_.accounts) {
+                const auto key = desktop_ui::saved_account_key(saved);
+                if (key == active_saved_account_key_) {
+                    continue;
+                }
+                const auto label = qstr(saved.display_name.empty() ? saved.identifier : saved.display_name);
+                auto* row = add_account_row(label.isEmpty() ? qstr(saved.user_id) : label, {}, false);
+                row->setProperty("savedAccountKey", key);
+                QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
+                    close_drawer();
+                    restore_saved_account(key);
+                });
+            }
+        }
         auto* add_account_button = add_account_row("Add Account", "switch or add another account", false);
         add_account_button->setObjectName("drawerAddAccountButton"); add_account_button->setProperty("nativeDrawerIcon","add"); add_account_button->setIcon(line_icon("add",24,native_drawer_icon_ink()));
         QObject::connect(current_account_row, &QPushButton::clicked, drawer, [this, close_drawer] {
@@ -16058,6 +16244,8 @@ protected:
         port_->setValue(activation.connection.port);
         tls_->setChecked(activation.connection.tls);
         tls_insecure_->setChecked(activation.connection.insecure_skip_verify);
+        args_.backend_provider = activation.connection.provider;
+        args_.tls_server_name = activation.connection.server_name;
         user_->setText(qstr(activation.identifier));
         password_->clear();
         device_->setText(qstr(activation.authentication.device_id));
@@ -22274,6 +22462,15 @@ protected:
         local_desktop_locked_ = true;
         local_idle_timer_.stop();
         desktop_ui::clear_local_passcode_key(local_cache_key_);
+        if (secondary_sign_in_) {
+            secondary_sign_in_->cancel();
+        }
+        setProperty("accountRecoveryWorking", false);
+        for (auto& account : saved_accounts_.accounts) {
+            std::fill(account.session_id.begin(), account.session_id.end(), '\0');
+        }
+        saved_accounts_ = {};
+        saved_accounts_loaded_ = false;
         if (auto* popup = QApplication::activePopupWidget()) popup->close();
         if (modal_host_) modal_host_->dismissAll();
         if (native_toast_) native_toast_->hide();
@@ -22320,10 +22517,12 @@ protected:
         auto* unlock = new NativeBoxButton("Unlock");
         unlock->setObjectName("localUnlockSubmit");
         style_native_box_button(unlock);
+        unlock->setFixedHeight(34);
         layout->addWidget(unlock, 0, Qt::AlignHCenter);
         auto* reset = new NativeBoxButton("Forgot passcode?");
         reset->setObjectName("resetLocalPasscode");
         style_native_box_button(reset);
+        reset->setFixedHeight(34);
         layout->addWidget(reset, 0, Qt::AlignHCenter);
         layout->addStretch();
         const auto submit = [this, page = QPointer<QWidget>(page), input, error, unlock] {
@@ -22363,7 +22562,7 @@ protected:
                     } else if (guard->connecting_ && !guard->password_->text().isEmpty()) {
                         guard->connect_and_sync();
                     } else {
-                        guard->show_login_dialog();
+                        guard->start_saved_account_or_login();
                     }
                 }, Qt::QueuedConnection);
             }).detach();
@@ -22373,13 +22572,23 @@ protected:
         connect(reset, &QPushButton::clicked, page, [this, page = QPointer<QWidget>(page), error] {
             if (!page || !local_desktop_locked_) return;
             NativeMessageDialog confirmation(this, "Reset local passcode",
-                "Sign out and reset local cache access on this device? You can sign in again to recover messages from the service.",
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Sign out", "Cancel", true);
+                "Reset local access and remove saved accounts on this device? Sign in again to recover messages from the service.",
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Reset", "Cancel", true);
             if (confirmation.exec() != QMessageBox::Yes || !page || !local_desktop_locked_) return;
             if (!write_local_passcode_record({})) {
                 error->setText("Couldn't reset the local passcode.");
                 return;
             }
+            QString account_reset_error;
+            if (saved_accounts_enabled() && !account_registry().forget_all(account_reset_error)) {
+                const bool restored = write_local_passcode_record(local_passcode_record_);
+                error->setText(restored ? account_reset_error
+                    : "Could not reset saved accounts or restore the local key record. Keep this window open and try again.");
+                return;
+            }
+            saved_accounts_ = {};
+            saved_accounts_loaded_ = false;
+            active_saved_account_key_.clear();
             if (client_) finish_local_sign_out();
             connecting_ = false;
             password_->clear();
@@ -25514,6 +25723,7 @@ protected:
     }
 
     void finish_local_sign_out(bool account_deleted = false) {
+        forget_saved_account(active_saved_account_key_);
         if (account_sign_out_) account_sign_out_->cancel();
         setProperty("accountSignOutWorking", false);
         centralWidget()->setEnabled(!local_desktop_locked_);
@@ -25560,7 +25770,7 @@ protected:
         send_->setEnabled(false); attach_->setEnabled(false); voice_->setEnabled(false);
         // Allow delete-on-close callbacks to retire the previous auth surface.
         QTimer::singleShot(0,this,[this,generation=session_generation_] {
-            if (generation==session_generation_ && !logged_in_ && !connecting_) show_login_dialog();
+            if (generation==session_generation_ && !logged_in_ && !connecting_) start_saved_account_or_login();
         });
     }
 
@@ -39156,6 +39366,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return *notification_sound_player_;
     }
 
+    void run_account_recovery_workflow_smoke() {
+        try {
+            desktop_ui::AccountRecoverySmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.primary_sign_in = [this] { connect_for_direct_workflow_smoke(); };
+            actions.restore = [this] { start_saved_account_or_login(); };
+            actions.open_add_account = [this] {
+                drawer_accounts_expanded_ = true;
+                show_account_drawer();
+                auto* add = account_drawer_->findChild<QPushButton*>("drawerAddAccountButton");
+                if (!add) {
+                    throw std::runtime_error("Actual drawer Add Account row missing");
+                }
+                add->click();
+            };
+            actions.open_drawer = [this]() -> QWidget* {
+                drawer_accounts_expanded_ = true;
+                show_account_drawer();
+                return account_drawer_;
+            };
+            actions.login = [this] { return login_dialog_.data(); };
+            actions.current_user = [this] { return store_.current_user_id(); };
+            actions.logged_in = [this] { return logged_in_; };
+            actions.sign_out = [this] { begin_account_sign_out(); };
+            actions.lock_fixture = [this] {
+                auto setup = desktop_ui::create_local_passcode(QStringLiteral("Owned-passcode-112"), local_cache_key_);
+                if (!setup || !write_local_passcode_record(setup->record)) {
+                    throw std::runtime_error("Owned passcode fixture could not be installed");
+                }
+                local_passcode_record_ = setup->record;
+                desktop_ui::clear_local_passcode_key(setup->key);
+                local_passcode_enabled_ = true;
+                lock_local_desktop();
+            };
+            desktop_ui::verify_account_recovery(actions);
+            std::cout << "[ok] actual saved-account restart/switch/protection workflow\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop saved-account workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_account_sign_out_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -39200,6 +39454,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                        display_name_->text() == display;
             };
             actions.open_secondary = [this] {
+                drawer_accounts_expanded_ = true;
                 show_account_drawer();
                 auto* add = account_drawer_->findChild<QPushButton*>("drawerAddAccountButton");
                 if (!add) {
@@ -50171,6 +50426,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
         active_account_connection_ = activation.connection;
+        active_saved_account_key_.clear();
         const auto generation = session_generation_;
         client_ = activation.provider;
         if (active_prepared_session_ && active_prepared_session_->provider() != client_) {
@@ -50248,6 +50504,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         refresh_devices();
         refresh_contacts();
         request_header_account_features();
+        remember_authenticated_account(activation);
     }
 
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
@@ -54777,6 +55034,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::unique_ptr<desktop_ui::SecondarySignInController> secondary_sign_in_;
     std::unique_ptr<desktop_ui::AccountSignOutController> account_sign_out_;
     std::optional<desktop_ui::AccountConnection> active_account_connection_;
+    desktop_ui::SavedAccountCatalogue saved_accounts_;
+    QString active_saved_account_key_;
+    bool saved_accounts_loaded_ = false;
     std::unique_ptr<desktop_ui::PreparedAccountSession> active_prepared_session_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;

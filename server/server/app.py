@@ -84,6 +84,7 @@ from .protocol import (
     EmailAddressUpdateRequestPayload,
     EmailAddressUpdateResponsePayload,
     LoginResponsePayload,
+    SessionInfoResponsePayload,
     RegisterRequestPayload,
     RegisterResponsePayload,
     ProfileResponsePayload,
@@ -2869,6 +2870,20 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.SESSION_INFO_REQUEST:
+            try:
+                identity = self.auth_service.session_info(session_id)
+                return make_response(
+                    MessageType.SESSION_INFO_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id,
+                    payload=SessionInfoResponsePayload(**identity),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.SESSION_END_REQUEST:

@@ -86,9 +86,38 @@ Owned PostgreSQL and Linux/Windows Qt-disabled builds are separate checks.
 against an owned SQLite service, including failures, factor retry, cancellation,
 late responses, modal ownership, candidate cleanup and stale message completion.
 
-These are separate from complete saved-account lists, secure persistent session
-recovery, inactive-account notifications and independent windows. Those remain
-required desktop work. Whole-page visual parity, native Android/iOS, official
+Saved-account recovery is developed through `SESSION_INFO_REQUEST`, the optional
+Qt-free SDK `resume_session()` operation and the desktop `AccountRegistry`.
+Inspection returns only the authenticated session's authoritative user, device,
+display name and current email/legacy login identifier. It never creates another
+credential. The SDK rejects mismatched identity and never replaces an already-bound
+working client. Failed or cancelled recovery disconnects its candidate without
+revoking the existing credential; abandoned newly created login credentials retain
+the separate termination policy above.
+
+Windows account catalogues use the existing DPAPI protection and local passcode key.
+The entire bounded JSON catalogue is sealed with an internal versioned context;
+credentials and connection metadata are not stored in plaintext preferences. Account
+identity combines immutable accepted provider/host/port/TLS configuration with the
+actual user ID, so email changes preserve identity and different origins stay separate.
+Atomic writes reject malformed/duplicate accounts and report persistence errors.
+A locked desktop does not open the catalogue or initiate saved-session recovery.
+Forgotten-passcode reset explicitly removes the local saved-account catalogue.
+If removal fails, the previous protected key record is restored and the lock stays
+visible with an error; the old catalogue remains intact. Successful reset permits
+a fresh sign-in to create usable protected storage. This local reset does not claim
+remote revocation of unreadable saved credentials; other authorized clients can
+manage those device/session authorizations.
+Unsupported operating systems have no plaintext persistence fallback; their native
+secure stores and the non-Windows TLS transport remain mandatory portability work.
+
+`validate_session_resume.py` checks real JSON/SQLite authority and the actual SDK.
+`validate_desktop_account_recovery.py` drives the native account drawer, real sign-in,
+process restart, saved-session switching and explicit logout against owned SQLite/TCP.
+It separately labels Windows cryptographic corruption/key/passcode fixtures. Passing
+this bounded workflow does not establish inactive-account notifications or independent
+windows; those remain required desktop work. Acceptance evidence must be produced
+for both the actual working tree and the isolated full-index candidate. Whole-page visual parity, native Android/iOS, official
 provider connectivity, hosted CI and Wallet stage four are not inferred from this
 bounded sign-in path. Preserve user previews and verify both the actual working
 tree and full-index commit candidate before accepting a milestone.

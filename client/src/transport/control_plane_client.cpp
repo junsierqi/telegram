@@ -573,6 +573,57 @@ LoginResult ControlPlaneClient::login_with_two_factor(const std::string& usernam
     return result;
 }
 
+LoginResult ControlPlaneClient::resume_session(const std::string& session_id, const std::string& expected_user_id) {
+    LoginResult result;
+    if (!session_id_.empty() || !user_id_.empty() || session_id.empty() || expected_user_id.empty() ||
+        session_id.size() > 1024 || expected_user_id.size() > 256) {
+        result.error_code = "invalid_input_payload";
+        result.error_message = "Use a separate connection and valid saved account identity.";
+        return result;
+    }
+    if (!is_connected()) {
+        result.error_code = "transport_error";
+        result.error_message = "Connect to the saved account server before restoring it.";
+        return result;
+    }
+    bind_authenticated_session(session_id, expected_user_id);
+    const auto failed = [&](const std::string& code, const std::string& message) {
+        disconnect();
+        bind_authenticated_session({}, {});
+        LoginResult failure;
+        failure.error_code = code.empty() ? "bad_response" : code;
+        failure.error_message = message.empty() ? "Could not verify the saved account. Try again." : message;
+        return failure;
+    };
+    const auto response = send_and_wait("session_info_request", "{}");
+    if (!response) {
+        return failed("transport_error", "Could not verify the saved account. Try again.");
+    }
+    const auto payload = parse_payload(*response);
+    if (!payload) {
+        return failed("bad_response", "The account server returned invalid session metadata.");
+    }
+    if (extract_type(*response) != "session_info_response") {
+        return failed(extract_string(*payload, "code"), extract_string(*payload, "message"));
+    }
+    for (const auto* name : {"session_id", "user_id", "device_id", "display_name", "identifier"}) {
+        const auto* field = find_member(*payload, name);
+        if (!field || !field->is_string()) {
+            return failed("bad_response", "The account server returned invalid session metadata.");
+        }
+    }
+    result.session_id = extract_string(*payload, "session_id");
+    result.user_id = extract_string(*payload, "user_id");
+    result.device_id = extract_string(*payload, "device_id");
+    result.display_name = extract_string(*payload, "display_name");
+    result.identifier = extract_string(*payload, "identifier");
+    if (result.session_id != session_id || result.user_id != expected_user_id || result.device_id.empty()) {
+        return failed("bad_response", "The saved credential does not match the verified account.");
+    }
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::request_current_session_end() {
     const auto response = send_and_wait("session_end_request", "{}");
     auto result = parse_ack_response(response, "session_end_response");

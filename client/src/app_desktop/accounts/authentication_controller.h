@@ -27,6 +27,8 @@ struct AccountSignInRequest {
     std::string password;
     std::string device_id;
     std::string two_factor_code;
+    std::string saved_session_id;
+    std::string saved_user_id;
 };
 
 struct AccountSignInProgress {

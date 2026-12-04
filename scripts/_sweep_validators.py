@@ -58,6 +58,8 @@ BINARY_ARGUMENTS = {
     "validate_desktop_notification_activity.py": "app_desktop",
     "validate_desktop_secondary_sign_in.py": "app_desktop",
     "validate_desktop_account_sign_out.py": "app_desktop",
+    "validate_desktop_account_recovery.py": "app_desktop",
+    "validate_session_resume.py": "session_resume_test",
     "validate_desktop_message_anchor.py": "app_desktop",
     "validate_desktop_message_deletion.py": "app_desktop",
     "validate_desktop_cold_session_end.py": "app_desktop",
@@ -75,6 +77,7 @@ COMMAND_TIMEOUTS = {
 # (or via WSL interop when a Windows .exe happens to be present, which the
 # harness still treats as Windows runtime).
 NEEDS_PLATFORM = {
+    "validate_desktop_account_recovery.py": {"win32"},
     "validate_cpp_tls_client.py": {"win32"},
     "validate_windows_installer.py": {"win32"},
 }

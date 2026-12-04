@@ -131,6 +131,14 @@ QByteArray unlock_local_passcode(QByteArrayView record, QStringView passcode) {
 #endif
 }
 
+QByteArray create_local_cache_key() {
+#ifdef Q_OS_WIN
+    return random_bytes(KeySize);
+#else
+    return {};
+#endif
+}
+
 QByteArray protect_local_cache_key(QByteArrayView key) {
 #ifdef Q_OS_WIN
     if (key.size() != KeySize) return {};

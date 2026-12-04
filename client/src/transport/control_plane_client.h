@@ -113,6 +113,7 @@ public:
                                                const std::string& password,
                                                const std::string& display_name,
                                                const std::string& device_id);
+    [[nodiscard]] LoginResult resume_session(const std::string& session_id, const std::string& expected_user_id) override;
     [[nodiscard]] AckResult request_current_session_end() override;
     [[nodiscard]] AckResult end_current_session() override;
     [[nodiscard]] AckResult request_email_registration_code(const std::string& email) override;

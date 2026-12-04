@@ -1,0 +1,244 @@
+"""Verify actual desktop account persistence and switching against owned SQLite/TCP."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from scripts.validate_connection_resume import local_server
+from server.server.app import ServerApplication
+from server.server.protocol import ErrorCode, ServiceError
+
+CASES = ("success", "failed-switch", "revoked", "locked", "cancel-switch", "reset", "reset-write-failure")
+
+
+def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
+           theme: str, expected_qt: str | None) -> None:
+    sources = ["scripts/validate_desktop_account_recovery.py", "client/src/app_desktop/main.cpp",
+               "client/src/app_desktop/accounts/account_registry.cpp",
+               "client/src/app_desktop/accounts/account_registry.h",
+               "client/src/app_desktop/accounts/authentication_controller.cpp",
+               "client/src/app_desktop/accounts/authentication_controller.h",
+               "client/src/app_desktop/desktop_local_passcode.cpp",
+               "client/src/app_desktop/desktop_local_passcode.h",
+               "client/src/app_desktop/tests/account_recovery_smoke.cpp",
+               "client/src/app_desktop/tests/account_recovery_smoke.h",
+               "client/src/transport/control_plane_client.cpp",
+               "server/server/services/auth.py", "server/server/protocol.py", "server/server/app.py"]
+    hashes = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
+    binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
+    assert all((ROOT / name).stat().st_mtime_ns <= binary.stat().st_mtime_ns
+               for name in sources if name.endswith((".cpp", ".h"))), "Rebuild account recovery inputs"
+    evidence.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
+    if qt_bin:
+        env["PATH"] = str(qt_bin) + os.pathsep + env.get("PATH", "")
+        env["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
+        env["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
+    with tempfile.TemporaryDirectory(prefix="account-recovery-") as temporary:
+        directory = Path(temporary)
+        capture = directory / "ui"
+        preferences = capture / "Telegram-like"
+        preferences.mkdir(parents=True)
+        settings = preferences / "app_desktop_workflow_test.ini"
+        settings.write_text("[appearance]\ntheme_name=" + ("Tinted" if theme == "dark" else "Classic") + "\n",
+                            encoding="utf-8")
+        storage = {"db_file": str(directory / "service.sqlite3")}
+        app = ServerApplication(**storage)
+        app.state.users["u_bob"].email = "recovery-bob@example.test"
+        app.state.save_runtime_state()
+        current_phase = "seed"
+        failed_sync = False
+        recoveries = 0
+        versions: list[tuple[str, str]] = []
+        ended: list[str] = []
+        dispatch_original = app.dispatch
+        release_recovery = threading.Event()
+        cancelled_disconnected = threading.Event()
+        held_session = ""
+        held_until_cancellation = False
+        unregister_original = app.connection_registry.unregister
+        register_original = app.connection_registry.register
+        recovery_writer = None
+
+        def register(session_id, writer):
+            nonlocal recovery_writer
+            register_original(session_id, writer)
+            if session_id == held_session and release_recovery.is_set():
+                recovery_writer = writer
+
+        app.connection_registry.register = register
+
+        def unregister(session_id, writer=None):
+            unregister_original(session_id, writer)
+            if (session_id == held_session and recovery_writer is not None
+                    and writer is recovery_writer and release_recovery.is_set()):
+                cancelled_disconnected.set()
+
+        app.connection_registry.unregister = unregister
+
+        def dispatch(message, **options):
+            nonlocal failed_sync, recoveries, held_session
+            if message.get("type") == "session_info_request":
+                recoveries += 1
+            if (current_phase == "failed-switch" and message.get("type") == "conversation_sync"
+                    and message.get("actor_user_id") == "u_alice"):
+                failed_sync = True
+                with patch.object(app.chat_service, "sync_for_user_since",
+                                  side_effect=ServiceError(ErrorCode.UNKNOWN, "Owned recovery sync failure.")):
+                    return dispatch_original(message, **options)
+            response = dispatch_original(message, **options)
+            if (current_phase == "cancel-switch" and message.get("type") == "session_info_request"
+                    and message.get("actor_user_id") == "u_alice"):
+                assert not release_recovery.is_set(), "Recovery barrier was released before cancellation"
+                held_session = message["session_id"]
+                (capture / "account-recovery-request-held").write_text("ready", encoding="utf-8")
+                assert release_recovery.wait(35), "Owned recovery cancellation barrier timed out"
+            if message.get("type") == "session_end_request" and response.get("type") == "session_end_response":
+                ended.append(message.get("session_id", ""))
+            return response
+
+        app.dispatch = dispatch
+        with local_server(app) as address:
+            def launch(phase: str) -> None:
+                nonlocal current_phase, held_until_cancellation
+                current_phase = phase
+                release_recovery.clear()
+                (capture / "account-recovery-input.json").write_text(json.dumps({"phase": phase, "case": scenario}), encoding="utf-8")
+                command = [str(binary.resolve()), "--ui-account-recovery-smoke", "--host", address[0],
+                           "--port", str(address[1]), "--user", "alice", "--password", "alice_pw",
+                           "--device", "account-recovery-desktop", "--cache-file", "",
+                           "--smoke-save-dir", str(capture)]
+                log = evidence / (phase + ".log")
+                with log.open("wb") as output:
+                    child = subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT)
+                    try:
+                        if phase == "locked":
+                            deadline = time.monotonic() + 35
+                            while not (capture / "account-recovery-locked").exists():
+                                assert child.poll() is None and time.monotonic() < deadline, "Startup lock not shown"
+                                time.sleep(.005)
+                            assert recoveries == 0, "Locked startup sent the protected saved credential"
+                            (capture / "account-recovery-lock-checked").write_text("ready", encoding="utf-8")
+                        if phase == "cancel-switch":
+                            deadline = time.monotonic() + 35
+                            while not (capture / "account-recovery-cancelled").exists():
+                                assert child.poll() is None and time.monotonic() < deadline, "Native cancellation missing"
+                                time.sleep(.005)
+                            assert held_session and not release_recovery.is_set()
+                            held_until_cancellation = True
+                            release_recovery.set()
+                            assert cancelled_disconnected.wait(15), "Cancelled SDK connection did not actually close"
+                            with app._access_state():
+                                assert app.auth_service.resolve_session(held_session).user_id == "u_alice"
+                            assert not ended, "Cancelling restore revoked an existing saved credential"
+                            (capture / "account-recovery-cancel-checked").write_text("ready", encoding="utf-8")
+                        code = child.wait(timeout=110)
+                    finally:
+                        if phase == "cancel-switch":
+                            release_recovery.set()
+                        if child.poll() is None:
+                            child.terminate()
+                            child.wait(timeout=15)
+                text = re.sub(r"sess_[A-Za-z0-9_-]+", "<credential>",
+                              log.read_text(encoding="utf-8", errors="replace"))
+                log.write_text(text, encoding="utf-8")
+                for picture in capture.glob("*.png"):
+                    (evidence / picture.name).write_bytes(picture.read_bytes())
+                assert code == 0, text[-7000:]
+                assert (capture / ("account-recovery-passed-" + phase)).exists()
+                version = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", text)
+                assert version and version[1] == version[2]
+                assert expected_qt is None or version[1] == expected_qt
+                versions.append((version[1], version[2]))
+
+            launch("seed")
+            with app._access_state():
+                initial = dict(app.state.sessions)
+            assert len(initial) == 2, "Actual initial account logins did not create exactly two credentials"
+            assert not ended, "Adding an account ended the previous saved account"
+            secrets = ("alice_pw", "bob_pw", *initial)
+            assert all(secret.encode() not in (capture / "accounts.dat").read_bytes() for secret in secrets)
+            assert all(secret not in settings.read_text(encoding="utf-8-sig") for secret in secrets)
+            if scenario == "revoked":
+                token = next(token for token, session in initial.items() if session.user_id == "u_bob")
+                app.auth_service.end_session(token)
+            launch(scenario)
+            with app._access_state():
+                remaining = dict(app.state.sessions)
+            if scenario == "reset":
+                added = set(remaining) - set(initial)
+                assert len(added) == 1 and set(initial) <= set(remaining) and not ended
+                assert remaining[next(iter(added))].user_id == "u_alice" and recoveries == 0
+            else:
+                assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
+            if scenario in ("success", "locked", "reset-write-failure"):
+                assert len(remaining) == 1 and len(ended) == 1
+                assert all(session.user_id == "u_bob" for session in remaining.values())
+                assert recoveries == 3
+            elif scenario in ("failed-switch", "cancel-switch"):
+                assert set(remaining) == set(initial) and not ended
+                assert failed_sync == (scenario == "failed-switch")
+                assert recoveries == 2
+            elif scenario == "revoked":
+                assert len(remaining) == 1 and not ended and recoveries == 1
+                assert all(session.user_id == "u_alice" for session in remaining.values())
+        private_values = ("alice_pw", "bob_pw", "Owned-passcode-112", *initial, *remaining)
+        local_settings = settings.read_text(encoding="utf-8-sig")
+        assert all(value not in local_settings for value in private_values), "Local settings exposed a secret"
+        if (capture / "accounts.dat").exists():
+            encrypted = (capture / "accounts.dat").read_bytes()
+            assert all(value.encode() not in encrypted for value in private_values), "Account file exposed a secret"
+        persisted = ServerApplication(**storage)
+        assert set(persisted.state.sessions) == set(remaining), "Durable account sessions differ"
+        assert hashes == {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in sources}
+        assert binary_hash == hashlib.sha256(binary.read_bytes()).hexdigest()
+        (evidence / "verification.json").write_text(json.dumps({
+            "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite/Windows-DPAPI",
+            "source_sha256": hashes, "binary_sha256": binary_hash, "recoveries": recoveries,
+            "new_credentials_during_recovery": 0, "ended_credentials": len(ended),
+            "cancelled_existing_credential_retained": scenario == "cancel-switch",
+            "cancelled_candidate_connection_closed": cancelled_disconnected.is_set(),
+            "recovery_reply_held_until_cancellation": held_until_cancellation,
+            "credentials_added_after_local_reset": int(scenario == "reset"),
+            "durable_remaining_credentials": len(remaining), "expected_qt": expected_qt,
+            "compiled_qt": versions[-1][0], "runtime_qt": versions[-1][1],
+            "process_qt_versions": versions,
+            "background_accounts_accepted": False, "multiple_windows_accepted": False,
+            "whole_application_ui_accepted": False,
+        }, indent=2) + "\n", encoding="utf-8")
+    print("[ok] actual saved account recovery", scenario, theme)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--qt-bin", type=Path, default=os.environ.get("TELEGRAM_QT_BIN"))
+    parser.add_argument("--evidence-dir", type=Path)
+    parser.add_argument("--expected-qt-version")
+    parser.add_argument("--case", choices=(*CASES, "all"), default="all")
+    parser.add_argument("--theme", choices=("light", "dark"), default="light")
+    args = parser.parse_args()
+    if sys.platform != "win32":
+        parser.error("Windows DPAPI account recovery acceptance requires Windows")
+    with tempfile.TemporaryDirectory(prefix="account-recovery-evidence-") as temporary:
+        for scenario in CASES if args.case == "all" else (args.case,):
+            verify(args.binary, args.qt_bin, (args.evidence_dir or Path(temporary)) / scenario,
+                   scenario, args.theme, args.expected_qt_version)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
