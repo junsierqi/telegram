@@ -17,12 +17,14 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QSettings>
+#include <QGraphicsOpacityEffect>
 #include <QTimer>
 #include <QPushButton>
 #include <QThread>
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
+#include <sstream>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -145,6 +147,31 @@ void verify_protected_pending_cache(const AccountRecoverySmokeActions& actions, 
     require(found, "Actual protected cache lost the exact pending ID/body");
 }
 
+void verify_first_authenticated_cache(const AccountRecoverySmokeActions& actions, const QDir& folder) {
+    require(bool(actions.cache_path) && bool(actions.cached_store) && !actions.cache_path().isEmpty(),
+            "First authenticated cache adapter was unavailable");
+    QFile file(actions.cache_path());
+    require(file.open(QIODevice::ReadOnly), "First authenticated cache was not written");
+    const auto bytes = file.readAll();
+    const auto record = QSettings().value("security/localCacheKeyRecord").toByteArray();
+    auto key = restore_local_cache_key(record);
+    require(key.size() == 32, "First authenticated cache protection key was unavailable");
+    auto plaintext = open_local_cache(bytes, key);
+    clear_local_passcode_key(key);
+    require(plaintext.has_value(), "First authenticated cache was persisted without its owned protection");
+    telegram_like::client::chat::ChatStore snapshot;
+    snapshot.set_account_scope(actions.cached_store().account_scope());
+    std::istringstream input(plaintext->toStdString());
+    clear_local_passcode_key(*plaintext);
+    require(snapshot.load_from_stream(input) && snapshot.current_user_id() == "u_alice" &&
+                actions.current_user() == "u_alice" && !snapshot.conversation_view().empty() &&
+                snapshot.conversation_view().size() == actions.cached_store().conversation_view().size(),
+            "First authenticated protected cache did not match the current actor/scope/model");
+    QFile evidence(folder.filePath("account-cache-first-authenticated.protected"));
+    require(evidence.open(QIODevice::WriteOnly) && evidence.write(bytes) == bytes.size(),
+            "First authenticated protected cache evidence failed");
+}
+
 void verify_protected_registry(const QDir& folder) {
     const auto key = create_local_cache_key();
     const auto wrong_key = create_local_cache_key();
@@ -223,11 +250,14 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
             throw;
         }
         assert_user("u_alice");
+        const auto scenario = config.value("case").toString();
+        if (scenario == "cached-pending" || scenario == "cached-pending-locked") {
+            verify_first_authenticated_cache(actions, folder);
+        }
         actions.open_add_account();
         submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
         assert_user("u_bob");
         capture("account-recovery-added");
-        const auto scenario = config.value("case").toString();
         if (scenario == "cached-pending" || scenario == "cached-pending-locked") {
             require(bool(actions.send_cached_text), "Native cache Send adapter missing");
             actions.send_cached_text(QStringLiteral("conv_alice_bob"), QString::fromLatin1(cached_pending_text));
@@ -446,6 +476,19 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                     actions.open_add_account();
                     submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");
                     assert_user("u_bob");
+                    auto* feedback = actions.host->findChild<QLabel*>("nativeToast");
+                    const bool error_visible = wait_for([&] {
+                        if (!feedback || !feedback->isVisible() ||
+                            feedback->text() != "Could not save the accounts. The existing file was kept.") {
+                            return false;
+                        }
+                        const auto* opacity = qobject_cast<QGraphicsOpacityEffect*>(feedback->graphicsEffect());
+                        return opacity && opacity->opacity() >= .99;
+                    });
+                    if (!error_visible) {
+                        capture("account-recovery-replacement-feedback-failure");
+                        throw std::runtime_error("Account write failure was not visible in its native feedback");
+                    }
                     require(vault.open(QIODevice::ReadOnly) && vault.readAll() == retained,
                             "Owned deny-delete handle did not preserve the original catalogue");
                     vault.close();

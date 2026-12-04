@@ -74,3 +74,23 @@ adapters and platform encryption under owned temporary roots. Its seeded model i
 a filesystem fixture, not evidence of service integration or complete UI parity.
 The separate cached-pending recovery cases cover real Send/SDK/service/process
 restart and the local passcode gate.
+
+Authenticated activation initializes the existing account protection key before
+its first cache save. This avoids leaving a plain initial snapshot on disk until
+a later send or shutdown. A native first-login observation reproduced that gap
+with only Alice authenticated, the key record present, and Bob's authentication
+held before mutation while the window remained open.
+
+Both cached recovery cases now open the first snapshot with the owned native key
+and check its exact scope, Alice actor and current model immediately after primary
+login, before adding Bob, sending or exiting. The driver retains the sealed first
+snapshot and hashes alongside the existing protected pending/restart proof.
+This preserves the existing unsupported-platform/key-creation failure policy;
+it does not claim universal encryption on platforms without protected storage.
+
+The dedicated native account-recovery test enables the existing production toast
+path. Its replacement-write-failure case checks the real error label is visible
+with settled opacity and that the old vault file is retained, then verifies logout
+retires the active account and preserves the other one. The hidden debug status
+summary is not the user-facing error indicator. Other generic workflow tests keep
+their existing toast suppression; no new feedback framework or public API is needed.

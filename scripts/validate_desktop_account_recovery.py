@@ -31,6 +31,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
            theme: str, expected_qt: str | None) -> None:
     sources = ["scripts/validate_desktop_account_recovery.py", "client/src/app_desktop/main.cpp",
                "client/src/chat/chat_store.cpp", "client/src/chat/chat_store.h",
+               "client/src/storage/chat_cache.cpp", "client/src/storage/chat_cache.h",
+               "client/cmake/DesktopApplication.cmake",
                "client/src/app_desktop/accounts/account_registry.cpp",
                "client/src/app_desktop/accounts/account_registry.h",
                "client/src/app_desktop/accounts/authentication_controller.cpp",
@@ -237,6 +239,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             assert all(secret.encode() not in (capture / "accounts.dat").read_bytes() for secret in secrets)
             assert all(secret not in settings.read_text(encoding="utf-8-sig") for secret in secrets)
             if scenario in CACHE_CASES:
+                first_cache = (capture / "account-cache-first-authenticated.protected").read_bytes()
+                assert first_cache.startswith(b"TLCC\x01"), "First authenticated snapshot was not sealed"
+                assert all(secret.encode() not in first_cache for secret in secrets)
+                (evidence / "first-authenticated-chat-cache.protected").write_bytes(first_cache)
                 metadata = json.loads((capture / "account-cache-seed.json").read_text(encoding="utf-8"))
                 cache_path = Path(metadata["cache_file"]).resolve()
                 assert cache_path.is_relative_to(capture.resolve()) and cache_path.is_file()
@@ -315,7 +321,14 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "recovery_reply_held_until_cancellation": held_until_cancellation,
             "credentials_added_after_local_reset": int(scenario == "reset"),
             "replacement_write_failure_retired_locally": scenario == "credential-save-failure",
+            "credential_write_failure_visible": scenario == "credential-save-failure",
             "cache_io_enabled": scenario in CACHE_CASES,
+            "first_authenticated_cache_protected": scenario in CACHE_CASES,
+            "first_authenticated_cache_before_secondary_login": scenario in CACHE_CASES,
+            "first_authenticated_cache_actor": "u_alice" if scenario in CACHE_CASES else "",
+            "first_authenticated_cache_sha256": (
+                hashlib.sha256(first_cache).hexdigest() if scenario in CACHE_CASES else ""
+            ),
             "cached_pending_survived_verified_full_sync": scenario in CACHE_CASES,
             "cached_pending_send_requests": pending_send_count,
             "pending_fault_injected": pending_fault_injected,

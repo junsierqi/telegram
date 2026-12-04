@@ -9930,7 +9930,7 @@ public:
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
         QObject::connect(statusBar(),&QStatusBar::messageChanged,this,[this](const QString& message) {
-            if(args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message.startsWith("Waiting for network")) return;
+            if(args_.gui_smoke || args_.preview_smoke || (args_.ui_workflow_smoke && !args_.ui_account_recovery_smoke) || message.isEmpty() || message.startsWith("Connected") || message.startsWith("Disconnected") || message.startsWith("Connecting") || message.startsWith("Waiting for network")) return;
             show_native_toast(message);
         });
         statusBar()->showMessage("Disconnected");
@@ -50525,6 +50525,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         remembered.remove(QStringLiteral("auth/password"));
         remembered.setValue(QStringLiteral("auth/display_name"), qstr(activation.authentication.display_name));
         remembered.setValue(QStringLiteral("auth/device"), qstr(activation.authentication.device_id));
+        // Initialize the owned protection key before persisting the first snapshot.
+        remember_authenticated_account(activation);
         save_cache();
         render_store();
         draft_sync_supported_ = activation.drafts.ok;
@@ -50563,7 +50565,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         refresh_devices();
         refresh_contacts();
         request_header_account_features();
-        remember_authenticated_account(activation);
     }
 
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
