@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QScopeGuard>
 #include <QTemporaryDir>
+#include <algorithm>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -36,7 +37,28 @@ int main(int argc,char** argv){
     QCoreApplication app(argc,argv);const auto args=app.arguments();
     try{
         if(args.size()==4&&args[1]=="--read-helper"){
-            chat::ChatStore store;store.set_account_scope(args[3].toStdString());require(storage::load_chat_cache(store,args[2])&&store.current_user_id()=="opaque-user-not-entered-name"&&store.conversation_view().size()==1,"Own helper could not reopen native cache");return 0;
+            chat::ChatStore store;
+            store.set_account_scope(args[3].toStdString());
+            require(storage::load_chat_cache(store, args[2]) &&
+                        store.current_user_id() == "opaque-user-not-entered-name" &&
+                        store.conversation_view().size() == 1,
+                    "Own helper could not reopen native cache");
+            const auto& old_messages = store.conversation_view().front().messages;
+            const auto pending = std::find_if(old_messages.begin(), old_messages.end(), [](const auto& message) {
+                return message.text == "pending retry";
+            });
+            require(pending != old_messages.end(), "Own helper lost the saved pending retry");
+            const auto pending_id = pending->message_id;
+            const auto old_count = old_messages.size();
+            const auto next_id = store.add_pending_message("cache-peer", "After process restart", 1700000002000);
+            const auto& updated = store.conversation_view().front().messages;
+            require(next_id != pending_id && updated.size() == old_count + 1 &&
+                        std::any_of(updated.begin(), updated.end(), [&](const auto& message) {
+                            return message.message_id == pending_id && message.text == "pending retry" &&
+                                   message.delivery_state == "failed";
+                        }),
+                    "Own process cache reopen replaced the saved pending message");
+            return 0;
         }
         require(args.size()==2&&QDir::isAbsolutePath(args[1]),"Expected owned artifact directory");QTemporaryDir temporary(QDir(args[1]).filePath("chat-cache-XXXXXX"));require(temporary.isValid(),"Owned cache root failed");const QDir dir(temporary.path());
         const QString scope="[\"project\",\"tcp\",\"cache-fixture.invalid\",8787,\"\",\"entered-alias\"]";

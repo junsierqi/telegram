@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
+#include <sstream>
 #include <type_traits>
 
 namespace chat=telegram_like::client::chat;
@@ -17,10 +19,134 @@ backend::SyncResult fixture(){
     auto third=first;third.message_id="opaque_x";third.text="third needle";third.created_at_ms+=2000;
     conversation.messages={first,second,third};conversation.read_markers={{"blake","opaque_z"},{"charlie","unknown_later_looking_id"},{"blake","opaque_z"}};result.conversations.push_back(conversation);return result;
 }
+
+const chat::Message& cached_message(const chat::ChatStore& store, const std::string& room, const std::string& id) {
+    for (const auto& conversation : store.conversation_view()) {
+        if (conversation.conversation_id != room) {
+            continue;
+        }
+        for (const auto& message : conversation.messages) {
+            if (message.message_id == id) {
+                return message;
+            }
+        }
+    }
+    throw std::runtime_error("Expected pending cache message missing");
+}
+
+void verify_pending_cache_recovery(const std::string& path) {
+    chat::ChatStore original;
+    original.set_account_scope("pending-recovery");
+    original.set_current_user("alice");
+    original.ensure_local_conversation("pending-room", "Pending room", {"alice", "bob"});
+    original.ensure_local_conversation("other-room", "Other room", {"alice", "bob"});
+    const auto text = original.add_pending_message("pending-room", "Text before restart", 1000, "reply-target");
+    original.fail_pending_message("pending-room", text, "Previous connection lost");
+    backend::MessageSendOptions options;
+    options.silent = true;
+    options.reply_to_message_id = text;
+    const auto attachment = original.add_pending_attachment_message(
+        "pending-room", "Caption before restart", "retained.txt", "text/plain", 23, 2000, {}, options);
+    const auto other = original.add_pending_message("other-room", "Other room pending", 3000);
+    require(original.save_to_file(path), "Pending cache file save failed");
+
+    chat::ChatStore restored;
+    restored.set_account_scope("pending-recovery");
+    restored.set_current_user("alice");
+    require(restored.load_from_file(path), "Pending cache file reopen failed");
+    const auto added = restored.add_pending_message("pending-room", "Text after restart", 4000);
+    require(added != text && added != attachment && added != other,
+            "Cache restore reused an occupied local pending ID");
+    const auto added_attachment = restored.add_pending_attachment_message("pending-room", "Caption after restart",
+                                                                          "new.txt", "text/plain", 17, 5000);
+    require(added_attachment != text && added_attachment != attachment && added_attachment != other &&
+                added_attachment != added,
+            "Attachment after cache restore reused an occupied local pending ID");
+    require(cached_message(restored, "pending-room", text).text == "Text before restart" &&
+                cached_message(restored, "pending-room", text).reply_to_message_id == "reply-target" &&
+                cached_message(restored, "other-room", other).text == "Other room pending",
+            "New pending work replaced restored text or its reply reference");
+    const auto& saved_attachment = cached_message(restored, "pending-room", attachment);
+    require(saved_attachment.filename == "retained.txt" && saved_attachment.silent &&
+                saved_attachment.reply_to_message_id == text,
+            "New pending work changed restored attachment metadata/options");
+    restored.fail_pending_message("pending-room", added, "New connection lost");
+    require(cached_message(restored, "pending-room", text).delivery_error == "Previous connection lost" &&
+                cached_message(restored, "pending-room", added).delivery_error == "New connection lost" &&
+                cached_message(restored, "pending-room", attachment).delivery_state == "pending",
+            "Failure after cache restore changed another pending message");
+    backend::MessageResult ack;
+    ack.ok = true;
+    ack.message_id = "server-ack-for-old-text";
+    ack.sender_user_id = "alice";
+    ack.text = "Text before restart";
+    ack.created_at_ms = 1000;
+    restored.resolve_pending_message("pending-room", text, ack);
+    require(cached_message(restored, "pending-room", ack.message_id).text == "Text before restart" &&
+                cached_message(restored, "pending-room", added).text == "Text after restart" &&
+                cached_message(restored, "pending-room", attachment).filename == "retained.txt",
+            "ACK after restore resolved another local pending message");
+
+    std::ostringstream serialized;
+    require(restored.save_to_stream(serialized), "Pending stream save failed");
+    chat::ChatStore again;
+    again.set_account_scope("pending-recovery");
+    std::istringstream stream(serialized.str());
+    require(again.load_from_stream(stream), "Pending stream restore failed");
+    const auto next = again.add_pending_message("pending-room", "Third generation", 6000);
+    require(next != attachment && next != added && next != added_attachment && next != other,
+            "Repeated stream restore reused a live local ID");
+
+    chat::ChatStore boundary;
+    boundary.set_account_scope("pending-boundary");
+    boundary.set_current_user("alice");
+    boundary.ensure_local_conversation("room", "Room", {"alice"});
+    const auto maximum_id = "local_" + std::to_string((std::numeric_limits<int>::max)());
+    for (const auto& id : {maximum_id, std::string("local_18446744073709551615"), std::string("local_not_a_number"),
+                           std::string("local_"), std::string("local_4junk")}) {
+        auto opaque = ack;
+        opaque.message_id = id;
+        opaque.text = "Opaque retained message";
+        boundary.apply_sent_message("room", opaque);
+    }
+    boundary.apply_message_deleted("room", "local_1");
+    std::ostringstream boundary_bytes;
+    require(boundary.save_to_stream(boundary_bytes), "Boundary cache save failed");
+    chat::ChatStore boundary_loaded;
+    boundary_loaded.set_account_scope("pending-boundary");
+    std::istringstream boundary_input(boundary_bytes.str());
+    require(boundary_loaded.load_from_stream(boundary_input), "Boundary cache restore failed");
+    const auto free_id = boundary_loaded.add_pending_message("room", "Survives numeric wrap", 7000);
+    require(free_id != "local_1" && free_id != maximum_id &&
+                !cached_message(boundary_loaded, "room", free_id).deleted &&
+                cached_message(boundary_loaded, "room", free_id).text == "Survives numeric wrap",
+            "Counter wrap reused a deletion tombstone or occupied maximum ID");
+    require(cached_message(boundary_loaded, "room", "local_18446744073709551615").text == "Opaque retained message",
+            "Out-of-range opaque ID was renamed or replaced");
+    auto live_collision = ack;
+    live_collision.message_id = "local_3";
+    live_collision.text = "Arrived after cache restore";
+    boundary_loaded.apply_sent_message("room", live_collision);
+    const auto collision_safe =
+        boundary_loaded.add_pending_attachment_message("room", "New attachment", "new.txt", "text/plain", 5, 7500);
+    require(collision_safe != live_collision.message_id &&
+                cached_message(boundary_loaded, "room", live_collision.message_id).text ==
+                    "Arrived after cache restore",
+            "Allocation replaced an opaque ID arriving after cache restore");
+    boundary_loaded.clear();
+    boundary_loaded.set_current_user("alice");
+    const auto clean = boundary_loaded.add_pending_message("room", "After clear", 8000);
+    require(!cached_message(boundary_loaded, "room", clean).deleted,
+            "Cleared state retained a previous pending tombstone");
+    std::cout << "[ok] pending text/attachment file and stream recovery, precise failure/ACK, rooms, opaque IDs, "
+                 "counter wrap and deleted-ID exclusion\n";
+}
+
 }
 int main(int argc,char** argv){
     try{
         require(argc==2,"Expected isolated cache path");
+        verify_pending_cache_recovery(std::string(argv[1]) + ".pending");
         {
             chat::ChatStore unread_store;
             unread_store.set_current_user("alice");

@@ -11,10 +11,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string_view>
 #include <utility>
@@ -30,6 +32,37 @@ using telegram_like::client::transport::JsonParser;
 using telegram_like::client::transport::JsonValue;
 using telegram_like::client::transport::find_member;
 using telegram_like::client::transport::string_or_empty;
+
+void recover_local_message_counter(int& counter, std::string_view id) {
+    if (!id.starts_with("local_")) {
+        return;
+    }
+    id.remove_prefix(6);
+    int value = 0;
+    const auto result = std::from_chars(id.data(), id.data() + id.size(), value);
+    if (result.ec == std::errc{} && result.ptr == id.data() + id.size() && value > counter) {
+        counter = value;
+    }
+}
+
+std::string next_local_message_id(int& counter, const std::vector<Conversation>& conversations,
+                                  const std::unordered_map<std::string, std::unordered_set<std::string>>& deleted_ids) {
+    for (;;) {
+        counter = counter == (std::numeric_limits<int>::max)() ? 1 : counter + 1;
+        const auto id = "local_" + std::to_string(counter);
+        const auto occupied =
+            std::any_of(conversations.begin(), conversations.end(),
+                        [&](const auto& conversation) {
+                            return std::any_of(conversation.messages.begin(), conversation.messages.end(),
+                                               [&](const auto& message) { return message.message_id == id; });
+                        }) ||
+            std::any_of(deleted_ids.begin(), deleted_ids.end(),
+                        [&](const auto& entry) { return entry.second.contains(id); });
+        if (!occupied) {
+            return id;
+        }
+    }
+}
 
 std::string extract_payload_string(const std::string& envelope, std::string_view key) {
     JsonParser parser(envelope);
@@ -509,7 +542,7 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
                                                   const backend::TextFormatting& formatting) {
     Message message;
     message.conversation_id = conversation_id;
-    message.message_id = "local_" + std::to_string(++local_message_counter_);
+    message.message_id = next_local_message_id(local_message_counter_, conversations_, deleted_message_ids_);
     message.sender_user_id = current_user_id_;
     message.text = text;
     message.reply_to_message_id = reply_to_message_id;
@@ -533,7 +566,7 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     }
     Message message;
     message.conversation_id = conversation_id;
-    message.message_id = "local_" + std::to_string(++local_message_counter_);
+    message.message_id = next_local_message_id(local_message_counter_, conversations_, deleted_message_ids_);
     message.sender_user_id = current_user_id_;
     message.text = caption;
     message.created_at_ms = created_at_ms > 0 ? created_at_ms : now_ms();
@@ -1283,6 +1316,18 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     conversations_ = std::move(loaded);
     account_scope_ = saved_scope;
     current_user_id_ = string_or_empty(object, "current_user_id");
+    // Legacy snapshots carry local IDs but no allocator state. Recover only
+    // representable numbers; opaque IDs remain unchanged and collision-checked.
+    for (const auto& conversation : conversations_) {
+        for (const auto& message : conversation.messages) {
+            recover_local_message_counter(local_message_counter_, message.message_id);
+        }
+    }
+    for (const auto& entry : deleted_message_ids_) {
+        for (const auto& id : entry.second) {
+            recover_local_message_counter(local_message_counter_, id);
+        }
+    }
     selected_conversation_id_ = string_or_empty(object, "selected_conversation_id");
     if (selected_conversation_id_.empty() && !conversations_.empty()) {
         selected_conversation_id_ = conversations_.front().conversation_id;
