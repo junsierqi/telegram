@@ -436,6 +436,10 @@ target_sources(app_desktop PRIVATE
     app_desktop/tests/support_chat_smoke.h)
 
 target_sources(app_desktop PRIVATE
+    app_desktop/tests/scheduled_snapshot_smoke.cpp
+    app_desktop/tests/scheduled_snapshot_smoke.h)
+
+target_sources(app_desktop PRIVATE
     app_desktop/contacts/contact_selection.cpp
     app_desktop/contacts/contact_selection.h)
 target_sources(app_desktop PRIVATE

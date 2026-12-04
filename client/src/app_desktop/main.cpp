@@ -53,8 +53,10 @@
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
+#include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
+#include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/media/video_details_probe.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
@@ -431,6 +433,7 @@ struct Args {
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
     bool ui_gif_runtime_smoke = false;
+    bool ui_scheduled_snapshot_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3527,6 +3530,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-scheduled-snapshot-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_scheduled_snapshot_smoke = true;
         } else if (arg == "--ui-gif-runtime-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_gif_runtime_smoke = true;
@@ -9985,7 +9991,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_gif_runtime_smoke) {
+                if (args_.ui_scheduled_snapshot_smoke) {
+                    run_scheduled_snapshot_workflow_smoke();
+                } else if (args_.ui_gif_runtime_smoke) {
                     run_gif_runtime_workflow_smoke();
                 } else if (args_.ui_contact_selection_smoke) {
                     run_contact_selection_workflow_smoke();
@@ -39805,6 +39813,99 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_scheduled_snapshot_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::ScheduledSnapshotSmokeActions actions;
+            actions.window = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.host = args_.host;
+            actions.port = args_.port;
+            actions.video = workflow_silent_video_bytes();
+            actions.bind_provider = [this](std::shared_ptr<backend::ChatBackend> provider) {
+                if (client_) {
+                    client_->set_push_handler({});
+                    client_->disconnect();
+                }
+                client_ = std::move(provider);
+                ++session_generation_;
+                store_.set_account_scope("desktop-workflow/scheduled-snapshot");
+                store_.set_current_user(client_->user_id());
+                const auto sync = client_->conversation_sync();
+                if (!sync.ok) {
+                    throw std::runtime_error("Actual schedule fixture sync failed");
+                }
+                store_.apply_sync(sync);
+                store_.set_selected_conversation(args_.conversation);
+                render_store();
+                request_project_scheduled_messages(store_.selected_conversation_id());
+            };
+            actions.send_file = [this](const QString& path, bool animation, const QString& caption) {
+                composer_->setText(caption);
+                send_attachment(path, animation);
+            };
+            actions.set_tomorrow = [] {
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal"));
+                if (!picker) {
+                    return qint64(0);
+                }
+                picker->setDate(QDate::currentDate().addDays(1));
+                return picker->collect();
+            };
+            actions.submit_silent = [] {
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal"));
+                if (!picker) {
+                    return false;
+                }
+                QMetaObject::invokeMethod(picker->submitButton(), "customContextMenuRequested", Qt::DirectConnection,
+                                          Q_ARG(QPoint, QPoint(1, 1)));
+                auto* menu = picker->findChild<QMenu*>("scheduleSilentMenu");
+                if (!menu || menu->actions().isEmpty()) {
+                    return false;
+                }
+                menu->close();
+                menu->actions().front()->trigger();
+                return true;
+            };
+            actions.refresh = [this] { request_project_scheduled_messages(store_.selected_conversation_id(), true); };
+            actions.read_pending = [this] {
+                return project_schedule_requests_.value(qstr(store_.selected_conversation_id())).read_pending();
+            };
+            actions.snapshot_ready = [this] {
+                const auto state = project_schedule_requests_.value(qstr(store_.selected_conversation_id()));
+                return state.has_snapshot() && !state.read_pending() && !state.retry_needed();
+            };
+            actions.uploads_idle = [this] { return attachment_uploads_ == 0; };
+            actions.queue_visible = [this] { return scheduled_button_ && scheduled_button_->isVisible(); };
+            actions.open_queue = [this] { scheduled_button_->click(); };
+            actions.queue_active = [this] { return scheduled_history_active(); };
+            actions.select_message = [this](const std::string& id) {
+                messages_->selectMessage(qstr(id));
+                return messages_->selectedMessageIds().contains(qstr(id));
+            };
+            actions.send_now = [this] {
+                QTimer::singleShot(0, this, [] {
+                    if (auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal"))) {
+                        if (auto* button = box->standardButton(QMessageBox::Yes)) {
+                            button->click();
+                        }
+                    }
+                });
+                message_selection_bar_->sendNow->click();
+            };
+            actions.leave_queue = [this] {
+                if (scheduled_history_active()) {
+                    narrow_back_->click();
+                }
+            };
+            desktop_ui::verify_scheduled_snapshot(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Scheduled snapshot workflow failed: " << error.what() << std::endl;
+            qApp->exit(1);
+        }
+    }
+
     void run_contact_selection_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -51465,8 +51566,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void refresh_project_scheduled_scope() {
         if (project_schedule_generation_ == session_generation_) return;
         project_schedule_generation_ = session_generation_;
-        project_schedule_requested_.clear();
-        project_schedule_loading_.clear();
+        project_schedule_requests_.clear();
         project_schedule_revision_.clear();
     }
 
@@ -51478,7 +51578,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto peer = qstr(result.conversation_id);
         if (project_schedule_revision_.value(peer, -1) > result.revision) return;
         project_schedule_revision_[peer] = result.revision;
-        project_schedule_requested_.insert(peer);
+        project_schedule_requests_[peer].mark_snapshot();
         if (result.messages.empty() && std::none_of(current->messages.begin(), current->messages.end(),
                 [](const auto& message) { return message.scheduled; })) return;
         store_.apply_scheduled_snapshot(result);
@@ -51489,25 +51589,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void request_project_scheduled_messages(const std::string& conversation_id, bool force = false) {
-        if (!has_project_direct_chat_service() || conversation_id.empty()) return;
+        if (!has_project_direct_chat_service() || conversation_id.empty()) {
+            return;
+        }
         refresh_project_scheduled_scope();
         const auto peer = qstr(conversation_id);
-        if (project_schedule_loading_.contains(peer) || (!force && project_schedule_requested_.contains(peer))) return;
-        project_schedule_loading_.insert(peer);
-        project_schedule_requested_.insert(peer);
+        auto& request = project_schedule_requests_[peer];
+        if (!request.begin_read(force)) {
+            return;
+        }
         const auto owner = QPointer<DesktopWindow>(this);
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
-        std::thread([owner, provider, generation, scope, peer, conversation_id] {
+        const auto actor = store_.current_user_id();
+        const auto attempt = request.attempt_id();
+        std::thread([owner, provider, generation, scope, actor, attempt, peer, conversation_id] {
             const auto result = provider->list_scheduled_messages(conversation_id);
-            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, peer, result, conversation_id] {
-                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
-                    || owner->store_.account_scope() != scope) return;
-                owner->project_schedule_loading_.remove(peer);
-                if (result.ok && result.conversation_id == conversation_id) owner->apply_project_scheduled_snapshot(result);
-                else if (owner->scheduled_peer_ == conversation_id) owner->show_native_toast("Could not load scheduled messages.");
-            }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                qApp,
+                [owner, provider, generation, scope, actor, attempt, peer, result, conversation_id] {
+                    if (!owner || owner->shutting_down_ || owner->client_ != provider ||
+                        owner->session_generation_ != generation || owner->store_.account_scope() != scope ||
+                        owner->store_.current_user_id() != actor) {
+                        return;
+                    }
+                    auto current = owner->project_schedule_requests_.find(peer);
+                    if (current == owner->project_schedule_requests_.end() || current->attempt_id() != attempt ||
+                        !current->read_pending()) {
+                        return;
+                    }
+                    const bool valid = result.ok && result.conversation_id == conversation_id;
+                    if (current->complete_read(valid)) {
+                        owner->request_project_scheduled_messages(conversation_id, true);
+                        return;
+                    }
+                    if (valid) {
+                        owner->apply_project_scheduled_snapshot(result);
+                        return;
+                    }
+                    if (owner->scheduled_peer_ == conversation_id) {
+                        owner->show_native_toast("Could not load scheduled messages.");
+                    }
+                    QTimer::singleShot(
+                        1500, owner, [owner, provider, generation, scope, actor, attempt, peer, conversation_id] {
+                            if (!owner || owner->shutting_down_ || owner->client_ != provider ||
+                                owner->session_generation_ != generation || owner->store_.account_scope() != scope ||
+                                owner->store_.current_user_id() != actor ||
+                                owner->store_.selected_conversation_id() != conversation_id) {
+                                return;
+                            }
+                            const auto current = owner->project_schedule_requests_.constFind(peer);
+                            if (current != owner->project_schedule_requests_.cend() &&
+                                current->attempt_id() == attempt && current->retry_needed() &&
+                                !current->read_pending()) {
+                                owner->request_project_scheduled_messages(conversation_id, true);
+                            }
+                        });
+                },
+                Qt::QueuedConnection);
         }).detach();
     }
 
@@ -56048,8 +56188,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::optional<backend::ChatFoldersResult> project_folders_;
     std::uint64_t project_folders_generation_ = 0;
     quint64 project_schedule_generation_ = 0;
-    QSet<QString> project_schedule_requested_;
-    QSet<QString> project_schedule_loading_;
+    QHash<QString, telegram_like::client::sync::SnapshotReadState> project_schedule_requests_;
     QHash<QString, qint64> project_schedule_revision_;
     QHash<QString, quint64> cleared_history_epochs_;
     QVector<QPointer<QPushButton>> native_folder_buttons_;

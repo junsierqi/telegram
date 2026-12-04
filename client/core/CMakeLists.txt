@@ -65,6 +65,9 @@ target_link_libraries(call_history_groups_test PRIVATE client_core)
 add_executable(text_outbox_test "${core_sources}/chat/text_outbox_test.cpp")
 target_link_libraries(text_outbox_test PRIVATE client_core)
 
+add_executable(snapshot_read_state_test "${core_sources}/sync/snapshot_read_state_test.cpp")
+target_link_libraries(snapshot_read_state_test PRIVATE client_core)
+
 add_executable(contact_updates_test "${core_sources}/transport/contact_updates_test.cpp")
 target_link_libraries(contact_updates_test PRIVATE client_core)
 
