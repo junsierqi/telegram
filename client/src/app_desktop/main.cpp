@@ -50,6 +50,7 @@
 #include "app_desktop/tests/account_sign_out_smoke.h"
 #include "app_desktop/tests/account_recovery_smoke.h"
 #include "app_desktop/tests/text_outbox_smoke.h"
+#include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_cache.h"
@@ -15575,11 +15576,15 @@ private:
         feature_separator->setVisible(true);
         content_layout->addWidget(feature_separator); content_layout->addSpacing(6);
         auto* group_row = add_row("group", "New Group");
+        group_row->setObjectName("drawerNewGroupButton");
+        bind_owned_conversation_menu(group_row, false, close_drawer);
         QObject::connect(group_row, &QPushButton::clicked, drawer, [this, close_drawer] {
             close_drawer();
             show_conversation_create_dialog(false);
         });
         auto* channel_row = add_row("channel", "New Channel");
+        channel_row->setObjectName("drawerNewChannelButton");
+        bind_owned_conversation_menu(channel_row, true, close_drawer);
         QObject::connect(channel_row, &QPushButton::clicked, drawer, [this, close_drawer] {
             close_drawer();
             show_conversation_create_dialog(true);
@@ -17385,6 +17390,131 @@ protected:
         });
         present_dialog(page);
         search->setFocus();
+    }
+
+    bool owned_conversation_matches(const desktop_ui::DesktopConversation& peer, bool channels) const {
+        const auto& actor = store_.current_user_id();
+        if (actor.empty() || peer.conversation_id.empty() ||
+            (channels ? peer.peer_kind != "channel" : peer.peer_kind != "group" && peer.peer_kind != "supergroup")) {
+            return false;
+        }
+        const auto role = peer.roles.find(actor);
+        return role != peer.roles.end() && role->second == "owner" &&
+               std::find(peer.participant_user_ids.begin(), peer.participant_user_ids.end(), actor) !=
+                   peer.participant_user_ids.end();
+    }
+
+    void show_owned_conversations(bool channels) {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("ownedConversationsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle(channels ? "Channels" : "Groups");
+        dialog->resize(380, 420);
+        const auto valid = account_dialog_context(dialog);
+        auto* root = new QVBoxLayout(dialog);
+        root->setContentsMargins(0, 0, 0, 0);
+        root->setSpacing(0);
+        auto* title = new NativeSettingsTitle(dialog->windowTitle(), dialog);
+        title->setContentsMargins(24, 16, 24, 12);
+        root->addWidget(title);
+        auto* list = new NativeConversationList(dialog);
+        list->setObjectName("ownedConversationsList");
+        list->setPeerListStyle(true);
+        list->setItemDelegate(new ContactsDelegate(list));
+        list->setMouseTracking(true);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setSelectionMode(QAbstractItemView::SingleSelection);
+        list->setStyleSheet("QListWidget {border:none;background:transparent;} "
+                            "QListWidget::item {padding:0;margin:0;border:none;}");
+        root->addWidget(list, 1);
+        const bool available = client_ && logged_in_ && !store_.current_user_id().empty();
+        if (available) {
+            for (const auto& peer : store_.conversation_view()) {
+                if (!owned_conversation_matches(peer, channels)) {
+                    continue;
+                }
+                const auto name =
+                    (peer.peer_kind == "supergroup" ? QStringLiteral("[s] ") : QString()) + qstr(peer.title);
+                const auto count = peer.participant_user_ids.size();
+                const auto status = !peer.channel_username.empty() ? "@" + qstr(peer.channel_username)
+                                    : channels ? QString(count == 1 ? "%1 subscriber" : "%1 subscribers").arg(count)
+                                               : QString(count == 1 ? "%1 member" : "%1 members").arg(count);
+                auto* row = new QListWidgetItem(QIcon(avatar_pixmap_for(peer_avatar_seed(peer), name, 42)),
+                                                name + "\n" + status, list);
+                row->setData(Qt::UserRole, qstr(peer.conversation_id));
+            }
+        }
+        list->setStatus(!available ? "Sign in to view your chats."
+                        : list->count() == 0
+                            ? channels ? "You haven't created any channels." : "You haven't created any groups."
+                            : QString());
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(16, 8, 16, 12);
+        footer->addStretch();
+        auto* close = new QPushButton("Close", dialog);
+        close->setObjectName("ownedConversationsClose");
+        close->setFlat(true);
+        footer->addWidget(close);
+        root->addLayout(footer);
+        QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
+        const auto activate = [this, dialog, list, valid, channels](QListWidgetItem* row) {
+            if (!valid() || !dialog->isVisible() || !row || row->listWidget() != list) {
+                return;
+            }
+            const auto id = str(row->data(Qt::UserRole).toString());
+            const auto& peers = store_.conversation_view();
+            const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+                return peer.conversation_id == id && owned_conversation_matches(peer, channels);
+            });
+            if (found == peers.end()) {
+                list->setStatus("This chat is no longer available in your created chats.");
+                return;
+            }
+            dialog->accept();
+            narrow_show_list_ = false;
+            store_.set_selected_conversation(id);
+            conversation_->setText(qstr(id));
+            attachment_id_->setText(qstr(store_.latest_attachment_id(id)));
+            message_action_id_->setText(qstr(store_.last_message_id(id)));
+            current_search_index_ = -1;
+            refresh_message_search();
+            update_chat_header();
+            save_cache();
+            render_store();
+            request_open_chat_focus();
+        };
+        QObject::connect(list, &QListWidget::itemClicked, dialog, activate);
+        QObject::connect(list, &QListWidget::itemActivated, dialog, activate);
+        present_dialog(dialog);
+    }
+
+    void bind_owned_conversation_menu(QPushButton* row, bool channels, std::function<void()> close_drawer) {
+        row->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(
+            row, &QWidget::customContextMenuRequested, row, [this, row, channels, close_drawer](const QPoint& point) {
+                const auto provider = client_;
+                const auto generation = session_generation_;
+                const auto actor = store_.current_user_id();
+                const auto scope = store_.account_scope();
+                auto* menu = new QMenu(row);
+                menu->setObjectName("drawerOwnedConversationsMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                configure_telegram_menu(menu);
+                auto* action = menu->addAction(channels ? "My Channels" : "My Groups");
+                action->setIcon(line_icon(channels ? "channel" : "group", 24, native_settings_body_ink()));
+                action->setObjectName("drawerShowOwnedConversations");
+                QObject::connect(action, &QAction::triggered, row,
+                                 [this, provider, generation, actor, scope, channels, close_drawer] {
+                                     if (shutting_down_ || client_ != provider || session_generation_ != generation ||
+                                         store_.current_user_id() != actor || store_.account_scope() != scope) {
+                                         return;
+                                     }
+                                     close_drawer();
+                                     show_owned_conversations(channels);
+                                 });
+                menu->popup(row->mapToGlobal(point));
+            });
     }
 
     void show_contacts_dialog() {
@@ -40353,6 +40483,35 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void check_owned_conversation_workflow() {
+        desktop_ui::OwnedConversationsSmokeActions actions;
+        actions.store = &store_;
+        actions.provider = &client_;
+        actions.generation = &session_generation_;
+        actions.logged_in = &logged_in_;
+        actions.evidence = qstr(args_.smoke_save_dir);
+        actions.open_drawer = [this]() -> QWidget* {
+            show_account_drawer();
+            return account_drawer_;
+        };
+        actions.close_drawer = [this] {
+            if (account_drawer_layer_) {
+                static_cast<AccountDrawerLayer*>(account_drawer_layer_.data())->animateTo(false);
+            }
+        };
+        actions.open_list = [this](bool channels) { show_owned_conversations(channels); };
+        actions.close_all = [this] {
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+        };
+        actions.render = [this] {
+            conversation_->setText(qstr(store_.selected_conversation_id()));
+            render_store();
+        };
+        desktop_ui::verify_owned_conversations(actions);
+    }
+
     void run_ui_workflow_smoke() {
         auto require = [](bool condition, const char* message) {
             if (!condition) throw std::runtime_error(message);
@@ -40619,6 +40778,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             require(!QSettings().contains(QStringLiteral("auth/password")), "plaintext password persisted in settings");
             std::cout << "[ok ] visible account login and failed-attempt retry; no fake QR\n";
+            check_owned_conversation_workflow();
 
             {
                 const auto previous_peer = store_.selected_conversation_id();

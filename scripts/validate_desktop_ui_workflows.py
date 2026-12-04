@@ -44,6 +44,7 @@ from server.server.services.two_fa import generate_totp_code, verify_totp
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--require-native-audio", action="store_true")
+    parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--binary", type=Path)
     parser.add_argument("--evidence-dir", type=Path, help="Retain profile gallery render evidence")
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
@@ -352,6 +353,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             })
             assert published["type"] == "sticker_set_publish_response", published["payload"]
         with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
+            preferences = Path(tmp) / "Telegram-like"
+            preferences.mkdir()
+            (preferences / "app_desktop_workflow_test.ini").write_text(
+                "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n",
+                encoding="utf-8",
+            )
             story_fixture = REPO / "scripts" / "fixtures" / "story-blue.mp4"
             (Path(tmp) / "story-publish.mp4").write_bytes(story_fixture.read_bytes())
             (Path(tmp) / "workflow-song.wav").write_bytes(audio_bytes)
@@ -395,7 +402,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
                 for name in ("real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
-                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
+                             "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
+                         "owned-groups-runtime.png", "owned-channels-runtime.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -406,6 +414,10 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                     or "authenticator settings updated the service" not in result.stdout):
                 print(f"[FAIL] UI workflow process exited {result.returncode}")
                 return 1
+            assert (
+                "actual drawer creator menus and service-owned group/channel lists, "
+                "navigation, Close, empty and stale permission guards"
+            ) in result.stdout
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
@@ -433,7 +445,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert call_history_deletes[1][2:] == (False, True), call_history_deletes
             assert story_grid_failures == {"list": 1, "photo": 1}
             for name in ("profile-photo-history.png", "profile-photo-delete.png",
-                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png"):
+                         "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
+                         "owned-groups-runtime.png", "owned-channels-runtime.png"):
                 rendered = (Path(tmp) / name).read_bytes()
                 assert rendered.startswith(b"\x89PNG\r\n\x1a\n"), name
                 assert int.from_bytes(rendered[16:20], "big") > 0, name
@@ -734,6 +747,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
         assert len(created) == 1, created
         assert set(created[0].participant_user_ids) == {"u_alice", "u_bob"}
         restored = InMemoryState(db_file=database_path, seed_defaults=False)
+        for title, kind in (("Owned menu group", "group"), ("Owned menu channel", "channel")):
+            owned = [peer for peer in restored.conversations.values() if peer.title == title]
+            assert len(owned) == 1, (title, len(owned))
+            assert owned[0].effective_peer_kind == kind
+            assert owned[0].roles.get("u_alice") == "owner"
+            assert "u_alice" in owned[0].participant_user_ids
+        print("[ok ] SQLite reload retained the desktop creator-list group and channel ownership")
         assert all(user.username != "desktop_delete_fixture" for user in restored.users.values())
         saved_channel = restored.conversations[channel.conversation_id]
         assert (saved_channel.title, saved_channel.channel_username, saved_channel.channel_description) == (
