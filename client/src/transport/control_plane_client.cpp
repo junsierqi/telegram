@@ -436,8 +436,13 @@ bool ControlPlaneClient::connect_tls(const std::string& host,
 void ControlPlaneClient::disconnect() {
     std::lock_guard lifecycle_lock(connection_lifecycle_mutex_);
     {
-        std::lock_guard lock(heartbeat_mutex_);
+        std::lock_guard lock(conference_membership_mutex_);
         running_.store(false);
+        push_session_bound_ = false;
+        push_subscriptions_.clear();
+    }
+    {
+        std::lock_guard lock(heartbeat_mutex_);
         heartbeat_interval_ms_.store(0);
     }
     heartbeat_wakeup_.notify_all();
@@ -453,6 +458,25 @@ bool ControlPlaneClient::is_connected() const noexcept {
 void ControlPlaneClient::set_push_handler(PushHandler handler) {
     std::lock_guard lock(handler_mutex_);
     push_handler_ = std::move(handler);
+}
+
+backend::PushSubscription ControlPlaneClient::subscribe_push(PushHandler handler) {
+    std::lock_guard lock(conference_membership_mutex_);
+    if (!is_connected() || !push_session_bound_ || session_id_.empty() || user_id_.empty()) {
+        return {};
+    }
+    if (!handler) {
+        return {};
+    }
+    return push_subscriptions_.subscribe(
+        [session = session_id_, handler = std::move(handler)](const std::string& type, const std::string& envelope) {
+            JsonValue value;
+            JsonParser parser(envelope);
+            if (parser.parse(value) && value.is_object() &&
+                extract_string(*value.as_object(), "session_id") == session) {
+                handler(type, envelope);
+            }
+        });
 }
 
 void ControlPlaneClient::start_heartbeat(unsigned interval_ms) {
@@ -4830,8 +4854,10 @@ void ControlPlaneClient::dispatcher_loop() {
             std::lock_guard lock(handler_mutex_);
             handler_copy = push_handler_;
         }
-        if (!handler_copy) continue;
-        handler_copy(type, *frame);
+        if (handler_copy) {
+            handler_copy(type, *frame);
+        }
+        push_subscriptions_.dispatch(type, *frame);
     }
 }
 
@@ -5591,11 +5617,13 @@ backend::ConferenceResult ControlPlaneClient::join_conference(
 void ControlPlaneClient::bind_authenticated_session(const std::string& session_id, const std::string& user_id) {
     std::lock_guard lock(conference_membership_mutex_);
     if (session_id != session_id_ || user_id != user_id_) {
+        push_subscriptions_.clear();
         conference_memberships_.clear();
         ++contacts_change_sequence_;
     }
     session_id_ = session_id;
     user_id_ = user_id;
+    push_session_bound_ = !session_id.empty() && !user_id.empty();
 }
 
 void ControlPlaneClient::claim_conference_membership(backend::ConferenceResult& result) {

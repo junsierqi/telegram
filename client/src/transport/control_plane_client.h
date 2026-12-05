@@ -102,6 +102,7 @@ public:
     [[nodiscard]] bool is_connected() const noexcept;
 
     void set_push_handler(PushHandler handler);
+    [[nodiscard]] backend::PushSubscription subscribe_push(PushHandler handler) override;
 
     // Optional: start a background heartbeat. interval_ms=0 to disable.
     void start_heartbeat(unsigned interval_ms);
@@ -597,6 +598,8 @@ private:
 
     std::mutex handler_mutex_;
     PushHandler push_handler_;
+    backend::PushSubscriptions push_subscriptions_;
+    bool push_session_bound_{false};
 };
 
 }  // namespace telegram_like::client::transport

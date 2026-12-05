@@ -1,6 +1,7 @@
 #pragma once
 
 #include "backend/backend_models.h"
+#include "backend/push_subscriptions.h"
 #include "backend/message_send_options.h"
 #include "backend/text_send_operation.h"
 #include "media/gif_catalog.h"
@@ -65,6 +66,7 @@ public:
     virtual void disconnect() = 0;
     virtual bool is_connected() const noexcept = 0;
     virtual void set_push_handler(PushHandler handler) = 0;
+    [[nodiscard]] virtual PushSubscription subscribe_push(PushHandler) { return {}; }
     virtual void start_heartbeat(unsigned interval_ms) = 0;
     virtual void set_timeout_ms(unsigned ms) = 0;
     virtual LoginResult resume_session(const std::string&, const std::string&) {
