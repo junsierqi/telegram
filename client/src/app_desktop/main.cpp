@@ -21389,6 +21389,7 @@ protected:
             status->setObjectName("accountProjectBioStatus");
             auto* save = new NativeBoxButton("Save Bio", page);
             save->setObjectName("accountProjectBioSave");
+            save->setFixedHeight(34);
             save->setEnabled(false);
             style_native_box_button(save);
             sheet.body->addWidget(status);
@@ -41151,6 +41152,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && usernameRow->value()=="Add", "verified email and public username were not shown separately");
                 require(!info->findChild<NativeSettingsRow*>("accountInformationPhone"),
                         "Verified project editor retained an empty phone placeholder");
+                auto* bio_action = info->findChild<QPushButton*>("accountProjectBioSave");
+                require(bio_action && bio_action->isVisibleTo(info)
+                            && 7 + QFontMetricsF(bio_action->font()).height() <= bio_action->height()
+                            && QFontMetricsF(bio_action->font()).horizontalAdvance(bio_action->text()) <= bio_action->width(),
+                        "Account bio action clips its native label");
                 require(save_gui_smoke_modal_overlay_capture(info, "email-account-identity-runtime"),
                         "Could not capture actual email-first account editor");
                 std::cout << "[ok ] project editor uses verified email without an empty phone placeholder\n";
@@ -41887,6 +41893,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto expectedBio = QString::fromUcs4(U"Desktop account bio \U0001f642");
                 bio->setPlainText(expectedBio);
                 require(bioSave->isEnabled(), "valid bio did not enable Save");
+                require(bioSave->isVisibleTo(accountEditor)
+                            && 7 + QFontMetricsF(bioSave->font()).height() <= bioSave->height()
+                            && QFontMetricsF(bioSave->font()).horizontalAdvance(bioSave->text()) <= bioSave->width(),
+                        "Enabled bio save action clips its native label");
                 bioSave->click();
                 require(wait_for([bioStatus] { return bioStatus->text()=="Bio saved."; }), "bio save did not receive confirmation");
                 auto* nameRow = accountEditor->findChild<QPushButton*>("accountInformationNameRow");

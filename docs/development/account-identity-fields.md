@@ -26,6 +26,13 @@ same-owner assertions; reference preview explicitly retains Phone. The overall
 driver strictly exports the actual editor capture when requested. These bounded
 desktop/service checks do not accept whole UI, mobile, official connector or Wallet.
 
+The project Save Bio action uses the existing34px native box-button height.
+Its label is painted at top7; relying on the zero-padding QPushButton size hint
+cropped the text. Native owner registration and real bio save workflows check
+the visible action's font bounds, and editor captures are inspected separately.
+This caller-specific repair preserves loading, unchanged/over-limit enablement,
+service-owned limits and durable save/reload. It does not accept the whole page.
+
 The newer Settings Search implementation and several callback dependencies remain
 in inherited working-tree changes. Exact candidate isolation detected that they
 are absent from the current committed base. Completing and publishing that full
