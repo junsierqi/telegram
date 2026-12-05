@@ -2244,21 +2244,40 @@ UserSearchResult ControlPlaneClient::search_users(const std::string& query, int 
     return parse_user_search_response(*response);
 }
 
-MessageSearchResult ControlPlaneClient::search_messages(const std::string& query,
-                                                        const std::string& conversation_id,
-                                                        int limit,
-                                                        int offset) {
-    std::string payload = "{\"query\":" + quote(query)
-                        + ",\"conversation_id\":" + quote(conversation_id)
-                        + ",\"limit\":" + std::to_string(limit)
-                        + ",\"offset\":" + std::to_string(offset) + "}";
+MessageSearchResult ControlPlaneClient::search_messages(const std::string& query, const std::string& conversation_id,
+                                                        int limit, int offset) {
+    return search_messages_impl(query, conversation_id, limit, offset, false);
+}
+
+MessageSearchResult ControlPlaneClient::search_archived_messages(const std::string& query, int limit, int offset) {
+    return search_messages_impl(query, {}, limit, offset, true);
+}
+
+MessageSearchResult ControlPlaneClient::search_messages_impl(const std::string& query,
+                                                             const std::string& conversation_id, int limit, int offset,
+                                                             bool archived_only) {
+    std::string payload = "{\"query\":" + quote(query) + ",\"conversation_id\":" + quote(conversation_id) +
+                          ",\"limit\":" + std::to_string(limit) + ",\"offset\":" + std::to_string(offset);
+    if (archived_only) {
+        payload += ",\"archived_only\":true";
+    }
+    payload += "}";
     auto response = send_and_wait("message_search_request", payload);
     if (!response) {
         MessageSearchResult result;
         result.error_code = "transport_error";
         return result;
     }
-    return parse_message_search_response(*response);
+    auto result = parse_message_search_response(*response);
+    if (archived_only && result.ok) {
+        const auto payload_object = parse_payload(*response);
+        if (!payload_object || !extract_bool(*payload_object, "archived_only")) {
+            result = {};
+            result.error_code = "archive_search_unavailable";
+            result.error_message = "Archived message search is unavailable on this server.";
+        }
+    }
+    return result;
 }
 
 namespace {

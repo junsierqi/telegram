@@ -104,6 +104,7 @@ from .protocol import (
     MessageReadRequestPayload,
     MessageSearchRequestPayload,
     MessageSearchResponsePayload,
+    ArchivedMessageSearchResponsePayload,
     MessageSendAttachmentRequestPayload,
     MessageSendRequestPayload,
     MessageSendContactRequestPayload,
@@ -2461,13 +2462,16 @@ class ServerApplication:
                     conversation_id=payload.conversation_id,
                     limit=payload.limit,
                     offset=payload.offset,
+                    archived_only=payload.archived_only,
                 )
+                response_payload = (ArchivedMessageSearchResponsePayload if payload.archived_only
+                                    else MessageSearchResponsePayload)
                 return make_response(
                     MessageType.MESSAGE_SEARCH_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=MessageSearchResponsePayload(
+                    payload=response_payload(
                         results=results,
                         next_offset=next_offset,
                         has_more=has_more,

@@ -143,6 +143,8 @@ public:
                                                       const std::string& conversation_id = {},
                                                       int limit = 50,
                                                       int offset = 0);
+    [[nodiscard]] MessageSearchResult search_archived_messages(const std::string& query, int limit = 50,
+                                                               int offset = 0) override;
     [[nodiscard]] SyncResult conversation_sync();
     [[nodiscard]] SyncResult conversation_sync_since(const std::vector<SyncCursor>& cursors);
     [[nodiscard]] SyncResult conversation_history_page(const std::string& conversation_id,
@@ -538,6 +540,9 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] MessageSearchResult search_messages_impl(const std::string& query,
+                                                          const std::string& conversation_id, int limit, int offset,
+                                                          bool archived_only);
     void bind_authenticated_session(const std::string& session_id, const std::string& user_id);
     void claim_conference_membership(backend::ConferenceResult& result);
     [[nodiscard]] privacy::AccountInactivityResult request_account_inactivity(const std::string& payload);

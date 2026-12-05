@@ -120,3 +120,7 @@ target_link_libraries(chat_store_view_test PRIVATE client_core)
 
 add_executable(push_subscriptions_test "${core_sources}/transport/push_subscriptions_test.cpp")
 target_link_libraries(push_subscriptions_test PRIVATE client_core)
+
+add_executable(archive_search_test "${core_sources}/transport/archive_search_test.cpp")
+
+target_link_libraries(archive_search_test PRIVATE client_core)

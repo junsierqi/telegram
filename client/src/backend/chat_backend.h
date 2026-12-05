@@ -762,6 +762,12 @@ public:
     virtual AckResult delete_messages(const std::string&, const std::vector<std::string>&, bool) {
         return {false, "unsupported_provider", "Message batch deletion is unavailable for this provider."};
     }
+    virtual MessageSearchResult search_archived_messages(const std::string&, int = 50, int = 0) {
+        MessageSearchResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Archived message search is unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

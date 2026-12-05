@@ -3631,15 +3631,21 @@ class ChatService:
         conversation_id: str = "",
         limit: int = 50,
         offset: int = 0,
+        archived_only: bool = False,
     ) -> tuple[list[MessageSearchResultDescriptor], int, bool]:
+        if type(archived_only) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         needle = query.strip().casefold()
         if not needle:
             raise ServiceError(ErrorCode.EMPTY_MESSAGE)
         limit = max(1, min(limit, 100))
         offset = max(0, offset)
         matches: list[MessageSearchResultDescriptor] = []
+        archived = self._state.archived_conversations.get(user_id, set())
         for conversation in self._state.conversations.values():
             if not self.conversation_visible(user_id, conversation.conversation_id):
+                continue
+            if archived_only and conversation.conversation_id not in archived:
                 continue
             if conversation_id and conversation.conversation_id != conversation_id:
                 continue

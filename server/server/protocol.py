@@ -1956,6 +1956,7 @@ class MessageSearchRequestPayload:
     conversation_id: str = ""
     limit: int = 50
     offset: int = 0
+    archived_only: bool = False
 
 
 @dataclass(slots=True)
@@ -1976,6 +1977,11 @@ class MessageSearchResponsePayload:
     results: list[MessageSearchResultDescriptor]
     next_offset: int = 0
     has_more: bool = False
+
+
+@dataclass(slots=True)
+class ArchivedMessageSearchResponsePayload(MessageSearchResponsePayload):
+    archived_only: bool = True
 
 
 @dataclass(slots=True)
@@ -3145,6 +3151,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload.get("conversation_id", ""),
             limit=int(payload.get("limit", 50)),
             offset=int(payload.get("offset", 0)),
+            archived_only=payload.get("archived_only", False),
         )
     if message_type == MessageType.SHARED_MEDIA_PAGE_REQUEST:
         return SharedMediaPageRequestPayload(
