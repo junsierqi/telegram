@@ -90,6 +90,12 @@ int main(int argc, char** argv) {
         require(find(store, old).reply_to_message_id.empty() && !find(store, old).silent &&
                     !find(store, old).scheduled && find(store, old).scheduled_at_ms == 0,
                 "Legacy pending defaults changed");
+        auto recurring = options;
+        recurring.schedule_repeat_period = 86400;
+        require(backend::valid_message_send_options(recurring), "Valid repeat intent rejected");
+        const auto recurring_id = store.add_pending_attachment_message("room", "recurring caption", "repeat.mp4",
+                                                                       "video/mp4", 5, 1000, animation, recurring);
+        require(!recurring_id.empty(), "Recurring pending attachment missing");
         std::ostringstream encoded;
         require(store.save_to_stream(encoded), "Options cache serialization failed");
         {
@@ -108,6 +114,8 @@ int main(int argc, char** argv) {
                     restored.scheduled && restored.scheduled_at_ms == options.scheduled_at_ms &&
                     restored.document_media == animation,
                 "Existing cache fields lost pending intent");
+        require(find(reopened, recurring_id).schedule_repeat_period == 86400,
+                "Cache reload dropped recurring attachment intent");
         backend::MessageResult ack;
         ack.ok = true;
         ack.message_id = "canonical-media";
@@ -126,6 +134,12 @@ int main(int argc, char** argv) {
                     find(store, ack.message_id).scheduled_at_ms == options.scheduled_at_ms &&
                     find(store, ack.message_id).reply_to_message_id == options.reply_to_message_id,
                 "Canonical ACK options reconciliation failed");
+        auto recurring_ack = ack;
+        recurring_ack.message_id = "canonical-recurring-media";
+        recurring_ack.schedule_repeat_period = 86400;
+        store.resolve_pending_message("room", recurring_id, recurring_ack);
+        require(find(store, recurring_ack.message_id).schedule_repeat_period == 86400,
+                "Canonical ACK reconciliation dropped recurrence metadata");
         std::cout << "[ok] portable media send options/project capability and disconnect/negative "
                      "atomicity/pending legacy defaults/existing cache codec/canonical ACK\n";
         return 0;

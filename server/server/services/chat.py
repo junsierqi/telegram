@@ -4,6 +4,8 @@ import base64
 import binascii
 import heapq
 import json
+import logging
+from copy import deepcopy
 from dataclasses import asdict, replace
 import hashlib
 import re
@@ -50,7 +52,10 @@ from ..protocol import (
     SharedMediaEntryDescriptor,
     conversation_scope_ids,
 )
-from ..message_sends import MessageSendReceipt, send_intent_fingerprint, validate_send_request_id
+from ..message_sends import (
+    MessageSendReceipt, send_intent_fingerprint, validate_send_request_id,
+    validate_schedule_repeat_period,
+)
 from ..notification_activity import (
     ACTIVITY_KEY, activity_records, record_poll_vote, record_reaction, replace_activity,
 )
@@ -119,33 +124,56 @@ class _UploadSession:
 
 
 class ChatService:
-    def __init__(self, state: InMemoryState, attachment_store: AttachmentBlobStore | None = None, *,
-                 archive_service: ArchiveService | None = None,
-                 voice_privacy: VoicePrivacyService | None = None,
-                 business_automation: BusinessAutomationService | None = None,
-                 is_online: Callable[[str], bool] | None = None,
-                 on_business_reply: Callable[[MessageDeliverPayload], None] | None = None,
-                 on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None] | None = None,
-                 on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
-                 on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
-                 on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None,
-                 on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None,
-                 notification_activity: NotificationActivityService | None = None) -> None:
+    def __init__(
+        self,
+        state: InMemoryState,
+        attachment_store: AttachmentBlobStore | None = None,
+        *,
+        archive_service: ArchiveService | None = None,
+        voice_privacy: VoicePrivacyService | None = None,
+        business_automation: BusinessAutomationService | None = None,
+        is_online: Callable[[str], bool] | None = None,
+        on_business_reply: Callable[[MessageDeliverPayload], None] | None = None,
+        on_preference_change: Callable[[str, ConversationPreferencesChangedPayload], None]
+        | None = None,
+        on_scheduled_delivery: Callable[[MessageDeliverPayload], None] | None = None,
+        on_auto_delete: Callable[[MessageDeletedPayload], None] | None = None,
+        on_history_reopened: Callable[[str, ConversationDescriptor], None] | None = None,
+        on_call_message_deleted: Callable[[str, MessageDeletedPayload], None] | None = None,
+        notification_activity: NotificationActivityService | None = None,
+        on_scheduled_queue_change: Callable[[str, str], None] | None = None,
+    ) -> None:
         self._state = state
         self._attachment_store = attachment_store or AttachmentBlobStore(None)
         self._archive_service = archive_service
         self._voice_privacy = voice_privacy or VoicePrivacyService(state)
         self._business_automation = business_automation
-        self.forward_privacy = PeoplePrivacy(state, "forward_privacy", ErrorCode.FORWARD_PRIVACY_CONFLICT, "forwarded message privacy")
-        self.profile_photo_privacy = PeoplePrivacy(state, "profile_photo_privacy",
-            ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT, "profile photo privacy", default_audience="nobody")
-        self.profile_bio_privacy = PeoplePrivacy(state, "profile_bio_privacy",
-            ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT, "profile bio privacy", default_audience="nobody")
+        self.forward_privacy = PeoplePrivacy(
+            state,
+            "forward_privacy",
+            ErrorCode.FORWARD_PRIVACY_CONFLICT,
+            "forwarded message privacy",
+        )
+        self.profile_photo_privacy = PeoplePrivacy(
+            state,
+            "profile_photo_privacy",
+            ErrorCode.PROFILE_PHOTO_PRIVACY_CONFLICT,
+            "profile photo privacy",
+            default_audience="nobody",
+        )
+        self.profile_bio_privacy = PeoplePrivacy(
+            state,
+            "profile_bio_privacy",
+            ErrorCode.PROFILE_BIO_PRIVACY_CONFLICT,
+            "profile bio privacy",
+            default_audience="nobody",
+        )
         self.message_privacy = MessagePrivacy(state)
         self._is_online = is_online or (lambda _: False)
         self._on_business_reply = on_business_reply
         self._on_preference_change = on_preference_change
         self._on_scheduled_delivery = on_scheduled_delivery
+        self._on_scheduled_queue_change = on_scheduled_queue_change
         self._on_auto_delete = on_auto_delete
         self._on_history_reopened = on_history_reopened
         self._on_call_message_deleted = on_call_message_deleted
@@ -158,7 +186,11 @@ class ChatService:
         self.notification_activity = notification_activity or NotificationActivityService(state)
         self._schedule_revision = 0
         self._scheduled = [
-            (int(message.get("scheduled_at_ms", 0) or 0), conversation.conversation_id, message["message_id"])
+            (
+                int(message.get("scheduled_at_ms", 0) or 0),
+                conversation.conversation_id,
+                message["message_id"],
+            )
             for conversation in self._state.conversations.values()
             for message in conversation.messages
             if message.get("scheduled") and not message.get("deleted")
@@ -667,11 +699,18 @@ class ChatService:
         silent: bool = False,
         scheduled_at_ms: int = 0,
         formatting: dict | None = None,
+        schedule_repeat_period: int = 0,
     ) -> MessageDeliverPayload:
         delivery, _ = self._send_text(
-            conversation_id=conversation_id, sender_user_id=sender_user_id, text=text,
-            reply_to_message_id=reply_to_message_id, silent=silent,
-            scheduled_at_ms=scheduled_at_ms, formatting=formatting, request_id="",
+            conversation_id=conversation_id,
+            sender_user_id=sender_user_id,
+            text=text,
+            reply_to_message_id=reply_to_message_id,
+            silent=silent,
+            scheduled_at_ms=scheduled_at_ms,
+            formatting=formatting,
+            schedule_repeat_period=schedule_repeat_period,
+            request_id="",
         )
         return delivery
 
@@ -686,54 +725,106 @@ class ChatService:
         silent: bool = False,
         scheduled_at_ms: int = 0,
         formatting: dict | None = None,
+        schedule_repeat_period: int = 0,
     ) -> tuple[MessageDeliverPayload, bool]:
         if not validate_send_request_id(request_id):
-            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A message operation identifier is required.")
+            raise ServiceError(
+                ErrorCode.INVALID_INPUT_PAYLOAD, "A message operation identifier is required."
+            )
         return self._send_text(
-            conversation_id=conversation_id, sender_user_id=sender_user_id, text=text,
-            reply_to_message_id=reply_to_message_id, silent=silent,
-            scheduled_at_ms=scheduled_at_ms, formatting=formatting, request_id=request_id,
+            conversation_id=conversation_id,
+            sender_user_id=sender_user_id,
+            text=text,
+            reply_to_message_id=reply_to_message_id,
+            silent=silent,
+            scheduled_at_ms=scheduled_at_ms,
+            formatting=formatting,
+            schedule_repeat_period=schedule_repeat_period,
+            request_id=request_id,
         )
 
     def _send_text(
-        self, *, conversation_id: str, sender_user_id: str, text: str,
-        reply_to_message_id: str, silent: bool, scheduled_at_ms: int,
-        formatting: dict | None, request_id: str,
+        self,
+        *,
+        conversation_id: str,
+        sender_user_id: str,
+        text: str,
+        reply_to_message_id: str,
+        silent: bool,
+        scheduled_at_ms: int,
+        formatting: dict | None,
+        request_id: str,
+        schedule_repeat_period: int = 0,
     ) -> tuple[MessageDeliverPayload, bool]:
-        if not all(isinstance(value, str) for value in (conversation_id, text, reply_to_message_id)):
+        if not all(
+            isinstance(value, str) for value in (conversation_id, text, reply_to_message_id)
+        ):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        period = validate_schedule_repeat_period(schedule_repeat_period)
+        if period and (
+            type(scheduled_at_ms) is not int or not 0 < scheduled_at_ms <= 253_402_300_799_999
+        ):
+            raise ServiceError(
+                ErrorCode.INVALID_INPUT_PAYLOAD,
+                "Choose a scheduled time for the repeating message.",
+            )
         with self._delivery_lock:
             key = (sender_user_id, request_id)
             previous = self._state.message_send_receipts.get(key) if request_id else None
-            conversation = (self._require_participant(conversation_id, sender_user_id) if previous
-                            else self.require_message_delivery(conversation_id, sender_user_id))
+            conversation = (
+                self._require_participant(conversation_id, sender_user_id)
+                if previous
+                else self.require_message_delivery(conversation_id, sender_user_id)
+            )
             if not text.strip():
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
             formatting = message_formatting(text, formatting)
             scheduled_at_ms = max(0, int(scheduled_at_ms or 0))
-            fingerprint = send_intent_fingerprint(
-                conversation_id, text, reply_to_message_id, silent, scheduled_at_ms, formatting,
-            ) if request_id else ""
+            fingerprint = (
+                send_intent_fingerprint(
+                    conversation_id,
+                    text,
+                    reply_to_message_id,
+                    silent,
+                    scheduled_at_ms,
+                    formatting,
+                    period,
+                )
+                if request_id
+                else ""
+            )
             if previous:
-                if previous.fingerprint != fingerprint or previous.conversation_id != conversation_id:
+                if (
+                    previous.fingerprint != fingerprint
+                    or previous.conversation_id != conversation_id
+                ):
                     raise ServiceError(
                         ErrorCode.INVALID_INPUT_PAYLOAD,
                         "This message operation was already used for different content.",
                     )
                 try:
                     message = self._find_visible_message(
-                        conversation, previous.message_id, sender_user_id, allow_schedule=True,
+                        conversation,
+                        previous.message_id,
+                        sender_user_id,
+                        allow_schedule=True,
                     )
                 except ServiceError as error:
                     if error.code != ErrorCode.UNKNOWN_MESSAGE:
                         raise
                     raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
-                if (message.get("deleted") or message.get("send_request_id") != request_id
-                        or message.get("sender_user_id") != sender_user_id):
+                if (
+                    message.get("deleted")
+                    or message.get("send_request_id") != request_id
+                    or message.get("sender_user_id") != sender_user_id
+                ):
                     raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 return self._text_delivery(conversation_id, message), True
+            self._require_schedule_repeat(sender_user_id, period)
             if reply_to_message_id:
-                reply_to = self._find_visible_message(conversation, reply_to_message_id, sender_user_id)
+                reply_to = self._find_visible_message(
+                    conversation, reply_to_message_id, sender_user_id
+                )
                 if reply_to.get("deleted"):
                     raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             now_ms = self._now_ms()
@@ -749,13 +840,19 @@ class ChatService:
             }
             if reply_to_message_id:
                 message["reply_to_message_id"] = reply_to_message_id
+            if period:
+                message["schedule_repeat_period"] = period
             if formatting:
                 message["formatting"] = formatting
             receipt = None
             if request_id:
                 message["send_request_id"] = request_id
                 receipt = MessageSendReceipt(
-                    sender_user_id, request_id, conversation_id, message["message_id"], fingerprint,
+                    sender_user_id,
+                    request_id,
+                    conversation_id,
+                    message["message_id"],
+                    fingerprint,
                 )
             self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
             return self._text_delivery(conversation_id, message), False
@@ -764,12 +861,18 @@ class ChatService:
     def _text_delivery(conversation_id: str, message: dict) -> MessageDeliverPayload:
         return MessageDeliverPayload(
             conversation_id=conversation_id,
-            message_id=message["message_id"], sender_user_id=message["sender_user_id"],
-            text=message["text"], created_at_ms=int(message.get("created_at_ms", 0)),
+            message_id=message["message_id"],
+            sender_user_id=message["sender_user_id"],
+            text=message["text"],
+            created_at_ms=int(message.get("created_at_ms", 0)),
             reply_to_message_id=message.get("reply_to_message_id", ""),
             silent=bool(message.get("silent", False)),
             scheduled_at_ms=int(message.get("scheduled_at_ms", 0)),
-            scheduled=bool(message.get("scheduled", False)), formatting=message.get("formatting"),
+            scheduled=bool(message.get("scheduled", False)),
+            formatting=message.get("formatting"),
+            schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
+            if message.get("scheduled")
+            else 0,
         )
 
     def send_contact_card(self, conversation_id: str, actor: str, contact: ContactCardPayload) -> MessageDeliverPayload:
@@ -854,29 +957,58 @@ class ChatService:
                 created_at_ms=message["created_at_ms"], formatting=formatting, story_reply_to_id=story_id,
             ), updates, replayed
 
-    def _commit_new_messages(self, conversation: ConversationRecord, messages: list[dict], now_ms: int,
-                             *, forward_source: tuple[str, str] | None = None,
-                             send_receipt: MessageSendReceipt | None = None) -> None:
+    def _commit_new_messages(
+        self,
+        conversation: ConversationRecord,
+        messages: list[dict],
+        now_ms: int,
+        *,
+        forward_source: tuple[str, str] | None = None,
+        send_receipt: MessageSendReceipt | None = None,
+    ) -> None:
         first = messages[0]
         scheduled = first.get("scheduled")
         try:
             with self._delivery_lock:
                 actor = first["sender_user_id"]
-                if self.require_message_delivery(conversation.conversation_id, actor) is not conversation:
+                if (
+                    self.require_message_delivery(conversation.conversation_id, actor)
+                    is not conversation
+                ):
                     raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
                 self.message_privacy.require_delivery(conversation, actor)
+                periods = [
+                    validate_schedule_repeat_period(message.get("schedule_repeat_period", 0))
+                    for message in messages
+                ]
+                if any(periods):
+                    if len(messages) != 1:
+                        raise ServiceError(
+                            ErrorCode.INVALID_INPUT_PAYLOAD, "Repeat one message at a time."
+                        )
+                    self._require_schedule_repeat(actor, periods[0])
                 for message in messages:
                     self._require_voice_delivery(conversation, message)
-                    self._require_group_send(conversation, message, now_ms, enforce_interval=not scheduled)
+                    self._require_group_send(
+                        conversation, message, now_ms, enforce_interval=not scheduled
+                    )
                 if forward_source is not None:
                     source = self._require_participant(forward_source[0], actor)
                     if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
                         raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
                 replies = [] if scheduled else self._business_responses(conversation, actor, now_ms)
                 messages = [*messages, *replies]
+                next_scheduled = (
+                    self._next_repeated_message(conversation, first, now_ms)
+                    if not scheduled
+                    else None
+                )
+                if not scheduled and periods[0]:
+                    first["schedule_repeat_period"] = 0
                 preferences = (
                     self._archive_service.incoming_message(
-                        conversation, actor,
+                        conversation,
+                        actor,
                         first=not any(not item.get("scheduled") for item in conversation.messages),
                         now_ms=now_ms,
                     )
@@ -887,20 +1019,26 @@ class ChatService:
                 with preferences as changes, reveal as reopened, self._state.persistence_guard():
                     if not scheduled and conversation.auto_delete_seconds:
                         for message in messages:
-                            message["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
+                            message["expires_at_ms"] = (
+                                now_ms + conversation.auto_delete_seconds * 1000
+                            )
                     receipt_key = None
                     if send_receipt is not None:
                         receipt_key = (send_receipt.user_id, send_receipt.request_id)
-                        if (receipt_key in self._state.message_send_receipts
-                                or send_receipt.user_id != actor
-                                or send_receipt.conversation_id != conversation.conversation_id
-                                or send_receipt.message_id != first["message_id"]):
+                        if (
+                            receipt_key in self._state.message_send_receipts
+                            or send_receipt.user_id != actor
+                            or send_receipt.conversation_id != conversation.conversation_id
+                            or send_receipt.message_id != first["message_id"]
+                        ):
                             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
                     previous_message_count = len(conversation.messages)
                     try:
                         if receipt_key is not None:
                             self._state.message_send_receipts[receipt_key] = send_receipt
                         conversation.messages.extend(messages)
+                        if next_scheduled is not None:
+                            conversation.messages.append(next_scheduled)
                         self._state.save_runtime_state()
                     except Exception:
                         del conversation.messages[previous_message_count:]
@@ -910,20 +1048,32 @@ class ChatService:
                 for message in messages:
                     if scheduled:
                         self._schedule_revision += 1
-                        heapq.heappush(self._scheduled, (
-                            message["scheduled_at_ms"], conversation.conversation_id, message["message_id"],
-                        ))
+                        heapq.heappush(
+                            self._scheduled,
+                            (
+                                message["scheduled_at_ms"],
+                                conversation.conversation_id,
+                                message["message_id"],
+                            ),
+                        )
                     else:
                         self._queue_expiration(conversation, message)
+                if next_scheduled is not None:
+                    self._schedule_revision += 1
+                    self._queue_repeated_message(conversation, next_scheduled)
         except ServiceError:
             raise
         except Exception:
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the message. Try again.") from None
+            raise ServiceError(
+                ErrorCode.UNKNOWN, "Could not save the message. Try again."
+            ) from None
         if self._on_preference_change is not None:
             for user, value in changes.items():
                 self._on_preference_change(user, value)
         self._publish_history_reopened(conversation, reopened)
         self._publish_business_responses(conversation, replies)
+        if next_scheduled is not None:
+            self._notify_scheduled_queue_change(conversation.conversation_id, actor)
 
     def _business_responses(self, conversation: ConversationRecord, customer: str, now_ms: int) -> list[dict]:
         if (self._business_automation is None or conversation.effective_peer_kind != "user"
@@ -1262,6 +1412,81 @@ class ChatService:
             reply_to_message_id=str(user_message["message_id"]),
         )
 
+    def _require_schedule_repeat(self, actor: str, value: object) -> int:
+        period = validate_schedule_repeat_period(value)
+        if period:
+            with self._state.account_settings_lock:
+                if self._state.account_features.get(actor, {}).get("premium") is not True:
+                    raise ServiceError(ErrorCode.SCHEDULE_REPEAT_PREMIUM_REQUIRED)
+        return period
+
+    def _next_repeated_message(
+        self, conversation: ConversationRecord, message: dict, now_ms: int
+    ) -> dict | None:
+        period = validate_schedule_repeat_period(message.get("schedule_repeat_period", 0))
+        if not period:
+            return None
+        if any(
+            message.get(key)
+            for key in ("poll", "checklist", "contact_card", "call_action", "story_reply_to_id")
+        ):
+            raise ServiceError(
+                ErrorCode.UNSUPPORTED_MESSAGE_TYPE, "Repeating this message type is unavailable."
+            )
+        with self._state.account_settings_lock:
+            if (
+                self._state.account_features.get(message["sender_user_id"], {}).get("premium")
+                is not True
+            ):
+                return None
+        due_at = now_ms + period * 1000
+        if due_at > 253_402_300_799_999:
+            return None
+        # Copy content only. Each occurrence has independent delivery/expiry/operation state.
+        content_fields = (
+            "sender_user_id",
+            "text",
+            "silent",
+            "reply_to_message_id",
+            "formatting",
+            "attachment_id",
+            "document_media",
+            "forwarded_from_conversation_id",
+            "forwarded_from_message_id",
+            "forwarded_from_sender_user_id",
+            "forwarded_from_name",
+        )
+        result = {key: deepcopy(message[key]) for key in content_fields if key in message}
+        result.update(
+            message_id=self._allocate_message_id(conversation),
+            created_at_ms=due_at,
+            scheduled=True,
+            scheduled_at_ms=due_at,
+            schedule_repeat_period=period,
+        )
+        return result
+
+    def _queue_repeated_message(
+        self, conversation: ConversationRecord, message: dict | None
+    ) -> None:
+        if message is not None:
+            heapq.heappush(
+                self._scheduled,
+                (
+                    message["scheduled_at_ms"],
+                    conversation.conversation_id,
+                    message["message_id"],
+                ),
+            )
+
+    def _notify_scheduled_queue_change(self, conversation_id: str, actor: str) -> None:
+        if self._on_scheduled_queue_change is not None:
+            try:
+                self._on_scheduled_queue_change(conversation_id, actor)
+            except Exception:
+                # Notification failure must not turn a committed send into an apparent failed send.
+                logging.getLogger(__name__).exception("Could not publish a scheduled queue change")
+
     def release_due_scheduled(self, *, now_ms: int | None = None) -> list[MessageDeliverPayload]:
         now = self._now_ms() if now_ms is None else int(now_ms)
         released: list[MessageDeliverPayload] = []
@@ -1317,27 +1542,56 @@ class ChatService:
             descriptor = self._descriptor(conversation, messages=rows, include_scheduled=True)
             return ScheduledMessagesResponsePayload(conversation_id, descriptor.messages, self._schedule_revision)
 
-    def reschedule_message(self, conversation_id: str, message_id: str, actor: str, due_at: int) -> MessageDeliverPayload:
+    def reschedule_message(
+        self,
+        conversation_id: str,
+        message_id: str,
+        actor: str,
+        due_at: int,
+        schedule_repeat_period: int | None = None,
+    ) -> MessageDeliverPayload:
         now = self._now_ms()
         if type(due_at) is not int or not now < due_at <= 253_402_300_799_999:
-            raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a future time for this message.")
+            raise ServiceError(
+                ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a future time for this message."
+            )
         with self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor)
             message = self._require_owned_schedule(conversation, message_id, actor)
-            if message["scheduled_at_ms"] != due_at:
+            old_due = message["scheduled_at_ms"]
+            old_period = validate_schedule_repeat_period(message.get("schedule_repeat_period", 0))
+            period = (
+                old_period
+                if schedule_repeat_period is None
+                else self._require_schedule_repeat(actor, schedule_repeat_period)
+            )
+            if old_due != due_at or old_period != period:
                 with self._save_message_mutation(conversation, message):
                     message.update(scheduled_at_ms=due_at, created_at_ms=due_at)
+                    if schedule_repeat_period is not None or "schedule_repeat_period" in message:
+                        message["schedule_repeat_period"] = period
                 self._schedule_revision += 1
-                heapq.heappush(self._scheduled, (due_at, conversation_id, message_id))
+                if old_due != due_at:
+                    heapq.heappush(self._scheduled, (due_at, conversation_id, message_id))
             filename, mime, size = self._attachment_meta(message)
             return MessageDeliverPayload(
-                conversation_id=conversation_id, message_id=message_id, sender_user_id=actor, text=message["text"],
-                created_at_ms=due_at, reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                silent=bool(message.get("silent")), scheduled_at_ms=due_at, scheduled=True,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                sender_user_id=actor,
+                text=message["text"],
+                created_at_ms=due_at,
+                reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                silent=bool(message.get("silent")),
+                scheduled_at_ms=due_at,
+                scheduled=True,
+                schedule_repeat_period=period,
                 formatting=message.get("formatting"),
                 checklist=self._checklist_descriptor(message),
                 document_media=message.get("document_media"),
-                attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
+                attachment_id=str(message.get("attachment_id", "")),
+                filename=filename,
+                mime_type=mime,
+                size_bytes=size,
             )
 
     def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
@@ -1361,25 +1615,31 @@ class ChatService:
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         return message
 
-    def _deliver_scheduled_message(self, conversation: ConversationRecord, message: dict,
-                                   due_at: int, now: int) -> tuple[MessageDeliverPayload, dict, list[str], list[dict]]:
+    def _deliver_scheduled_message(
+        self, conversation: ConversationRecord, message: dict, due_at: int, now: int
+    ) -> tuple[MessageDeliverPayload, dict, list[str], list[dict]]:
         self.message_privacy.require_delivery(conversation, message["sender_user_id"])
         self._require_voice_delivery(conversation, message)
         self._require_group_send(conversation, message, now)
         replies = self._business_responses(conversation, message["sender_user_id"], now)
         preferences = (
             self._archive_service.incoming_message(
-                conversation, message["sender_user_id"],
+                conversation,
+                message["sender_user_id"],
                 first=not any(not item.get("scheduled") for item in conversation.messages),
                 now_ms=now,
             )
-            if self._archive_service is not None else nullcontext({})
+            if self._archive_service is not None
+            else nullcontext({})
         )
         timestamp = due_at if due_at > 0 else now
+        next_scheduled = self._next_repeated_message(conversation, message, now)
         try:
             with preferences as changes, self._reveal_history(conversation) as reopened:
                 previous = dict(message)
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
+                if "schedule_repeat_period" in message:
+                    message["schedule_repeat_period"] = 0
                 if conversation.auto_delete_seconds:
                     message["expires_at_ms"] = now + conversation.auto_delete_seconds * 1000
                     for reply in replies:
@@ -1387,10 +1647,15 @@ class ChatService:
                 sequence, prior_changes = conversation.change_seq, list(conversation.changes)
                 previous_length = len(conversation.messages)
                 conversation.messages.extend(replies)
+                if next_scheduled is not None:
+                    conversation.messages.append(next_scheduled)
                 try:
                     self._record_change(
-                        conversation, kind="message_deliver", message_id=message["message_id"],
-                        sender_user_id=message["sender_user_id"], text=message["text"],
+                        conversation,
+                        kind="message_deliver",
+                        message_id=message["message_id"],
+                        sender_user_id=message["sender_user_id"],
+                        text=message["text"],
                         reply_to_message_id=str(message.get("reply_to_message_id", "")),
                         silent=bool(message.get("silent")),
                     )
@@ -1399,6 +1664,7 @@ class ChatService:
                     for reply in replies:
                         self._queue_expiration(conversation, reply)
                     self._schedule_revision += 1
+                    self._queue_repeated_message(conversation, next_scheduled)
                 except Exception:
                     message.clear()
                     message.update(previous)
@@ -1406,17 +1672,31 @@ class ChatService:
                     conversation.change_seq, conversation.changes = sequence, prior_changes
                     raise
         except Exception:
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not release the scheduled message.") from None
+            raise ServiceError(
+                ErrorCode.UNKNOWN, "Could not release the scheduled message."
+            ) from None
         filename, mime, size = self._attachment_meta(message)
-        return MessageDeliverPayload(
-            conversation_id=conversation.conversation_id, message_id=message["message_id"],
-            sender_user_id=message["sender_user_id"], text=message["text"], created_at_ms=timestamp,
-            reply_to_message_id=str(message.get("reply_to_message_id", "")), silent=bool(message.get("silent")),
-            formatting=message.get("formatting"),
-            document_media=message.get("document_media"),
-            checklist=self._checklist_descriptor(message),
-            attachment_id=str(message.get("attachment_id", "")), filename=filename, mime_type=mime, size_bytes=size,
-        ), changes, reopened, replies
+        return (
+            MessageDeliverPayload(
+                conversation_id=conversation.conversation_id,
+                message_id=message["message_id"],
+                sender_user_id=message["sender_user_id"],
+                text=message["text"],
+                created_at_ms=timestamp,
+                reply_to_message_id=str(message.get("reply_to_message_id", "")),
+                silent=bool(message.get("silent")),
+                formatting=message.get("formatting"),
+                document_media=message.get("document_media"),
+                checklist=self._checklist_descriptor(message),
+                attachment_id=str(message.get("attachment_id", "")),
+                filename=filename,
+                mime_type=mime,
+                size_bytes=size,
+            ),
+            changes,
+            reopened,
+            replies,
+        )
 
     # ---- chunked upload (M88) ----
 
@@ -1437,19 +1717,37 @@ class ChatService:
             if not isinstance(filename, str) or not filename.strip():
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if options is not None:
-                keys = {"silent", "scheduled_at_ms", "reply_to_message_id", "formatting", "document_media"}
+                keys = {
+                    "silent",
+                    "scheduled_at_ms",
+                    "reply_to_message_id",
+                    "formatting",
+                    "document_media",
+                    "schedule_repeat_period",
+                }
                 if not isinstance(options, dict) or any(key not in keys for key in options):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
                 scheduled = options.get("scheduled_at_ms", 0)
                 reply = options.get("reply_to_message_id", "")
-                if (type(options.get("silent", False)) is not bool or type(scheduled) is not int
-                        or (scheduled != 0 and not self._now_ms() < scheduled <= 253_402_300_799_999)
-                        or not isinstance(reply, str)):
+                if (
+                    type(options.get("silent", False)) is not bool
+                    or type(scheduled) is not int
+                    or (scheduled != 0 and not self._now_ms() < scheduled <= 253_402_300_799_999)
+                    or not isinstance(reply, str)
+                ):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-                if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
+                self._require_schedule_repeat(user_id, options.get("schedule_repeat_period", 0))
+                if reply and self._find_visible_message(conversation, reply, user_id).get(
+                    "deleted"
+                ):
                     raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
                 if "document_media" in options:
-                    options = {**options, "document_media": validate_document_media(options["document_media"], mime_type)}
+                    options = {
+                        **options,
+                        "document_media": validate_document_media(
+                            options["document_media"], mime_type
+                        ),
+                    }
             if type(total_size_bytes) is not int or total_size_bytes <= 0:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
@@ -1519,7 +1817,9 @@ class ChatService:
                     self._uploads.pop(upload_id, None)
                 raise
 
-    def _complete_upload_locked(self, upload_id: str, user_id: str, caption: str) -> MessageDeliverPayload:
+    def _complete_upload_locked(
+        self, upload_id: str, user_id: str, caption: str
+    ) -> MessageDeliverPayload:
         session = self._uploads.get(upload_id)
         if session is None or session.user_id != user_id:
             raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
@@ -1538,6 +1838,9 @@ class ChatService:
         formatting = message_formatting(caption, session.options.get("formatting"))
         now = self._now_ms()
         scheduled_at = session.options.get("scheduled_at_ms", 0)
+        period = self._require_schedule_repeat(
+            user_id, session.options.get("schedule_repeat_period", 0)
+        )
         scheduled = scheduled_at > now
         reply = session.options.get("reply_to_message_id", "")
         if reply and self._find_visible_message(conversation, reply, user_id).get("deleted"):
@@ -1581,6 +1884,8 @@ class ChatService:
             "formatting": formatting,
         }
         document_media = session.options.get("document_media")
+        if period:
+            message["schedule_repeat_period"] = period
         if document_media is not None:
             message["document_media"] = document_media
         self._commit_attachment_message(conversation, message, attachment)
@@ -1598,6 +1903,9 @@ class ChatService:
             size_bytes=session.total_size_bytes,
             scheduled_at_ms=message["scheduled_at_ms"],
             scheduled=scheduled,
+            schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
+            if scheduled
+            else 0,
             silent=message["silent"],
             reply_to_message_id=reply,
             formatting=formatting,
@@ -3578,24 +3886,43 @@ class ChatService:
         source_messages = conversation.messages if messages is None else messages
         changed_polls = {}
         if changes and any(change.get("kind") == "poll_updated" for change in changes):
-            changed_polls = {message["message_id"]: message for message in conversation.messages if "poll" in message}
+            changed_polls = {
+                message["message_id"]: message
+                for message in conversation.messages
+                if "poll" in message
+            }
         changed_checklists = {}
         if changes and any(change.get("kind") == "checklist_updated" for change in changes):
-            changed_checklists = {message["message_id"]: message for message in conversation.messages if "checklist" in message}
+            changed_checklists = {
+                message["message_id"]: message
+                for message in conversation.messages
+                if "checklist" in message
+            }
         hidden = self.hidden_message_ids(conversation.conversation_id, viewer_user_id)
         visible_messages = [
-            message for message in source_messages
-            if (include_scheduled or not message.get("scheduled")) and message["message_id"] not in hidden
+            message
+            for message in source_messages
+            if (include_scheduled or not message.get("scheduled"))
+            and message["message_id"] not in hidden
         ]
         title = self._viewer_title(conversation, viewer_user_id)
         marker = conversation.read_markers.get(viewer_user_id, "")
-        marker_index = next((index for index, message in enumerate(conversation.messages)
-                             if message["message_id"] == marker), -1)
+        marker_index = next(
+            (
+                index
+                for index, message in enumerate(conversation.messages)
+                if message["message_id"] == marker
+            ),
+            -1,
+        )
         unread_count = sum(
-            1 for index, message in enumerate(conversation.messages)
-            if viewer_user_id and index > marker_index
+            1
+            for index, message in enumerate(conversation.messages)
+            if viewer_user_id
+            and index > marker_index
             and message["sender_user_id"] != viewer_user_id
-            and not message.get("deleted") and not message.get("scheduled")
+            and not message.get("deleted")
+            and not message.get("scheduled")
             and message["message_id"] not in hidden
         )
         return ConversationDescriptor(
@@ -3614,9 +3941,13 @@ class ChatService:
                     mime_type=self._attachment_meta(message)[1],
                     size_bytes=self._attachment_meta(message)[2],
                     reply_to_message_id=str(message.get("reply_to_message_id", "")),
-                    forwarded_from_conversation_id=str(message.get("forwarded_from_conversation_id", "")),
+                    forwarded_from_conversation_id=str(
+                        message.get("forwarded_from_conversation_id", "")
+                    ),
                     forwarded_from_message_id=str(message.get("forwarded_from_message_id", "")),
-                    forwarded_from_sender_user_id=str(message.get("forwarded_from_sender_user_id", "")),
+                    forwarded_from_sender_user_id=str(
+                        message.get("forwarded_from_sender_user_id", "")
+                    ),
                     forwarded_from_name=str(message.get("forwarded_from_name", "")),
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
@@ -3624,19 +3955,29 @@ class ChatService:
                     checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
-                    document_media=message.get("document_media") if not message.get("deleted") else None,
+                    document_media=message.get("document_media")
+                    if not message.get("deleted")
+                    else None,
                     call_action=call_message_payload(message.get("call_action"))
-                    if not message.get("deleted") else None,
-                    story_reply_to_id=str(message.get("story_reply_to_id", "")) if not message.get("deleted") else "",
+                    if not message.get("deleted")
+                    else None,
+                    story_reply_to_id=str(message.get("story_reply_to_id", ""))
+                    if not message.get("deleted")
+                    else "",
                     silent=bool(message.get("silent", False)),
                     scheduled_at_ms=int(message.get("scheduled_at_ms", 0) or 0),
+                    schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
+                    if message.get("scheduled")
+                    else 0,
                     scheduled=bool(message.get("scheduled", False)),
                 )
                 for message in visible_messages
             ],
             title=title,
             unread_count=unread_count if viewer_user_id else None,
-            read_markers={user: mid for user, mid in conversation.read_markers.items() if mid not in hidden},
+            read_markers={
+                user: mid for user, mid in conversation.read_markers.items() if mid not in hidden
+            },
             version=conversation.change_seq,
             changes=[
                 ConversationChangeDescriptor(
@@ -3648,23 +3989,37 @@ class ChatService:
                     reader_user_id=str(change.get("reader_user_id", "")),
                     last_read_message_id=str(change.get("last_read_message_id", "")),
                     reply_to_message_id=str(change.get("reply_to_message_id", "")),
-                    forwarded_from_conversation_id=str(change.get("forwarded_from_conversation_id", "")),
+                    forwarded_from_conversation_id=str(
+                        change.get("forwarded_from_conversation_id", "")
+                    ),
                     forwarded_from_message_id=str(change.get("forwarded_from_message_id", "")),
-                    forwarded_from_sender_user_id=str(change.get("forwarded_from_sender_user_id", "")),
+                    forwarded_from_sender_user_id=str(
+                        change.get("forwarded_from_sender_user_id", "")
+                    ),
                     forwarded_from_name=str(change.get("forwarded_from_name", "")),
                     reaction_summary=str(change.get("reaction_summary", "")),
                     pinned=bool(change.get("pinned", False)),
                     silent=bool(change.get("silent", False)),
                     scheduled_at_ms=int(change.get("scheduled_at_ms", 0) or 0),
+                    schedule_repeat_period=int(change.get("schedule_repeat_period", 0))
+                    if change.get("scheduled")
+                    else 0,
                     scheduled=bool(change.get("scheduled", False)),
                     formatting=change.get("formatting"),
-                    poll=self._poll_descriptor(changed_polls.get(change.get("message_id"), {}), viewer_user_id)
-                    if change.get("kind") == "poll_updated" else None,
-                    checklist=self._checklist_descriptor(changed_checklists.get(change.get("message_id"), {}))
-                    if change.get("kind") == "checklist_updated" else None,
+                    poll=self._poll_descriptor(
+                        changed_polls.get(change.get("message_id"), {}), viewer_user_id
+                    )
+                    if change.get("kind") == "poll_updated"
+                    else None,
+                    checklist=self._checklist_descriptor(
+                        changed_checklists.get(change.get("message_id"), {})
+                    )
+                    if change.get("kind") == "checklist_updated"
+                    else None,
                 )
                 for change in ([] if changes is None else changes)
-                if change.get("message_id") not in hidden and change.get("last_read_message_id") not in hidden
+                if change.get("message_id") not in hidden
+                and change.get("last_read_message_id") not in hidden
             ],
             next_before_message_id=next_before_message_id,
             has_more=has_more,
@@ -3674,8 +4029,12 @@ class ChatService:
             channel_username=conversation.channel_username,
             channel_description=conversation.channel_description,
             auto_delete_seconds=conversation.auto_delete_seconds,
-            group_policy=self._group_policy(conversation) if conversation.effective_peer_kind == "group" else None,
-            group_member_tags=self._visible_group_tags(conversation) if conversation.effective_peer_kind == "group" else {},
+            group_policy=self._group_policy(conversation)
+            if conversation.effective_peer_kind == "group"
+            else None,
+            group_member_tags=self._visible_group_tags(conversation)
+            if conversation.effective_peer_kind == "group"
+            else {},
             group_member_tag_revision=conversation.group_policy.get("tag_revision", 0),
             full_snapshot=messages is None,
         )

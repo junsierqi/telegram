@@ -1,5 +1,7 @@
 #pragma once
 
+#include "backend/backend_models.h"
+
 #include <optional>
 #include <string>
 #include <variant>
@@ -40,6 +42,7 @@ struct MessageDescriptor {
     bool silent {false};
     long long scheduled_at_ms {0};
     bool scheduled {false};
+    int schedule_repeat_period{0};
 };
 
 struct ConversationDescriptor {
@@ -63,6 +66,7 @@ struct MessageDeliverPayload {
     bool silent {false};
     long long scheduled_at_ms {0};
     bool scheduled {false};
+    int schedule_repeat_period{0};
 };
 
 struct RemoteSessionStatePayload {
@@ -85,12 +89,8 @@ struct RemoteSessionTerminatedPayload {
     std::string detail;
 };
 
-struct RemoteRendezvousCandidate {
-    std::string kind;
-    std::string address;
-    int port {0};
-    int priority {0};
-};
+// Preserve the public transport name while sharing its identical Core model.
+using backend::RemoteRendezvousCandidate;
 
 struct RemoteRendezvousInfoPayload {
     std::string remote_session_id;

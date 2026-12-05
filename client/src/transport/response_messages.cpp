@@ -1,6 +1,7 @@
 #include "transport/response_messages.h"
 
 #include "transport/json_value.h"
+#include "transport/schedule_codec.h"
 
 #include <string_view>
 
@@ -71,13 +72,14 @@ std::vector<MessageDescriptor> parse_messages(const JsonObject& conversation) {
         if (message_object == nullptr) {
             continue;
         }
-        messages.push_back(MessageDescriptor {
+        messages.push_back(MessageDescriptor{
             .message_id = string_or_empty(*message_object, "message_id"),
             .sender_user_id = string_or_empty(*message_object, "sender_user_id"),
             .text = string_or_empty(*message_object, "text"),
             .silent = bool_or_false(*message_object, "silent"),
             .scheduled_at_ms = int64_or_zero(*message_object, "scheduled_at_ms"),
             .scheduled = bool_or_false(*message_object, "scheduled"),
+            .schedule_repeat_period = read_schedule_repeat_period(*message_object).value_or(0),
         });
     }
     return messages;
@@ -150,7 +152,7 @@ ResponsePayload parse_payload(const std::string& type, const JsonObject* payload
         return payload;
     }
     if (type == "message_deliver") {
-        return MessageDeliverPayload {
+        return MessageDeliverPayload{
             .conversation_id = string_or_empty(*payload_object, "conversation_id"),
             .message_id = string_or_empty(*payload_object, "message_id"),
             .sender_user_id = string_or_empty(*payload_object, "sender_user_id"),
@@ -158,6 +160,7 @@ ResponsePayload parse_payload(const std::string& type, const JsonObject* payload
             .silent = bool_or_false(*payload_object, "silent"),
             .scheduled_at_ms = int64_or_zero(*payload_object, "scheduled_at_ms"),
             .scheduled = bool_or_false(*payload_object, "scheduled"),
+            .schedule_repeat_period = read_schedule_repeat_period(*payload_object).value_or(0),
         };
     }
     if (type == "remote_session_state") {
@@ -220,7 +223,7 @@ ResponsePayload parse_payload(const std::string& type, const JsonObject* payload
 std::optional<GatewayResponseMessage> parse_response_json(const std::string& response_json) {
     JsonValue root;
     JsonParser parser {response_json};
-    if (!parser.parse(root)) {
+    if (!parser.parse(root) || !valid_schedule_repeat_metadata(root)) {
         return std::nullopt;
     }
 

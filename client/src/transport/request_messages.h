@@ -24,6 +24,7 @@ struct MessageSendRequestMessage {
     std::string text;
     bool silent {false};
     long long scheduled_at_ms {0};
+    int schedule_repeat_period{0};
 };
 
 struct RemoteInviteRequestMessage {

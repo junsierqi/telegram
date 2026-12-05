@@ -626,6 +626,19 @@ public:
         return result;
     }
 
+    MessageResult send_configured_attachment(
+        const std::string& peer, const std::string& caption, const std::string& filename,
+        const std::string& mime, const std::string& content, const backend::MessageSendOptions& options,
+        const backend::TextFormatting& formatting, ChunkedUploadProgressCallback progress = {},
+        std::size_t chunk_size = 256 * 1024, const media::DocumentMedia* attributes = nullptr) override {
+        if (options.schedule_repeat_period != 0) {
+            return preview_error<MessageResult>(
+                "unsupported_provider", "Repeating scheduled messages require the project service.");
+        }
+        return backend::ChatBackend::send_configured_attachment(
+            peer, caption, filename, mime, content, options, formatting, std::move(progress), chunk_size, attributes);
+    }
+
     MessageResult send_attachment(const std::string& id, const std::string& caption,
         const std::string& filename, const std::string& mime, const std::string& content) override {
         std::lock_guard lock(mutex_);

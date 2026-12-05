@@ -1,4 +1,5 @@
 """Durable text-send identity; an operation key never grants account access."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -10,6 +11,17 @@ from .protocol import ErrorCode, ServiceError
 
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
+SCHEDULE_REPEAT_PERIODS = frozenset(
+    (0, 86400, 604800, 1209600, 2592000, 7862400, 15724800, 31536000)
+)
+
+
+def validate_schedule_repeat_period(value: object) -> int:
+    if type(value) is not int or value not in SCHEDULE_REPEAT_PERIODS:
+        raise ServiceError(
+            ErrorCode.INVALID_INPUT_PAYLOAD, "Choose a supported schedule repeat period."
+        )
+    return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +55,7 @@ def send_intent_fingerprint(
     silent: bool,
     scheduled_at_ms: int,
     formatting: dict | None,
+    schedule_repeat_period: int = 0,
 ) -> str:
     # The original requested time remains part of the intent after it passes.
     # JSON escaping gives one portable encoding without locale-dependent bytes.
@@ -54,5 +67,8 @@ def send_intent_fingerprint(
         "scheduled_at_ms": scheduled_at_ms,
         "formatting": formatting or None,
     }
+    # Keep existing persisted one-off fingerprints byte-for-byte compatible.
+    if schedule_repeat_period:
+        intent["schedule_repeat_period"] = schedule_repeat_period
     encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()

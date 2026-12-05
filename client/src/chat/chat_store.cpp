@@ -8,6 +8,7 @@
 #include "transport/checklist_codec.h"
 #include "transport/json_value.h"
 #include "transport/document_media_codec.h"
+#include "transport/schedule_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -288,6 +289,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.silent = source.silent;
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
+    message.schedule_repeat_period = source.schedule_repeat_period;
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
     message.poll = source.poll;
@@ -322,6 +324,7 @@ Message message_from_result(const std::string& conversation_id,
     message.silent = source.silent;
     message.scheduled_at_ms = source.scheduled_at_ms;
     message.scheduled = source.scheduled;
+    message.schedule_repeat_period = source.schedule_repeat_period;
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
     message.checklist = source.checklist;
@@ -645,6 +648,7 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
     pending->silent = options.silent;
     pending->scheduled_at_ms = options.scheduled_at_ms;
     pending->scheduled = options.scheduled_at_ms > 0;
+    pending->schedule_repeat_period = options.schedule_repeat_period;
     return local_id;
 }
 
@@ -666,12 +670,18 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
         message->contact_card || message->poll || message->checklist || message->call_action ||
         !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
-        !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms})) {
+        !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms,
+                                              message->schedule_repeat_period})) {
         return {};
     }
-    return PendingTextSend{message->message_id, conversation_id, message->sender_user_id, message->send_request_id,
-                           message->text, {message->reply_to_message_id, message->silent, message->scheduled_at_ms},
-                           message->formatting};
+    return PendingTextSend{
+        message->message_id,
+        conversation_id,
+        message->sender_user_id,
+        message->send_request_id,
+        message->text,
+        {message->reply_to_message_id, message->silent, message->scheduled_at_ms, message->schedule_repeat_period},
+        message->formatting};
 }
 
 std::optional<PendingTextSend> ChatStore::retry_pending_text_send(const std::string& conversation_id,
@@ -719,6 +729,7 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     message.silent = options.silent;
     message.scheduled_at_ms = options.scheduled_at_ms;
     message.scheduled = options.scheduled_at_ms > 0;
+    message.schedule_repeat_period = options.schedule_repeat_period;
     upsert_message(message, false);
     return message.message_id;
 }
@@ -800,6 +811,11 @@ void ChatStore::fail_pending_message(const std::string& conversation_id,
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    JsonValue envelope_value;
+    if (!JsonParser(envelope_json).parse(envelope_value) ||
+        !transport::valid_schedule_repeat_metadata(envelope_value)) {
+        return;
+    }
     if (type == "conversation_history_updated" || type == "saved_messages_history_updated") {
         const auto update = transport::parse_conversation_history_event(envelope_json);
         if (!update.ok || update.conversation_id.empty()) return;
@@ -1335,6 +1351,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             out << ",\"pinned\":" << (message.pinned ? "true" : "false");
             out << ",\"silent\":" << (message.silent ? "true" : "false");
             out << ",\"scheduled_at_ms\":" << message.scheduled_at_ms;
+            out << ",\"schedule_repeat_period\":" << message.schedule_repeat_period;
             out << ",\"scheduled\":" << (message.scheduled ? "true" : "false");
             if (const auto& card = message.contact_card) {
                 out << ",\"contact_card\":{\"user_id\":";
@@ -1394,6 +1411,12 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
         return false;
     }
 
+    if (!transport::valid_schedule_repeat_metadata(root)) {
+        if (error) {
+            *error = "invalid_schedule_repeat_period";
+        }
+        return false;
+    }
     const auto& object = *root.as_object();
     const auto saved_scope = string_or_empty(object, "account_scope");
     if (!account_scope_.empty() && saved_scope != account_scope_) {
@@ -1487,23 +1510,28 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.silent = extract_bool(msg_object, "silent");
                     message.scheduled_at_ms = extract_number(msg_object, "scheduled_at_ms");
                     message.scheduled = extract_bool(msg_object, "scheduled");
+                    message.schedule_repeat_period = transport::read_schedule_repeat_period(msg_object).value_or(0);
                     message.contact_card = transport::read_contact_card(msg_object);
                     message.formatting = transport::read_text_formatting(msg_object);
                     message.poll = transport::read_poll(msg_object);
                     message.checklist = transport::read_checklist(msg_object);
                     if (const auto* key = find_member(msg_object, "send_request_id")) {
                         const auto* value = key->as_string();
-                        if (!value || (!value->empty() &&
-                            (!backend::valid_text_send_request_id(*value) || saved_user.empty() ||
-                             (!current_user_id_.empty() && current_user_id_ != saved_user) ||
-                             message.sender_user_id != saved_user || message.deleted || message.text.empty() ||
-                             message.conversation_id != conversation.conversation_id ||
-                             message.message_id.rfind("local_", 0) != 0 ||
-                             (message.delivery_state != "pending" && message.delivery_state != "failed") ||
-                             !message.attachment_id.empty() || !message.filename.empty() || message.document_media ||
-                             message.contact_card || message.poll || message.checklist || message.call_action ||
-                             !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
-                             message.scheduled_at_ms < 0 || !send_request_ids.insert(*value).second))) {
+                        if (!value ||
+                            (!value->empty() &&
+                             (!backend::valid_text_send_request_id(*value) || saved_user.empty() ||
+                              (!current_user_id_.empty() && current_user_id_ != saved_user) ||
+                              message.sender_user_id != saved_user || message.deleted || message.text.empty() ||
+                              message.conversation_id != conversation.conversation_id ||
+                              message.message_id.rfind("local_", 0) != 0 ||
+                              (message.delivery_state != "pending" && message.delivery_state != "failed") ||
+                              !message.attachment_id.empty() || !message.filename.empty() || message.document_media ||
+                              message.contact_card || message.poll || message.checklist || message.call_action ||
+                              !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
+                              !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
+                                                                    message.scheduled_at_ms,
+                                                                    message.schedule_repeat_period}) ||
+                              !send_request_ids.insert(*value).second))) {
                             if (error) {
                                 *error = "invalid_text_send_intent";
                             }

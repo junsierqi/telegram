@@ -75,8 +75,11 @@ std::string serialize_request(const MessageSendRequestMessage& message) {
            << "\"conversation_id\":\"" << json_escape(message.conversation_id) << "\","
            << "\"text\":\"" << json_escape(message.text) << "\","
            << "\"silent\":" << (message.silent ? "true" : "false") << ","
-           << "\"scheduled_at_ms\":" << message.scheduled_at_ms
-           << "}}";
+           << "\"scheduled_at_ms\":" << message.scheduled_at_ms;
+    if (message.schedule_repeat_period != 0) {
+        stream << ",\"schedule_repeat_period\":" << message.schedule_repeat_period;
+    }
+    stream << "}}";
     return stream.str();
 }
 

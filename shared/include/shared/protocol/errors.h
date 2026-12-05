@@ -45,7 +45,8 @@ enum class ErrorCode : std::uint16_t {
     kNotificationToneUnavailable,
     kNotificationToneNotFound,
     kReactionNotificationSettingsConflict,
-    kInvalidContactSelection
+    kInvalidContactSelection,
+    kScheduleRepeatPremiumRequired
 };
 
 [[nodiscard]] constexpr std::string_view to_wire(ErrorCode code) {
@@ -64,6 +65,8 @@ enum class ErrorCode : std::uint16_t {
         return "notification_tone_unavailable";
     case ErrorCode::kNotificationToneNotFound:
         return "notification_tone_not_found";
+    case ErrorCode::kScheduleRepeatPremiumRequired:
+        return "schedule_repeat_premium_required";
     case ErrorCode::kReactionNotificationSettingsConflict:
         return "reaction_notification_settings_conflict";
     case ErrorCode::kSupportUnavailable:
@@ -151,6 +154,9 @@ enum class ErrorCode : std::uint16_t {
     }
     if (wire == "notification_tone_not_found") {
         return ErrorCode::kNotificationToneNotFound;
+    }
+    if (wire == "schedule_repeat_premium_required") {
+        return ErrorCode::kScheduleRepeatPremiumRequired;
     }
     if (wire == "reaction_notification_settings_conflict") {
         return ErrorCode::kReactionNotificationSettingsConflict;

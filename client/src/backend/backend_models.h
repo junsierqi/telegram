@@ -224,6 +224,7 @@ struct MessageResult {
     std::optional<calls::CallMessage> call_action;
     std::string request_id;
     bool replayed {false};
+    int schedule_repeat_period{0};
 };
 
 struct MessageReactionResult {
@@ -303,6 +304,7 @@ struct SyncedMessage {
     std::string story_reply_to_id;
     std::string forwarded_from_name;
     std::optional<calls::CallMessage> call_action;
+    int schedule_repeat_period{0};
 };
 
 struct ReadMarker {
@@ -331,6 +333,7 @@ struct SyncedChange {
     std::optional<PollSnapshot> poll;
     std::optional<ChecklistSnapshot> checklist;
     std::string forwarded_from_name;
+    int schedule_repeat_period{0};
 };
 
 struct GroupPolicy {
@@ -537,6 +540,7 @@ struct AccountFeaturesResult {
     std::string last_gift_title;
     std::string error_code;
     std::string error_message;
+    bool scheduled_repeats_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };

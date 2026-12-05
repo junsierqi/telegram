@@ -59,13 +59,14 @@ backend::MessageResult acknowledgement(const chat::PendingTextSend& intent) {
     result.silent = intent.options.silent;
     result.scheduled_at_ms = intent.options.scheduled_at_ms;
     result.scheduled = intent.options.scheduled_at_ms > 0;
+    result.schedule_repeat_period = intent.options.schedule_repeat_period;
     result.formatting = intent.formatting;
     return result;
 }
 
 void unit_checks() {
     auto store = owned_store();
-    backend::MessageSendOptions options{"msg_reply", true, 123456789};
+    backend::MessageSendOptions options{"msg_reply", true, 123456789, 86400};
     backend::TextFormatting formatting;
     formatting.spans.push_back({0, 5, "**"});
     const auto local = store.add_pending_text_send(peer, process_text, options, formatting);

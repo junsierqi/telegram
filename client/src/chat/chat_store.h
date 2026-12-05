@@ -52,6 +52,7 @@ struct Message {
     [[nodiscard]] std::string_view inline_mime() const noexcept {
         return media::inline_media_mime(document_media, mime_type);
     }
+    int schedule_repeat_period{0};
 };
 
 // A copy of one original text intent; retries never read the current composer.

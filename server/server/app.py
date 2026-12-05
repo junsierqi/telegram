@@ -305,6 +305,7 @@ class ServerApplication:
             on_business_reply=self._defer_business_reply,
             archive_service=self.archive_service, on_preference_change=self._push_delivery_preferences,
             on_scheduled_delivery=self._push_scheduled_delivery,
+            on_scheduled_queue_change=lambda peer, actor: self._push_scheduled_snapshot(peer, actor, ""),
             on_auto_delete=self._push_auto_delete,
             on_history_reopened=self._push_reopened_history,
             on_call_message_deleted=self._push_call_message_deleted,
@@ -2034,6 +2035,7 @@ class ServerApplication:
                     assert isinstance(payload, ScheduledMessageRescheduleRequestPayload)
                     delivery = self.chat_service.reschedule_message(
                         payload.conversation_id, payload.message_id, session.user_id, payload.scheduled_at_ms,
+                        schedule_repeat_period=payload.schedule_repeat_period,
                     )
                     self._push_scheduled_snapshot(payload.conversation_id, session.user_id, session_id)
                 else:
@@ -2118,6 +2120,7 @@ class ServerApplication:
                     silent=payload.silent,
                     scheduled_at_ms=payload.scheduled_at_ms,
                     formatting=payload.formatting,
+                    schedule_repeat_period=payload.schedule_repeat_period,
                 )
                 replayed = False
                 if request_id:
@@ -4881,7 +4884,7 @@ class ServerApplication:
         features = self.state.account_features.get(user_id, {})
         return AccountFeaturesResponsePayload(
             user_id=user_id,
-            premium=bool(features.get("premium", False)),
+            premium=features.get("premium") is True,
             stars_balance=int(features.get("stars_balance", 0) or 0),
             wallet_balance=int(features.get("wallet_balance", 0) or 0),
             gifts_available=int(features.get("gifts_available", 0) or 0),
@@ -4889,6 +4892,7 @@ class ServerApplication:
             emoji_status=str(features.get("emoji_status", "")),
             last_story_title=str(features.get("last_story_title", "")),
             last_gift_title=str(features.get("last_gift_title", "")),
+            scheduled_repeats_supported=True,
         )
 
     def _error_response(

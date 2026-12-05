@@ -516,6 +516,9 @@ public:
     [[nodiscard]] backend::ScheduledMessagesResult list_scheduled_messages(const std::string& conversation_id) override;
     [[nodiscard]] MessageResult reschedule_pending_message(const std::string& conversation_id, const std::string& message_id,
                                                            long long due_at_ms) override;
+    [[nodiscard]] MessageResult reschedule_pending_message(const std::string& conversation_id,
+                                                           const std::string& message_id, long long due_at_ms,
+                                                           std::optional<int> schedule_repeat_period);
     [[nodiscard]] MessageResult send_pending_message_now(const std::string& conversation_id, const std::string& message_id) override;
     [[nodiscard]] backend::ConversationHistoryResult clear_saved_messages(const std::string& conversation_id, bool remove) override;
     [[nodiscard]] backend::ConversationHistoryResult update_conversation_history(const std::string& conversation_id,
@@ -547,8 +550,10 @@ private:
     [[nodiscard]] ConversationActionResult create_channel_request(const std::string& title,
         const std::string& description, const std::string& username, const std::string& photo_png);
     [[nodiscard]] MessageResult send_text(const std::string& conversation_id, const std::string& reply_to,
-        const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting,
-        const std::string& request_id = {});
+                                          const std::string& text, bool silent, long long scheduled_at_ms,
+                                          const backend::TextFormatting* formatting, const std::string& request_id = {},
+                                          int schedule_repeat_period = 0);
+    [[nodiscard]] AckResult check_schedule_repeat_support(const backend::MessageSendOptions& options);
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
         const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();

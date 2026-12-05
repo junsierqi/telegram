@@ -88,6 +88,7 @@ class ErrorCode(StrEnum):
     NOTIFICATION_TONE_UNAVAILABLE = "notification_tone_unavailable"
     NOTIFICATION_TONE_NOT_FOUND = "notification_tone_not_found"
     REACTION_NOTIFICATION_SETTINGS_CONFLICT = "reaction_notification_settings_conflict"
+    SCHEDULE_REPEAT_PREMIUM_REQUIRED = "schedule_repeat_premium_required"
     EMOJI_STATUS_CONFLICT = "emoji_status_conflict"
     QUICK_REPLY_CONFLICT = "quick_reply_conflict"
     QUICK_REPLY_NOT_FOUND = "quick_reply_not_found"
@@ -272,6 +273,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.MESSAGE_PRIVACY_CONFLICT: "Your message privacy settings changed on another device. Reload and try again.",
     ErrorCode.MESSAGES_RESTRICTED: "This person limits who can send them messages.",
     ErrorCode.MESSAGE_PRIVACY_PREMIUM_REQUIRED: "This message privacy setting requires Premium.",
+    ErrorCode.SCHEDULE_REPEAT_PREMIUM_REQUIRED: "Repeating scheduled messages require Premium.",
     ErrorCode.QUICK_REPLY_CONFLICT: "The quick reply changed on another device. Reload it before trying again.",
     ErrorCode.QUICK_REPLY_NOT_FOUND: "This quick reply no longer exists.",
     ErrorCode.BUSINESS_HOURS_CONFLICT: "Your business hours changed on another device. Reload and try again.",
@@ -969,6 +971,7 @@ class MessageSendRequestPayload:
     scheduled_at_ms: int = 0
     formatting: dict[str, Any] | None = None
     request_id: str = ""
+    schedule_repeat_period: int = 0
 
 
 @dataclass(slots=True)
@@ -1470,6 +1473,7 @@ class AccountFeaturesResponsePayload:
     emoji_status: str = ""
     last_story_title: str = ""
     last_gift_title: str = ""
+    scheduled_repeats_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -1601,6 +1605,7 @@ class MessageDescriptor:
     forwarded_from_name: str = ""
     document_media: dict[str, Any] | None = None
     call_action: CallMessagePayload | None = None
+    schedule_repeat_period: int = 0
 
 
 @dataclass(slots=True)
@@ -1625,6 +1630,7 @@ class ConversationChangeDescriptor:
     poll: PollDescriptor | None = None
     checklist: "ChecklistDescriptor | None" = None
     forwarded_from_name: str = ""
+    schedule_repeat_period: int = 0
 
 
 @dataclass(slots=True)
@@ -1867,6 +1873,7 @@ class ScheduledMessageRescheduleRequestPayload:
     conversation_id: str
     message_id: str
     scheduled_at_ms: int
+    schedule_repeat_period: int | None = None
 
 
 @dataclass(slots=True)
@@ -2088,6 +2095,7 @@ class MessageDeliverPayload:
     forwarded_from_name: str = ""
     document_media: dict[str, Any] | None = None
     call_action: CallMessagePayload | None = None
+    schedule_repeat_period: int = 0
 
 
 @dataclass(slots=True)
@@ -3094,6 +3102,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ScheduledMessageRescheduleRequestPayload(
             conversation_id=payload["conversation_id"], message_id=payload["message_id"],
             scheduled_at_ms=payload["scheduled_at_ms"],
+            schedule_repeat_period=payload.get("schedule_repeat_period"),
         )
     if message_type in (MessageType.MESSAGE_EDIT, MessageType.MESSAGE_EDIT_FORMATTED):
         return MessageEditRequestPayload(
@@ -3309,9 +3318,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             text=payload["text"],
             reply_to_message_id=payload.get("reply_to_message_id", ""),
             silent=bool(payload.get("silent", False)),
-            scheduled_at_ms=int(payload.get("scheduled_at_ms", 0) or 0),
+            scheduled_at_ms=(
+                payload.get("scheduled_at_ms", 0)
+                if "schedule_repeat_period" in payload
+                else int(payload.get("scheduled_at_ms", 0) or 0)
+            ),
             formatting=payload["formatting"] if message_type == MessageType.MESSAGE_SEND_FORMATTED else None,
             request_id=payload.get("request_id", ""),
+            schedule_repeat_period=payload.get("schedule_repeat_period", 0),
         )
     if message_type == MessageType.SERVICE_COMMAND:
         return ServiceCommandRequestPayload(

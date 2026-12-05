@@ -8,6 +8,7 @@
 #include "transport/call_message_codec.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/document_media_codec.h"
+#include "transport/schedule_codec.h"
 
 #include "transport/json_value.h"
 #include "shared/protocol/message_types.h"
@@ -224,6 +225,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.silent = extract_bool(payload, "silent");
     result.scheduled_at_ms = extract_number(payload, "scheduled_at_ms");
     result.scheduled = extract_bool(payload, "scheduled");
+    result.schedule_repeat_period = read_schedule_repeat_period(payload).value_or(0);
 }
 
 std::string extract_type(const std::string& line);
@@ -265,7 +267,9 @@ std::string extract_type(const std::string& line) {
 std::optional<JsonObject> parse_payload(const std::string& line) {
     JsonParser parser(line);
     JsonValue root;
-    if (!parser.parse(root) || !root.is_object()) return std::nullopt;
+    if (!parser.parse(root) || !root.is_object() || !valid_schedule_repeat_metadata(root)) {
+        return std::nullopt;
+    }
     const auto* payload = find_member(*root.as_object(), "payload");
     if (!payload || !payload->is_object()) return std::nullopt;
     return *payload->as_object();
@@ -346,6 +350,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             m.silent = extract_bool(*m_obj, "silent");
             m.scheduled_at_ms = extract_number(*m_obj, "scheduled_at_ms");
             m.scheduled = extract_bool(*m_obj, "scheduled");
+            m.schedule_repeat_period = read_schedule_repeat_period(*m_obj).value_or(0);
             c.messages.push_back(std::move(m));
         }
     }
@@ -382,6 +387,7 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             change.silent = extract_bool(*change_obj, "silent");
             change.scheduled_at_ms = extract_number(*change_obj, "scheduled_at_ms");
             change.scheduled = extract_bool(*change_obj, "scheduled");
+            change.schedule_repeat_period = read_schedule_repeat_period(*change_obj).value_or(0);
             change.formatting = read_text_formatting(*change_obj);
             change.poll = read_poll(*change_obj);
             change.checklist = read_checklist(*change_obj);
@@ -930,13 +936,42 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
         result.error_code = "invalid_session";
         return result;
     }
-    return send_text(conversation_id, options.reply_to_message_id, text, options.silent,
-                     options.scheduled_at_ms, formatting.empty() ? nullptr : &formatting, request_id);
+    const auto support = check_schedule_repeat_support(options);
+    if (!support.ok) {
+        MessageResult result;
+        result.error_code = support.error_code;
+        result.error_message = support.error_message;
+        return result;
+    }
+    return send_text(conversation_id, options.reply_to_message_id, text, options.silent, options.scheduled_at_ms,
+                     formatting.empty() ? nullptr : &formatting, request_id, options.schedule_repeat_period);
+}
+
+AckResult ControlPlaneClient::check_schedule_repeat_support(const backend::MessageSendOptions& options) {
+    if (options.schedule_repeat_period == 0) {
+        return {true, {}, {}};
+    }
+    if (user_id_.empty()) {
+        return {false, "invalid_session", "Sign in before scheduling a repeating message."};
+    }
+    const auto features = account_features_get();
+    if (!features.ok) {
+        return {false, features.error_code, features.error_message};
+    }
+    if (features.user_id != user_id_) {
+        return {false, "invalid_session", "The account changed while checking server capabilities."};
+    }
+    if (!features.scheduled_repeats_supported) {
+        return {false, "unsupported_provider", "This server does not support repeating scheduled messages."};
+    }
+    // The advertised capability is not an account permission; Python authorizes the send.
+    return {true, {}, {}};
 }
 
 MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, const std::string& reply_to_message_id,
-    const std::string& text, bool silent, long long scheduled_at_ms, const backend::TextFormatting* formatting,
-    const std::string& request_id) {
+                                            const std::string& text, bool silent, long long scheduled_at_ms,
+                                            const backend::TextFormatting* formatting, const std::string& request_id,
+                                            int schedule_repeat_period) {
     MessageResult result;
     const std::string expected_user_id = user_id_;
     std::string payload = "{\"conversation_id\":" + quote(conversation_id)
@@ -952,6 +987,9 @@ MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, 
     }
     if (scheduled_at_ms > 0) {
         payload += ",\"scheduled_at_ms\":" + std::to_string(scheduled_at_ms);
+    }
+    if (schedule_repeat_period != 0) {
+        payload += ",\"schedule_repeat_period\":" + std::to_string(schedule_repeat_period);
     }
     if (formatting) {
         std::ostringstream encoded;
@@ -1180,6 +1218,13 @@ MessageResult ControlPlaneClient::upload_attachment(
         return result;
     }
 
+    const auto support = check_schedule_repeat_support(options);
+    if (!support.ok) {
+        result.error_code = support.error_code;
+        result.error_message = support.error_message;
+        return result;
+    }
+
     // ---- 1. init ----
     std::string init_payload =
         "{\"conversation_id\":" + quote(conversation_id)
@@ -1191,6 +1236,9 @@ MessageResult ControlPlaneClient::upload_attachment(
         init_payload += ",\"options\":{\"silent\":" + std::string(options.silent ? "true" : "false")
             + ",\"scheduled_at_ms\":" + std::to_string(options.scheduled_at_ms)
             + ",\"reply_to_message_id\":" + quote(options.reply_to_message_id);
+        if (options.schedule_repeat_period != 0) {
+            init_payload += ",\"schedule_repeat_period\":" + std::to_string(options.schedule_repeat_period);
+        }
         if (!formatting.empty()) {
             std::ostringstream encoded;
             write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
@@ -1724,6 +1772,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.ok = true;
     result.user_id = extract_string(*payload_obj, "user_id");
     result.premium = extract_bool(*payload_obj, "premium");
+    result.scheduled_repeats_supported = extract_bool(*payload_obj, "scheduled_repeats_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -4759,6 +4808,10 @@ void ControlPlaneClient::dispatcher_loop() {
         auto frame = tcp_.wait_for(push_predicate, 500);
         if (!frame) continue;
         const std::string type = extract_type(*frame);
+        if ((type == "message_deliver" || type == "scheduled_messages_response" || type == "conversation_updated") &&
+            !parse_payload(*frame)) {
+            continue;
+        }
         if (type == "contacts_changed") {
             std::lock_guard lock(conference_membership_mutex_);
             if (!is_contacts_changed_event(*frame, session_id_, user_id_)) {
@@ -5970,8 +6023,33 @@ MessageResult parse_scheduled_mutation(const std::optional<std::string>& respons
 
 MessageResult ControlPlaneClient::reschedule_pending_message(
     const std::string& conversation_id, const std::string& message_id, long long due_at_ms) {
-    const std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id)
-        + ",\"scheduled_at_ms\":" + std::to_string(due_at_ms) + "}";
+    return reschedule_pending_message(conversation_id, message_id, due_at_ms, std::nullopt);
+}
+
+MessageResult ControlPlaneClient::reschedule_pending_message(const std::string& conversation_id,
+                                                             const std::string& message_id, long long due_at_ms,
+                                                             std::optional<int> schedule_repeat_period) {
+    if (schedule_repeat_period) {
+        const backend::MessageSendOptions options{{}, false, due_at_ms, *schedule_repeat_period};
+        if (!backend::valid_message_send_options(options)) {
+            MessageResult result;
+            result.error_code = "invalid_send_options";
+            return result;
+        }
+        const auto support = check_schedule_repeat_support(options);
+        if (!support.ok) {
+            MessageResult result;
+            result.error_code = support.error_code;
+            result.error_message = support.error_message;
+            return result;
+        }
+    }
+    std::string payload = "{\"conversation_id\":" + quote(conversation_id) + ",\"message_id\":" + quote(message_id) +
+                          ",\"scheduled_at_ms\":" + std::to_string(due_at_ms);
+    if (schedule_repeat_period) {
+        payload += ",\"schedule_repeat_period\":" + std::to_string(*schedule_repeat_period);
+    }
+    payload += '}';
     return parse_scheduled_mutation(send_and_wait("scheduled_message_reschedule_request", payload));
 }
 
