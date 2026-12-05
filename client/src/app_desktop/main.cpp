@@ -21471,8 +21471,13 @@ protected:
                 }, Qt::QueuedConnection);
             }).detach();
         }
-        auto* phone=row("Phone number",preview ? "+1 302 276 8530" : QString(),"settings_account_phone","accountInformationPhone");
-        QObject::connect(phone,&QPushButton::clicked,sheet.dialog,[this] { show_information(this,"Phone number","Changing your phone number is unavailable for this account."); });
+        if (preview || args_.backend_provider != "project") {
+            auto* phone = row("Phone number", preview ? "+1 302 276 8530" : QString(),
+                              "settings_account_phone", "accountInformationPhone");
+            QObject::connect(phone, &QPushButton::clicked, sheet.dialog, [this] {
+                show_information(this, "Phone number", "Changing your phone number is unavailable for this account.");
+            });
+        }
         auto* username=row(preview && account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
         QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider(preview ? "Username lets people contact you on Telegram without needing your phone number." : "A public username lets people find you without your email address.")); sheet.body->addSpacing(6);
@@ -32539,6 +32544,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto identityBefore=store_;store_.set_account_scope(identityBefore.account_scope()+"-profile-stale");profileEdit->click();require(!first_top_level("accountInformationModal"),"stale profile opened former account editor");profileBack->click();require(ownProfile->isVisible(),"stale profile changed navigation stack");store_=identityBefore;
         capture(ownProfile,"my-account-profile-runtime");profileEdit->click();
         auto* information=first_top_level("accountInformationModal");require(information&&information->width()==392,"profile pencil did not open complete Edit profile page");
+        if (client_ && desktop_ui::is_preview_backend(*client_)) {
+            require(information->findChild<NativeSettingsRow*>("accountInformationPhone"),
+                    "Reference preview lost the original phone identity field");
+        }
         auto* accountAvatar=information->findChild<QLabel*>("accountInformationAvatar"); auto* accountCover=information->findChild<QWidget*>("accountInformationCover"); auto* birthEntry=information->findChild<NativeSettingsRow*>("accountInformationBirthday"); auto* bio=dynamic_cast<NativeAccountBioField*>(information->findChild<NativeTaggedTextEdit*>("accountInformationBio")); require(accountAvatar && accountAvatar->size()==QSize(100,100) && accountCover && accountCover->height()==162 && birthEntry && birthEntry->value()=="Add" && bio && bio->isEnabled(),"source account cover/birthday/bio missing"); capture(information,"account-information-runtime");
         check_preview_input_palette(bio);
         {const auto originalBio=bio->toPlainText();const auto restoreText=qScopeGuard([bio,originalBio] {bio->setPlainText(originalBio);});bio->setPlainText(QString::fromUcs4(U"\U0001f642"));auto* remaining=information->findChild<QLabel*>("accountInformationBioRemaining");require(remaining,"Bio counter missing");if(!args_.smoke_save_dir.empty()) bio->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("account-bio-emoji.png"));if(remaining->text()!=QString::number(bio->characterLimit()-1)) throw std::runtime_error("Bio native Unicode counter counted UTF16 surrogates");int images=0;for(auto block=bio->document()->begin();block.isValid();block=block.next()) for(auto it=block.begin();!it.atEnd();++it) if(it.fragment().charFormat().isImageFormat()) images+=it.fragment().length();require(images==1 && bio->toPlainText()==QString::fromUcs4(U"\U0001f642"),"Bio native emoji or Unicode projection missing");}
@@ -41061,6 +41070,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     show_account_information_dialog();
                     auto* information = first_top_level("accountInformationModal");
                     require(information, "account information did not open");
+                    require(!information->findChild<NativeSettingsRow*>("accountInformationPhone"),
+                            "Email account editor retained an empty phone placeholder after recovery");
                     auto* emailRow = information->findChild<NativeSettingsRow*>("accountInformationEmail");
                     require(emailRow && wait_for([&] { return emailRow->value() == qstr(args_.user); }),
                             "account editor did not show its owner's verified email");
@@ -41138,6 +41149,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* emailRow = info ? dynamic_cast<NativeSettingsRow*>(info->findChild<QPushButton*>("accountInformationEmail")) : nullptr;
                 require(usernameRow && emailRow && wait_for([emailRow, this] { return emailRow->value()==qstr(args_.user); })
                         && usernameRow->value()=="Add", "verified email and public username were not shown separately");
+                require(!info->findChild<NativeSettingsRow*>("accountInformationPhone"),
+                        "Verified project editor retained an empty phone placeholder");
+                require(save_gui_smoke_modal_overlay_capture(info, "email-account-identity-runtime"),
+                        "Could not capture actual email-first account editor");
+                std::cout << "[ok ] project editor uses verified email without an empty phone placeholder\n";
                 usernameRow->click();
                 auto* usernameEditor = first_top_level("accountUsernameModal");
                 auto* usernameInput = usernameEditor ? usernameEditor->findChild<QLineEdit*>("accountUsernameInput") : nullptr;

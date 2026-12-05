@@ -767,6 +767,11 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert email_result.returncode == 0, "desktop email registration workflow failed"
             assert "email registration and repeat sign-in through the service" in email_result.stdout
             assert "desktop saved a discoverable public username without exposing the login email" in email_result.stdout
+            assert "project editor uses verified email without an empty phone placeholder" in email_result.stdout
+            if args.evidence_dir:
+                source = email_dir / "email-account-identity-runtime.png"
+                assert source.is_file(), "Missing actual email identity editor capture"
+                shutil.copy2(source, args.evidence_dir / source.name)
             created_account, = [user for user in app.state.users.values() if user.email == address]
             assert created_account.display_name == "Desktop Email Fixture"
             assert created_account.public_username == "public_desktop_account"
