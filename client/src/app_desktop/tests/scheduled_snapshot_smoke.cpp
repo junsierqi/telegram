@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QListWidget>
 #include <QPointer>
 #include <QPushButton>
 #include <QScopeGuard>
@@ -92,15 +93,68 @@ void verify_scheduled_snapshot(const ScheduledSnapshotSmokeActions& actions) {
     require(input.open(QIODevice::ReadOnly), "Owned schedule snapshot input missing");
     const auto config = QJsonDocument::fromJson(input.readAll()).object();
     const bool read_failure = config["read_failure"].toBool();
+    const bool switch_peer = config["switch_peer"].toBool();
     const std::string peer = "conv_alice_bob";
     auto client = std::make_shared<GatedScheduledClient>();
     const auto release_all = qScopeGuard([client] { client->release(); });
     require(client->connect(actions.host, actions.port) &&
                 client->login("alice", "alice_pw", "scheduled-snapshot-native").ok,
             "Real gated schedule SDK failed to sign in");
+    std::string navigation_peer;
+    if (switch_peer) {
+        require(read_failure, "Navigation recovery requires the typed first-read failure");
+        const auto opened = client->open_direct_conversation(client->user_id());
+        require(opened.ok && !opened.conversation.conversation_id.empty(), "Real Saved Messages open failed");
+        navigation_peer = opened.conversation.conversation_id;
+        require(client->send_message(navigation_peer, "Scheduled read recovery navigation").ok,
+                "Real Saved Messages navigation sentinel failed");
+    }
     actions.bind_provider(client);
-    require(wait([&] { return client->reads >= (read_failure ? 2 : 1) && actions.snapshot_ready(); }),
-            "Initial scheduled snapshot did not load/retry");
+    if (switch_peer) {
+        auto select_peer = [&](const std::string& id) {
+            auto* list = actions.window->findChild<QListWidget*>("chatList");
+            require(list, "Actual native chat list missing");
+            for (int index = 0; index < list->count(); ++index) {
+                auto* item = list->item(index);
+                if (item->data(Qt::UserRole).toString() == QString::fromStdString(id)) {
+                    list->setCurrentItem(item);
+                    list->itemClicked(item);
+                    return;
+                }
+            }
+            throw std::runtime_error("Actual native navigation peer row missing");
+        };
+        auto record_navigation = [&](const char* stage) {
+            QFile output(QDir(actions.evidence).filePath("scheduled-retry-navigation.json"));
+            require(output.open(QIODevice::WriteOnly), "Native navigation trace failed");
+            QJsonObject value{{"stage", stage},
+                              {"reads", client->reads.load()},
+                              {"pending", actions.read_pending()},
+                              {"ready", actions.snapshot_ready()},
+                              {"navigation_peer", QString::fromStdString(navigation_peer)}};
+            output.write(QJsonDocument(value).toJson());
+        };
+        require(wait([&] { return client->reads == 1 && !actions.read_pending() && !actions.snapshot_ready(); }),
+                "Actual typed scheduled read failure did not finish before navigation");
+        record_navigation("failed-before-leave");
+        select_peer(navigation_peer);
+        require(wait([&] { return actions.snapshot_ready(); }), "Actual Saved Messages snapshot did not load");
+        const auto reads_away = client->reads.load();
+        QElapsedTimer backoff;
+        backoff.start();
+        require(wait([&] { return backoff.elapsed() >= 2000; }), "Navigation backoff wait did not finish");
+        require(client->reads == reads_away, "Inactive failed peer issued a background retry");
+        record_navigation("inactive-backoff-elapsed");
+        select_peer(peer);
+        record_navigation("returned-needs-snapshot");
+        const bool recovered = wait([&] { return actions.snapshot_ready(); });
+        record_navigation(recovered ? "recovered-on-normal-return" : "failed-on-normal-return");
+        require(recovered, "Native revisit did not recover a failed scheduled snapshot after backoff");
+        require(client->reads == reads_away + 1, "Normal revisit did not perform exactly one new read");
+    } else {
+        require(wait([&] { return client->reads >= (read_failure ? 2 : 1) && actions.snapshot_ready(); }),
+                "Initial scheduled snapshot did not load/retry");
+    }
 
     QJsonArray cases;
     auto trace = [&](const QString& stage, qint64 due = 0) {

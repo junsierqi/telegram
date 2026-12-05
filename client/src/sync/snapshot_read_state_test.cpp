@@ -43,7 +43,25 @@ int main() {
         require(state.begin_read(true), "Initial error did not allow an explicit retry");
         require(!state.begin_read(true) && state.complete_read(false),
                 "Pending force was lost when the old read failed");
+        state = {};
+        require(state.begin_read(false) && !state.complete_read(false), "Navigation read failure did not finish");
+        require(!state.begin_read(false), "Navigation repaint bypassed backoff");
+        state.finish_retry_backoff();
+        require(state.retry_needed() && !state.read_pending() && !state.has_snapshot(),
+                "Inactive backoff completion invented a snapshot or request");
+        require(state.begin_read(false), "Ordinary revisit remained blocked after backoff");
+        state.finish_retry_backoff();
+        require(!state.begin_read(false), "Elapsed old backoff opened a parallel pending read");
+        require(!state.complete_read(true) && state.has_snapshot(), "Ordinary revisit did not accept its snapshot");
+        require(!state.begin_read(false), "Pending backoff completion invalidated successful caching");
+        require(state.begin_read(true) && !state.complete_read(false), "Refresh error did not finish");
+        state.finish_retry_backoff();
+        require(state.has_snapshot() && state.retry_needed(), "Backoff erased last-good data");
+        state.mark_snapshot();
+        state.finish_retry_backoff();
+        require(!state.retry_needed() && !state.begin_read(false), "Old backoff invalidated an authoritative push");
         std::cout << "Pure snapshot pending-force/burst/cached/error/attempt/reset scenarios passed\n";
+        std::cout << "Inactive backoff/revisit/pending/push/last-good boundaries passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

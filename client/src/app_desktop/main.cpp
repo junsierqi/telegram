@@ -51635,15 +51635,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         1500, owner, [owner, provider, generation, scope, actor, attempt, peer, conversation_id] {
                             if (!owner || owner->shutting_down_ || owner->client_ != provider ||
                                 owner->session_generation_ != generation || owner->store_.account_scope() != scope ||
-                                owner->store_.current_user_id() != actor ||
-                                owner->store_.selected_conversation_id() != conversation_id) {
+                                owner->store_.current_user_id() != actor) {
                                 return;
                             }
-                            const auto current = owner->project_schedule_requests_.constFind(peer);
-                            if (current != owner->project_schedule_requests_.cend() &&
-                                current->attempt_id() == attempt && current->retry_needed() &&
-                                !current->read_pending()) {
-                                owner->request_project_scheduled_messages(conversation_id, true);
+                            auto retry = owner->project_schedule_requests_.find(peer);
+                            if (retry != owner->project_schedule_requests_.end() &&
+                                retry->attempt_id() == attempt && retry->retry_needed() && !retry->read_pending()) {
+                                retry->finish_retry_backoff();
+                                if (owner->store_.selected_conversation_id() == conversation_id) {
+                                    owner->request_project_scheduled_messages(conversation_id, true);
+                                }
                             }
                         });
                 },

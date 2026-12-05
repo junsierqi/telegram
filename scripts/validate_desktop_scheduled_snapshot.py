@@ -29,8 +29,11 @@ def main() -> None:
     parser.add_argument("--platform", choices=("windows", "offscreen"), default="windows")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--read-failure", action="store_true")
+    parser.add_argument("--switch-peer", action="store_true")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    if args.switch_peer and not args.read_failure:
+        parser.error("--switch-peer requires --read-failure")
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
     database = evidence / "service.sqlite3"
@@ -85,7 +88,8 @@ def main() -> None:
         return response
 
     (evidence / "scheduled-snapshot-input.json").write_text(
-        json.dumps({"read_failure": args.read_failure}), encoding="utf-8"
+        json.dumps({"read_failure": args.read_failure, "switch_peer": args.switch_peer}),
+        encoding="utf-8",
     )
     preferences = evidence / "Telegram-like"
     preferences.mkdir(exist_ok=True)
@@ -142,6 +146,10 @@ def main() -> None:
         qt = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout)
         assert qt and qt.groups() == (args.expected_qt_version, args.expected_qt_version)
         assert failed_reads[0] == int(args.read_failure)
+        if args.switch_peer:
+            navigation = json.loads((evidence / "scheduled-retry-navigation.json").read_text())
+            assert navigation["stage"] == "recovered-on-normal-return"
+            assert navigation["reads"] == 3 and navigation["ready"] and not navigation["pending"]
         trace = json.loads((evidence / "scheduled-snapshot-trace.json").read_text())
         assert trace["actor"] == "u_alice" and len(trace["cases"]) == 3
         assert [case["mode"] for case in trace["cases"]] == ["text", "animation", "video-file"]
@@ -182,6 +190,7 @@ def main() -> None:
                 "theme": args.theme,
                 "gated_cases": 3,
                 "read_failure_injected": bool(failed_reads[0]),
+                "navigation_recovery": args.switch_peer,
                 "durable_reload": True,
                 "unique_attachments": 3,
                 "native_send_now": 3,

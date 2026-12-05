@@ -34,6 +34,13 @@ public:
         return followup;
     }
 
+    // A caller-guarded timer may release eligibility without querying an inactive peer.
+    void finish_retry_backoff() noexcept {
+        if (retry_needed_ && !pending_) {
+            requested_ = false;
+        }
+    }
+
     void mark_snapshot() noexcept {
         requested_ = true;
         has_snapshot_ = true;
