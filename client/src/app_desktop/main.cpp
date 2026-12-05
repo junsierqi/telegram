@@ -454,6 +454,7 @@ struct Args {
     bool ui_notification_activity_smoke = false;
     bool ui_secondary_sign_in_smoke = false;
     bool ui_account_sign_out_smoke = false;
+    bool ui_archive_windows_smoke = false;
     bool ui_account_recovery_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
@@ -3616,6 +3617,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-account-recovery-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_account_recovery_smoke = true;
+        } else if (arg == "--ui-archive-windows-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_archive_windows_smoke = true;
         } else if (arg == "--ui-account-sign-out-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_account_sign_out_smoke = true;
@@ -8341,8 +8345,17 @@ class DesktopWindow final : public QMainWindow {
     enum class DetailPeerKind { User, Bot, Service, BasicGroup, MegaGroup, BroadcastChannel };
 
 public:
-    explicit DesktopWindow(const Args& args, QWidget* parent = nullptr)
-        : QMainWindow(parent), args_(args) {
+    explicit DesktopWindow(const Args& args, QWidget* parent = nullptr, DesktopWindow* account_owner = nullptr)
+        : QMainWindow(parent, Qt::Window), args_(args), account_owner_(account_owner) {
+        if (account_owner_) {
+            client_ = account_owner_->client_;
+            session_generation_ = account_owner_->session_generation_;
+            logged_in_ = account_owner_->logged_in_;
+            active_cache_file_ = account_owner_->active_cache_file_;
+            static_cast<telegram_like::client::chat::ChatStore&>(store_) = account_owner_->store_.fork_view();
+            sidebar_folder_ = SidebarFolder::Archived;
+            setObjectName("archiveWindow");
+        }
         setProperty("uiPreview",args.ui_preview);
         if(args.gui_smoke || args.ui_workflow_smoke) qApp->setProperty("nativeBatterySavingOverride",false);
         desktop_ui::native_animation_set_preview(args.ui_preview || args.gui_smoke || args.ui_workflow_smoke);
@@ -8704,7 +8717,7 @@ public:
         auto* folders_scroll=new QScrollArea(); sidebar_folders_scroll_=folders_scroll; folders_scroll->setFrameShape(QFrame::NoFrame); folders_scroll->setWidgetResizable(true); folders_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded); folders_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); folders_scroll->setFixedHeight(50); folders_scroll->setWidget(folders_tabs); folders_scroll->hide(); sidebar_layout->addWidget(folders_scroll);
         archive_folder_row_=new NativeArchiveFolderRow(sidebar); archive_folder_row_->hide();
         sidebar_layout->addWidget(archive_folder_row_);
-        QObject::connect(archive_folder_row_,&QPushButton::clicked,this,[this] { set_sidebar_folder(SidebarFolder::Archived); });
+        QObject::connect(archive_folder_row_, &QPushButton::clicked, this, [this] { open_archive(); });
         archive_folder_row_->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(archive_folder_row_,&QPushButton::customContextMenuRequested,this,[this](const QPoint& point) { show_archive_context_menu(archive_folder_row_,point,false); });
         sidebar_layout->addWidget(conversations_, 1);
@@ -10082,76 +10095,93 @@ public:
         });
         QObject::connect(details_toggle_btn_, &QToolButton::clicked,
                          [this] { toggle_details_panel(); });
-        has_remembered_login_ = has_remembered_login && !args_.gui_smoke;
-        connecting_ = has_remembered_login_ && !password_->text().isEmpty();
-        initialize_local_passcode();
-        store_.set_selected_conversation(args.conversation);
-        load_cache();
-        update_chat_header();
-        render_store();
-        if (args_.cache_storage_smoke) {
-            QTimer::singleShot(0, this, [this] { run_cache_storage_smoke(); });
-        } else if (args_.ui_preview) {
-            if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
-            else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_drawer || args_.preview_downloads || args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_stickers || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
-        } else if (args_.ui_workflow_smoke) {
-            QTimer::singleShot(250, this, [this] {
-                if (args_.ui_recurring_schedule_smoke) {
-                    run_recurring_schedule_workflow_smoke();
-                } else if (args_.ui_scheduled_snapshot_smoke) {
-                    run_scheduled_snapshot_workflow_smoke();
-                } else if (args_.ui_gif_runtime_smoke) {
-                    run_gif_runtime_workflow_smoke();
-                } else if (args_.ui_contact_selection_smoke) {
-                    run_contact_selection_workflow_smoke();
-                } else if (args_.ui_text_outbox_smoke) {
-                    run_text_outbox_workflow_smoke();
-                } else if (args_.ui_account_recovery_smoke) {
-                    run_account_recovery_workflow_smoke();
-                } else if (args_.ui_account_sign_out_smoke) {
-                    run_account_sign_out_workflow_smoke();
-                } else if (args_.ui_secondary_sign_in_smoke) {
-                    run_secondary_sign_in_workflow_smoke();
-                } else if (args_.ui_notification_activity_smoke) {
-                    run_notification_activity_workflow_smoke();
-                } else if (args_.ui_reaction_settings_smoke) {
-                    run_reaction_settings_workflow_smoke();
-                } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
-                    run_notification_tones_workflow_smoke();
-                } else if (args_.ui_notification_rules_smoke) {
-                    run_notification_rules_workflow_smoke();
-                } else if (args_.ui_notification_sound_smoke) {
-                    run_notification_sound_workflow_smoke();
-                } else if (args_.ui_support_chat_smoke) {
-                    run_support_chat_workflow_smoke();
-                } else if (args_.ui_interface_scale_smoke) {
-                    run_interface_scale_workflow_smoke();
-                } else if (args_.ui_call_message_smoke) {
-                    run_call_message_workflow_smoke();
-                } else if (args_.ui_message_deletion_smoke) {
-                    run_message_deletion_workflow_smoke();
-                } else if (args_.ui_session_end_smoke) {
-                    run_session_end_workflow_smoke();
-                } else if (args_.ui_message_anchor_smoke) {
-                    run_message_anchor_workflow_smoke();
-                } else if (args_.ui_call_history_smoke) {
-                    run_call_history_workflow_smoke();
-                } else {
-                    run_ui_workflow_smoke();
-                }
-            });
-        } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
-            QTimer::singleShot(150, this, [this] { connect_and_sync(); });
-        } else if (!args_.gui_smoke) {
-            QTimer::singleShot(180, this, [this] { start_saved_account_or_login(); });
-        }
-        if (args_.gui_smoke) {
-            QTimer::singleShot(250, this, [this] { run_gui_interaction_smoke(); });
+        if (!account_owner_) {
+            has_remembered_login_ = has_remembered_login && !args_.gui_smoke;
+            connecting_ = has_remembered_login_ && !password_->text().isEmpty();
+            initialize_local_passcode();
+            store_.set_selected_conversation(args.conversation);
+            load_cache();
+            update_chat_header();
+            render_store();
+            if (args_.cache_storage_smoke) {
+                QTimer::singleShot(0, this, [this] { run_cache_storage_smoke(); });
+            } else if (args_.ui_preview) {
+                if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
+                else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
+                if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_drawer || args_.preview_downloads || args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_stickers || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            } else if (args_.ui_workflow_smoke) {
+                QTimer::singleShot(250, this, [this] {
+                    if (args_.ui_archive_windows_smoke) {
+                        run_archive_windows_workflow_smoke();
+                    } else if (args_.ui_recurring_schedule_smoke) {
+                        run_recurring_schedule_workflow_smoke();
+                    } else if (args_.ui_scheduled_snapshot_smoke) {
+                        run_scheduled_snapshot_workflow_smoke();
+                    } else if (args_.ui_gif_runtime_smoke) {
+                        run_gif_runtime_workflow_smoke();
+                    } else if (args_.ui_contact_selection_smoke) {
+                        run_contact_selection_workflow_smoke();
+                    } else if (args_.ui_text_outbox_smoke) {
+                        run_text_outbox_workflow_smoke();
+                    } else if (args_.ui_account_recovery_smoke) {
+                        run_account_recovery_workflow_smoke();
+                    } else if (args_.ui_account_sign_out_smoke) {
+                        run_account_sign_out_workflow_smoke();
+                    } else if (args_.ui_secondary_sign_in_smoke) {
+                        run_secondary_sign_in_workflow_smoke();
+                    } else if (args_.ui_notification_activity_smoke) {
+                        run_notification_activity_workflow_smoke();
+                    } else if (args_.ui_reaction_settings_smoke) {
+                        run_reaction_settings_workflow_smoke();
+                    } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
+                        run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_notification_rules_smoke) {
+                        run_notification_rules_workflow_smoke();
+                    } else if (args_.ui_notification_sound_smoke) {
+                        run_notification_sound_workflow_smoke();
+                    } else if (args_.ui_support_chat_smoke) {
+                        run_support_chat_workflow_smoke();
+                    } else if (args_.ui_interface_scale_smoke) {
+                        run_interface_scale_workflow_smoke();
+                    } else if (args_.ui_call_message_smoke) {
+                        run_call_message_workflow_smoke();
+                    } else if (args_.ui_message_deletion_smoke) {
+                        run_message_deletion_workflow_smoke();
+                    } else if (args_.ui_session_end_smoke) {
+                        run_session_end_workflow_smoke();
+                    } else if (args_.ui_message_anchor_smoke) {
+                        run_message_anchor_workflow_smoke();
+                    } else if (args_.ui_call_history_smoke) {
+                        run_call_history_workflow_smoke();
+                    } else {
+                        run_ui_workflow_smoke();
+                    }
+                });
+            } else if (has_remembered_login_ && !args_.gui_smoke && !password_->text().isEmpty()) {
+                QTimer::singleShot(150, this, [this] { connect_and_sync(); });
+            } else if (!args_.gui_smoke) {
+                QTimer::singleShot(180, this, [this] { start_saved_account_or_login(); });
+            }
+            if (args_.gui_smoke) {
+                QTimer::singleShot(250, this, [this] { run_gui_interaction_smoke(); });
+            }
+
+        } else {
+            host_->setText(account_owner_->host_->text());
+            port_->setValue(account_owner_->port_->value());
+            tls_->setChecked(account_owner_->tls_->isChecked());
+            tls_insecure_->setChecked(account_owner_->tls_insecure_->isChecked());
+            user_->setText(account_owner_->user_->text());
+            display_name_->setText(account_owner_->display_name_->text());
+            device_->setText(account_owner_->device_->text());
+            current_device_id_ = account_owner_->current_device_id_;
+            active_account_connection_ = account_owner_->active_account_connection_;
+            sender_names_ = account_owner_->sender_names_;
+            render_store();
         }
 
         // Optional local demo follows the same peer identity and expiry path.
-        if (const char* demo=std::getenv("TELEGRAM_LIKE_DEMO_TYPING"); demo && demo[0]=='1') {
+        if (const char* demo=std::getenv("TELEGRAM_LIKE_DEMO_TYPING"); !account_owner_ && demo && demo[0]=='1') {
             QTimer::singleShot(0,this,[this] {
                 const auto* peer=store_.selected_conversation(); if(!peer) return;
                 const auto sender=std::find_if(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),[this](const auto& id) { return id!=store_.current_user_id(); });
@@ -10452,7 +10482,12 @@ public:
         if(modal_host_) modal_host_->dismissAll();
         if(native_call_window_) delete native_call_window_.data();
         qApp->removeEventFilter(this);
-        if (client_) client_->disconnect();
+        if (!account_owner_) {
+            retire_archive_window();
+            if (client_) {
+                client_->disconnect();
+            }
+        }
         for(auto* child:findChildren<QObject*>()) QObject::disconnect(child,nullptr,nullptr,nullptr);
         delete modal_host_; modal_host_=nullptr;
     }
@@ -10974,6 +11009,9 @@ private:
     }
 
     void refresh_native_notifications() {
+        if (account_owner_) {
+            return;
+        }
         if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke ||
             (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke && !args_.ui_notification_tones_smoke && !args_.ui_notification_volume_smoke && !args_.ui_notification_activity_smoke)) return;
         if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
@@ -12296,6 +12334,9 @@ private:
     }
 
     void ensure_conference_invitation_controller() {
+        if (account_owner_) {
+            return;
+        }
         if (conference_invitation_owner_.lock() == client_
                 && conference_invitation_generation_ == session_generation_
                 && conference_invitation_actor_ == store_.current_user_id()) {
@@ -12400,6 +12441,9 @@ private:
 #endif
 
     void ensure_incoming_call_controller() {
+        if (account_owner_) {
+            return;
+        }
         const auto actor = store_.current_user_id();
         const auto session = client_ ? client_->session_id() : std::string();
         if (incoming_calls_owner_.lock() == client_ && incoming_calls_generation_ == session_generation_
@@ -12550,8 +12594,14 @@ private:
         show_native_toast(notice);
     }
 
-    void show_call_window(bool incoming=false,const QString& incoming_id={},const QString& explicit_peer={},
-                          bool video=false, const std::string& conference_id={}) {
+    void show_call_window(bool incoming = false, const QString& incoming_id = {}, const QString& explicit_peer = {},
+                          bool video = false, const std::string& conference_id = {},
+                          const std::string& context_peer = {}) {
+        if (account_owner_) {
+            account_owner_->show_call_window(incoming, incoming_id, explicit_peer, video, conference_id,
+                                             context_peer.empty() ? store_.selected_conversation_id() : context_peer);
+            return;
+        }
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
         if (!incoming) {
             if (auto* existing = first_top_level("conferenceWindow")) {
@@ -12572,7 +12622,8 @@ private:
             native_call_window_->close();
             native_call_window_ = nullptr;
         }
-        const auto* selected=store_.selected_conversation();
+        const auto* selected =
+            context_peer.empty() ? store_.selected_conversation() : loaded_info_conversation(context_peer);
         const bool group=explicit_peer.isEmpty() && selected && (is_group_detail_kind(detail_peer_kind_for(*selected,{})) || selected->peer_kind=="channel");
         const QString peer=explicit_peer.isEmpty() && selected ? group ? qstr(selected->conversation_id) : peer_user_id_for(*selected) : explicit_peer;
         const auto known_name=sender_names_.value(peer).trimmed();
@@ -14897,7 +14948,13 @@ private:
             statusBar()->showMessage(text, 8000);
             return;
         }
-        if(type=="typing_pulse") { handle_typing_pulse_push(envelope); return; }
+        if(type=="typing_pulse") {
+            handle_typing_pulse_push(envelope);
+            if (archive_window_) {
+                archive_window_->handle_typing_pulse_push(envelope);
+            }
+            return;
+        }
         if (type == "presence_update") {
             if (const auto status = transport::parse_presence_event(envelope);
                 status && project_presence_owner_.lock() == client_ && project_presence_generation_ == session_generation_
@@ -15107,7 +15164,19 @@ private:
                 }
             }
             clear_typing_for_delivered_message(type,envelope);
-            store_.apply_push(type,envelope);
+            if (archive_window_) {
+                archive_window_->clear_typing_for_delivered_message(type, envelope);
+            }
+            auto* reader = this;
+            if (type == "message_deliver" && archive_window_ && archive_window_->isVisible() &&
+                archive_window_->store_.selected_read_active()) {
+                const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope))
+                                         .object().value("payload").toObject();
+                if (qstr(archive_window_->store_.selected_conversation_id()) == payload.value("conversation_id").toString()) {
+                    reader = archive_window_;
+                }
+            }
+            reader->store_.apply_push(type, envelope);
         }
         if (update && group_membership_changed && uses_project_backend()) {
             ++project_presence_revision_;
@@ -15518,6 +15587,13 @@ private:
     }
 
     void show_account_drawer() {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->show_account_drawer();
+            return;
+        }
         if (local_desktop_locked_) return;
         if (account_drawer_layer_ != nullptr && account_drawer_layer_->isVisible()) {
             account_drawer_layer_->raise();
@@ -15682,8 +15758,9 @@ private:
         archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0 && archive_in_main_menu());
         archive_row->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(archive_row, &QPushButton::clicked, drawer, [this, close_drawer] {
+            const bool separate = QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
             close_drawer();
-            set_sidebar_folder(SidebarFolder::Archived);
+            open_archive(separate);
         });
         QObject::connect(archive_row, &QPushButton::customContextMenuRequested, drawer,
                          [this, archive_row](const QPoint& pos) {
@@ -16020,13 +16097,16 @@ protected:
 
     void refresh_selected_read_visibility(std::optional<bool> activeHint = std::nullopt) {
         const bool fixture = args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke;
-        const bool windowReadable = fixture || (isVisible() && !isMinimized()
+        const bool windowReadable = (fixture && !account_owner_) || (isVisible() && !isMinimized()
             && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
         const bool atBottom = !messages_ || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum()-2;
         const bool readable = !local_desktop_locked_ && windowReadable && atBottom;
         if (activity_notifications_) activity_notifications_->mark_visible();
         if (store_.selected_read_active() == readable) return;
         store_.set_selected_read_active(readable);
+        if (account_owner_) {
+            account_owner_->queue_account_views_refresh();
+        }
         update_tray_unread_icon();
         if (readable && !read_visibility_render_pending_) {
             read_visibility_render_pending_ = true;
@@ -16095,7 +16175,7 @@ protected:
         QSettings prefs;
         const bool tray_available=QSystemTrayIcon::isSystemTrayAvailable();
         const bool show_tray=prefs.value("appearance/show_tray_icon",true).toBool();
-        if(tray_available && !tray_icon_) {
+        if(!account_owner_ && tray_available && !tray_icon_) {
             tray_icon_=new QSystemTrayIcon(this); auto* menu=new QMenu(this); configure_telegram_menu(menu);
             menu->addAction("Open Telegram-like",this,[this] { showNormal(); raise(); activateWindow(); }); menu->addSeparator();
             menu->addAction("Quit",this,[this] { quitting_=true; qApp->quit(); }); tray_icon_->setContextMenu(menu);
@@ -16103,7 +16183,7 @@ protected:
         }
         if(tray_icon_) { update_tray_unread_icon(true); tray_icon_->setVisible(show_tray); ensure_tray_badge_timer(); if(show_tray) tray_badge_timer_->start(); else tray_badge_timer_->stop(); }
         const bool usable_tray=tray_icon_ && tray_icon_->isVisible();
-        const bool show_taskbar=prefs.value("appearance/show_taskbar_icon",true).toBool() || !usable_tray;
+        const bool show_taskbar=account_owner_ || prefs.value("appearance/show_taskbar_icon",true).toBool() || !usable_tray;
         if(!show_taskbar && !show_tray) prefs.setValue("appearance/show_taskbar_icon",true);
         const bool system_frame=prefs.value("appearance/system_window_frame",false).toBool();
         const bool was_visible=isVisible(); const auto state=windowState(); const auto old_position=pos();
@@ -16121,10 +16201,23 @@ protected:
         const int caption=desktop_caption_ && !desktop_caption_->isHidden() ? 24 : 0;
         resize(body_size.width(),body_size.height()+caption); move(old_position);
         if(was_visible) { if(state.testFlag(Qt::WindowMaximized)) showMaximized(); else show(); }
-        qApp->setQuitOnLastWindowClosed(!usable_tray);
+        if (!account_owner_) {
+            qApp->setQuitOnLastWindowClosed(!usable_tray);
+        }
     }
     void closeEvent(QCloseEvent* event) override {
         finish_voice_capture(false);
+        if (account_owner_) {
+            archive_window_open_ = false;
+            stop_voice_playback();
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+            store_.set_selected_read_active(false);
+            hide();
+            event->accept();
+            return;
+        }
         const auto disposition=native_close_disposition(quitting_,tray_icon_ && tray_icon_->isVisible(),QSettings().value("appearance/close_to_taskbar",false).toBool());
         if(disposition==1) { hide(); event->ignore(); return; }
         if(disposition==2) { showMinimized(); event->ignore(); return; }
@@ -16482,6 +16575,7 @@ protected:
         if (account_sign_out_pending() || !prepared || !prepared->can_activate() || local_desktop_locked_) {
             return;
         }
+        retire_archive_window();
         desktop_ui::AccountActivation activation;
         activation.provider = prepared->provider();
         activation.authentication = prepared->authentication();
@@ -20878,6 +20972,13 @@ protected:
     }
 
     void show_settings_dialog() {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->show_settings_dialog();
+            return;
+        }
         if(!args_.gui_smoke && !logged_in_) show_general_settings_dialog();
         else show_settings_hub();
     }
@@ -23252,6 +23353,13 @@ protected:
     }
 
     void lock_local_desktop() {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->lock_local_desktop();
+            return;
+        }
         if (!local_passcode_enabled_ || local_desktop_locked_) return;
         if (!local_cache_key_.isEmpty()) save_cache();
         local_desktop_locked_ = true;
@@ -23923,7 +24031,7 @@ protected:
         QSettings prefs; const auto total=prefs.value("appearance/title_total_unread",true).toBool() ? tray_unread_state().count : 0;
         const QString added=total ? QString(" (%1)").arg(total) : QString();
         const auto* peer=store_.current_user_id().empty() || !prefs.value("appearance/title_chat_name",true).toBool() ? nullptr : store_.selected_conversation();
-        if(!peer) { setWindowTitle("Telegram-like Desktop"+added); return; }
+        if(!peer) { setWindowTitle((account_owner_ ? QString("Archived Chats") : QString("Telegram-like Desktop"))+added); return; }
         const auto name=peer_display_title(*peer); const auto primary=peer->unread_count ? QString("(%1) ").arg(qulonglong(peer->unread_count))+name : name;
         setWindowTitle(primary+(added.isEmpty() ? QString() : QString::fromUtf8(" \xe2\x80\x93"))+added);
     }
@@ -25410,18 +25518,8 @@ protected:
             ui.show_names = [] { return QSettings().value("notifications/Show sender names", true).toBool(); };
             ui.show_content = [] { return QSettings().value("notifications/Show message previews", true).toBool(); };
             ui.reading_target = [this](const backend::NotificationActivity& activity) {
-                if (!isVisible() || isMinimized() || !isActiveWindow() || local_desktop_locked_ || !messages_ ||
-                    !messages_->isVisible() || (modal_host_ && modal_host_->activeDialog()) ||
-                    store_.selected_conversation_id() != activity.conversation_id || scheduled_history_active()) {
-                    return false;
-                }
-                for (int row = 0; row < messages_->model()->rowCount(); ++row) {
-                    if (messages_->messageIdAtRow(row) == qstr(activity.message_id)) {
-                        const auto area = messages_->visualRect(messages_->model()->index(row, 0));
-                        return area.isValid() && messages_->viewport()->rect().intersects(area);
-                    }
-                }
-                return false;
+                return reading_notification_target(activity) ||
+                       (archive_window_ && archive_window_->reading_notification_target(activity));
             };
             ui.open_target = [this](const backend::NotificationActivity& activity) {
                 navigate_to_message(activity.conversation_id, qstr(activity.message_id));
@@ -25777,6 +25875,13 @@ protected:
     }
 
     void show_native_settings_page(const QString& label) {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->show_native_settings_page(label);
+            return;
+        }
         if(label=="Folders") { show_native_folders_page(); return; }
         if(label=="Notifications") { show_native_notifications_page(); return; }
         if(label=="Privacy") { show_native_privacy_page(); return; }
@@ -25831,9 +25936,19 @@ protected:
         return phone;
     }
 
-    bool account_sign_out_pending() const { return account_sign_out_ && account_sign_out_->progress().working; }
+    bool account_sign_out_pending() const {
+        return account_owner_ ? account_owner_->account_sign_out_pending()
+                              : account_sign_out_ && account_sign_out_->progress().working;
+    }
 
     void begin_account_sign_out() {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->begin_account_sign_out();
+            return;
+        }
         if (account_sign_out_pending() || !logged_in_ || !client_) {
             return;
         }
@@ -25921,6 +26036,11 @@ protected:
     }
 
     void finish_local_sign_out(bool account_deleted = false) {
+        if (account_owner_) {
+            account_owner_->finish_local_sign_out(account_deleted);
+            return;
+        }
+        retire_archive_window();
         forget_saved_account(active_saved_account_key_);
         if (account_sign_out_) account_sign_out_->cancel();
         setProperty("accountSignOutWorking", false);
@@ -26513,6 +26633,13 @@ protected:
     }
 
     void show_settings_hub() {
+        if (account_owner_) {
+            account_owner_->showNormal();
+            account_owner_->raise();
+            account_owner_->activateWindow();
+            account_owner_->show_settings_hub();
+            return;
+        }
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
         const auto accountProvider=client_;const auto accountGeneration=session_generation_;const auto accountActor=store_.current_user_id();const auto accountScope=store_.account_scope();
@@ -41491,6 +41618,172 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     }
 
+    void run_archive_windows_workflow_smoke() {
+        try {
+            const auto require = [](bool condition, const char* message) {
+                if (!condition) {
+                    throw std::runtime_error(message);
+                }
+            };
+            const auto wait = [&](const std::function<bool()>& ready, const char* message) {
+                QElapsedTimer timer;
+                timer.start();
+                while (!ready() && timer.elapsed() < 10000) {
+                    qApp->processEvents(QEventLoop::AllEvents, 20);
+                    QThread::msleep(3);
+                }
+                require(ready(), message);
+            };
+            const auto occurrences = [this](const std::string& text) {
+                int count = 0;
+                for (const auto& peer : store_.conversation_view()) {
+                    for (const auto& message : peer.messages) {
+                        if (message.text == text && message.delivery_state != "pending" &&
+                            message.delivery_state != "failed") {
+                            ++count;
+                        }
+                    }
+                }
+                return count;
+            };
+            connect_for_direct_workflow_smoke();
+            require(client_->set_conversation_mute("conv_alice_bob", -1).ok, "Could not mute the archive fixture");
+            require(client_->set_conversation_archived("conv_alice_bob", true).ok, "Could not archive the real peer");
+            const auto sync = client_->conversation_sync();
+            require(sync.ok, "Could not sync the archived peer");
+            store_.apply_sync(sync);
+            store_.set_selected_conversation({});
+            conversation_->clear();
+            set_sidebar_folder(SidebarFolder::All);
+            render_store();
+            require(!active_cache_file_.empty(), "The archive integration needs an owned durable cache");
+            archive_folder_row_->click();
+            require(!archive_window_ && sidebar_folder_ == SidebarFolder::Archived,
+                    "Ordinary archive click changed its existing main-window path");
+            set_sidebar_folder(SidebarFolder::All);
+            device_->setText("active-owner-archive-device");
+            open_archive(true);
+            const auto archive = QPointer<DesktopWindow>(archive_window_);
+            require(archive && archive->isWindow() && archive->isVisible() && archive->client_ == client_ &&
+                        !archive->tray_icon_ && !archive->activity_notifications_ &&
+                        !archive->incoming_calls_controller_,
+                    "Separate archive duplicated the primary account/global owners");
+            require(archive->device_->text() == device_->text() && archive->active_account_connection_ &&
+                        active_account_connection_ &&
+                        archive->active_account_connection_->host == active_account_connection_->host &&
+                        archive->active_account_connection_->port == active_account_connection_->port,
+                    "The archive used startup arguments instead of the live account connection");
+            open_archive(true);
+            archive_folder_row_->click();
+            require(archive_window_ == archive && sidebar_folder_ == SidebarFolder::All,
+                    "Archive reuse or ordinary-click routing changed the primary folder");
+            archive->store_.set_selected_conversation("conv_alice_bob");
+            archive->conversation_->setText("conv_alice_bob");
+            archive->render_store();
+            require(store_.selected_conversation_id().empty() &&
+                        archive->store_.selected_conversation_id() == "conv_alice_bob" &&
+                        &store_.conversation_view().front() == &archive->store_.conversation_view().front(),
+                    "Separate archive coupled selection or copied the canonical account data");
+            archive->composer_->setText("archive-window-pending-close");
+            bool sent = false;
+            bool succeeded = false;
+            require(archive->send_message(false, 0, 0,
+                                          [&](bool ok) {
+                                              sent = true;
+                                              succeeded = ok;
+                                          }),
+                    "The real archive composer did not submit");
+            archive->close();
+            require(!archive->isVisible() && !archive->archive_window_open_,
+                    "Close did not retire the visible archive");
+            wait([&] { return sent; }, "Closing the archive lost its in-flight send acknowledgement");
+            require(succeeded && occurrences("archive-window-pending-close") == 1,
+                    "Closed archive send was failed or applied more than once");
+            require(client_->is_connected() && client_->conversation_sync().ok,
+                    "Closing the archive disconnected the primary connection");
+            open_archive(false);
+            require(!archive->isVisible() && sidebar_folder_ == SidebarFolder::Archived,
+                    "Closed retained view intercepted an ordinary archive click");
+            open_archive(true);
+            require(archive_window_ == archive && archive->isVisible(), "Archive did not reuse its retained view");
+            QFile ready(QDir(qstr(args_.smoke_save_dir)).filePath("archive-remote-ready"));
+            require(ready.open(QIODevice::WriteOnly) && ready.write("ready\n") == 6, "Remote readiness marker failed");
+            ready.close();
+            wait([&] { return occurrences("archive-window-remote-push") == 1; },
+                 "A real remote message did not reach the shared archive model");
+            require(store_.selected_conversation_id().empty() &&
+                        archive->store_.selected_conversation_id() == "conv_alice_bob",
+                    "The remote push stole either window's selection");
+            wait(
+                [&] {
+                    const auto* peer = archive->store_.selected_conversation();
+                    if (!peer) {
+                        return false;
+                    }
+                    const auto message =
+                        std::find_if(peer->messages.begin(), peer->messages.end(),
+                                     [](const auto& item) { return item.text == "archive-window-remote-push"; });
+                    if (message == peer->messages.end()) {
+                        return false;
+                    }
+                    for (int row = 0; row < archive->messages_->model()->rowCount(); ++row) {
+                        if (archive->messages_->messageIdAtRow(row) == qstr(message->message_id)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                },
+                "The remote push reached the model but not the archive timeline");
+            require(archive->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("real-archive-window.png")),
+                    "Archive render capture failed");
+            require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("real-archive-primary.png")),
+                    "Primary render capture failed");
+            archive->close();
+            store_.set_selected_conversation("conv_alice_bob");
+            conversation_->setText("conv_alice_bob");
+            render_store();
+            composer_->setText("archive-window-primary-continues");
+            sent = false;
+            succeeded = false;
+            require(send_message(false, 0, 0,
+                                 [&](bool ok) {
+                                     sent = true;
+                                     succeeded = ok;
+                                 }),
+                    "The primary composer stopped after archive close");
+            wait([&] { return sent; }, "Primary send did not complete after archive close");
+            require(succeeded && occurrences("archive-window-primary-continues") == 1,
+                    "The primary send was not committed once");
+            require(save_cache() && QFileInfo(qstr(active_cache_file_)).size() > 0,
+                    "The account owner did not persist the shared model");
+            open_archive(true);
+            user_->setText("bob");
+            password_->setText("bob_pw");
+            connect_for_direct_workflow_smoke();
+            require(store_.current_user_id() == "u_bob" && !archive_window_,
+                    "Account replacement retained an archive from the old actor");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(!archive, "Account replacement retained the old private archive object");
+            open_archive(true);
+            const auto bob_archive = QPointer<DesktopWindow>(archive_window_);
+            require(bob_archive && bob_archive->store_.current_user_id() == "u_bob",
+                    "The replacement account could not own its own archive");
+            finish_local_sign_out();
+            require(!archive_window_ && !bob_archive->isVisible() && bob_archive->shutting_down_ &&
+                        !bob_archive->client_ && bob_archive->store_.current_user_id().empty(),
+                    "Sign-out left an operable old account view");
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            require(!bob_archive, "Sign-out retained the old private archive object");
+            std::cout
+                << "[ok] real archive windows: reuse, independent selection, shared send/push, pending-close ACK, "
+                   "primary connection, durable cache and sign-out invalidation\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Archive windows workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void connect_for_direct_workflow_smoke() {
         connect_and_sync();
         QElapsedTimer timer;
@@ -52173,7 +52466,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
-        if (logged_in_ && client_ && uses_project_backend()) {
+        if (!account_owner_ && logged_in_ && client_ && uses_project_backend()) {
             activity_notification_controller();
         } else if (activity_notifications_) {
             activity_notifications_->reset();
@@ -52424,7 +52717,90 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    bool reading_notification_target(const backend::NotificationActivity& activity) {
+        if (!isVisible() || isMinimized() || !isActiveWindow() || local_desktop_locked_ || !messages_ ||
+            !messages_->isVisible() || (modal_host_ && modal_host_->activeDialog()) ||
+            store_.selected_conversation_id() != activity.conversation_id || scheduled_history_active()) {
+            return false;
+        }
+        for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+            if (messages_->messageIdAtRow(row) == qstr(activity.message_id)) {
+                const auto area = messages_->visualRect(messages_->model()->index(row, 0));
+                return area.isValid() && messages_->viewport()->rect().intersects(area);
+            }
+        }
+        return false;
+    }
+
+    void queue_account_views_refresh() {
+        if (!archive_window_ || account_views_refresh_pending_ || account_views_refreshing_ || shutting_down_) {
+            return;
+        }
+        account_views_refresh_pending_ = true;
+        const auto generation = session_generation_;
+        QTimer::singleShot(0, this, [this, generation] {
+            account_views_refresh_pending_ = false;
+            if (shutting_down_ || generation != session_generation_ || !archive_window_) {
+                return;
+            }
+            account_views_refreshing_ = true;
+            const auto reset = qScopeGuard([this] { account_views_refreshing_ = false; });
+            render_store();
+            if (archive_window_) {
+                archive_window_->render_store();
+            }
+        });
+    }
+
+    void retire_archive_window() {
+        if (!archive_window_) {
+            return;
+        }
+        auto* view = archive_window_.data();
+        archive_window_.clear();
+        view->archive_window_open_ = false;
+        view->shutting_down_ = true;
+        ++view->session_generation_;
+        view->finish_voice_capture(false);
+        view->stop_voice_playback();
+        if (view->modal_host_) {
+            view->modal_host_->dismissAll();
+        }
+        view->hide();
+        view->client_.reset();
+        view->store_ = desktop_ui::DesktopChatStore{};
+        view->deleteLater();
+    }
+
+    void open_archive(bool separate = QApplication::keyboardModifiers().testFlag(Qt::ControlModifier)) {
+        if (account_owner_) {
+            account_owner_->open_archive(separate);
+            return;
+        }
+        if (local_desktop_locked_ || !logged_in_ || !client_ || account_sign_out_pending()) {
+            return;
+        }
+        if (!separate && (!archive_window_ || !archive_window_->archive_window_open_)) {
+            set_sidebar_folder(SidebarFolder::Archived);
+            return;
+        }
+        if (!archive_window_) {
+            archive_window_ = new DesktopWindow(args_, this, this);
+            archive_window_->resize(size());
+            archive_window_->move(pos() + QPoint(30, 30));
+        }
+        archive_window_->archive_window_open_ = true;
+        archive_window_->set_sidebar_folder(SidebarFolder::Archived);
+        archive_window_->showNormal();
+        archive_window_->raise();
+        archive_window_->activateWindow();
+    }
+
     void set_sidebar_folder(SidebarFolder folder) {
+        if (account_owner_ && folder != SidebarFolder::Archived) {
+            close();
+            return;
+        }
         selected_native_folder_.clear(); sidebar_folder_ = folder;
         refresh_sidebar_folder_tabs();
         render_conversation_list();
@@ -52789,7 +53165,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void connect_and_sync() {
+        if (account_owner_) {
+            return;
+        }
         if (account_sign_out_pending()) return;
+        retire_archive_window();
         authenticate_and_sync(false);
     }
 
@@ -52813,6 +53193,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        if (archive_window_ && (client_ != activation.provider ||
+                                store_.current_user_id() != activation.authentication.user_id)) {
+            retire_archive_window();
+        }
         active_account_connection_ = activation.connection;
         active_saved_account_key_.clear();
         const auto generation = session_generation_;
@@ -58080,7 +58464,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     bool owned_recovery_cache_enabled() const {
-        if ((!args_.ui_account_recovery_smoke && !args_.ui_text_outbox_smoke) || args_.cache_file.empty() ||
+        if ((!args_.ui_account_recovery_smoke && !args_.ui_text_outbox_smoke && !args_.ui_archive_windows_smoke) ||
+            args_.cache_file.empty() ||
             !QDir::isAbsolutePath(qstr(args_.cache_file)) || !QDir::isAbsolutePath(qstr(args_.smoke_save_dir))) {
             return false;
         }
@@ -58255,6 +58640,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void load_cache() {
+        if (account_owner_) {
+            return;
+        }
         if (local_desktop_locked_ || keep_live_account_cache()) {
             return;
         }
@@ -58286,6 +58674,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     bool save_cache() {
+        if (account_owner_) {
+            account_owner_->queue_account_views_refresh();
+            return account_owner_->save_cache();
+        }
+        queue_account_views_refresh();
         if (local_desktop_locked_ || active_cache_file_.empty() || cache_writes_blocked_ ||
             (!args_.cache_storage_smoke && active_cache_owner_key_.isEmpty())) {
             return false;
@@ -58405,6 +58798,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QJsonObject native_shortcut_strings_;
     QVector<QPointer<QAction>> native_shortcut_actions_;
     Args args_;
+    QPointer<DesktopWindow> account_owner_;
+    QPointer<DesktopWindow> archive_window_;
+    bool archive_window_open_ = false;
+    bool account_views_refresh_pending_ = false;
+    bool account_views_refreshing_ = false;
     bool capture_layout_active_ {false};
     bool capture_full_region_ {false};
     bool has_remembered_login_ {false};

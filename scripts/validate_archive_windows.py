@@ -1,0 +1,124 @@
+"""Exercise real archive windows against an owned TCP/SQLite service."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import Counter
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO))
+
+from scripts.validate_connection_resume import Peer, send
+from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
+from server.server.state import InMemoryState
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", required=True, type=Path)
+    parser.add_argument("--evidence-dir", required=True, type=Path)
+    parser.add_argument("--qt-bin", required=True, type=Path)
+    parser.add_argument("--expected-qt-version", default="6.11.3")
+    args = parser.parse_args()
+    if not args.binary.is_file() or not (args.qt_bin / "Qt6Core.dll").is_file():
+        parser.error("A built desktop executable and Qt bin directory are required")
+    evidence = args.evidence_dir.resolve()
+    evidence.mkdir(parents=True, exist_ok=False)
+    database = evidence / "service.sqlite3"
+    app = ServerApplication(db_file=str(database))
+    dispatch = app.dispatch
+    delayed = threading.Event()
+
+    def delayed_dispatch(message, *, business_replies=None):
+        response = dispatch(message, business_replies=business_replies)
+        if message.get("payload", {}).get("text") == "archive-window-pending-close":
+            delayed.set()
+            time.sleep(0.35)
+        return response
+
+    server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
+    serving = threading.Thread(target=server.serve_forever, daemon=True)
+    stop = threading.Event()
+    failures: list[Exception] = []
+    received = threading.Event()
+
+    def remote_sender() -> None:
+        try:
+            with Peer(server.server_address) as bob:
+                bob.login("bob")
+                deadline = time.monotonic() + 35
+                while not (evidence / "archive-remote-ready").exists():
+                    if stop.wait(0.02):
+                        return
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("The archive never reached the real remote-push checkpoint")
+                send(bob, "archive-window-remote-push")
+                received.set()
+        except Exception as error:  # noqa: BLE001 - propagate worker errors to the owning test
+            failures.append(error)
+
+    env = os.environ.copy()
+    env["PATH"] = str(args.qt_bin.resolve()) + os.pathsep + env.get("PATH", "")
+    env["QT_PLUGIN_PATH"] = str(args.qt_bin.resolve().parent / "plugins")
+    env["QT_QPA_PLATFORM_PLUGIN_PATH"] = env["QT_PLUGIN_PATH"] + "/platforms"
+    env.setdefault("QT_QPA_PLATFORM", "windows")
+    env["QT_FORCE_STDERR_LOGGING"] = "1"
+    command = [str(args.binary.resolve()), "--ui-archive-windows-smoke", "--host", "127.0.0.1",
+               "--port", str(server.server_address[1]), "--user", "alice", "--password", "alice_pw",
+               "--device", "archive-window-validation", "--cache-file", str(evidence / "account.cache"),
+               "--smoke-save-dir", str(evidence)]
+    sender = threading.Thread(target=remote_sender, daemon=True)
+    try:
+        with patch.object(app, "dispatch", delayed_dispatch):
+            serving.start()
+            sender.start()
+            with (evidence / "desktop.log").open("w", encoding="utf-8") as output:
+                result = subprocess.run(command, cwd=REPO, env=env, stdout=output,
+                                        stderr=subprocess.STDOUT, timeout=75, check=False)
+            stop.set()
+            sender.join(timeout=5)
+            assert result.returncode == 0, (evidence / "desktop.log").read_text(encoding="utf-8")[-7000:]
+            assert not sender.is_alive() and not failures, failures
+            assert delayed.is_set() and received.is_set(), "The delayed real ACK and remote sender were not exercised"
+    finally:
+        stop.set()
+        if serving.is_alive():
+            server.shutdown()
+        server.server_close()
+        if serving.is_alive():
+            serving.join(timeout=5)
+        if sender.is_alive():
+            sender.join(timeout=5)
+    log = (evidence / "desktop.log").read_text(encoding="utf-8")
+    match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", log)
+    assert match and match.group(1) == match.group(2) == args.expected_qt_version
+    assert "[ok] real archive windows:" in log
+    restored = InMemoryState(db_file=str(database), seed_defaults=False)
+    expected = ("archive-window-pending-close", "archive-window-remote-push", "archive-window-primary-continues")
+    counts = Counter(row["text"] for row in restored.conversations["conv_alice_bob"].messages)
+    assert all(counts[text] == 1 for text in expected), {text: counts[text] for text in expected}
+    for name in ("real-archive-window.png", "real-archive-primary.png"):
+        assert (evidence / name).stat().st_size > 1000
+    (evidence / "result.json").write_text(json.dumps({
+        "return_code": result.returncode,
+        "qt_version": match.group(1),
+        "persisted_messages": {text: counts[text] for text in expected},
+        "delayed_ack": delayed.is_set(),
+        "remote_push": received.is_set(),
+        "boundary": "Active-account archive increment; inactive-account and lock-layer native parity remain open",
+    }, indent=2) + "\n", encoding="utf-8")
+    print("[ok] Native archive window lifecycle, real shared-provider messaging and independent SQLite reload")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
