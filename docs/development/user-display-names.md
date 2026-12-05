@@ -44,3 +44,9 @@ alias removal. Saved Messages, preview peers, other peer kinds, deleted-account
 and missing-public-name fallbacks retain their established behavior. The native
 workflow opens both real direct profiles at each name/alias step and checks the
 rendered header, profile title and archived sidebar row before restoring selection.
+
+The expanded archive folder preview also resolves each peer through the common
+title rule. Its accessible description includes the same visible names; collapsed
+state keeps its existing description. The native rename/alias/removal workflow
+checks this aggregate row alongside the direct title and profile. Summary ordering,
+count, unread badge and location preferences are unchanged by this name correction.

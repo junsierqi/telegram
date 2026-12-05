@@ -8305,11 +8305,14 @@ public:
         setFocusPolicy(Qt::StrongFocus); setAutoDefault(false);
         setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
     }
-    void setArchiveState(bool collapsed,QString summary,int unread) {
-        collapsed_=collapsed; summary_=std::move(summary); unread_=unread;
+    void setArchiveState(bool collapsed, QString summary, int unread) {
+        collapsed_ = collapsed;
+        summary_ = std::move(summary);
+        unread_ = unread;
         setFixedHeight(collapsed ? 37 : tdstyle::kDialogsRowHeight);
         setAccessibleName(unread ? QString("Archived Chats, %1 unread messages").arg(unread) : QString("Archived Chats"));
-        setAccessibleDescription(collapsed ? "Collapsed" : "Expanded"); update();
+        setAccessibleDescription(collapsed ? QStringLiteral("Collapsed") : QStringLiteral("Expanded, %1").arg(summary_));
+        update();
     }
 protected:
     void paintEvent(QPaintEvent*) override {
@@ -22036,22 +22039,36 @@ protected:
         }
     }
     void refresh_archive_entries() {
-        if(!archive_folder_row_) return;
-        int count=0,unread=0; QStringList names;
-        for(const auto& chat:store_.conversation_view()) if(chat.archived) {
-            ++count; unread+=int(std::min<std::size_t>(chat.unread_count,std::size_t(std::numeric_limits<int>::max()-unread)));
-            if(names.size()<3) names.push_back(qstr(chat.title));
+        if (!archive_folder_row_) {
+            return;
         }
-        const bool inMenu=archive_in_main_menu();
-        archive_folder_row_->setArchiveState(QSettings().value(archive_preference_prefix()+"collapsed",false).toBool(),names.join(", "),unread);
-        archive_folder_row_->setVisible(logged_in_ && !connecting_ && !args_.gui_smoke && count>0 && !inMenu
-            && sidebar_folder_==SidebarFolder::All && selected_native_folder_.isEmpty() && chat_filter_->text().trimmed().isEmpty());
-        if(account_drawer_) {
-            const bool visible=!args_.gui_smoke && logged_in_ && count>0 && inMenu;
-            if(auto* row=account_drawer_->findChild<QPushButton*>("drawerArchiveRow")) {
-                row->setVisible(visible); row->setText(unread ? QString("Archived Chats  %1").arg(unread) : QString("Archived Chats"));
+        int count = 0, unread = 0;
+        QStringList names;
+        for (const auto& chat : store_.conversation_view()) {
+            if (chat.archived) {
+                ++count;
+                unread +=
+                    int(std::min<std::size_t>(chat.unread_count, std::size_t(std::numeric_limits<int>::max() - unread)));
+                if (names.size() < 3) {
+                    names.push_back(peer_display_title(chat));
+                }
             }
-            if(auto* separator=account_drawer_->findChild<QWidget*>("drawerArchiveSeparatorWrap")) separator->setVisible(visible);
+        }
+        const bool inMenu = archive_in_main_menu();
+        archive_folder_row_->setArchiveState(QSettings().value(archive_preference_prefix() + "collapsed", false).toBool(),
+                                             names.join(", "), unread);
+        archive_folder_row_->setVisible(logged_in_ && !connecting_ && !args_.gui_smoke && count > 0 && !inMenu &&
+                                        sidebar_folder_ == SidebarFolder::All && selected_native_folder_.isEmpty() &&
+                                        chat_filter_->text().trimmed().isEmpty());
+        if (account_drawer_) {
+            const bool visible = !args_.gui_smoke && logged_in_ && count > 0 && inMenu;
+            if (auto* row = account_drawer_->findChild<QPushButton*>("drawerArchiveRow")) {
+                row->setVisible(visible);
+                row->setText(unread ? QString("Archived Chats  %1").arg(unread) : QString("Archived Chats"));
+            }
+            if (auto* separator = account_drawer_->findChild<QWidget*>("drawerArchiveSeparatorWrap")) {
+                separator->setVisible(visible);
+            }
         }
     }
     void show_archive_context_menu(QWidget* anchor,const QPoint& point,bool fromDrawer) {
@@ -42041,6 +42058,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return true;
             };
             name_actions.verify_direct = [this, archive, &require, &wait](const QString& name, const QString& suffix) {
+                require(archive_folder_row_->isVisible() &&
+                            archive_folder_row_->accessibleDescription().contains(name) &&
+                            archive_folder_row_->accessibleDescription().contains("Archived search"),
+                        "The visible archive summary retained a stale public name or contact alias");
                 for (auto* view : {this, archive.data()}) {
                     const auto peers = view->store_.conversation_view();
                     const auto direct = std::find_if(peers.begin(), peers.end(), [view](const auto& peer) {
