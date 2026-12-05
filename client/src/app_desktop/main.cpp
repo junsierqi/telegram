@@ -23543,7 +23543,7 @@ protected:
                         feedback = dynamic_cast<desktop_ui::LocalPasscodeView*>(guard->local_lock_page_.data());
                     }
                     if (feedback) {
-                        feedback->show_error("Incorrect passcode");
+                        feedback->show_error("Wrong passcode");
                     }
                     QTimer::singleShot(1000, guard, [guard, feedback, generation] {
                         if (!guard || !guard->local_desktop_locked_ || guard->local_lock_generation_ != generation) {
@@ -23585,12 +23585,15 @@ protected:
         }
         view->centralWidget()->setEnabled(false);
         view->centralWidget()->hide();
-        auto* unlock = new NativeBoxButton("Unlock");
-        auto* reset = new NativeBoxButton("Forgot passcode?");
-        style_native_box_button(unlock);
-        style_native_box_button(reset);
-        auto* page =
-            new desktop_ui::LocalPasscodeView({new NativeSettingsTitle("Enter local passcode"), unlock, reset}, view);
+        auto* input = new NativeFloatingLineEdit();
+        input->setIntroPasswordMode();
+        input->setPlaceholderText("Your passcode");
+        auto* unlock = new NativeIntroNextButton("Submit");
+        auto* reset = new NativeFooterLink("Log out");
+        reset->setSourceColorRole("windowActiveTextFg");
+        auto* page = new desktop_ui::LocalPasscodeView({new QLabel("Enter your local passcode"), unlock, reset, input,
+                                                        [input](const QString& text) { input->showError(text); }},
+                                                       view);
         view->local_lock_page_ = page;
         page->setGeometry(view->rect());
         const auto generation = local_lock_generation_;
@@ -42058,8 +42061,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return true;
             };
             name_actions.verify_direct = [this, archive, &require, &wait](const QString& name, const QString& suffix) {
-                require(archive_folder_row_->isVisible() &&
-                            archive_folder_row_->accessibleDescription().contains(name) &&
+                require(archive_folder_row_->isVisible() && archive_folder_row_->accessibleDescription().contains(name) &&
                             archive_folder_row_->accessibleDescription().contains("Archived search"),
                         "The visible archive summary retained a stale public name or contact alias");
                 for (auto* view : {this, archive.data()}) {
@@ -42075,10 +42077,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     view->conversation_->setText(qstr(direct_id));
                     view->set_details_panel_visible(true);
                     view->render_store();
-                    wait([view, name] {
-                        return view->chat_header_title_->text() == name &&
-                               view->detail_title_label_->text() == name;
-                    }, "The real direct header or profile retained a stale name");
+                    wait(
+                        [view, name] {
+                            return view->chat_header_title_->text() == name && view->detail_title_label_->text() == name;
+                        },
+                        "The real direct header or profile retained a stale name");
                     bool row_found = false;
                     for (int row = 0; row < view->conversations_->count(); ++row) {
                         const auto* item = view->conversations_->item(row);
@@ -42158,6 +42161,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                        archive->archive_search_->state().query.isEmpty() &&
                        archive->archive_search_->state().results.empty();
             };
+            lock_actions.set_dark = search_actions.set_dark;
             desktop_ui::verify_local_passcode_windows(lock_actions);
             std::cout << "[ok] real multiwindow passcode: in-place locks, wrong credential, child/global unlock, "
                          "hidden intent, root-only key and preserved account state\n";
@@ -48960,7 +48964,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 show_account_drawer();
                 require(!first_top_level("accountDrawer"), "the drawer opened over the passcode lock");
                 submit_unlock("Incorrect");
-                require(wait_for([&] { return local_lock_page_->findChild<QLabel*>("localUnlockError")->text() == "Incorrect passcode"; }),
+                require(wait_for([&] { return local_lock_page_->findChild<QLabel*>("localUnlockError")->text() == "Wrong passcode"; }),
                         "the desktop accepted an incorrect passcode");
                 submit_unlock(passcode);
                 require(wait_for([&] { return !local_desktop_locked_; }) && !centralWidget()->isHidden(),
@@ -52855,6 +52859,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void update_lightweight_theme_surfaces() {
+        for (auto* widget : findChildren<QWidget*>("localPasscodeLockPage")) {
+            static_cast<desktop_ui::LocalPasscodeView*>(widget)->refresh_theme();
+        }
         for(const auto& name:{QStringLiteral("nativeToast"),QStringLiteral("nativeRichToast")}) for(auto* toast:findChildren<QLabel*>(name)) toast->setStyleSheet(native_toast_stylesheet(name));
         for(auto* widget:findChildren<QWidget*>("nativeSecurityFlow")) if(auto* flow=dynamic_cast<NativeSecurityFlow*>(widget)) flow->refreshNativePalette();
         refresh_native_notification_displays();

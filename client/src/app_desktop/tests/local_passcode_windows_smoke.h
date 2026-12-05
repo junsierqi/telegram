@@ -19,6 +19,7 @@ struct LocalPasscodeWindowsSmokeActions {
     std::function<bool()> root_owns_key;
     std::function<bool()> state_preserved;
     std::function<bool()> search_cancelled;
+    std::function<void(bool)> set_dark;
 };
 void verify_local_passcode_windows(const LocalPasscodeWindowsSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

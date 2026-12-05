@@ -48,5 +48,17 @@ lifecycle. Reset/sign-out invalidate retained views through the existing owner.
 The owned native workflow uses real passcode settings, wrong and correct credential
 verification from the archive, root unlock with a hidden archive and encrypted
 cache reopening with the root key. This local device mechanism does not add Python
-session authority or a second provider, key owner or cache. Full native passcode
-geometry and operating-system authentication support remain separate acceptance.
+session authority or a second provider, key owner or cache.
+
+The lock page reuses the existing native floating password input, intro round
+button and link control. Its 225 by 61 input sits at one third of page height;
+the 19 px header occupies the 80 px region above, and the 225 by 42 submit button
+starts 40 px below the input. The logout link follows the source font-ascent gap.
+The native palette updates the entire page while locked, including resized views.
+Wrong passcodes stay masked and selected for replacement; edits clear the error.
+These are transient view values; successful unlock destroys the lock forms.
+
+The owned workflow checks both actual pages in light, dark and resized states,
+then real wrong/correct credentials, root-only keys, cache and retained-window
+behavior. Operating-system authentication and physical device/DPI acceptance
+remain separate; no unsupported biometric action is shown.
