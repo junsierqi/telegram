@@ -235,8 +235,23 @@ def serve(root: Path, phase: str, legacy: bool) -> None:
 
     app.dispatch = observed
     with ThreadedControlPlaneServer(("127.0.0.1", 0), app) as server:
-        (root / f"ready-{phase}.json").write_text(json.dumps({"address": server.server_address, "pid": os.getpid()}))
+        pending_ready = root / f"ready-{phase}.tmp"
+        pending_ready.write_text(
+            json.dumps({"address": server.server_address, "pid": os.getpid()}), encoding="utf-8"
+        )
+        os.replace(pending_ready, root / f"ready-{phase}.json")
         server.serve_forever()
+
+
+def read_service_ready(ready: Path, process: subprocess.Popen, deadline: float) -> dict:
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            return json.loads(ready.read_text())
+        except (FileNotFoundError, PermissionError):
+            # Windows may expose the name before the replacement handle is readable.
+            # Malformed JSON is a failed fixture, not a reason to keep polling.
+            time.sleep(0.05)
+    raise AssertionError("The owned service process did not start")
 
 
 @contextmanager
@@ -251,10 +266,7 @@ def service_process(root: Path, phase: str, legacy: bool = False) -> Iterator[di
         process = subprocess.Popen(command, cwd=REPO, stdout=output, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 15
-            while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert ready.exists() and process.poll() is None, "The owned service process did not start"
-            yield json.loads(ready.read_text())
+            yield read_service_ready(ready, process, deadline)
         finally:
             if process.poll() is None:
                 process.terminate()

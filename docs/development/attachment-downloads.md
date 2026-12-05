@@ -126,3 +126,21 @@ requests, file sentinels and durable index. It also checks the loaded transition
 Save As isolation. Separate model fixtures cover peer/account/actor scope. Timing
 fixtures hold intact production responses only. This is feature acceptance, not
 complete global UI, DPI, animation or performance certification.
+
+## Owned verification service readiness
+
+The attachment integration fixture publishes its PID/address JSON only after the
+same-directory pending file is fully written and closed, using `os.replace` as
+with its event snapshots. The consumer retries only not-yet-readable file opens (missing file or access
+denied) within its original15-second startup deadline. JSON syntax errors still
+fail immediately, and owned process termination remains unchanged. A successful retry alone does not
+fix the former create-before-write race.
+
+`validate_attachment_fixture_ready.py --source <repository> --evidence-dir <new-dir>`
+pauses the actual child halfway through writing pending metadata, checks the final
+marker is absent, releases the writer and completes a real TCP login using public
+seed credentials. It also injects one transient file-open denial and checks strict
+malformed-JSON rejection and an expired deadline. It always releases and terminates only its owned fixture. This
+is verification infrastructure acceptance; production server startup and desktop
+presentation are unchanged. Actual/index Core and Qt staged download consumers
+also exercise prepare/resume/legacy process and durable data boundaries.
