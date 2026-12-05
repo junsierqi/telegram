@@ -18,6 +18,8 @@ from typing import Callable
 
 from ..protocol import (
     AttachmentFetchResponsePayload,
+    AttachmentFetchChunkResponsePayload,
+    MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES,
     ChannelLookupResponsePayload,
     ChecklistDescriptor,
     ChecklistTask,
@@ -2061,6 +2063,23 @@ class ChatService:
                     filename="avatar.png", mime_type="image/png", size_bytes=len(base64.b64decode(photo.content_b64)),
                     content_b64=photo.content_b64,
                 )
+        attachment = self._attachment_for_viewer(attachment_id, requester_user_id)
+        content_b64 = attachment.content_b64
+        if attachment.storage_key:
+            content_b64 = base64.b64encode(
+                self._attachment_store.get(attachment.storage_key)
+            ).decode("ascii")
+        return AttachmentFetchResponsePayload(
+            attachment_id=attachment.attachment_id,
+            conversation_id=attachment.conversation_id,
+            uploader_user_id=attachment.uploader_user_id,
+            filename=attachment.filename,
+            mime_type=attachment.mime_type,
+            size_bytes=attachment.size_bytes,
+            content_b64=content_b64,
+        )
+
+    def _attachment_for_viewer(self, attachment_id: str, requester_user_id: str) -> AttachmentRecord:
         attachment = self._state.attachments.get(attachment_id)
         if attachment is None:
             raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
@@ -2079,20 +2098,49 @@ class ChatService:
         if not (conversation and allows(conversation)) and not any(
                 allows(peer) for peer in self._state.conversations.copy().values() if peer is not conversation):
             raise ServiceError(ErrorCode.ATTACHMENT_ACCESS_DENIED)
-        content_b64 = attachment.content_b64
-        if attachment.storage_key:
-            content_b64 = base64.b64encode(
-                self._attachment_store.get(attachment.storage_key)
-            ).decode("ascii")
-        return AttachmentFetchResponsePayload(
-            attachment_id=attachment.attachment_id,
-            conversation_id=attachment.conversation_id,
-            uploader_user_id=attachment.uploader_user_id,
-            filename=attachment.filename,
-            mime_type=attachment.mime_type,
-            size_bytes=attachment.size_bytes,
-            content_b64=content_b64,
-        )
+        return attachment
+
+    def fetch_attachment_chunk(
+        self, *, attachment_id: str, requester_user_id: str,
+        offset_bytes: int, limit_bytes: int = MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES,
+    ) -> AttachmentFetchChunkResponsePayload:
+        if (not isinstance(attachment_id, str) or not attachment_id
+                or type(offset_bytes) is not int or offset_bytes < 0
+                or type(limit_bytes) is not int
+                or not 1 <= limit_bytes <= MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        # Ordinary uploaded message blobs have immutable, freshly allocated IDs.
+        # Every bounded request rechecks current membership and history visibility.
+        with self._membership_lock, self._delivery_lock:
+            attachment = self._attachment_for_viewer(attachment_id, requester_user_id)
+            if type(attachment.size_bytes) is not int or attachment.size_bytes < 0:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            if offset_bytes > attachment.size_bytes:
+                raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+            expected = min(limit_bytes, attachment.size_bytes - offset_bytes)
+            try:
+                if attachment.storage_key:
+                    contents = self._attachment_store.get_range(attachment.storage_key, offset_bytes, expected)
+                else:
+                    encoded = attachment.content_b64
+                    padding = 2 if encoded.endswith("==") else 1 if encoded.endswith("=") else 0
+                    if len(encoded) % 4 or len(encoded) // 4 * 3 - padding != attachment.size_bytes:
+                        raise ValueError("Invalid stored attachment size")
+                    first = offset_bytes // 3 * 4
+                    last = (offset_bytes + expected + 2) // 3 * 4
+                    decoded = base64.b64decode(encoded[first:last], validate=True)
+                    contents = decoded[offset_bytes % 3:offset_bytes % 3 + expected]
+            except (OSError, ValueError):
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT) from None
+            if len(contents) != expected:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            return AttachmentFetchChunkResponsePayload(
+                attachment_id=attachment.attachment_id, conversation_id=attachment.conversation_id,
+                uploader_user_id=attachment.uploader_user_id, filename=attachment.filename,
+                mime_type=attachment.mime_type, size_bytes=attachment.size_bytes,
+                offset_bytes=offset_bytes, complete=offset_bytes + expected == attachment.size_bytes,
+                content_b64=base64.b64encode(contents).decode("ascii"),
+            )
 
     def profile_photo_for(self, owner: str, viewer: str) -> str:
         if not isinstance(viewer, str):

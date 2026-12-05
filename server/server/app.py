@@ -20,6 +20,7 @@ from .protocol import (
     NotificationToneSaveRequestPayload,
     AccountFeaturesUpdateRequestPayload,
     AttachmentFetchRequestPayload,
+    AttachmentFetchChunkRequestPayload,
     AccountSettingsResponsePayload,
     AccountSettingsUpdateRequestPayload,
     ArchiveSettingsUpdateRequestPayload,
@@ -2371,6 +2372,24 @@ class ServerApplication:
                 return self._error_response(
                     correlation_id=correlation_id, session_id=session_id,
                     actor_user_id=session.user_id, message=error,
+                )
+
+        if message_type == MessageType.ATTACHMENT_FETCH_CHUNK_REQUEST:
+            try:
+                assert isinstance(payload, AttachmentFetchChunkRequestPayload)
+                fetched = self.chat_service.fetch_attachment_chunk(
+                    attachment_id=payload.attachment_id, requester_user_id=session.user_id,
+                    offset_bytes=payload.offset_bytes, limit_bytes=payload.limit_bytes,
+                )
+                return make_response(
+                    MessageType.ATTACHMENT_FETCH_CHUNK_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=fetched,
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:

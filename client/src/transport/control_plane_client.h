@@ -198,6 +198,9 @@ public:
         ChunkedUploadProgressCallback progress = {},
         std::size_t chunk_size = 256 * 1024);
     [[nodiscard]] AttachmentFetchResult fetch_attachment(const std::string& attachment_id);
+    [[nodiscard]] backend::AttachmentChunkResult fetch_attachment_chunk(
+        const std::string& attachment_id, long long offset_bytes,
+        std::size_t limit_bytes = backend::attachment_chunk_max_bytes) override;
     [[nodiscard]] MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
         const std::string& filename, const std::string& mime_type, const std::string& content,
         const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,

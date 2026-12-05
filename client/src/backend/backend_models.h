@@ -4,6 +4,7 @@
 #include "calls/call_message.h"
 
 #include <cstdint>
+#include <cstddef>
 #include <map>
 #include <optional>
 #include <string>
@@ -244,6 +245,23 @@ struct MessagePinResult {
     std::string message_id;
     std::string actor_user_id;
     bool pinned {false};
+    std::string error_code;
+    std::string error_message;
+};
+
+inline constexpr std::size_t attachment_chunk_max_bytes = 64 * 1024;
+
+struct AttachmentChunkResult {
+    bool ok{false};
+    std::string attachment_id;
+    std::string conversation_id;
+    std::string uploader_user_id;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes{0};
+    long long offset_bytes{0};
+    bool complete{false};
+    std::string content;
     std::string error_code;
     std::string error_message;
 };

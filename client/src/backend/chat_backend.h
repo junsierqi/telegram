@@ -768,6 +768,13 @@ public:
         result.error_message = "Archived message search is unavailable for this provider.";
         return result;
     }
+    virtual AttachmentChunkResult fetch_attachment_chunk(const std::string&, long long,
+                                                         std::size_t = attachment_chunk_max_bytes) {
+        AttachmentChunkResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Chunked attachment downloads are unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

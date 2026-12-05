@@ -68,6 +68,19 @@ class AttachmentBlobStore:
             raise FileNotFoundError(key)
         return path.read_bytes()
 
+    def get_range(self, key: str, offset: int, length: int) -> bytes:
+        self._validate_key(key)
+        if type(offset) is not int or offset < 0 or type(length) is not int or length < 0:
+            raise ValueError("Invalid attachment byte range")
+        if self._root_dir is None:
+            raise FileNotFoundError(key)
+        path = (self._root_dir / key).resolve()
+        if not path.is_relative_to(self._root_dir):
+            raise FileNotFoundError(key)
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            return stream.read(length)
+
     def discard(self, key: str) -> None:
         if not key or self._root_dir is None:
             return

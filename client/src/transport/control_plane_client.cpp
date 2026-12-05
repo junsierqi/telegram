@@ -1382,6 +1382,89 @@ AttachmentFetchResult ControlPlaneClient::fetch_attachment(const std::string& at
     return result;
 }
 
+backend::AttachmentChunkResult ControlPlaneClient::fetch_attachment_chunk(const std::string& attachment_id,
+                                                                          long long offset_bytes,
+                                                                          std::size_t limit_bytes) {
+    backend::AttachmentChunkResult result;
+    if (attachment_id.empty() || offset_bytes < 0 || limit_bytes == 0 ||
+        limit_bytes > backend::attachment_chunk_max_bytes) {
+        result.error_code = "invalid_attachment_chunk";
+        return result;
+    }
+    const auto payload = "{\"attachment_id\":" + quote(attachment_id) +
+                         ",\"offset_bytes\":" + std::to_string(offset_bytes) +
+                         ",\"limit_bytes\":" + std::to_string(limit_bytes) + "}";
+    const auto response = send_and_wait("attachment_fetch_chunk_request", payload);
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto object = parse_payload(*response);
+    if (!object) {
+        result.error_code = "bad_attachment_chunk";
+        return result;
+    }
+    if (extract_type(*response) != "attachment_fetch_chunk_response") {
+        result.error_code = extract_string(*object, "code");
+        result.error_message = extract_string(*object, "message");
+        if (result.error_code.empty()) {
+            result.error_code = "bad_attachment_chunk";
+        }
+        return result;
+    }
+    const auto invalid = [&] {
+        result.content.clear();
+        result.error_code = "bad_attachment_chunk";
+        result.error_message = "The service returned an invalid attachment byte range.";
+        return result;
+    };
+    for (const auto key :
+         {"attachment_id", "conversation_id", "uploader_user_id", "filename", "mime_type", "content_b64"}) {
+        const auto* value = find_member(*object, key);
+        if (!value || !value->is_string()) {
+            return invalid();
+        }
+    }
+    const auto integer = [&](const char* key) -> std::optional<long long> {
+        const auto* value = find_member(*object, key);
+        const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+        if (!number || !std::isfinite(*number) || *number < 0 || std::trunc(*number) != *number ||
+            *number > 9007199254740991.0) {
+            return std::nullopt;
+        }
+        return static_cast<long long>(*number);
+    };
+    const auto size = integer("size_bytes");
+    const auto offset = integer("offset_bytes");
+    const auto* complete_value = find_member(*object, "complete");
+    const auto* complete = complete_value ? std::get_if<bool>(&complete_value->storage) : nullptr;
+    if (!size || !offset || !complete || *offset != offset_bytes || *offset > *size ||
+        extract_string(*object, "attachment_id") != attachment_id) {
+        return invalid();
+    }
+    const auto expected = std::min<long long>(static_cast<long long>(limit_bytes), *size - *offset);
+    const auto encoded = extract_string(*object, "content_b64");
+    if (encoded.size() != (static_cast<std::size_t>(expected) + 2) / 3 * 4 ||
+        *complete != (*offset + expected == *size)) {
+        return invalid();
+    }
+    auto content = base64_decode(encoded);
+    if (content.size() != static_cast<std::size_t>(expected) || base64_encode(content) != encoded) {
+        return invalid();
+    }
+    result.attachment_id = attachment_id;
+    result.conversation_id = extract_string(*object, "conversation_id");
+    result.uploader_user_id = extract_string(*object, "uploader_user_id");
+    result.filename = extract_string(*object, "filename");
+    result.mime_type = extract_string(*object, "mime_type");
+    result.size_bytes = *size;
+    result.offset_bytes = *offset;
+    result.complete = *complete;
+    result.content = std::move(content);
+    result.ok = true;
+    return result;
+}
+
 AckResult ControlPlaneClient::send_typing_pulse(const std::string& conversation_id,
                                                 bool is_typing) {
     // M147: pure passthrough — server fanouts to other participants.

@@ -10,6 +10,8 @@ add_library(client_core STATIC
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
+    "${core_sources}/transfers/attachment_download.h"
+    "${core_sources}/transfers/attachment_download.cpp"
     "${core_sources}/notifications/activity_state.cpp"
     "${core_sources}/notifications/activity_state.h"
     "${core_sources}/calls/call_transition.cpp"
@@ -56,6 +58,9 @@ endif()
 
 # Portable optional audio processing remains separate from the protocol core.
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../audio" "${CMAKE_CURRENT_BINARY_DIR}/audio")
+
+add_executable(attachment_download_test "${core_sources}/transfers/attachment_download_test.cpp")
+target_link_libraries(attachment_download_test PRIVATE client_core)
 
 add_executable(push_to_talk_test "${core_sources}/calls/push_to_talk_test.cpp")
 target_link_libraries(push_to_talk_test PRIVATE client_core)

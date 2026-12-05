@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
+MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES = 64 * 1024
+
 
 class ErrorCode(StrEnum):
     """Typed error codes. The wire format uses these snake_case values.
@@ -471,6 +473,8 @@ class MessageType(StrEnum):
     MESSAGE_SEND_CONTACT = "message_send_contact"
     ATTACHMENT_FETCH_REQUEST = "attachment_fetch_request"
     ATTACHMENT_FETCH_RESPONSE = "attachment_fetch_response"
+    ATTACHMENT_FETCH_CHUNK_REQUEST = "attachment_fetch_chunk_request"
+    ATTACHMENT_FETCH_CHUNK_RESPONSE = "attachment_fetch_chunk_response"
     DEVICE_LIST_REQUEST = "device_list_request"
     DEVICE_LIST_RESPONSE = "device_list_response"
     DEVICE_REVOKE_REQUEST = "device_revoke_request"
@@ -2132,6 +2136,26 @@ class AttachmentFetchResponsePayload:
 
 
 @dataclass(slots=True)
+class AttachmentFetchChunkRequestPayload:
+    attachment_id: str
+    offset_bytes: int
+    limit_bytes: int = MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES
+
+
+@dataclass(slots=True)
+class AttachmentFetchChunkResponsePayload:
+    attachment_id: str
+    conversation_id: str
+    uploader_user_id: str
+    filename: str
+    mime_type: str
+    size_bytes: int
+    offset_bytes: int
+    complete: bool
+    content_b64: str
+
+
+@dataclass(slots=True)
 class RemoteSessionStatePayload:
     remote_session_id: str
     state: str
@@ -3175,6 +3199,15 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.ATTACHMENT_FETCH_REQUEST:
         return AttachmentFetchRequestPayload(attachment_id=payload["attachment_id"])
+    if message_type == MessageType.ATTACHMENT_FETCH_CHUNK_REQUEST:
+        offset = payload.get("offset_bytes")
+        limit = payload.get("limit_bytes", MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES)
+        if (type(offset) is not int or offset < 0 or type(limit) is not int
+                or not 1 <= limit <= MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        return AttachmentFetchChunkRequestPayload(
+            attachment_id=payload["attachment_id"], offset_bytes=offset, limit_bytes=limit,
+        )
     if message_type in (MessageType.EMAIL_REGISTRATION_CODE_REQUEST, MessageType.EMAIL_PASSWORD_RESET_CODE_REQUEST,
                         MessageType.EMAIL_ADDRESS_UPDATE_CODE_REQUEST):
         return EmailRegistrationCodeRequestPayload(email=payload["email"])
