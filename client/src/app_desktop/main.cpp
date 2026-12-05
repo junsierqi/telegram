@@ -98,6 +98,7 @@
 #include "app_desktop/tests/download_path_smoke.h"
 #include "downloads/download_preferences.h"
 #include "downloads/download_storage.h"
+#include "downloads/staged_attachment_download.h"
 #include "app_desktop/tests/download_storage_smoke.h"
 #include "app_desktop/tests/viewer_download_smoke.h"
 #include "app_desktop/tests/media_stash_options_smoke.h"
@@ -10542,6 +10543,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        download_tasks_.cancel_all();
         if (archive_search_) archive_search_->cancel();
         if (account_sign_out_) account_sign_out_->cancel();
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
@@ -16685,6 +16687,7 @@ protected:
         save_cache();
         finish_voice_capture(false);
         stop_voice_playback();
+        download_tasks_.cancel_all();
         ++session_generation_;
         logged_in_ = false;
         if (message_anchor_navigator_) {
@@ -26247,6 +26250,7 @@ protected:
         }
         finish_voice_capture(false);
         stop_voice_playback();
+        download_tasks_.cancel_all();
         ++session_generation_;
         if (message_anchor_navigator_) {
             message_anchor_navigator_->cancel();
@@ -36817,6 +36821,51 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[this,generation]{session_generation_=generation;save_attachment_->setEnabled(true);refresh_native_downloads_manager();};actions.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty();};actions.savedCount=[saved]{return *saved;};actions.historyCount=[this]{return int(telegram_like::client::downloads::history_rows(local_download_index(),download_owner_key()).size());};
         actions.toast=[this]{return native_toast_->text();};
         desktop_ui::run_download_tasks_smoke(client_,actions);
+        // Explicit presentation fixture: real service bytes are checked by the
+        // staged output probe; here verify known progress and the actual cancel control.
+        const auto task_owner = download_task_owner(client_, session_generation_,
+            store_.current_user_id(), store_.account_scope());
+        const auto task_id = download_tasks_.begin(task_owner, qstr(peer), "progress-fixture",
+            "streaming.bin", QDateTime::currentMSecsSinceEpoch());
+        const auto retire = qScopeGuard([&] { download_tasks_.finish(task_id, task_owner); });
+        const auto stop = download_tasks_.stop_source(task_id, task_owner);
+        if (!download_tasks_.update_progress(task_id, task_owner, 65536, 131091)) {
+            throw std::runtime_error("Known download byte progress was rejected");
+        }
+        show_native_downloads_manager();
+        QEventLoop settle_progress;
+        QTimer::singleShot(240, &settle_progress, &QEventLoop::quit);
+        settle_progress.exec();
+        auto* pane = download_manager_ ? download_manager_->view.data() : nullptr;
+        auto* list = pane ? pane->findChild<QListWidget*>("downloadHistoryList") : nullptr;
+        QListWidgetItem* progress_item = nullptr;
+        if (list) {
+            for (int i = 0; i < list->count(); ++i) {
+                if (list->item(i)->data(Qt::UserRole).toString() == task_id
+                    && list->item(i)->data(Qt::UserRole + 1).toBool()) {
+                    progress_item = list->item(i);
+                    break;
+                }
+            }
+        }
+        if (!progress_item || progress_item->data(Qt::AccessibleDescriptionRole).toString() != "64 / 128 KB"
+            || !grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("downloads-streaming-runtime.png"))) {
+            throw std::runtime_error("Actual native streaming progress row or capture is incorrect");
+        }
+        const QPoint point = list->visualItemRect(progress_item).center();
+        const QPointF global(list->viewport()->mapToGlobal(point));
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global,
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global,
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(list->viewport(), &press);
+        QApplication::sendEvent(list->viewport(), &release);
+        if (!stop.stop_requested() || download_tasks_.mayCommit(task_id, task_owner) || !pane->tasks().isEmpty()) {
+            throw std::runtime_error("Native streaming Cancel did not stop its task");
+        }
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
     }
 
     void check_preview_sticker_send_options() {
@@ -58112,33 +58161,110 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto started=QDateTime::currentMSecsSinceEpoch();
         const auto taskOwner=download_task_owner(owner,generation,user,scope);const auto taskId=download_tasks_.begin(taskOwner,qstr(conversation_id),qstr(attachment_id),filename,started);if(taskId.isEmpty()){save_attachment_->setEnabled(true);set_transfer_progress("Download request unavailable",0);return;}
         auto* request=new QObject(this);request->setObjectName("attachmentDownloadRequest");request->setProperty("ordinaryDownloadKey",requestKey);request->setProperty("downloadTaskId",taskId);request->setProperty("downloadTaskOwner",taskOwner);refresh_native_downloads_manager();
-        auto client = owner;
-        const auto save_path = str(path);
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user,conversation_id,scope,ordinary,directory,filename,sourceMessage,started,taskOwner,taskId,request=QPointer<QObject>(request),onSaved=std::move(onSaved)] {
-            auto fetched = client->fetch_attachment(attachment_id);
-            QMetaObject::invokeMethod(qApp, [this, fetched=std::move(fetched), save_path, window_guard, client,generation,user,conversation_id,scope,attachment_id,ordinary,directory,filename,sourceMessage,started,taskOwner,taskId,request,onSaved=std::move(onSaved)] {
-                if(request){request->setProperty("ordinaryDownloadKey",QVariant());request->deleteLater();}
-                if(!window_guard)return;
-                // Retire only this request; cancellation blocks publication, not transport.
-                const bool mayPublish=download_tasks_.mayCommit(taskId,taskOwner);download_tasks_.finish(taskId,taskOwner);
-                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
-                if (shutting_down_) return;
-                save_attachment_->setEnabled(download_tasks_.active(taskOwner).isEmpty());refresh_native_downloads_manager();
-                if(!mayPublish){set_transfer_progress("Download cancelled",0);return;}
-                if(preview_content_sharing_disabled(conversation_id)) { set_transfer_progress("Saving is disabled in this chat",0); return; }
-                if (!policy::valid_attachment_payload(qstr(attachment_id),fetched)) {
-                    set_transfer_progress("Download failed", 0);show_native_toast("Download failed",download_manager_active(download_manager_)?static_cast<QWidget*>(download_manager_->page.data()):this);
-                    append_line("[error] attachment fetch failed: " + qstr(fetched.error_code + " " + fetched.error_message));
+        const auto stop = download_tasks_.stop_source(taskId, taskOwner);
+        QObject::connect(request, &QObject::destroyed,
+            [stop = std::stop_source(stop)]() mutable { stop.request_stop(); });
+        auto* context_timer = new QTimer(request);
+        context_timer->setInterval(50);
+        connect(context_timer, &QTimer::timeout, request,
+            [this, owner, generation, user, scope, conversation_id, taskId, taskOwner, request, context_timer] {
+                if (shutting_down_ || client_ != owner || session_generation_ != generation
+                    || store_.current_user_id() != user || store_.account_scope() != scope
+                    || preview_content_sharing_disabled(conversation_id)) {
+                    download_tasks_.cancel(taskId, taskOwner);
+                    request->setProperty("ordinaryDownloadKey", QVariant());
+                    context_timer->stop();
+                }
+            });
+        context_timer->start();
+        auto* const receiver = thread();
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client = owner, attachment_id, path, receiver,
+                     generation, user, conversation_id, scope, ordinary, directory, filename, sourceMessage,
+                     started, taskOwner, taskId, request = QPointer<QObject>(request), stop,
+                     onSaved = std::move(onSaved)] {
+            QElapsedTimer progress_clock;
+            progress_clock.start();
+            bool first_progress = true;
+            auto prepared = policy::stage_attachment_download(
+                *client, attachment_id, directory, filename, ordinary ? QString() : path, receiver,
+                stop.get_token(), [&](long long received, long long total) {
+                    if (!first_progress && received != total && progress_clock.elapsed() < 80) {
+                        return;
+                    }
+                    first_progress = false;
+                    progress_clock.restart();
+                    QMetaObject::invokeMethod(qApp, [this, window_guard, client, generation, user, scope,
+                                                    taskId, taskOwner, received, total] {
+                        if (!window_guard || shutting_down_ || client_ != client
+                            || session_generation_ != generation || store_.current_user_id() != user
+                            || store_.account_scope() != scope
+                            || !download_tasks_.update_progress(taskId, taskOwner, received, total)) {
+                            return;
+                        }
+                        refresh_native_downloads_manager();
+                        set_transfer_progress("Downloading " + std::to_string(received) + " / "
+                            + std::to_string(total) + " B", total > 0
+                                ? int(100.0 * double(received) / double(total)) : 100);
+                    }, Qt::QueuedConnection);
+                });
+            QMetaObject::invokeMethod(qApp, [this, prepared = std::move(prepared), window_guard, client,
+                generation, user, conversation_id, scope, attachment_id, sourceMessage, started,
+                taskOwner, taskId, request, stop, onSaved = std::move(onSaved)] {
+                if (request) {
+                    request->setProperty("ordinaryDownloadKey", QVariant());
+                    request->deleteLater();
+                }
+                if (!window_guard) {
                     return;
                 }
-                set_transfer_progress("Saving " + fetched.filename, -1);
-                const QByteArrayView bytes(fetched.content.data(),qsizetype(fetched.content.size()));
-                const auto written=ordinary?policy::write_download(directory,filename,bytes):policy::write_selected(qstr(save_path),bytes);
-                if(!written.ok()){set_transfer_progress("Save failed",0);show_native_toast("Save failed",download_manager_active(download_manager_)?static_cast<QWidget*>(download_manager_->page.data()):this);append_line("[error] attachment save failed: "+written.error);return;}
-                record_saved_download(written.path,qstr(conversation_id),qstr(attachment_id),sourceMessage,qstr(fetched.filename),qstr(fetched.mime_type),started);
+                // GUI serializes accepted cancellation and final publication. A worker
+                // can prepare bytes, but it never publishes a final file or history.
+                const bool may_publish = download_tasks_.mayCommit(taskId, taskOwner) && !stop.stop_requested();
+                download_tasks_.finish(taskId, taskOwner);
+                if (shutting_down_ || client_ != client || session_generation_ != generation
+                    || store_.current_user_id() != user || store_.account_scope() != scope) {
+                    return;
+                }
+                const bool no_active = download_tasks_.active(taskOwner).isEmpty();
+                save_attachment_->setEnabled(no_active);
+                refresh_native_downloads_manager();
+                if (!may_publish || prepared.transfer.cancelled) {
+                    if (no_active) {
+                        set_transfer_progress("Download cancelled", 0);
+                    }
+                    return;
+                }
+                if (preview_content_sharing_disabled(conversation_id)) {
+                    set_transfer_progress("Saving is disabled in this chat", 0);
+                    return;
+                }
+                const auto& fetched = prepared.transfer;
+                if (!fetched.ok || !prepared.output) {
+                    const bool save_failed = fetched.error_code == "attachment_sink_failed";
+                    const auto label = save_failed ? "Save failed" : "Download failed";
+                    set_transfer_progress(label, 0);
+                    show_native_toast(label, download_manager_active(download_manager_)
+                        ? static_cast<QWidget*>(download_manager_->page.data()) : this);
+                    append_line((save_failed ? QStringLiteral("[error] attachment save failed: ")
+                        : QStringLiteral("[error] attachment fetch failed: "))
+                        + qstr(fetched.error_code + " " + fetched.error_message));
+                    return;
+                }
+                const auto written = prepared.output->commit();
+                if (!written.ok()) {
+                    set_transfer_progress("Save failed", 0);
+                    show_native_toast("Save failed", download_manager_active(download_manager_)
+                        ? static_cast<QWidget*>(download_manager_->page.data()) : this);
+                    append_line("[error] attachment save failed: " + written.error);
+                    return;
+                }
+                record_saved_download(written.path, qstr(conversation_id), qstr(attachment_id), sourceMessage,
+                    qstr(fetched.filename), qstr(fetched.mime_type), started);
                 set_transfer_progress("Saved " + fetched.filename, 100);
                 statusBar()->showMessage("Attachment saved");
-                if(onSaved)onSaved(written.path);
+                if (onSaved) {
+                    onSaved(written.path);
+                }
             }, Qt::QueuedConnection);
         }).detach();
     }

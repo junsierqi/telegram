@@ -33,6 +33,23 @@
 namespace telegram_like::client::app_desktop {
 namespace {
 constexpr int row_height = 77;
+QString download_progress_text(const downloads::DownloadTask& task) {
+    if (task.total_bytes < 0) {
+        return "Downloading...";
+    }
+    if (task.total_bytes >= 1024 * 1024) {
+        const auto tenths = [](qint64 value) {
+            constexpr qint64 unit = 1024 * 1024;
+            return QString::number(value / unit) + '.' + QString::number((value % unit) * 10 / unit);
+        };
+        return tenths(task.received_bytes) + " / " + tenths(task.total_bytes) + " MB";
+    }
+    if (task.total_bytes >= 1024) {
+        return QString::number(task.received_bytes / 1024) + " / "
+            + QString::number(task.total_bytes / 1024) + " KB";
+    }
+    return QString::number(task.received_bytes) + " / " + QString::number(task.total_bytes) + " B";
+}
 class EmptyDownloads final : public QWidget {
 public:
     NativeDownloadsPane::ColorResolver color;
@@ -137,7 +154,9 @@ struct NativeDownloadsPane::Impl {
                 item->setData(Qt::UserRole + 1, true);
                 item->setData(Qt::AccessibleTextRole, value.name + " Downloading");
                 item->setSizeHint(QSize(1, row_height));
-                item->setToolTip(value.name + "\nDownloading...");
+                const auto progress = download_progress_text(value);
+                item->setToolTip(value.name + "\n" + progress);
+                item->setData(Qt::AccessibleDescriptionRole, progress);
                 if (value.id == previous) {
                     list->setCurrentItem(item);
                 }
@@ -262,7 +281,13 @@ struct NativeDownloadsPane::Impl {
             .paint(&p, QRect(35, 23, 32, 32));
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
-        p.drawArc(QRect(32, 20, 38, 38), busyPhase * 16, 100 * 16);
+        if (task.total_bytes >= 0) {
+            const auto fraction = task.total_bytes > 0
+                ? double(task.received_bytes) / double(task.total_bytes) : 1.0;
+            p.drawArc(QRect(32, 20, 38, 38), 90 * 16, -int(360 * 16 * std::clamp(fraction, 0.0, 1.0)));
+        } else {
+            p.drawArc(QRect(32, 20, 38, 38), busyPhase * 16, 100 * 16);
+        }
         const int x = 102, w = std::max(1, option.rect.width() - x - 16);
         p.setPen(color("linksBorderFg", QColor("#eeeeee")));
         p.drawLine(x, 0, option.rect.width(), 0);
@@ -276,7 +301,8 @@ struct NativeDownloadsPane::Impl {
         font.setWeight(QFont::Normal);
         p.setFont(font);
         p.setPen(color("mediaInFg", QColor("#999999")));
-        p.drawText(QRect(x, 25, w, 20), Qt::AlignLeft | Qt::AlignVCenter, "Downloading...");
+        const auto progress = download_progress_text(task);
+        p.drawText(QRect(x, 25, w, 20), Qt::AlignLeft | Qt::AlignVCenter, progress);
         if (task.started_ms > 0) {
             p.drawText(QRect(x, 49, w, 20), Qt::AlignLeft | Qt::AlignVCenter,
                        QLocale(QLocale::English)

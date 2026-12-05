@@ -3,23 +3,30 @@
 #include <QString>
 #include <QVector>
 #include <optional>
+#include <stop_token>
 namespace telegram_like::client::downloads {
 // Transient client requests, never completed-file records or server authority.
 struct DownloadTask {
-    QString id,owner,peer,attachment,name;
-    qint64 started_ms=0;
-    bool cancelled=false;
+    QString id, owner, peer, attachment, name;
+    qint64 started_ms = 0;
+    bool cancelled = false;
+    qint64 received_bytes = 0, total_bytes = -1;
 };
 class DownloadTasks {
 public:
-    QString begin(QString owner,QString peer,QString attachment,QString name,qint64 started_ms);
+    QString begin(QString owner, QString peer, QString attachment, QString name, qint64 started_ms);
     QVector<DownloadTask> active(const QString& owner) const;
-    std::optional<DownloadTask> task(const QString& id,const QString& owner) const;
-    bool mayCommit(const QString& id,const QString& owner) const;
-    bool cancel(const QString& id,const QString& owner);
-    bool finish(const QString& id,const QString& owner);
+    std::optional<DownloadTask> task(const QString& id, const QString& owner) const;
+    bool mayCommit(const QString& id, const QString& owner) const;
+    bool cancel(const QString& id, const QString& owner);
+    bool finish(const QString& id, const QString& owner);
+    std::stop_source stop_source(const QString& id, const QString& owner) const;
+    bool update_progress(const QString& id, const QString& owner, qint64 received, qint64 total);
+    void cancel_all();
+
 private:
-    quint64 next_=0;
-    QMap<QString,DownloadTask> tasks_;
+    quint64 next_ = 0;
+    QMap<QString, DownloadTask> tasks_;
+    QMap<QString, std::stop_source> stops_;
 };
-}
+} // namespace telegram_like::client::downloads

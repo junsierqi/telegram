@@ -26,12 +26,51 @@ boundary still reports cancellation.
 
 The caller owns temporary output, final naming, atomic publication and history.
 It must not publish on failure/cancellation and must resolve accepted cancellation
-versus final commit atomically. Desktop task/account lifecycle integration and
-library asset cancellation are the next required feature increments; this API/Core
-milestone does not certify completed desktop cancellation.
+versus final commit atomically. Desktop uses the Qt frontend staging adapter described below. Library asset
+range integrity/cancellation remains a separate required increment.
 
 `validate_attachment_download.py` and the NoQt probe use real upload/full/range
 RPCs, cancellation counts, failed sinks, permissions/revocation and SQLite/blob
 recovery across distinct service processes. Response mutations are negative
 parser fixtures only. Older services fail the optional operation explicitly while
 their legacy full fetch and account connection remain available.
+
+Desktop `stage_attachment_download` composes the pure Core transfer with Qt-only
+staging. Ordinary downloads write a same-directory hidden temporary; publication
+uses nonoverwriting rename and the existing numbered-name policy. Save As writes
+QSaveFile with direct-write fallback disabled: the selected target remains intact
+until commit. Worker writes/flushes, then explicitly hands file thread affinity to
+the GUI. It does not publish files or local completed history. Discarded output
+removes only its own staging file.
+
+Main owns request stop sources through transient DownloadTasks. User cancellation
+stops future ordinary ranges and immediately releases request coalescing; request
+destruction, account retirement and stale context also request stop. Closing the
+download manager leaves the request running. GUI completion checks task/provider/
+generation/actor/scope and content-sharing policy, then serializes final commit
+and local history against accepted cancellation. Late progress/completion cannot
+revive a cancelled task or retire its replacement. Known-size tasks expose bounded
+byte progress; legacy tasks retain unknown-size activity until their full reply.
+
+Compatibility fallback is restricted to a first unsupported operation/provider or
+unknown ordinary attachment (existing photo/library lookup), with zero bytes and
+no accepted metadata. It never follows malformed framing, denied access or a
+partially consumed response. Such legacy/library transfers still fetch a whole
+body and cancellation prevents publication rather than interrupting that RPC.
+Their full-fetch permission/hash checks remain unchanged; range-level library
+integrity and transport cancellation are open work.
+
+`validate_desktop_download.py` runs Qt staging with production SDK/upload/range,
+real service processes and durable SQLite/blob restart. It checks exact output,
+pre/mid/final-boundary and GUI-before-commit cancellation, ordinary collision,
+selected-target preservation, cleanup and live account continuity. This is real
+Qt/Core/service output evidence; existing native preview tests independently check
+Main controls/coalescing/history/account races. It does not by itself certify the
+actual Main window against a remote service or global pixel/DPI acceptance.
+
+Known progress uses the pinned 7.4.4 FormatDownloadText convention (integer KB,
+one decimal MB, common trailing unit). Native preview acceptance additionally
+captures `downloads-streaming-runtime.png` and clicks the actual row Cancel to
+check its stop source. These progress bytes are an explicit presentation fixture,
+not a successful fake network download. Real Qt tests separately reject malformed
+first ranges and mid-transfer server failures without whole-fetch fallback.

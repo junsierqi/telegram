@@ -6,6 +6,8 @@
 #include <QFileInfo>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTemporaryFile>
+#include <QThread>
 #include <QCryptographicHash>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -64,6 +66,113 @@ WriteResult write_selected(QString path,QByteArrayView bytes){
     QSaveFile file(path);
     if(!file.open(QIODevice::WriteOnly)||file.write(bytes.data(),bytes.size())!=bytes.size()||!file.commit())return {{},file.errorString()};
     return {path,{}};
+}
+struct StagedDownload::Impl {
+    QString directory, filename, selected_path, error;
+    std::unique_ptr<QTemporaryFile> ordinary;
+    std::unique_ptr<QSaveFile> selected;
+    bool sealed = false, committed = false;
+    QFileDevice* file() const { return ordinary ? static_cast<QFileDevice*>(ordinary.get()) : selected.get(); }
+};
+StagedDownload::StagedDownload(QString directory, QString filename, QString selected_path)
+    : impl_(std::make_unique<Impl>()) {
+    auto& state = *impl_;
+    if (!selected_path.isEmpty()) {
+#ifdef Q_OS_WIN
+        const auto lower = selected_path.trimmed().toLower();
+        if (lower.endsWith(".lnk") || lower.endsWith(".scf")) {
+            selected_path += ".download";
+        }
+#endif
+        state.selected_path = std::move(selected_path);
+        state.selected = std::make_unique<QSaveFile>(state.selected_path);
+        state.selected->setDirectWriteFallback(false);
+        if (!state.selected->open(QIODevice::WriteOnly)) {
+            state.error = state.selected->errorString();
+        }
+        return;
+    }
+    state.directory = normalized_custom_directory(std::move(directory));
+    state.filename = safe_filename(std::move(filename));
+    if (state.directory.isEmpty() || !QDir().mkpath(state.directory)) {
+        state.error = "The download directory could not be opened.";
+        return;
+    }
+    state.ordinary = std::make_unique<QTemporaryFile>(QDir(state.directory).filePath(".download-XXXXXX.part"));
+    if (!state.ordinary->open()) {
+        state.error = state.ordinary->errorString();
+    }
+}
+StagedDownload::~StagedDownload() = default;
+QString StagedDownload::error() const { return impl_->error; }
+bool StagedDownload::write(QByteArrayView bytes) {
+    auto& state = *impl_;
+    auto* file = state.file();
+    if (!state.error.isEmpty() || state.sealed || !file || file->thread() != QThread::currentThread()) {
+        return false;
+    }
+    if (file->write(bytes.data(), bytes.size()) != bytes.size()) {
+        state.error = file->errorString();
+        return false;
+    }
+    return true;
+}
+bool StagedDownload::handoff(QThread* receiver) {
+    auto& state = *impl_;
+    auto* file = state.file();
+    if (!state.error.isEmpty() || state.sealed || !receiver || !file || file->thread() != QThread::currentThread()) {
+        return false;
+    }
+    if (!file->flush()) {
+        state.error = file->errorString();
+        return false;
+    }
+    if (state.ordinary) {
+        state.ordinary->close();
+    }
+    if (file->thread() != receiver && !file->moveToThread(receiver)) {
+        state.error = "The prepared download could not be handed to its owner.";
+        return false;
+    }
+    state.sealed = true;
+    return true;
+}
+WriteResult StagedDownload::commit() {
+    auto& state = *impl_;
+    auto* file = state.file();
+    if (!state.error.isEmpty() || !state.sealed || state.committed || !file ||
+        file->thread() != QThread::currentThread()) {
+        return {{}, state.error.isEmpty() ? QStringLiteral("The download is not ready to save.") : state.error};
+    }
+    if (state.selected) {
+        if (!state.selected->commit()) {
+            return {{}, state.selected->errorString()};
+        }
+        state.committed = true;
+        return {state.selected_path, {}};
+    }
+    const auto dot = state.filename.lastIndexOf('.');
+    const auto stem = dot > 0 ? state.filename.left(dot) : state.filename;
+    const auto extension = dot > 0 ? state.filename.mid(dot) : QString();
+    for (int number = 1; number <= 100000; ++number) {
+        const auto path = QDir(state.directory)
+                              .filePath(number == 1 ? state.filename : stem + QString(" (%1)").arg(number) + extension);
+        const QFileInfo existing(path);
+        if (existing.exists() || existing.isSymLink()) {
+            continue;
+        }
+        // QFile::rename refuses an existing destination, including a concurrent arrival.
+        if (state.ordinary->rename(path)) {
+            state.ordinary->setAutoRemove(false);
+            state.committed = true;
+            return {path, {}};
+        }
+        const QFileInfo arrived(path);
+        if (!arrived.exists() && !arrived.isSymLink()) {
+            return {{}, state.ordinary->errorString()};
+        }
+    }
+    return {{}, QStringLiteral("Too many files with the same name.")};
 }
 namespace {
 constexpr auto owner_file = ".download-owner.json";
