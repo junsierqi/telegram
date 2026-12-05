@@ -92,3 +92,22 @@ reply, text/file stash, two configured uploads, owner push replacement from a
 secondary device, distinct periods under batch time edits, native period change,
 disable, Send Now and deletion. Runtime proof and full-page acceptance remain
 separate from these implementation contracts.
+
+
+Reply previews resolve an available target from the same conversation's existing
+cache even when the scheduled/regular display filter excludes its row. Body,
+sender label and color seed share the same target lookup; existing deleted,
+spoiler and media/text preview rules remain. Switching the selected peer cannot
+resolve a previous row's target through the new peer. No rendering-time network
+request or additional global reply cache is introduced. Genuinely unloaded or
+unavailable targets keep their explicit placeholder; completing that fetch path
+is a separate service/UI requirement.
+
+The model builds a private ID-to-position index during its existing cache
+traversal and clears it on every reset. Reply role queries do not rescan history
+or duplicate message bodies. Only targets referenced by visible replies are
+indexed, so views without replies allocate no lookup entries. Account/peer
+identity, position bounds and the
+actual target ID are checked before dereference. Owned Qt fixtures cover stale
+positions, scope switches and index reset, plus a 5,000-message/10,000-query cost
+measurement. That measurement is separate from whole-workflow timing evidence.

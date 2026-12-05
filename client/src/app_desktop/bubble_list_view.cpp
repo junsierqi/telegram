@@ -627,7 +627,9 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     beginResetModel();
     store_ = store;
     current_user_id_ = current_user_id;
-    messages_.clear(); message_rows_.clear();
+    messages_.clear();
+    message_rows_.clear();
+    cached_message_rows_.clear();
     conversation_id_.clear();
     if (store_ != nullptr) {
         if (const auto* conv = store_->selected_conversation()) {
@@ -654,7 +656,26 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
                 }
             }
             std::vector<const DesktopMessage*> visible;
-            for(const auto& message:conv->messages) if(message.scheduled==scheduled_mode_ && !message.deleted) visible.push_back(&message);
+            QSet<QString> needed_reply_targets;
+            for (const auto& message : conv->messages) {
+                if (message.scheduled == scheduled_mode_ && !message.deleted) {
+                    visible.push_back(&message);
+                    if (!message.reply_to_message_id.empty()) {
+                        needed_reply_targets.insert(QString::fromStdString(message.reply_to_message_id));
+                    }
+                }
+            }
+            if (!needed_reply_targets.isEmpty()) {
+                for (std::size_t position = 0; position < conv->messages.size(); ++position) {
+                    const auto id = QString::fromStdString(conv->messages[position].message_id);
+                    if (needed_reply_targets.remove(id)) {
+                        cached_message_rows_.insert(id, position);
+                        if (needed_reply_targets.isEmpty()) {
+                            break;
+                        }
+                    }
+                }
+            }
             if(scheduled_mode_) std::stable_sort(visible.begin(),visible.end(),[](const auto* a,const auto* b) { return a->scheduled_at_ms<b->scheduled_at_ms; });
             QDate day;
             for(const auto* selected:visible) {
@@ -771,6 +792,18 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
     if (row < 0 || row >= static_cast<int>(messages_.size())) return {};
     const auto& m = messages_[static_cast<std::size_t>(row)];
     const auto* conv=store_ ? store_->selected_conversation() : nullptr;
+    const auto reply_target = [&]() -> const DesktopMessage* {
+        if (!store_ || !conv || m.reply_to_message_id.empty() || conv->conversation_id != conversation_id_ ||
+            store_->account_scope() != account_scope_) {
+            return nullptr;
+        }
+        const auto position = cached_message_rows_.constFind(QString::fromStdString(m.reply_to_message_id));
+        if (position == cached_message_rows_.cend() || *position >= conv->messages.size()) {
+            return nullptr;
+        }
+        const auto& target = conv->messages[*position];
+        return target.message_id == m.reply_to_message_id ? &target : nullptr;
+    };
     const auto adjacent=[&](int other_row) {
         if(!conv || conv->conversation_id!=conversation_id_ || conv->peer_kind=="channel" || other_row<0 || other_row>=static_cast<int>(messages_.size())) return false;
         const auto& other=messages_[other_row];
@@ -878,21 +911,30 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case ReplyToRole:      return m.deleted ? QString() : QString::fromStdString(m.reply_to_message_id);
         case StoryReplyToRole: return m.deleted ? QString() : QString::fromStdString(m.story_reply_to_id);
         case ReplyToColorSeedRole: {
-            const int target=message_rows_.value(QString::fromStdString(m.reply_to_message_id),-1);
-            if(m.deleted || target<0 || messages_[target].deleted) return QString();
-            return QString::fromStdString(conv && conv->peer_kind=="channel" ? conv->conversation_id : messages_[target].sender_user_id);
+            const auto* target = reply_target();
+            if (m.deleted || !target || target->deleted) {
+                return QString();
+            }
+            return QString::fromStdString(
+                conv->peer_kind == "channel" ? conv->conversation_id : target->sender_user_id);
         }
         case ReplyToSenderRole: {
-            const int target=message_rows_.value(QString::fromStdString(m.reply_to_message_id),-1);
-            if(target<0) return QStringLiteral("Message");
-            const auto id=QString::fromStdString(messages_[target].sender_user_id);
-            return sender_names_.value(id,QStringLiteral("Message"));
+            const auto* target = reply_target();
+            if (m.deleted || !target || target->deleted) {
+                return QStringLiteral("Message");
+            }
+            const auto id = QString::fromStdString(target->sender_user_id);
+            return sender_names_.value(id, QStringLiteral("Message"));
         }
         case ReplyToTextRole: {
-            if(m.deleted || m.reply_to_message_id.empty()) return QString();
-            const int target=message_rows_.value(QString::fromStdString(m.reply_to_message_id),-1);
-            if(target<0) return QStringLiteral("Message unavailable");
-            const auto& other=messages_[target];
+            if (m.deleted || m.reply_to_message_id.empty()) {
+                return QString();
+            }
+            const auto* target = reply_target();
+            if (!target) {
+                return QStringLiteral("Message unavailable");
+            }
+            const auto& other = *target;
             if(other.deleted) return QStringLiteral("Deleted message");
             if (other.call_action) return native_call_message_title(*other.call_action, other.sender_user_id == current_user_id_);
             if(other.formatting.has_spoilers()) return QStringLiteral("Spoiler");

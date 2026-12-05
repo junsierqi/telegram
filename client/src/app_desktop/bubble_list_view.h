@@ -34,6 +34,7 @@
 #include <QString>
 #include <QSet>
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -163,6 +164,7 @@ private:
     std::string account_scope_;
     QHash<QString,QString> sender_names_;
     QHash<QString,int> message_rows_;
+    QHash<QString, std::size_t> cached_message_rows_;
     bool sample_metadata_enabled_=false,scheduled_mode_=false,date_separators_enabled_=true;
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;

@@ -7,6 +7,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -22,6 +23,7 @@
 #include <stdexcept>
 #include <optional>
 #include <vector>
+#include <utility>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -126,6 +128,251 @@ void check_footer(const RecurringScheduleSmokeActions& actions, const std::strin
         }
     }
     require(found, "Actual scheduled bubble was not rendered");
+}
+struct ReplyFixtureOptions {
+    bool include_target = true;
+    bool target_in_other_peer = false;
+    bool scheduled = true;
+    bool switch_peer = false;
+    std::string peer_kind = "user";
+    bool switch_scope = false;
+    bool reorder_cache = false;
+    bool refresh_index = false;
+};
+struct ReplyFixtureProjection {
+    QString text;
+    QString sender;
+    QString color_seed;
+};
+ReplyFixtureProjection project_cached_reply(backend::SyncedMessage target, const ReplyFixtureOptions& options = {}) {
+    DesktopChatStore store;
+    store.set_account_scope("owned/reply-projection-fixture");
+    store.set_current_user("fixture_alice");
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    target.created_at_ms = now - 1000;
+    backend::SyncedMessage reply;
+    reply.message_id = "fixture_reply";
+    reply.sender_user_id = "fixture_alice";
+    reply.text = "A reply in the selected view";
+    reply.reply_to_message_id = target.message_id;
+    reply.scheduled = options.scheduled;
+    reply.scheduled_at_ms = options.scheduled ? now + 86400000 : 0;
+    reply.schedule_repeat_period = options.scheduled ? 86400 : 0;
+    reply.created_at_ms = options.scheduled ? reply.scheduled_at_ms : now;
+    backend::SyncedConversation peer;
+    peer.conversation_id = "fixture_peer";
+    peer.title = "Owned fixture peer";
+    peer.peer_kind = options.peer_kind;
+    peer.participant_user_ids = {"fixture_alice", "fixture_bob"};
+    peer.full_snapshot = true;
+    if (options.include_target && !options.target_in_other_peer) {
+        peer.messages.push_back(target);
+    }
+    peer.messages.push_back(reply);
+    backend::SyncResult snapshot;
+    snapshot.ok = true;
+    snapshot.full_snapshot = true;
+    snapshot.conversations.push_back(peer);
+    if (options.target_in_other_peer || options.switch_peer) {
+        auto other = peer;
+        other.conversation_id = "fixture_other_peer";
+        auto private_target = target;
+        private_target.text = "Other peer private body";
+        other.messages = {private_target};
+        snapshot.conversations.push_back(std::move(other));
+    }
+    store.apply_sync(snapshot);
+    store.set_selected_conversation("fixture_peer");
+    BubbleMessageModel model;
+    model.setDateSeparatorsEnabled(false);
+    model.setScheduledMode(options.scheduled);
+    model.setData(&store, "fixture_alice");
+    model.setSenderNames({{"fixture_alice", "Fixture Alice"}, {"fixture_bob", "Fixture Bob"}});
+    QModelIndex reply_index;
+    for (int row = 0; row < model.rowCount(); ++row) {
+        const auto index = model.index(row);
+        if (index.data(BubbleMessageModel::MessageIdRole).toString() == "fixture_reply") {
+            reply_index = index;
+            break;
+        }
+    }
+    require(reply_index.isValid(), "Owned Qt reply boundary fixture did not render its row");
+    if (options.switch_peer) {
+        store.set_selected_conversation("fixture_other_peer");
+    }
+    if (options.switch_scope) {
+        store.set_account_scope("owned/other-reply-scope");
+        store.set_current_user("fixture_alice");
+        auto replacement = snapshot;
+        for (auto& message : replacement.conversations.front().messages) {
+            if (message.message_id == target.message_id) {
+                message.text = "Other account-scope private body";
+            }
+        }
+        store.apply_sync(replacement);
+        store.set_selected_conversation("fixture_peer");
+    }
+    if (options.reorder_cache) {
+        auto replacement = snapshot;
+        auto decoy = target;
+        decoy.message_id = "unrelated_cached_position";
+        decoy.text = "Unrelated position private body";
+        decoy.created_at_ms = now - 2000;
+        replacement.conversations.front().messages.insert(replacement.conversations.front().messages.begin(), decoy);
+        store.apply_sync(replacement);
+        store.set_selected_conversation("fixture_peer");
+        if (options.refresh_index) {
+            model.setData(&store, "fixture_alice");
+            for (int row = 0; row < model.rowCount(); ++row) {
+                const auto index = model.index(row);
+                if (index.data(BubbleMessageModel::MessageIdRole).toString() == "fixture_reply") {
+                    reply_index = index;
+                    break;
+                }
+            }
+        }
+    }
+    return {reply_index.data(BubbleMessageModel::ReplyToTextRole).toString(),
+            reply_index.data(BubbleMessageModel::ReplyToSenderRole).toString(),
+            reply_index.data(BubbleMessageModel::ReplyToColorSeedRole).toString()};
+}
+void verify_cached_reply_boundaries(const RecurringScheduleSmokeActions& actions) {
+    backend::SyncedMessage target;
+    target.message_id = "fixture_target";
+    target.sender_user_id = "fixture_bob";
+    target.text = "Existing cached target body";
+    const auto visible = project_cached_reply(target, {.scheduled = false});
+    const auto hidden = project_cached_reply(target);
+    require(visible.text == QString::fromStdString(target.text) && hidden.text == visible.text &&
+                hidden.sender == visible.sender && hidden.sender == "Fixture Bob" &&
+                hidden.color_seed == visible.color_seed && hidden.color_seed == "fixture_bob",
+            "Hidden cached reply changed visible body/sender/color semantics");
+    const auto missing = project_cached_reply(target, {.include_target = false});
+    require(missing.text == "Message unavailable" && missing.sender == "Message" && missing.color_seed.isEmpty(),
+            "Missing reply target was fabricated or acquired a color seed");
+    auto deleted_target = target;
+    deleted_target.deleted = true;
+    deleted_target.text = "Deleted private body";
+    const auto deleted = project_cached_reply(deleted_target);
+    require(deleted.text == "Deleted message" && deleted.sender == "Message" && deleted.color_seed.isEmpty(),
+            "Deleted hidden reply exposed its body/name/color");
+    auto spoiler_target = target;
+    spoiler_target.text = "Private spoiler body";
+    spoiler_target.formatting.spans.push_back({0, 7, "||"});
+    require(project_cached_reply(spoiler_target).text == "Spoiler", "Hidden reply exposed spoiler text");
+    auto media_target = target;
+    media_target.text.clear();
+    media_target.attachment_id = "owned_fixture_attachment";
+    media_target.mime_type = "application/pdf";
+    media_target.filename = "owned-report.pdf";
+    media_target.size_bytes = 12;
+    const auto visible_media = project_cached_reply(media_target, {.scheduled = false});
+    const auto hidden_media = project_cached_reply(media_target);
+    require(!hidden_media.text.isEmpty() && hidden_media.text != "Message unavailable" &&
+                hidden_media.text == visible_media.text && hidden_media.sender == visible_media.sender &&
+                hidden_media.color_seed == visible_media.color_seed,
+            "Hidden media reply changed original preview summary");
+    const auto other = project_cached_reply(target, {.target_in_other_peer = true});
+    require(other.text == "Message unavailable" && other.sender == "Message" && other.color_seed.isEmpty(),
+            "Reply target was resolved through another conversation");
+    const auto switched = project_cached_reply(target, {.scheduled = false, .switch_peer = true});
+    require(switched.text == "Message unavailable" && switched.sender == "Message" && switched.color_seed.isEmpty(),
+            "Stale reply row resolved data after a selected-peer switch");
+    const auto channel = project_cached_reply(target, {.peer_kind = "channel"});
+    require(channel.text == QString::fromStdString(target.text) && channel.sender == "Fixture Bob" &&
+                channel.color_seed == "fixture_peer",
+            "Hidden channel reply lost original peer color semantics");
+    const auto switched_scope = project_cached_reply(target, {.switch_scope = true});
+    require(switched_scope.text == "Message unavailable" && switched_scope.sender == "Message" &&
+                switched_scope.color_seed.isEmpty(),
+            "Stale reply index resolved data from another account scope");
+    const auto stale_position = project_cached_reply(target, {.reorder_cache = true});
+    require(stale_position.text == "Message unavailable" && stale_position.sender == "Message" &&
+                stale_position.color_seed.isEmpty(),
+            "Stale cached reply position exposed another message");
+    const auto refreshed = project_cached_reply(target, {.reorder_cache = true, .refresh_index = true});
+    require(refreshed.text == QString::fromStdString(target.text) && refreshed.sender == "Fixture Bob" &&
+                refreshed.color_seed == "fixture_bob",
+            "Reply index was not rebuilt after cache reset");
+    QFile output(QDir(actions.evidence).filePath("scheduled-reply-boundaries.json"));
+    require(output.open(QIODevice::WriteOnly), "Owned Qt reply boundary record could not be written");
+    output.write(QJsonDocument(QJsonObject{{"fixture_only", true},
+                                           {"cases", 11},
+                                           {"visible_hidden", true},
+                                           {"missing", true},
+                                           {"deleted", true},
+                                           {"spoiler", true},
+                                           {"media", true},
+                                           {"other_peer", true},
+                                           {"peer_switch", true},
+                                           {"channel_color", true},
+                                           {"account_scope", true},
+                                           {"stale_position", true},
+                                           {"index_reset", true}})
+                     .toJson());
+}
+void measure_large_cached_reply_lookup(const RecurringScheduleSmokeActions& actions) {
+    constexpr int cached_messages = 5000;
+    constexpr int query_count = 10000;
+    DesktopChatStore store;
+    store.set_account_scope("owned/reply-lookup-measurement");
+    store.set_current_user("lookup_alice");
+    backend::SyncedConversation peer;
+    peer.conversation_id = "lookup_peer";
+    peer.peer_kind = "user";
+    peer.full_snapshot = true;
+    const auto now = QDateTime::currentMSecsSinceEpoch();
+    for (int i = 0; i < cached_messages; ++i) {
+        backend::SyncedMessage message;
+        message.message_id = "cached_" + std::to_string(i);
+        message.sender_user_id = "lookup_bob";
+        message.text = "Owned cached history";
+        message.created_at_ms = now - cached_messages + i;
+        peer.messages.push_back(std::move(message));
+    }
+    backend::SyncedMessage reply;
+    reply.message_id = "lookup_reply";
+    reply.sender_user_id = "lookup_alice";
+    reply.text = "Missing target must remain unavailable";
+    reply.reply_to_message_id = "target_missing";
+    reply.scheduled = true;
+    reply.scheduled_at_ms = now + 86400000;
+    reply.created_at_ms = reply.scheduled_at_ms;
+    peer.messages.push_back(std::move(reply));
+    backend::SyncResult snapshot;
+    snapshot.ok = true;
+    snapshot.full_snapshot = true;
+    snapshot.conversations.push_back(std::move(peer));
+    store.apply_sync(snapshot);
+    store.set_selected_conversation("lookup_peer");
+    BubbleMessageModel model;
+    model.setDateSeparatorsEnabled(false);
+    model.setScheduledMode(true);
+    QElapsedTimer rebuild_timer;
+    rebuild_timer.start();
+    model.setData(&store, "lookup_alice");
+    const auto rebuild_ms = rebuild_timer.elapsed();
+    require(model.rowCount() == 1, "Owned large-history reply fixture has unexpected visible rows");
+    const auto index = model.index(0);
+    QElapsedTimer timer;
+    timer.start();
+    int unavailable = 0;
+    for (int i = 0; i < query_count; ++i) {
+        if (index.data(BubbleMessageModel::ReplyToTextRole).toString() == "Message unavailable") {
+            ++unavailable;
+        }
+    }
+    const auto elapsed = timer.elapsed();
+    require(unavailable == query_count, "Large cached history fabricated a missing reply target");
+    QFile output(QDir(actions.evidence).filePath("scheduled-reply-large-history.json"));
+    require(output.open(QIODevice::WriteOnly), "Owned reply lookup measurement could not be written");
+    output.write(QJsonDocument(QJsonObject{{"fixture_only", true},
+                                           {"cached_messages", cached_messages},
+                                           {"index_rebuild_ms", rebuild_ms},
+                                           {"queries", query_count},
+                                           {"unavailable", unavailable},
+                                           {"elapsed_ms", elapsed}})
+                     .toJson());
 }
 } // namespace
 
@@ -300,6 +547,50 @@ void verify_recurring_schedule(const RecurringScheduleSmokeActions& actions) {
             "Actual owner scheduled history did not open");
     check_footer(actions, original.message_id, 86400);
     capture(actions, actions.window, "recurring-queue-daily");
+    const chat::Message* reply_target_message = nullptr;
+    for (const auto& message : actions.store().selected_conversation()->messages) {
+        if (message.message_id == reply.reply_to_message_id) {
+            reply_target_message = &message;
+            break;
+        }
+    }
+    require(reply_target_message && !reply_target_message->deleted && !reply_target_message->scheduled,
+            "Actual quoted regular-history target is unavailable to the native fixture");
+    auto* reply_view = actions.window->findChild<BubbleListView*>();
+    require(reply_view && reply_view->model(), "Actual scheduled reply model is unavailable");
+    QModelIndex reply_index;
+    for (int row = 0; row < reply_view->model()->rowCount(); ++row) {
+        const auto index = reply_view->model()->index(row, 0);
+        if (index.data(BubbleMessageModel::MessageIdRole).toString().toStdString() == reply.message_id) {
+            reply_index = index;
+            break;
+        }
+    }
+    require(reply_index.isValid(), "Actual scheduled reply row is not rendered");
+    const auto quoted_text = reply_index.data(BubbleMessageModel::ReplyToTextRole).toString();
+    const auto quoted_sender = reply_index.data(BubbleMessageModel::ReplyToSenderRole).toString();
+    const auto quoted_seed = reply_index.data(BubbleMessageModel::ReplyToColorSeedRole).toString();
+    QFile projection(QDir(actions.evidence).filePath("scheduled-reply-projection.json"));
+    require(projection.open(QIODevice::WriteOnly), "Actual scheduled reply projection record cannot be written");
+    projection.write(
+        QJsonDocument(QJsonObject{{"reply_id", QString::fromStdString(reply.message_id)},
+                                  {"target_id", QString::fromStdString(reply_target_message->message_id)},
+                                  {"target_present", true},
+                                  {"target_scheduled", false},
+                                  {"expected_text", QString::fromStdString(reply_target_message->text)},
+                                  {"expected_sender_id", QString::fromStdString(reply_target_message->sender_user_id)},
+                                  {"actual_text", quoted_text},
+                                  {"actual_sender_label", quoted_sender},
+                                  {"actual_color_seed", quoted_seed}})
+            .toJson());
+    projection.close();
+    require(quoted_text == QString::fromStdString(reply_target_message->text) && !quoted_sender.isEmpty() &&
+                quoted_sender != "Message" &&
+                quoted_seed == QString::fromStdString(reply_target_message->sender_user_id),
+            "Existing regular-history target was lost from scheduled reply preview roles");
+    capture(actions, actions.window, "scheduled-reply-resolved");
+    verify_cached_reply_boundaries(actions);
+    measure_large_cached_reply_lookup(actions);
 
     actions.select_messages({QString::fromStdString(stash.message_id), QString::fromStdString(file.message_id)});
     require(actions.scheduled_action(QString::fromStdString(stash.message_id), "Reschedule Selected"),
