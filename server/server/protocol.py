@@ -1700,6 +1700,7 @@ class ConversationDescriptor:
     group_policy: GroupPolicyPayload | None = None
     group_member_tags: dict[str, str] = field(default_factory=dict)
     group_member_tag_revision: int = 0
+    user_display_names: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)

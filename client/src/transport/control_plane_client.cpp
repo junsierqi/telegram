@@ -311,6 +311,14 @@ SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
             if (role.is_string()) c.roles.emplace(user, *role.as_string());
         }
     }
+    if (const auto* names = find_member(object, "user_display_names"); names && names->is_object() && c.version >= 0) {
+        c.user_display_names.emplace();
+        for (const auto& [user, name] : *names->as_object()) {
+            if (!user.empty() && name.is_string()) {
+                c.user_display_names->emplace(user, *name.as_string());
+            }
+        }
+    }
     const auto* participants = find_member(object, "participant_user_ids");
     if (participants && participants->is_array()) {
         for (const auto& p : *participants->as_array()) {

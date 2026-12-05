@@ -19,6 +19,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer, send
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
+from server.server.protocol import MessageType
 from server.server.state import ConversationRecord, InMemoryState
 
 
@@ -84,6 +85,7 @@ def main() -> int:
     stop = threading.Event()
     failures: list[Exception] = []
     received = threading.Event()
+    renamed = threading.Event()
 
     def remote_sender() -> None:
         try:
@@ -97,6 +99,15 @@ def main() -> int:
                         raise TimeoutError("The archive never reached the real remote-push checkpoint")
                 send(bob, "archive-window-remote-push")
                 received.set()
+                deadline = time.monotonic() + 35
+                while not (evidence / "archive-name-rename-ready").exists():
+                    if stop.wait(0.02):
+                        return
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("The native views did not reach the real name checkpoint")
+                response = bob.request(MessageType.PROFILE_UPDATE_REQUEST, {"display_name": "Renamed Bob"})
+                assert response["type"] == "profile_response"
+                renamed.set()
         except Exception as error:  # noqa: BLE001 - propagate worker errors to the owning test
             failures.append(error)
 
@@ -120,9 +131,12 @@ def main() -> int:
                                         stderr=subprocess.STDOUT, timeout=75, check=False)
             stop.set()
             sender.join(timeout=5)
-            assert result.returncode == 0, (evidence / "desktop.log").read_text(encoding="utf-8")[-7000:]
             assert not sender.is_alive() and not failures, failures
+            desktop_log = (evidence / "desktop.log").read_text(encoding="utf-8")
+            failure_summary = "\n".join(line for line in desktop_log.splitlines() if "workflow failed:" in line)
+            assert result.returncode == 0, failure_summary + "\n" + desktop_log[-7000:]
             assert delayed.is_set() and received.is_set(), "The delayed real ACK and remote sender were not exercised"
+            assert renamed.is_set(), "The real remote public profile was not renamed"
     finally:
         stop.set()
         if serving.is_alive():
@@ -138,6 +152,7 @@ def main() -> int:
     assert "[ok] real archive windows:" in log
     assert "[ok] real archive search UI:" in log
     assert "[ok] real multiwindow passcode:" in log
+    assert "[ok] real shared user names:" in log
     assert search_events.count("archive-ui-retry") == 2
     assert "archive-ui-unconfirmed" in search_events and "archive-ui-slow" in search_events
     restored = InMemoryState(db_file=str(database), seed_defaults=False)
@@ -150,12 +165,16 @@ def main() -> int:
                  "real-root-passcode-lock.png", "real-archive-passcode-lock.png",
                  "real-archive-passcode-restored.png"):
         assert (evidence / name).stat().st_size > 1000
+    for owner in ("primary", "archive"):
+        for phase in ("initial", "renamed", "alias", "restored"):
+            assert (evidence / f"real-user-names-{owner}-{phase}.png").stat().st_size > 1000
     (evidence / "result.json").write_text(json.dumps({
         "return_code": result.returncode,
         "qt_version": match.group(1),
         "persisted_messages": {text: counts[text] for text in expected},
         "delayed_ack": delayed.is_set(),
         "remote_push": received.is_set(),
+        "public_name_rename": renamed.is_set(),
         "archive_queries": search_events,
         "boundary": "Active-account archive/search/local-window-lock increment; inactive-account runtime and full native geometry remain open",
     }, indent=2) + "\n", encoding="utf-8")

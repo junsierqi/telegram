@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <iosfwd>
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -89,6 +90,8 @@ struct Conversation {
     backend::GroupMemberTagSnapshot group_member_tags;
     int auto_delete_seconds {0};
     std::string avatar_attachment_id;
+    std::map<std::string, std::string> user_display_names;
+    int user_names_version {0};
 };
 
 struct MessageSearchResult {

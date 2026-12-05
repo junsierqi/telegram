@@ -620,6 +620,54 @@ class ChatService:
             for event in deleted:
                 self._on_auto_delete(event)
 
+    def conversation_user_display_names(self, conversation_id: str, viewer: str) -> dict[str, str]:
+        with self._state.persistence_guard():
+            conversation = self._state.conversations.get(conversation_id)
+            if conversation is None or (viewer and not self.conversation_visible(viewer, conversation_id)):
+                return {}
+            identifiers = set(conversation.participant_user_ids)
+            identifiers.update(
+                message["sender_user_id"]
+                for message in self._visible_history(conversation, viewer)
+                if not message.get("deleted")
+            )
+            return {
+                identifier: self._state.users[identifier].public_display_name
+                for identifier in sorted(identifiers)
+                if identifier in self._state.users
+            }
+
+    @contextmanager
+    def user_name_update(
+        self, user_id: str, updates: list[ConversationDescriptor],
+    ) -> Iterator[Callable[[], None]]:
+        # Entered by Auth while holding its credential lock. Chat never takes
+        # that lock, and descriptor readers take only the persistence guard.
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
+            snapshots = []
+
+            def mark_related() -> None:
+                for conversation in self._state.conversations.values():
+                    uses_name = user_id in conversation.participant_user_ids or any(
+                        message["sender_user_id"] == user_id and not message.get("deleted")
+                        and not message.get("scheduled") for message in conversation.messages
+                    )
+                    if not uses_name:
+                        continue
+                    snapshots.append((conversation, conversation.change_seq, list(conversation.changes)))
+                    self._record_change(conversation, kind="conversation_updated")
+                    descriptor = self._descriptor(conversation, messages=[])
+                    descriptor.full_snapshot = False
+                    updates.append(descriptor)
+
+            try:
+                yield mark_related
+            except Exception:
+                for conversation, version, changes in snapshots:
+                    conversation.change_seq, conversation.changes = version, changes
+                updates.clear()
+                raise
+
     def sync_for_user(self, user_id: str) -> list[ConversationDescriptor]:
         self.release_due_scheduled()
         self.expire_messages()
@@ -3889,6 +3937,28 @@ class ChatService:
         next_before_message_id: str = "",
         has_more: bool = False,
     ) -> ConversationDescriptor:
+        with self._state.persistence_guard():
+            return self._descriptor_locked(
+                conversation,
+                viewer_user_id=viewer_user_id,
+                messages=messages,
+                changes=changes,
+                include_scheduled=include_scheduled,
+                next_before_message_id=next_before_message_id,
+                has_more=has_more,
+            )
+
+    def _descriptor_locked(
+        self,
+        conversation: ConversationRecord,
+        *,
+        viewer_user_id: str = "",
+        messages: list[dict] | None = None,
+        changes: list[dict[str, object]] | None = None,
+        include_scheduled: bool = False,
+        next_before_message_id: str = "",
+        has_more: bool = False,
+    ) -> ConversationDescriptor:
         source_messages = conversation.messages if messages is None else messages
         changed_polls = {}
         if changes and any(change.get("kind") == "poll_updated" for change in changes):
@@ -3934,6 +4004,7 @@ class ChatService:
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),
+            user_display_names=self.conversation_user_display_names(conversation.conversation_id, viewer_user_id),
             messages=[
                 MessageDescriptor(
                     message_id=message["message_id"],

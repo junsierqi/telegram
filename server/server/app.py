@@ -467,6 +467,9 @@ class ServerApplication:
         if response.get("type") == MessageType.CONVERSATION_UPDATED.value:
             descriptor = response.get("payload", {})
             user = response.get("actor_user_id", "")
+            descriptor["user_display_names"] = self.chat_service.conversation_user_display_names(
+                descriptor.get("conversation_id", ""), user,
+            )
             hidden = self.chat_service.hidden_message_ids(descriptor.get("conversation_id", ""), user)
             if hidden:
                 descriptor["messages"] = [m for m in descriptor.get("messages", []) if m.get("message_id") not in hidden]
@@ -790,7 +793,17 @@ class ServerApplication:
             try:
                 if message_type == MessageType.PROFILE_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileUpdateRequestPayload)
-                    user = self.auth_service.update_display_name(session.user_id, payload.display_name)
+                    name_updates: list[ConversationDescriptor] = []
+                    user = self.auth_service.update_display_name(
+                        session.user_id, payload.display_name,
+                        related_update=self.chat_service.user_name_update(session.user_id, name_updates),
+                    )
+                    for update in name_updates:
+                        self._fanout_to_conversation(
+                            conversation_id=update.conversation_id, origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.CONVERSATION_UPDATED,
+                            payload=update, correlation_id=f"push_user_name_{update.conversation_id}_{update.version}",
+                        )
                 elif message_type == MessageType.PROFILE_BIO_UPDATE_REQUEST:
                     assert isinstance(payload, ProfileBioUpdateRequestPayload)
                     previous = self._profile_bio_viewers(session.user_id)
@@ -4558,6 +4571,7 @@ class ServerApplication:
 
     def _apply_conversation_preferences(self, user_id: str, descriptor: ConversationDescriptor) -> None:
         conversation_id = descriptor.conversation_id
+        descriptor.user_display_names = self.chat_service.conversation_user_display_names(conversation_id, user_id)
         hidden = self.chat_service.hidden_message_ids(conversation_id, user_id)
         if hidden:
             descriptor.messages = [message for message in descriptor.messages if message.message_id not in hidden]

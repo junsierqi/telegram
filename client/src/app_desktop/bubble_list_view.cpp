@@ -2525,7 +2525,14 @@ void BubbleListView::resizeEvent(QResizeEvent* event) {
     const bool at_bottom=verticalScrollBar()->value()>=verticalScrollBar()->maximum();
     QListView::resizeEvent(event);
     scheduleDelayedItemsLayout();
-    if(at_bottom) QTimer::singleShot(0,this,[this] { scrollToBottom(); });
+    if (at_bottom) {
+        const auto focus_generation = focus_generation_;
+        QTimer::singleShot(0, this, [this, focus_generation] {
+            if (follow_bottom_ && focus_generation_ == focus_generation) {
+                scrollToBottom();
+            }
+        });
+    }
     positionCornerNavigation(); QTimer::singleShot(0,this,[this] { updateCornerNavigation(); emit readingPositionChanged(); });
 }
 

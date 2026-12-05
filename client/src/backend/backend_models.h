@@ -386,6 +386,7 @@ struct SyncedConversation {
     int auto_delete_seconds {0};
     std::string avatar_attachment_id;
     std::optional<GroupMemberTagSnapshot> group_member_tags;
+    std::optional<std::map<std::string, std::string>> user_display_names;
 };
 
 struct SyncResult {

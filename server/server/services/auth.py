@@ -4,6 +4,7 @@ import re
 import secrets
 import threading
 import time
+from contextlib import AbstractContextManager, nullcontext
 from typing import Callable, Optional, TYPE_CHECKING
 
 from ..crypto import hash_password, verify_password
@@ -270,7 +271,13 @@ class AuthService:
                 user.email = previous
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save the new email. Try again.") from None
 
-    def update_display_name(self, user_id: str, display_name: str) -> UserRecord:
+    def update_display_name(
+        self,
+        user_id: str,
+        display_name: str,
+        *,
+        related_update: AbstractContextManager[Callable[[], None]] | None = None,
+    ) -> UserRecord:
         if not isinstance(display_name, str) or not 1 <= len(display_name.strip()) <= 64:
             raise ServiceError(ErrorCode.INVALID_REGISTRATION_PAYLOAD)
         name = display_name.strip()
@@ -279,12 +286,18 @@ class AuthService:
             previous = user.display_name
             if previous == name:
                 return user
-            user.display_name = name
-            try:
-                self._state.save_runtime_state()
-            except Exception:
-                user.display_name = previous
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save your name. Try again.") from None
+            with (
+                (related_update if related_update is not None else nullcontext(None)) as mark_related,
+                self._state.persistence_guard(),
+            ):
+                user.display_name = name
+                try:
+                    if mark_related is not None:
+                        mark_related()
+                    self._state.save_runtime_state()
+                except Exception:
+                    user.display_name = previous
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save your name. Try again.") from None
             return user
 
     def profile_bio_limit(self, user_id: str) -> int:

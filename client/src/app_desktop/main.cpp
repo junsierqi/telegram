@@ -169,6 +169,7 @@
 #include "app_desktop/tests/archive_search_ui_smoke.h"
 #include "app_desktop/security/local_passcode_view.h"
 #include "app_desktop/tests/local_passcode_windows_smoke.h"
+#include "app_desktop/tests/user_names_ui_smoke.h"
 #include <QStandardPaths>
 #include <QButtonGroup>
 #include <QJsonArray>
@@ -10214,6 +10215,11 @@ public:
             current_device_id_ = account_owner_->current_device_id_;
             active_account_connection_ = account_owner_->active_account_connection_;
             sender_names_ = account_owner_->sender_names_;
+            public_name_ids_ = account_owner_->public_name_ids_;
+            contact_cache_owner_ = account_owner_->contact_cache_owner_;
+            contact_cache_loaded_ = account_owner_->contact_cache_loaded_;
+            contact_cache_attempted_ = account_owner_->contact_cache_attempted_;
+            contact_ids_ = account_owner_->contact_ids_;
             render_store();
         }
 
@@ -16696,6 +16702,7 @@ protected:
         active_prepared_session_.reset();
         active_prepared_session_ = std::move(prepared);
         sender_names_.clear();
+        public_name_ids_.clear();
         host_->setText(qstr(activation.connection.host));
         port_->setValue(activation.connection.port);
         tls_->setChecked(activation.connection.tls);
@@ -26244,7 +26251,7 @@ protected:
         cache_writes_blocked_ = false;
         thumbnail_cache_.clear(); video_preview_durations_.clear(); gif_preview_infos_.clear();
         gif_assets_.clear(); gif_asset_bytes_=0; inline_gifs_.clear(); manual_gif_pending_.clear();
-        thumbnail_inflight_.clear(); sender_names_.clear(); preview_calls_.clear();
+        thumbnail_inflight_.clear(); sender_names_.clear(); public_name_ids_.clear(); preview_calls_.clear();
         notification_seeded_=false; notification_seen_.clear();
         conversation_->clear(); user_->clear(); password_->clear(); display_name_->clear();
         advanced_password_->clear();
@@ -41963,6 +41970,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             archive->pending_dark_theme_ = pending_dark_theme_;
             archive->apply_pending_theme();
             std::cout << "[ok] real archive search UI: scoped pages, cold navigation, retry and cancellation\n";
+            const auto name_primary_selection = store_.selected_conversation_id();
+            const auto name_primary_composer = composer_snapshot();
+            desktop_ui::UserNamesUiSmokeActions name_actions;
+            name_actions.main_window = this;
+            name_actions.archive_window = archive;
+            name_actions.evidence = qstr(args_.smoke_save_dir);
+            name_actions.prepare = [this] { navigate_to_message("archive_ui_peer", "archive_ui_000"); };
+            name_actions.restore = [this, name_primary_selection, name_primary_composer] {
+                store_.set_selected_conversation(name_primary_selection);
+                conversation_->setText(qstr(name_primary_selection));
+                render_store();
+                apply_composer_snapshot(name_primary_composer);
+            };
+            name_actions.request_rename = [this, &require] {
+                QFile ready(QDir(qstr(args_.smoke_save_dir)).filePath("archive-name-rename-ready"));
+                require(ready.open(QIODevice::WriteOnly) && ready.write("ready\n") == 6,
+                        "Could not release the real remote profile rename");
+            };
+            name_actions.add_alias = [archive, &require] {
+                const auto result = archive->client_->add_contact_with_alias("u_bob", "Work Bob");
+                require(result.ok, "The real archive could not set the actor contact alias");
+                archive->remember_contacts(result);
+            };
+            name_actions.remove_alias = [this, &require] {
+                const auto result = client_->remove_contact("u_bob");
+                require(result.ok, "The real owner could not remove its contact alias");
+                remember_contacts(result);
+            };
+            name_actions.rendered = [this, archive](const QString& name) {
+                for (auto* view : {this, archive.data()}) {
+                    if (!view || view->store_.selected_conversation_id() != "archive_ui_peer") {
+                        return false;
+                    }
+                    bool found = false;
+                    for (int row = 0; row < view->messages_->model()->rowCount(); ++row) {
+                        if (view->messages_->messageIdAtRow(row) != "archive_ui_000") {
+                            continue;
+                        }
+                        const auto index = view->messages_->model()->index(row, 0);
+                        found = index.data(desktop_ui::BubbleMessageModel::SenderRole).toString() == name &&
+                                view->messages_->visualRect(index).intersects(view->messages_->viewport()->rect());
+                        break;
+                    }
+                    if (!found) {
+                        return false;
+                    }
+                }
+                return true;
+            };
+            desktop_ui::verify_user_names_ui(name_actions);
+            std::cout << "[ok] real shared user names: public authors, live remote rename, child alias and owner removal\n";
             composer_->setText("primary-lock-draft");
             archive->composer_->setText("archive-lock-draft");
             const auto primary_peer_before_lock = store_.selected_conversation_id();
@@ -52056,8 +52114,50 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return {client_, store_.current_user_id(), store_.account_scope(), session_generation_};
     }
 
+    void refresh_public_user_names() {
+        if (!client_ || desktop_ui::is_preview_backend(*client_)) {
+            return;
+        }
+        QHash<QString, QString> names;
+        const auto append = [&](const auto& peer) {
+            for (const auto& [user, name] : peer.user_display_names) {
+                const auto text = qstr(name);
+                if (!text.trimmed().isEmpty()) {
+                    names.insert(qstr(user), text);
+                }
+            }
+        };
+        for (const auto& peer : store_.conversation_view()) {
+            append(peer);
+        }
+        if (const auto* selected = store_.selected_conversation()) {
+            append(*selected);
+        }
+        const auto has_alias = [this](const QString& user) {
+            return contact_cache_owner_.lock() == client_ && contact_cache_loaded_ && contact_ids_.contains(user);
+        };
+        for (const auto& user : std::as_const(public_name_ids_)) {
+            if (!names.contains(user) && !has_alias(user)) {
+                sender_names_.remove(user);
+                typing_names_.remove(user);
+            }
+        }
+        public_name_ids_.clear();
+        for (auto it = names.cbegin(); it != names.cend(); ++it) {
+            public_name_ids_.insert(it.key());
+            if (!has_alias(it.key())) {
+                sender_names_.insert(it.key(), it.value());
+                typing_names_.insert(it.key(), it.value());
+            }
+        }
+    }
+
     void remember_contacts(const transport::ContactListResult& result, bool from_updates = false) {
         if (!result.ok || !client_) {
+            return;
+        }
+        if (account_owner_ && !from_updates) {
+            account_owner_->remember_contacts(result, false);
             return;
         }
         if (!from_updates && contact_updates_) {
@@ -52067,6 +52167,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         contact_cache_loaded_ = true;
         contact_cache_attempted_ = true;
         sync_typing_scope();
+        const auto previous_contacts = contact_ids_;
         contact_ids_.clear();
         for (const auto& entry : result.contacts) {
             const auto id = qstr(entry.user_id), name = qstr(entry.display_name);
@@ -52078,11 +52179,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 typing_names_[id] = name;
             }
         }
+        for (const auto& user : previous_contacts) {
+            if (!contact_ids_.contains(user)) {
+                sender_names_.remove(user);
+                typing_names_.remove(user);
+            }
+        }
+        refresh_public_user_names();
         messages_->setSenderNames(sender_names_);
         render_conversation_list();
         refresh_composer_reply_preview();
         update_chat_header();
         update_details_profile_panel();
+        if (!account_owner_ && archive_window_ && archive_window_->client_ == client_ &&
+            archive_window_->store_.current_user_id() == store_.current_user_id() &&
+            archive_window_->store_.account_scope() == store_.account_scope()) {
+            // The archive shares the origin session, so no separate contact push arrives.
+            // A local mirror also invalidates an older pending child contact request.
+            if (archive_window_->contact_updates_) {
+                archive_window_->contact_updates_->note_local_apply();
+            }
+            archive_window_->remember_contacts(result, true);
+        }
     }
 
     std::optional<bool> selected_peer_contact() {
@@ -52538,6 +52656,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(display_name_) display_name_->setText(text);
         sender_names_[qstr(user_id)]=text;
         if(messages_) messages_->setSenderNames(sender_names_);
+        if (!account_owner_ && archive_window_ && archive_window_->client_ == client_ &&
+            archive_window_->store_.current_user_id() == user_id) {
+            archive_window_->update_profile_identity(user_id, display_name);
+        }
         for(const auto& name:{"drawerName","profileModalName","settingsAccountName"}) for(auto* label:findChildren<QLabel*>(QString::fromLatin1(name))) label->setText(text);
         if(changed) {
             update_avatar_pixmap(user_id,display);
@@ -52851,6 +52973,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if(name.trimmed().isEmpty()) typing_names_.remove(id); else typing_names_[id]=name;
             }
         }
+        refresh_public_user_names();
         const auto self_id=qstr(store_.current_user_id());
         const auto self_name=display_name_->text().trimmed();
         if(!self_id.isEmpty()) {
@@ -53803,6 +53926,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto selected_conversation = str(conversation_->text());
 
         sender_names_.clear();
+        public_name_ids_.clear();
         store_.set_selected_conversation(selected_conversation);
         load_cache();
         if (selected_conversation.empty()) {
@@ -59258,6 +59382,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<desktop_ui::NativeMediaDevices> media_devices_;
     QHash<QString,QString> proxy_session_credentials_;
     QHash<QString,QString> sender_names_;
+    QSet<QString> public_name_ids_;
     QHash<QString,QString> private_contact_notes_;
     QHash<QString,NativeRichTextState> private_contact_note_formats_;
     QHash<QString,bool> contact_phone_preferences_;

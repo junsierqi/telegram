@@ -14,6 +14,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <cstdint>
 #include <exception>
@@ -126,6 +127,41 @@ std::size_t extract_size(const JsonObject& object, std::string_view key) {
     return 0;
 }
 
+std::optional<std::map<std::string, std::string>> read_user_display_names(const JsonObject& fields) {
+    const auto* value = find_member(fields, "user_display_names");
+    if (!value || !value->is_object()) {
+        return std::nullopt;
+    }
+    std::map<std::string, std::string> result;
+    for (const auto& [user, name] : *value->as_object()) {
+        if (!user.empty() && name.is_string()) {
+            result.emplace(user, *name.as_string());
+        }
+    }
+    return result;
+}
+
+std::optional<int> read_user_names_version(const JsonObject& fields, std::string_view key) {
+    const auto* value = find_member(fields, key);
+    if (!value) {
+        return 0;
+    }
+    const auto* number = std::get_if<double>(&value->storage);
+    if (!number || !std::isfinite(*number) || *number < 0 || *number > (std::numeric_limits<int>::max)() ||
+        std::floor(*number) != *number) {
+        return std::nullopt;
+    }
+    return static_cast<int>(*number);
+}
+
+void merge_user_display_names(Conversation& conversation,
+                              const std::optional<std::map<std::string, std::string>>& names, int version) {
+    if (!names || version < 0 || version < conversation.user_names_version) {
+        return;
+    }
+    conversation.user_display_names = *names;
+    conversation.user_names_version = version;
+}
 std::optional<backend::GroupMemberTagSnapshot> read_group_member_tags(const JsonObject& fields) {
     const auto* tags = find_member(fields, "group_member_tags");
     if (!tags || !tags->is_object()) return std::nullopt;
@@ -430,6 +466,7 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
+        merge_user_display_names(conversation, source.user_display_names, source.version);
         conversation.read_markers = source.read_markers;
         conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, source.unread_count.value_or(0)));
         conversation.sync_version = source.version;
@@ -476,8 +513,12 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         const auto pending = source.full_snapshot
             ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
         if (source.full_snapshot) {
+            auto previous_names = std::move(conversation.user_display_names);
+            const auto previous_names_version = conversation.user_names_version;
             conversation = Conversation{};
             conversation.conversation_id = source.conversation_id;
+            conversation.user_display_names = std::move(previous_names);
+            conversation.user_names_version = previous_names_version;
         }
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
@@ -490,6 +531,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
+        merge_user_display_names(conversation, source.user_display_names, source.version);
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
         }
@@ -564,6 +606,7 @@ void ChatStore::apply_history_page(const backend::SyncResult& sync) {
         conversation.auto_delete_seconds = source.auto_delete_seconds;
         conversation.avatar_attachment_id = source.avatar_attachment_id;
         conversation.participant_user_ids = source.participant_user_ids;
+        merge_user_display_names(conversation, source.user_display_names, source.version);
         if (!source.read_markers.empty()) {
             conversation.read_markers = source.read_markers;
         }
@@ -1040,6 +1083,10 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         const std::string peer_kind = string_or_empty(*payload->as_object(), "peer_kind");
         if (!peer_kind.empty()) conversation.peer_kind = peer_kind;
         const auto& fields = *payload->as_object();
+        if (const auto version = read_user_names_version(fields, "version")) {
+            // A names-only push cannot acknowledge unrelated missed changes.
+            merge_user_display_names(conversation, read_user_display_names(fields), *version);
+        }
         if (const auto* roles = find_member(fields, "roles"); roles && roles->is_object()) {
             conversation.roles.clear();
             for (const auto& [user, role] : *roles->as_object()) {
@@ -1292,6 +1339,19 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         out << ",\"history_next_before_message_id\":";
         write_string(out, conversation.history_next_before_message_id);
         out << ",\"history_has_more\":" << (conversation.history_has_more ? "true" : "false");
+        out << ",\"user_names_version\":" << conversation.user_names_version;
+        out << ",\"user_display_names\":{";
+        bool first_name = true;
+        for (const auto& [user, name] : conversation.user_display_names) {
+            if (!first_name) {
+                out << ",";
+            }
+            first_name = false;
+            write_string(out, user);
+            out << ":";
+            write_string(out, name);
+        }
+        out << "}";
         out << ",\"pinned\":" << (conversation.pinned ? "true" : "false");
         out << ",\"archived\":" << (conversation.archived ? "true" : "false");
         out << ",\"muted_until_ms\":" << conversation.muted_until_ms;
@@ -1498,6 +1558,9 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             conversation.history_next_before_message_id =
                 string_or_empty(conv_object, "history_next_before_message_id");
             conversation.history_has_more = extract_bool(conv_object, "history_has_more");
+            if (const auto version = read_user_names_version(conv_object, "user_names_version")) {
+                merge_user_display_names(conversation, read_user_display_names(conv_object), *version);
+            }
             conversation.pinned = extract_bool(conv_object, "pinned");
             conversation.archived = extract_bool(conv_object, "archived");
             conversation.muted_until_ms = extract_number(conv_object, "muted_until_ms");
