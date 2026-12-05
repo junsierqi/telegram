@@ -34,8 +34,8 @@ Existing scheduled revision and account/context guards still apply.
 
 Rescheduling through the original SDK method preserves the interval. The additive
 concrete SDK overload accepts an optional interval: absent preserves,0 disables,
-positive requires Premium. Existing public signatures remain. Desktop provider
-and dialog wiring follow in the next task. Deleting the current queued copy stops
+positive requires Premium. Existing public signatures remain. The desktop provider
+and dialog integration is described below. Deleting the current queued copy stops
 that repeating series. Project entitlement policy: an already accepted occurrence
 may deliver once after revocation, but no further occurrence is created; disabling
 an existing interval remains allowed. This policy is explicit rather than an
@@ -70,3 +70,25 @@ Reference evidence: pinned Telegram Desktop7.4.4 schedule box and
 The public API is newer than the pinned UI source; no newer UI or constructor IDs
 are imported by this contract. Official-account/entitlement edge verification,
 the remaining desktop and service features, native mobile and Wallet remain open.
+
+
+Desktop integration uses the existing reliable text/reply/formatting outbox and
+the retained single-file/stash send options. Failed repeating text/stash requests
+keep the native time/period form until actual acknowledgement. Preview, grouped
+multi-file, forwarding and other unsupported paths retain drafts rather than
+discarding recurrence. Single-message reschedule exposes the original Repeat
+chooser; batch time edits preserve each message's individual interval through the
+legacy provider method. The additive provider overload fails explicitly unless
+implemented. Scheduled bubble footer text follows the pinned source's lowercase
+daily/weekly/biweekly/monthly/3-monthly/6-monthly/yearly labels and participates in
+the existing measurement/painting path; delivered messages have no repeat prefix.
+
+`validate_desktop_recurring_schedule.py` exercises actual native dialogs and the
+current production push handler with the real SDK/Python/SQLite path. Owned local
+entitlement changes and an omitted capability field are explicit test controls.
+They do not fabricate successful messages or replace the live snapshot handler.
+The fixture checks permission failure/old-capability draft retention, formatted
+reply, text/file stash, two configured uploads, owner push replacement from a
+secondary device, distinct periods under batch time edits, native period change,
+disable, Send Now and deletion. Runtime proof and full-page acceptance remain
+separate from these implementation contracts.

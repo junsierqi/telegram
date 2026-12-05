@@ -723,6 +723,17 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual MessageResult reschedule_pending_message(const std::string& conversation_id,
+                                                     const std::string& message_id, long long due_at_ms,
+                                                     std::optional<int> schedule_repeat_period) {
+        if (!schedule_repeat_period) {
+            return reschedule_pending_message(conversation_id, message_id, due_at_ms);
+        }
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Changing the repeat interval is unavailable with this provider.";
+        return result;
+    }
     virtual MessageResult send_pending_message_now(const std::string&, const std::string&) {
         MessageResult result;
         result.error_code = "unsupported_provider";

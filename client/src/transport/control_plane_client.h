@@ -518,7 +518,7 @@ public:
                                                            long long due_at_ms) override;
     [[nodiscard]] MessageResult reschedule_pending_message(const std::string& conversation_id,
                                                            const std::string& message_id, long long due_at_ms,
-                                                           std::optional<int> schedule_repeat_period);
+                                                           std::optional<int> schedule_repeat_period) override;
     [[nodiscard]] MessageResult send_pending_message_now(const std::string& conversation_id, const std::string& message_id) override;
     [[nodiscard]] backend::ConversationHistoryResult clear_saved_messages(const std::string& conversation_id, bool remove) override;
     [[nodiscard]] backend::ConversationHistoryResult update_conversation_history(const std::string& conversation_id,

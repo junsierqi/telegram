@@ -55,6 +55,28 @@ Q_DECLARE_METATYPE(telegram_like::client::backend::TextFormatting)
 
 namespace telegram_like::client::app_desktop {
 
+QString native_schedule_repeat_label(int period) {
+    switch (period) {
+    case 86400:
+        return QStringLiteral("daily");
+    case 604800:
+        return QStringLiteral("weekly");
+    case 1209600:
+        return QStringLiteral("biweekly");
+    case 2592000:
+        return QStringLiteral("monthly");
+    case 7862400:
+        return QStringLiteral("3-monthly");
+    case 15724800:
+        return QStringLiteral("6-monthly");
+    case 31536000:
+        return QStringLiteral("yearly");
+    default:
+        return {};
+    }
+}
+
+
 static bool selectable_timeline_message(const QModelIndex& index);
 
 namespace {
@@ -496,9 +518,14 @@ int message_top_padding(const QModelIndex& index) { return index.data(BubbleMess
 
 QString bottom_info_text(const QString& timeText,
                          const QString& tick,
-                         bool edited) {
+                         bool edited, int schedule_repeat_period = 0) {
     QString out = timeText;
-    if (edited) out = QStringLiteral("edited ") + out;
+    const auto repeated = native_schedule_repeat_label(schedule_repeat_period);
+    if (edited) {
+        out = QStringLiteral("edited ") + out;
+    } else if (!repeated.isEmpty()) {
+        out = repeated + QLatin1Char(' ') + out;
+    }
     if (!tick.isEmpty()) out += QStringLiteral(" ") + tick;
     return out;
 }
@@ -838,6 +865,8 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case ChecklistMessageRole: return !m.deleted && m.checklist.has_value();
         case TextFormattingRole:
             return !m.deleted && !m.formatting.empty() ? QVariant::fromValue(m.formatting) : QVariant();
+        case ScheduleRepeatPeriodRole:
+            return scheduled_mode_ && m.scheduled ? m.schedule_repeat_period : 0;
         case CreatedAtMsRole:  return static_cast<qlonglong>(scheduled_mode_ && !m.message_id.empty() ? m.scheduled_at_ms : m.created_at_ms);
         case TickRole: {
             if(scheduled_mode_) return QString();
@@ -975,6 +1004,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {OutgoingRole,      "outgoing"},
         {SenderRole,        "sender"},
         {TextRole,          "text"},
+        {ScheduleRepeatPeriodRole, "scheduleRepeatPeriod"},
         {CreatedAtMsRole,   "createdAtMs"},
         {TickRole,          "tick"},
         {EditedRole,        "edited"},
@@ -1368,7 +1398,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
         QSize desired=mediaSize;
         if(desired.width()>mediaMaximum || desired.height()>mediaMaximum) desired.scale(mediaMaximum,mediaMaximum,Qt::KeepAspectRatio);
         if(desired.width()>available || desired.height()>available) desired.scale(available,available,Qt::KeepAspectRatio);
-        const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
+        const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool(),index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
         const int minimum=std::min(available,std::max(100,footer_info_width(index,stamp,outgoing)+8));
         m.thumbnailWidth=std::max(minimum,desired.width()); m.thumbnailHeight=std::max(std::min(100,available),desired.height()); m.footerHeight=0;
         m.reactionsHeight=native_reaction_size(reactions,m.thumbnailWidth).height();
@@ -1448,7 +1478,7 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
 
     m.reactionsHeight=native_reaction_size(reactions,photo && m.textHeight==0 && m.pollCardHeight==0 ? m.thumbnailWidth : contentMax).height();
 
-    const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool());
+    const auto stamp=bottom_info_text(formatTime(index.data(BubbleMessageModel::CreatedAtMsRole).toLongLong()),QString(),index.data(BubbleMessageModel::EditedRole).toBool(),index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
     const int footer_width=footer_info_width(index,stamp,outgoing);
     if(m.textHeight>0 && m.textHeight<=fm.lineSpacing() && (m.thumbnailHeight==0 || photo) && m.fileCardHeight==0 && m.pollCardHeight==0 && m.linkPreviewHeight==0 && m.reactionsHeight==0 && m.systemHeight==0) {
         if(textWidth+footer_width+8<=contentMax) { textWidth+=footer_width+8; m.footerHeight=0; }
@@ -1917,7 +1947,7 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->setPen(metaText); painter->setFont(base_font(13)); QString status;
         if(audio) { const qint64 seconds=(playing ? position : duration)/1000; status=duration>0 ? QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0')) : QStringLiteral("--:--"); }
         else { status=document&&sizeBytes>=0?native_media_file_size(sizeBytes):sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
-        const int reserve=layout.footerHeight==0 ? footer_info_width(index,bottom_info_text(formatTime(createdMs),QString(),edited),outgoing)+8 : 0; painter->drawText(QRect(left,card.top()+26,std::max(0,card.right()-left-reserve),18),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(status,Qt::ElideRight,std::max(0,card.right()-left-reserve)));
+        const int reserve=layout.footerHeight==0 ? footer_info_width(index,bottom_info_text(formatTime(createdMs),QString(),edited,index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()),outgoing)+8 : 0; painter->drawText(QRect(left,card.top()+26,std::max(0,card.right()-left-reserve),18),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(status,Qt::ElideRight,std::max(0,card.right()-left-reserve)));
         y+=layout.fileCardHeight+documentTopMinus;
     }
 
@@ -2013,7 +2043,7 @@ void BubbleDelegate::paint(QPainter* painter,
 
     // Pinned bottom_info.cpp order from right: state,date,pin,views,replies.
     if(!native_gif(index)||layout.textHeight>0||!imageInfoBounds.isEmpty()) {
-        const QString stamp=bottom_info_text(formatTime(createdMs),QString(),edited);
+        const QString stamp=bottom_info_text(formatTime(createdMs),QString(),edited,index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt());
         const bool imageInfo=!imageInfoBounds.isEmpty();
         const auto footerInk=imageInfo ? design::native_image_info_color(design::NativeImageInfoColor::Foreground) : metaText;
         painter->setFont(base_font(13)); painter->setPen(footerInk);

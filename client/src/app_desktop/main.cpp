@@ -57,6 +57,7 @@
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
+#include "app_desktop/tests/recurring_schedule_smoke.h"
 #include "app_desktop/media/video_details_probe.h"
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
@@ -434,6 +435,7 @@ struct Args {
     bool ui_contact_selection_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
+    bool ui_recurring_schedule_smoke = false;
     bool preview_document_media = false;
 };
 
@@ -3530,6 +3532,9 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.gui_smoke = true;
         } else if (arg == "--ui-workflow-smoke") {
             out.ui_workflow_smoke = true;
+        } else if (arg == "--ui-recurring-schedule-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_recurring_schedule_smoke = true;
         } else if (arg == "--ui-scheduled-snapshot-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_scheduled_snapshot_smoke = true;
@@ -9991,7 +9996,9 @@ public:
             if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
-                if (args_.ui_scheduled_snapshot_smoke) {
+                if (args_.ui_recurring_schedule_smoke) {
+                    run_recurring_schedule_workflow_smoke();
+                } else if (args_.ui_scheduled_snapshot_smoke) {
                     run_scheduled_snapshot_workflow_smoke();
                 } else if (args_.ui_gif_runtime_smoke) {
                     run_gif_runtime_workflow_smoke();
@@ -39813,6 +39820,135 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_recurring_schedule_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            request_header_account_features();
+            desktop_ui::RecurringScheduleSmokeActions actions;
+            actions.window = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.host = args_.host;
+            actions.port = args_.port;
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.premium_ready = [this] { return header_premium_.value_or(false); };
+            actions.prepare_text = [this](const QString& text, const QString& reply, bool formatted) {
+                hide_composer_reply_bar();
+                composer_->setText(text);
+                if (formatted) {
+                    NativeRichTextState state;
+                    state.text = state.rawText = text;
+                    state.spans.push_back({0, int(text.size()), "**"});
+                    composer_->setRichState(state);
+                }
+                if (!reply.isEmpty()) {
+                    show_composer_reply_bar(reply, "Reply");
+                }
+            };
+            actions.prepare_files = [this](const QStringList& paths, bool stash) {
+                send_attachments(paths);
+                QElapsedTimer timer;
+                timer.start();
+                while (!first_top_level("sendFilesModal") && timer.elapsed() < 8000) {
+                    qApp->processEvents(QEventLoop::AllEvents, 10);
+                }
+                if (stash) {
+                    auto* files = dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));
+                    if (!files || !files->stash()) {
+                        throw std::runtime_error("Actual file stash failed");
+                    }
+                    composer_->setText("Kept visible composer");
+                }
+            };
+            actions.stash_text = [this] {
+                const bool accepted = exchange_compose_stash();
+                if (accepted) {
+                    composer_->setText("Kept visible composer");
+                }
+                return accepted;
+            };
+            actions.open_send_menu = [this](bool stash) -> QMenu* {
+                if (stash) {
+                    show_compose_stash_menu(messages_->mapToGlobal(QPoint(20, 20)));
+                    return dynamic_cast<QMenu*>(first_top_level("composeStashMenu"));
+                }
+                show_send_options_menu();
+                return send_options_menu_.data();
+            };
+            actions.choose_day = [](QDialog* page, int days) {
+                auto* picker = dynamic_cast<NativeDateTimeDialog*>(page);
+                if (!picker) {
+                    throw std::runtime_error("Actual date/time picker missing");
+                }
+                if (days >= 0) {
+                    picker->setDate(QDate::currentDate().addDays(days));
+                }
+                return picker->collect();
+            };
+            actions.composer_text = [this] { return composer_->text(); };
+            actions.open_queue = [this] {
+                if (!scheduled_button_ || !scheduled_button_->isVisible()) {
+                    throw std::runtime_error("Actual scheduled queue button missing");
+                }
+                scheduled_button_->click();
+            };
+            actions.leave_queue = [this] { leave_scheduled_history(); };
+            actions.select_messages = [this](const QStringList& ids) {
+                messages_->clearMessageSelection(false);
+                for (const auto& id : ids) {
+                    messages_->selectMessage(id);
+                }
+            };
+            actions.clear_selection = [this] { messages_->clearMessageSelection(false); };
+            actions.file_count = [] {
+                auto* page = dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));
+                return page ? int(page->files().size()) : 0;
+            };
+            actions.scheduled_action = [this](const QString& id, const QString& text) {
+                bool chosen = false;
+                QTimer driver;
+                driver.setSingleShot(true);
+                connect(&driver, &QTimer::timeout, this, [&] {
+                    if (auto* menu = findChild<QMenu*>("scheduledMessageMenu")) {
+                        for (auto* action : menu->actions()) {
+                            if (action->text() == text && action->isEnabled()) {
+                                chosen = true;
+                                menu->close();
+                                action->trigger();
+                                return;
+                            }
+                        }
+                        menu->close();
+                    }
+                });
+                QTimer confirmation;
+                connect(&confirmation, &QTimer::timeout, this, [] {
+                    if (auto* box = dynamic_cast<NativeMessageDialog*>(first_top_level("nativeMessageModal"))) {
+                        if (auto* button = box->standardButton(QMessageBox::Yes)) {
+                            button->click();
+                        }
+                    }
+                });
+                QTimer watchdog;
+                watchdog.setSingleShot(true);
+                connect(&watchdog, &QTimer::timeout, this, [this] {
+                    if (auto* menu = findChild<QMenu*>("scheduledMessageMenu")) {
+                        menu->close();
+                    }
+                });
+                confirmation.start(10);
+                driver.start(0);
+                watchdog.start(5000);
+                show_scheduled_message_menu(id, messages_->mapToGlobal(QPoint(30, 30)));
+                return chosen;
+            };
+            desktop_ui::verify_recurring_schedule(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop recurring schedule failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_scheduled_snapshot_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -51429,7 +51565,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
 
-    struct ComposeStash { ComposerSnapshot draft; bool sending=false; std::vector<PreparedDesktopFile> files; quint64 request=0; };
+    struct ComposeStash { ComposerSnapshot draft; bool sending=false; std::vector<PreparedDesktopFile> files; quint64 request=0; std::shared_ptr<const char> identity=std::make_shared<const char>(0); };
     quint64 compose_stash_request_=0;
     QHash<QString,ComposeStash> compose_stashes_,scheduled_stashes_;
 
@@ -51472,7 +51608,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         menu->popup(position);
     }
     void show_stash_schedule_dialog() { show_schedule_message_dialog(true); }
-    bool send_compose_stash(bool silent=false,qint64 scheduledAt=0) {
+    bool send_compose_stash(bool silent = false, qint64 scheduledAt = 0,
+                            std::optional<int> schedule_repeat_period = {}, std::function<void(bool)> completed = {}) {
         if(!compose_stash_allowed()) return false;
         const bool scheduledView=scheduled_history_active(); const auto peer=store_.selected_conversation_id(),user=store_.current_user_id(); const auto key=qstr(peer);
         auto& stashes=compose_stashes(scheduledView); auto it=stashes.find(key); if(it==stashes.end() || it->sending) return false;
@@ -51487,13 +51624,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(rich && formatted.text.trimmed().isEmpty()) return false;
         const auto scope=store_.account_scope(); const auto request=++compose_stash_request_; it->request=request;
         if(!it->files.empty()) {
-            if(silent || scheduledAt>0 || scheduledView || !draft.mode.isEmpty()) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
-            const auto files=it->files; if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,draft.text))) { show_native_toast("Sending these media options isn't available for this account yet. Your stash has been kept."); return false; } if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_requires_encoding)) { show_native_toast("Sending edited videos isn't available for this account yet. Your stash has been kept."); return false; } if((!uses_project_backend() || !client_->capabilities().document_media_upload) && std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your stash has been kept."); return false; } it->sending=true; refresh_compose_stash();
-            upload_prepared_attachments(files,draft.text,peer,[this,key,scope,request,draft](std::vector<PreparedDesktopFile> remaining,QString caption) {
+            if(scheduledView || (!draft.mode.isEmpty()&&draft.mode!="Reply") || (draft.mode=="Reply"&&draft.target.isEmpty())) { show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept."); return false; }
+            telegram_like::client::backend::MessageSendOptions options;
+            options.reply_to_message_id=draft.mode=="Reply"?str(draft.target):std::string();
+            options.silent=silent||it->files.front().silent_draft;
+            options.scheduled_at_ms=scheduledAt>0?scheduledAt:it->files.front().schedule_draft_ms;
+            options.schedule_repeat_period = schedule_repeat_period.value_or(it->files.front().schedule_repeat);
+            if (options.schedule_repeat_period != 0 && (!uses_project_backend() || it->files.size() != 1)) {
+                show_native_toast("Repeating is available for one file at a time. Your stash has been kept.");
+                return false;
+            }
+            if(scheduledAt<0||!telegram_like::client::backend::valid_message_send_options(options)) {show_native_toast("Invalid media send time. Your stash has been kept.");return false;}
+            if(std::any_of(it->files.begin(),it->files.end(),[&](const auto& file){return file.schedule_repeat!=it->files.front().schedule_repeat || file.silent_draft!=it->files.front().silent_draft || file.schedule_draft_ms!=it->files.front().schedule_draft_ms;})) {show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept.");return false;}
+            if(options.scheduled_at_ms>0&&options.scheduled_at_ms<=QDateTime::currentMSecsSinceEpoch()+10000){show_native_toast("Choose a later send time. Your stash has been kept.");return false;}
+            if (!options.is_default() && !uses_project_backend() && !client_->capabilities().attachment_send_options) {
+                show_native_toast("These attachment send options aren't available for this account yet. Your stash has been kept.");
+                return false;
+            }
+            auto files=it->files; const auto previousFiles=files; if((std::any_of(files.begin(),files.end(),prepared_desktop_media_options) || prepared_desktop_caption_option(files,draft.text))) { show_native_toast("Sending these media options isn't available for this account yet. Your stash has been kept."); return false; } if(prepared_desktop_grouped(files)) { show_native_toast("Sending grouped files isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_has_custom_cover)) { show_native_toast("Sending custom video covers isn't available for this account yet. Your stash has been kept."); return false; } if(std::any_of(files.begin(),files.end(),prepared_video_requires_encoding)) { show_native_toast("Sending edited videos isn't available for this account yet. Your stash has been kept."); return false; } if((!uses_project_backend() || !client_->capabilities().document_media_upload) && std::any_of(files.begin(),files.end(),[](const auto& file) { return prepared_desktop_compressible_media(file) && file.as_document; })) { show_native_toast("Sending media as documents isn't available for this account yet. Your stash has been kept."); return false; } for(auto& file:it->files){file.silent_draft=options.silent;file.schedule_draft_ms=options.scheduled_at_ms;file.schedule_repeat=options.schedule_repeat_period;} it->sending=true; refresh_compose_stash();
+            for(auto& file:files){file.silent_draft=options.silent;file.schedule_draft_ms=options.scheduled_at_ms;file.schedule_repeat=options.schedule_repeat_period;}
+            const bool queued=upload_prepared_attachments(files,draft.text,peer,[this,key,scope,request,draft,completed](std::vector<PreparedDesktopFile> remaining,QString caption) {
                 if(scope!=store_.account_scope()) return; auto item=compose_stashes_.find(key); if(item==compose_stashes_.end() || item->request!=request) return;
-                if(remaining.empty()) compose_stashes_.erase(item); else { auto retained=draft; retained.text=caption; *item=ComposeStash{retained,false,std::move(remaining)}; }
+                const bool ok = remaining.empty();
+                if (remaining.empty()) {
+                    compose_stashes_.erase(item);
+                } else {
+                    auto retained = draft;
+                    retained.text = caption;
+                    const auto identity = item->identity;
+                    *item = ComposeStash{retained, false, std::move(remaining)};
+                    item->identity = identity;
+                }
                 refresh_compose_stash();
-            }); return true;
+                if (completed) {
+                    completed(ok);
+                }
+            },options);
+            if(!queued){auto item=compose_stashes_.find(key);if(item!=compose_stashes_.end()&&item->request==request){item->sending=false;item->files=previousFiles;}refresh_compose_stash();}
+            return queued;
         }
         if(draft.mode=="Forward") {
             const auto targets=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
@@ -51513,7 +51681,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto formatting=project_text_formatting(formatted);
         const auto reply=draft.mode=="Reply" ? str(draft.target) : std::string();
         const bool reliable = !service && uses_project_text_outbox();
-        const auto intent = reliable ? start_project_text_send(peer, text, {reply, silent, scheduledAt}, formatting)
+        const int period = schedule_repeat_period.value_or(0);
+        if (period != 0 && (!reliable || !backend::valid_message_send_options({reply, silent, scheduledAt, period}))) {
+            show_native_toast("Repeating this stash isn't available. Your draft has been kept.");
+            return false;
+        }
+        const auto intent = reliable ? start_project_text_send(peer, text, {reply, silent, scheduledAt, period}, formatting)
                                      : std::optional<PendingTextSend>{};
         if (reliable && !intent) {
             return false;
@@ -51521,18 +51694,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto pending = intent ? intent->local_message_id : scheduled || service ? std::string()
             : store_.add_pending_message(peer, text, 0, reply, formatting);
         it->sending=true; refresh_compose_stash(); save_cache(); render_store();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request,intent] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request,intent,completed] {
             const auto result=service ? owner->service_command(peer,str(qstr(text).trimmed()))
                 : intent ? owner->send_text_once(peer, intent->text, intent->request_id, intent->options, intent->formatting)
                 : rich ? owner->send_formatted_message(peer,reply,text,formatting,silent,scheduledAt)
                 : reply.empty() ? owner->send_message(peer,text,silent,scheduledAt)
                 : owner->reply_message(peer,reply,text,silent,scheduledAt);
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,key,scheduledView,pending,result,scope,request] {
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,key,scheduledView,pending,result,scope,request,completed] {
                 if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
                 auto& map=compose_stashes(scheduledView);
+                const auto active_stash = map.constFind(key);
+                const bool completion_owned = active_stash != map.cend() && active_stash->request == request;
                 if(result.ok) { if(pending.empty()) store_.apply_sent_message(peer,result); else store_.resolve_pending_message(peer,pending,result); auto item=map.find(key); if(item!=map.end() && item->request==request) map.erase(item); }
                 else { if(!pending.empty()) store_.fail_pending_message(peer,pending,result.error_code+" "+result.error_message); auto item=map.find(key); if(item!=map.end() && item->request==request) item->sending=false; statusBar()->showMessage("Send failed"); }
                 save_cache(); render_store(); refresh_compose_stash();
+                if (completed && completion_owned) {
+                    completed(result.ok);
+                }
             },Qt::QueuedConnection);
         }).detach(); return true;
     }
@@ -51734,57 +51912,109 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         change_project_scheduled_messages(ids, 0, {});
     }
 
-    void change_project_scheduled_messages(const QStringList& ids, qint64 due_at, QPointer<NativeDateTimeDialog> page) {
-        if (scheduled_delete_inflight_ || ids.isEmpty()) return;
+    void change_project_scheduled_messages(const QStringList& ids, qint64 due_at, QPointer<NativeDateTimeDialog> page,
+                                           std::optional<int> schedule_repeat_period = {}) {
+        if (scheduled_delete_inflight_ || ids.isEmpty()) {
+            return;
+        }
         scheduled_delete_inflight_ = true;
-        if (page) page->submitButton()->setEnabled(false);
+        if (page) {
+            page->submitButton()->setEnabled(false);
+        }
         update_message_selection_bar();
         const auto owner = QPointer<DesktopWindow>(this);
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
         const auto peer = store_.selected_conversation_id();
-        std::thread([owner, provider, generation, scope, peer, ids, due_at, page] {
+        std::thread([owner, provider, generation, scope, peer, ids, due_at, page, schedule_repeat_period] {
             std::vector<backend::MessageResult> results;
             for (const auto& id : ids) {
-                results.push_back(due_at == 0 ? provider->send_pending_message_now(peer, str(id))
-                    : provider->reschedule_pending_message(peer, str(id), due_at));
+                results.push_back(
+                    due_at == 0 ? provider->send_pending_message_now(peer, str(id))
+                    : schedule_repeat_period
+                        ? provider->reschedule_pending_message(peer, str(id), due_at, schedule_repeat_period)
+                        : provider->reschedule_pending_message(peer, str(id), due_at));
             }
-            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, peer, page, results = std::move(results)] {
-                if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
-                    || owner->store_.account_scope() != scope) return;
-                owner->scheduled_delete_inflight_ = false;
-                QString error;
-                for (const auto& result : results) {
-                    if (result.ok) owner->store_.apply_sent_message(peer, result);
-                    else if (error.isEmpty()) error = result.error_message.empty()
-                        ? QString("Some scheduled messages could not be updated.") : qstr(result.error_message);
-                }
-                owner->save_cache();
-                owner->render_store();
-                owner->request_project_scheduled_messages(peer, true);
-                if (page) {
-                    page->submitButton()->setEnabled(true);
-                    if (error.isEmpty()) page->accept();
-                }
-                if (!error.isEmpty() && owner->scheduled_peer_ == peer) owner->show_native_toast(error, page);
-            }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                qApp,
+                [owner, provider, generation, scope, peer, page, results = std::move(results)] {
+                    if (!owner || owner->shutting_down_ || owner->client_ != provider ||
+                        owner->session_generation_ != generation || owner->store_.account_scope() != scope) {
+                        return;
+                    }
+                    owner->scheduled_delete_inflight_ = false;
+                    QString error;
+                    for (const auto& result : results) {
+                        if (result.ok) {
+                            owner->store_.apply_sent_message(peer, result);
+                        } else if (error.isEmpty()) {
+                            error = result.error_message.empty()
+                                        ? QString("Some scheduled messages could not be updated.")
+                                        : qstr(result.error_message);
+                        }
+                    }
+                    owner->save_cache();
+                    owner->render_store();
+                    owner->request_project_scheduled_messages(peer, true);
+                    if (page) {
+                        page->submitButton()->setEnabled(true);
+                        if (error.isEmpty()) {
+                            page->accept();
+                        }
+                    }
+                    if (!error.isEmpty() && owner->scheduled_peer_ == peer) {
+                        owner->show_native_toast(error, page);
+                    }
+                },
+                Qt::QueuedConnection);
         }).detach();
     }
 
-    void reschedule_scheduled_messages(QStringList ids,bool selected=false) {
-        const auto valid=scheduled_message_context(ids,selected); if(!valid() || scheduled_delete_inflight_) return;
-        if(ids.size()>20) { show_native_toast("You can only reschedule up to 20 messages at a time."); return; }
-        qint64 at=QDateTime::currentMSecsSinceEpoch()+600000; for(const auto& message:store_.selected_conversation()->messages) if(qstr(message.message_id)==ids.front()) { at=message.scheduled_at_ms; break; }
-        const bool reminder=is_saved_messages_peer(*store_.selected_conversation());
-        auto* dialog=make_native_date_time_dialog("rescheduleMessageModal",reminder ? "Remind me on..." : ids.size()>1 ? "Send these messages on..." : "Send this message on...","Schedule",at);
-        const auto prior=dialog->contextValid; dialog->contextValid=[valid,prior] { return valid() && (!prior || prior()); };
-        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),ids,valid](qint64 at) {
-            if (!page || !valid()) return false;
-            if (has_project_direct_chat_service()) change_project_scheduled_messages(ids, at, page);
-            else show_native_toast("Rescheduling isn't available for this account yet.",page);
+    void reschedule_scheduled_messages(QStringList ids, bool selected = false) {
+        const auto valid = scheduled_message_context(ids, selected);
+        if (!valid() || scheduled_delete_inflight_) {
+            return;
+        }
+        if (ids.size() > 20) {
+            show_native_toast("You can only reschedule up to 20 messages at a time.");
+            return;
+        }
+        int period = 0;
+        qint64 at = QDateTime::currentMSecsSinceEpoch() + 600000;
+        for (const auto& message : store_.selected_conversation()->messages) {
+            if (qstr(message.message_id) == ids.front()) {
+                at = message.scheduled_at_ms;
+                period = message.schedule_repeat_period;
+                break;
+            }
+        }
+        const bool reminder = is_saved_messages_peer(*store_.selected_conversation());
+        auto* dialog = make_native_date_time_dialog("rescheduleMessageModal",
+                                                    reminder         ? "Remind me on..."
+                                                    : ids.size() > 1 ? "Send these messages on..."
+                                                                     : "Send this message on...",
+                                                    "Schedule", at);
+        request_header_account_features();
+        auto* repeat =
+            ids.size() == 1 ? add_schedule_repeat_row(dialog, header_premium_.value_or(false), period) : nullptr;
+        const auto prior = dialog->contextValid;
+        dialog->contextValid = [valid, prior] { return valid() && (!prior || prior()); };
+        dialog->commit = [this, page = QPointer<NativeDateTimeDialog>(dialog), ids, valid,
+                          repeat = QPointer<NativeScheduleRepeatRow>(repeat), period](qint64 at) {
+            if (!page || !valid()) {
+                return false;
+            }
+            if (has_project_direct_chat_service()) {
+                change_project_scheduled_messages(
+                    ids, at, page,
+                    repeat && repeat->value() != period ? std::optional<int>(repeat->value()) : std::nullopt);
+            } else {
+                show_native_toast("Rescheduling isn't available for this account yet.", page);
+            }
             return false;
-        }; present_dialog(dialog);
+        };
+        present_dialog(dialog);
     }
 
     void delete_scheduled_messages(QStringList ids,bool selected=false) {
@@ -52858,6 +53088,53 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(dialog,&QDialog::finished,owner,[this,owner] { QTimer::singleShot(0,owner,[this,owner] { if(owner && modal_host_ && modal_host_->activeDialog()==owner && (!owner->contextValid || owner->contextValid())) owner->body()->clock->focusFast(); }); }); present_dialog(dialog); dialog->view->setFocus();
     }
 
+    NativeScheduleRepeatRow* add_schedule_repeat_row(NativeDateTimeDialog* dialog, bool premium, int period = 0) {
+        auto* repeat = new NativeScheduleRepeatRow(premium, dialog);
+        repeat->setFixedWidth(dialog->body()->inputWidth());
+        repeat->setValue(period);
+        dialog->addExtra(repeat);
+        QObject::connect(
+            repeat, &QPushButton::clicked, dialog,
+            [this, page = QPointer<NativeDateTimeDialog>(dialog), repeat = QPointer<NativeScheduleRepeatRow>(repeat)] {
+                if (!page || !repeat || (page->contextValid && !page->contextValid())) {
+                    if (page) {
+                        page->reject();
+                    }
+                    return;
+                }
+                if (!repeat->premium()) {
+                    const auto ink = native_resolved_color("toastLinkFg", Qt::white).name();
+                    show_native_rich_toast(QString("Subscribe to <a href=\"local:premium-schedule-repeat\" "
+                                                   "style=\"color:%1;text-decoration:none\"><b>Telegram "
+                                                   "Premium</b></a> to schedule repeating messages.")
+                                               .arg(ink),
+                                           page, [this, page](const QString& link) {
+                                               if (link == "local:premium-schedule-repeat" && page &&
+                                                   (!page->contextValid || page->contextValid())) {
+                                                   show_information(
+                                                       this, "Telegram Premium",
+                                                       "Premium subscriptions aren't available for this account yet.");
+                                               }
+                                           });
+                    return;
+                }
+                auto* menu = new QMenu(page);
+                menu->setObjectName("scheduleRepeatMenu");
+                menu->setAttribute(Qt::WA_DeleteOnClose);
+                menu->setAttribute(Qt::WA_NoMouseReplay);
+                configure_telegram_menu(menu);
+                for (const auto& period : NativeScheduleRepeatRow::periods()) {
+                    menu->addAction(period.second, [page, repeat, seconds = period.first] {
+                        if (page && repeat && (!page->contextValid || page->contextValid())) {
+                            repeat->setValue(seconds);
+                        }
+                    });
+                }
+                menu->popup(QCursor::pos());
+            });
+        return repeat;
+    }
+
     void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={},std::function<bool(qint64,bool,int)> media_commit={},std::function<bool()> media_valid={}) {
         const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && !media_commit && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
         if(stash && !compose_stash_allowed()) return;
@@ -52874,7 +53151,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             };
         }
         if(files) { const auto current=dialog->contextValid; dialog->contextValid=[current,files] { return files && (!current || current()) && (!files->contextValid || files->contextValid()); }; connect(files,&QDialog::finished,dialog,&QDialog::reject); }
-        auto* repeat=new NativeScheduleRepeatRow(premium,dialog); repeat->setFixedWidth(dialog->body()->inputWidth()); dialog->addExtra(repeat); if(files && !files->files().empty()) repeat->setValue(files->files()[0].schedule_repeat);
+        auto* repeat = add_schedule_repeat_row(dialog, premium);
+        if (files && !files->files().empty()) repeat->setValue(files->files()[0].schedule_repeat);
+        if (stash) {
+            const auto& entries = compose_stashes(scheduled);
+            const auto entry = entries.constFind(key);
+            if (entry != entries.cend() && !entry->files.empty()) {
+                repeat->setValue(entry->files.front().schedule_repeat);
+            }
+        }
         const auto forcedSilent=std::make_shared<bool>(false);
         dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files,media_commit](qint64 time) {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
@@ -52886,9 +53171,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return media_commit(time, silent, repeat->value());
             }
             if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); if (uses_project_backend()) { files->send->click(); return files && !files->isVisible(); } show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
-            if(repeat->value()) { show_native_toast("Repeating scheduled messages isn't available for this account yet.",page); return false; }
             const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
-            if(stash) return send_compose_stash(silent,time);
+            const int period = repeat->value();
+            if (period != 0) {
+                if (!uses_project_text_outbox() || (!stash && (composer_reply_mode_ == "Forward" || composer_reply_mode_ == "Edit"))) {
+                    show_native_toast("Repeating this message isn't available. Your draft and selected time have been kept.", page);
+                    return false;
+                }
+                page->submitButton()->setEnabled(false);
+                const auto completed = [this, page, provider, generation, scope, key, scheduled,
+                                        user = store_.current_user_id()](bool ok) {
+                    if (!page || !page->isVisible() || client_ != provider || session_generation_ != generation ||
+                        store_.account_scope() != scope || store_.current_user_id() != user ||
+                        qstr(store_.selected_conversation_id()) != key || scheduled_history_active() != scheduled) {
+                        return;
+                    }
+                    page->submitButton()->setEnabled(true);
+                    if (ok) {
+                        page->accept();
+                    } else {
+                        show_native_toast("The message could not be scheduled. Your choice and draft have been kept.", page);
+                    }
+                };
+                const bool started = stash ? send_compose_stash(silent, time, period, completed)
+                                           : send_message(silent, time, period, completed);
+                if (!started && page) {
+                    page->submitButton()->setEnabled(true);
+                }
+                return false;
+            }
+            if(stash) return send_compose_stash(silent,time,period);
             if(composer_->requiresRichSubmission() && (!client_ || desktop_ui::is_preview_backend(*client_) || composer_reply_mode_=="Forward")) {
                 show_native_toast("Scheduling formatted text isn't available here. Your draft has been kept.",page);
                 return false;
@@ -52896,15 +53208,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             send_message(silent,time);
             return true;
         };
-        QObject::connect(repeat,&QPushButton::clicked,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat)] {
-            if(!page || !repeat || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
-            if(!repeat->premium()) {
-                const auto ink=native_resolved_color("toastLinkFg",Qt::white).name();
-                show_native_rich_toast(QString("Subscribe to <a href=\"local:premium-schedule-repeat\" style=\"color:%1;text-decoration:none\"><b>Telegram Premium</b></a> to schedule repeating messages.").arg(ink),page,[this,page](const QString& link) { if(link=="local:premium-schedule-repeat" && page && (!page->contextValid || page->contextValid())) show_information(this,"Telegram Premium","Premium subscriptions aren't available for this account yet."); }); return;
-            }
-            auto* menu=new QMenu(page); menu->setObjectName("scheduleRepeatMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
-            for(const auto& period:NativeScheduleRepeatRow::periods()) menu->addAction(period.second,[page,repeat,seconds=period.first] { if(page && repeat && (!page->contextValid || page->contextValid())) repeat->setValue(seconds); }); menu->popup(QCursor::pos());
-        });
         auto* submit=dialog->submitButton(); if(!reminder) { submit->setContextMenuPolicy(Qt::CustomContextMenu);
         QObject::connect(submit,&QWidget::customContextMenuRequested,dialog,[this,page=QPointer<NativeDateTimeDialog>(dialog),forcedSilent](QPoint) {
             if(!page || (page->contextValid && !page->contextValid())) { if(page) page->reject(); return; }
@@ -53118,106 +53421,158 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void send_message(bool silent = false, long long scheduled_at_ms = 0) {
-        if (account_sign_out_pending()) return;
-        if(!client_) return;
-        NativeRichTextState formatted;
-        const bool rich=composer_->requiresRichSubmission();
-        if(rich) {
-            if(!send_->isEnabled()) return;
-            if(desktop_ui::is_preview_backend(*client_)) {
-                show_native_toast("Sending formatted text isn't available here. Your draft has been kept.");
-                return;
-            }
-            formatted=composer_->appliedRichState();
-            if(formatted.text.trimmed().isEmpty()) return;
+    bool send_message(bool silent = false, long long scheduled_at_ms = 0, int schedule_repeat_period = 0,
+                      std::function<void(bool)> completed = {}) {
+        if (account_sign_out_pending()) {
+            return false;
         }
-        if(composer_reply_mode_=="Forward") { send_forward_draft(silent,scheduled_at_ms); return; }
-        if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
-        if(scheduled_history_active() && scheduled_at_ms<=0 && composer_reply_mode_!="Edit") { show_schedule_message_dialog(); return; }
-        if (composer_reply_bar_ != nullptr && composer_reply_bar_->isVisible()
-            && !composer_reply_target_id_.isEmpty()) {
-            if (composer_reply_mode_ == QLatin1String("Edit")) {
-                edit_message_action(composer_->text(),formatted);
-                return;
+        if (!client_) {
+            return false;
+        }
+        if (schedule_repeat_period != 0 &&
+            (!uses_project_text_outbox() || composer_reply_mode_ == "Forward" || composer_reply_mode_ == "Edit" ||
+             current_conversation_is_service() ||
+             !backend::valid_message_send_options({{}, silent, scheduled_at_ms, schedule_repeat_period}))) {
+            show_native_toast("Repeating this message isn't available. Your draft has been kept.");
+            return false;
+        }
+        NativeRichTextState formatted;
+        const bool rich = composer_->requiresRichSubmission();
+        if (rich) {
+            if (!send_->isEnabled()) {
+                return false;
             }
-            reply_message(silent, scheduled_at_ms, formatted);
-            return;
+            if (desktop_ui::is_preview_backend(*client_)) {
+                show_native_toast("Sending formatted text isn't available here. Your draft has been kept.");
+                return false;
+            }
+            formatted = composer_->appliedRichState();
+            if (formatted.text.trimmed().isEmpty()) {
+                return false;
+            }
+        }
+        if (composer_reply_mode_ == "Forward") {
+            send_forward_draft(silent, scheduled_at_ms);
+            return false;
+        }
+        if (!client_ || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) {
+            return false;
+        }
+        if (scheduled_history_active() && scheduled_at_ms <= 0 && composer_reply_mode_ != "Edit") {
+            show_schedule_message_dialog();
+            return false;
+        }
+        if (composer_reply_bar_ != nullptr && composer_reply_bar_->isVisible() &&
+            !composer_reply_target_id_.isEmpty()) {
+            if (composer_reply_mode_ == QLatin1String("Edit")) {
+                edit_message_action(composer_->text(), formatted);
+                return false;
+            }
+            return reply_message(silent, scheduled_at_ms, formatted, schedule_repeat_period, std::move(completed));
         }
         const auto text = str(rich ? formatted.text : composer_->text());
-        const auto formatting=project_text_formatting(formatted);
-        const auto* peer=store_.selected_conversation();
-        const bool keepUntilAck=rich || (peer && peer->peer_kind=="group" && !desktop_ui::is_preview_backend(*client_));
-        if(keepUntilAck && !send_->isEnabled()) return;
+        const auto formatting = project_text_formatting(formatted);
+        const auto* peer = store_.selected_conversation();
+        const bool keepUntilAck =
+            rich || (peer && peer->peer_kind == "group" && !desktop_ui::is_preview_backend(*client_));
+        if (keepUntilAck && !send_->isEnabled()) {
+            return false;
+        }
         const auto conversation = str(conversation_->text());
         if (conversation.empty()) {
             statusBar()->showMessage("Select a chat first");
-            return;
+            return false;
         }
-        if (!rich && current_conversation_is_service()
-            && composer_->text().trimmed().startsWith(QLatin1Char('/'))) {
+        if (!rich && current_conversation_is_service() && composer_->text().trimmed().startsWith(QLatin1Char('/'))) {
             run_service_command(composer_->text().trimmed());
-            return;
+            return false;
         }
         const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch();
         const bool reliable = uses_project_text_outbox();
-        const auto intent = reliable ? start_project_text_send(conversation, text, {{}, silent, scheduled_at_ms}, formatting)
-                                     : std::optional<PendingTextSend>{};
+        const auto intent =
+            reliable ? start_project_text_send(conversation, text,
+                                               {{}, silent, scheduled_at_ms, schedule_repeat_period}, formatting)
+                     : std::optional<PendingTextSend>{};
         if (reliable && !intent) {
-            return;
+            return false;
         }
-        const auto local_message_id = intent ? intent->local_message_id : scheduled
-            ? std::string() : store_.add_pending_message(conversation, text, 0, {}, formatting);
-        const auto submitted=composer_snapshot(); const bool inScheduledView=scheduled_history_active();
-        if(!scheduled && !keepUntilAck) { composer_->clear(); hide_composer_reply_bar(); }
+        const auto local_message_id = intent      ? intent->local_message_id
+                                      : scheduled ? std::string()
+                                                  : store_.add_pending_message(conversation, text, 0, {}, formatting);
+        const auto submitted = composer_snapshot();
+        const bool inScheduledView = scheduled_history_active();
+        if (!scheduled && !keepUntilAck) {
+            composer_->clear();
+            hide_composer_reply_bar();
+        }
         save_cache();
         render_store();
         send_->setEnabled(false);
 
-        auto client = client_; const auto generation=session_generation_; const auto user=store_.current_user_id();
+        auto client = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id();
         const auto scope = store_.account_scope();
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, user, scope, intent,
                      conversation, text, local_message_id, silent, scheduled_at_ms, submitted, inScheduledView,
-                     scheduled, rich, formatting, keepUntilAck] {
-            const auto sent = intent
-                ? client->send_text_once(conversation, intent->text, intent->request_id, intent->options, intent->formatting)
+                     scheduled, rich, formatting, keepUntilAck, completed = std::move(completed)] {
+            const auto sent =
+                intent ? client->send_text_once(conversation, intent->text, intent->request_id, intent->options,
+                                                intent->formatting)
                 : rich ? client->send_formatted_message(conversation, {}, text, formatting, silent, scheduled_at_ms)
                        : client->send_message(conversation, text, silent, scheduled_at_ms);
-            QMetaObject::invokeMethod(qApp, [this, conversation, local_message_id, sent, window_guard, client,
-                                            generation, user, scope, submitted, inScheduledView, scheduled, keepUntilAck] {
-                if (window_guard && window_guard->args_.ui_secondary_sign_in_smoke) {
-                    window_guard->setProperty("secondarySignInOldSendCompletions",
-                        window_guard->property("secondarySignInOldSendCompletions").toInt() + 1);
-                    window_guard->setProperty("secondarySignInOldSendSucceeded", sent.ok);
-                }
-                if (!window_guard || client_ != client || generation != session_generation_ ||
-                    user != store_.current_user_id() || scope != store_.account_scope()) {
-                    return;
-                }
-                if (shutting_down_) return;
-                send_->setEnabled(true);
-                if (!sent.ok) {
-                    if (!local_message_id.empty()) {
-                        store_.fail_pending_message(conversation, local_message_id, sent.error_code + " " + sent.error_message);
+            QMetaObject::invokeMethod(
+                qApp,
+                [this, conversation, local_message_id, sent, window_guard, client, generation, user, scope, submitted,
+                 inScheduledView, scheduled, keepUntilAck, completed] {
+                    if (window_guard && window_guard->args_.ui_secondary_sign_in_smoke) {
+                        window_guard->setProperty("secondarySignInOldSendCompletions",
+                                                  window_guard->property("secondarySignInOldSendCompletions").toInt() +
+                                                      1);
+                        window_guard->setProperty("secondarySignInOldSendSucceeded", sent.ok);
                     }
-                    save_cache();
-                    render_store();
-                    statusBar()->showMessage(sent.error_message.empty() ? "Send failed" : qstr(sent.error_message));
-                } else {
-                    if (!local_message_id.empty()) {
-                        store_.resolve_pending_message(conversation, local_message_id, sent);
+                    if (!window_guard || client_ != client || generation != session_generation_ ||
+                        user != store_.current_user_id() || scope != store_.account_scope()) {
+                        return;
                     }
-                    if(scheduled) store_.apply_sent_message(conversation,sent);
-                    if(scheduled || keepUntilAck) finish_scheduled_composer(conversation,submitted,inScheduledView);
-                    if (!sent.attachment_id.empty() && store_.selected_conversation_id()==conversation) {
-                        attachment_id_->setText(qstr(sent.attachment_id));
+                    if (shutting_down_) {
+                        return;
                     }
-                    save_cache();
-                    render_store();
-                    if(sent.scheduled) statusBar()->showMessage("Message scheduled");
-                }
-            }, Qt::QueuedConnection);
+                    send_->setEnabled(true);
+                    if (!sent.ok) {
+                        if (!local_message_id.empty()) {
+                            store_.fail_pending_message(conversation, local_message_id,
+                                                        sent.error_code + " " + sent.error_message);
+                        }
+                        save_cache();
+                        render_store();
+                        statusBar()->showMessage(sent.error_message.empty() ? "Send failed" : qstr(sent.error_message));
+                    } else {
+                        if (!local_message_id.empty()) {
+                            store_.resolve_pending_message(conversation, local_message_id, sent);
+                        }
+                        if (scheduled) {
+                            store_.apply_sent_message(conversation, sent);
+                        }
+                        if (scheduled || keepUntilAck) {
+                            finish_scheduled_composer(conversation, submitted, inScheduledView);
+                        }
+                        if (!sent.attachment_id.empty() && store_.selected_conversation_id() == conversation) {
+                            attachment_id_->setText(qstr(sent.attachment_id));
+                        }
+                        save_cache();
+                        render_store();
+                        if (sent.scheduled) {
+                            statusBar()->showMessage("Message scheduled");
+                        }
+                    }
+                    if (completed) {
+                        completed(sent.ok);
+                    }
+                },
+                Qt::QueuedConnection);
         }).detach();
+        return true;
     }
 
     // Both the conversation composer and notification inline field use one
@@ -53225,13 +53580,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool submit_reply_request(const std::string& conversation, const std::string& replyTo, const std::string& text,
                               bool silent, long long scheduledAt,
                               const std::function<void(const backend::MessageResult&)>& completed,
-                              std::optional<backend::TextFormatting> formatting = {}) {
+                              std::optional<backend::TextFormatting> formatting = {}, int schedule_repeat_period = 0) {
         if (!client_ || conversation.empty() || replyTo.empty() || text.empty()) {
+            return false;
+        }
+        if (schedule_repeat_period != 0 &&
+            (!uses_project_text_outbox() ||
+             !backend::valid_message_send_options({replyTo, silent, scheduledAt, schedule_repeat_period}))) {
             return false;
         }
         const bool scheduled = scheduledAt > QDateTime::currentMSecsSinceEpoch();
         const bool reliable = uses_project_text_outbox();
-        const auto intent = reliable ? start_project_text_send(conversation, text, {replyTo, silent, scheduledAt},
+        const auto intent = reliable ? start_project_text_send(conversation, text,
+                                                               {replyTo, silent, scheduledAt, schedule_repeat_period},
                                                                formatting.value_or(backend::TextFormatting{}))
                                      : std::optional<PendingTextSend>{};
         if (reliable && !intent) {
@@ -53286,27 +53647,65 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return true;
     }
 
-    void reply_message(bool silent = false, long long scheduled_at_ms = 0, const NativeRichTextState& formatted={}) {
-        const auto target=composer_reply_mode_=="Reply" && !composer_reply_target_id_.isEmpty() ? composer_reply_target_id_ : message_action_id_->text().trimmed();
-        if(!client_ || target.isEmpty() || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) return;
-        const auto conversation=str(conversation_->text()); if(conversation.empty()) return;
-        const bool rich=!formatted.text.isEmpty();
-        const auto* peer=store_.selected_conversation();
-        const bool keepUntilAck=rich || (peer && peer->peer_kind=="group" && !desktop_ui::is_preview_backend(*client_));
-        if(keepUntilAck && !reply_->isEnabled()) return;
-        const auto text=str(rich ? formatted.text : composer_->text()); const auto submitted=composer_snapshot(); const bool scheduled=scheduled_at_ms>QDateTime::currentMSecsSinceEpoch(),inScheduledView=scheduled_history_active(); set_message_action_enabled(false);
-        const bool accepted = submit_reply_request(conversation,str(target),text,silent,scheduled_at_ms,[this,conversation,submitted,scheduled,inScheduledView,keepUntilAck](const backend::MessageResult& sent) {
-            set_message_action_enabled(true);
-            if(!sent.ok) { statusBar()->showMessage(sent.error_message.empty() ? "Reply failed" : qstr(sent.error_message)); return; }
-            if(scheduled) store_.apply_sent_message(conversation,sent);
-            if(scheduled || keepUntilAck) { finish_scheduled_composer(conversation,submitted,inScheduledView); render_store(); }
-            if(store_.selected_conversation_id()==conversation) message_action_id_->setText(qstr(sent.message_id));
-            if(sent.scheduled) statusBar()->showMessage("Message scheduled");
-        },rich ? std::optional{project_text_formatting(formatted)} : std::nullopt);
+    bool reply_message(bool silent = false, long long scheduled_at_ms = 0, const NativeRichTextState& formatted = {},
+                       int schedule_repeat_period = 0, std::function<void(bool)> completed = {}) {
+        const auto target = composer_reply_mode_ == "Reply" && !composer_reply_target_id_.isEmpty()
+                                ? composer_reply_target_id_
+                                : message_action_id_->text().trimmed();
+        if (!client_ || target.isEmpty() || composer_->text().trimmed().isEmpty() || selected_peer_read_only()) {
+            return false;
+        }
+        const auto conversation = str(conversation_->text());
+        if (conversation.empty()) {
+            return false;
+        }
+        const bool rich = !formatted.text.isEmpty();
+        const auto* peer = store_.selected_conversation();
+        const bool keepUntilAck =
+            rich || (peer && peer->peer_kind == "group" && !desktop_ui::is_preview_backend(*client_));
+        if (keepUntilAck && !reply_->isEnabled()) {
+            return false;
+        }
+        const auto text = str(rich ? formatted.text : composer_->text());
+        const auto submitted = composer_snapshot();
+        const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch(),
+                   inScheduledView = scheduled_history_active();
+        set_message_action_enabled(false);
+        const bool accepted = submit_reply_request(
+            conversation, str(target), text, silent, scheduled_at_ms,
+            [this, conversation, submitted, scheduled, inScheduledView, keepUntilAck,
+             completed](const backend::MessageResult& sent) {
+                set_message_action_enabled(true);
+                if (!sent.ok) {
+                    statusBar()->showMessage(sent.error_message.empty() ? "Reply failed" : qstr(sent.error_message));
+                    if (completed) {
+                        completed(false);
+                    }
+                    return;
+                }
+                if (scheduled) {
+                    store_.apply_sent_message(conversation, sent);
+                }
+                if (scheduled || keepUntilAck) {
+                    finish_scheduled_composer(conversation, submitted, inScheduledView);
+                    render_store();
+                }
+                if (store_.selected_conversation_id() == conversation) {
+                    message_action_id_->setText(qstr(sent.message_id));
+                }
+                if (sent.scheduled) {
+                    statusBar()->showMessage("Message scheduled");
+                }
+                if (completed) {
+                    completed(true);
+                }
+            },
+            rich ? std::optional{project_text_formatting(formatted)} : std::nullopt, schedule_repeat_period);
         if (accepted && !scheduled && !keepUntilAck) {
             composer_->clear();
             hide_composer_reply_bar();
         }
+        return accepted;
     }
 
     void forward_message(const QString& explicitMessage={}) {
@@ -54246,7 +54645,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             telegram_like::client::backend::MessageSendOptions options;
             if(reply->mode=="Reply") options.reply_to_message_id=str(reply->target);
             options.silent=files.front().silent_draft; options.scheduled_at_ms=files.front().schedule_draft_ms;
-            if(!telegram_like::client::backend::valid_message_send_options(options) || (options.scheduled_at_ms>0 && options.scheduled_at_ms<=QDateTime::currentMSecsSinceEpoch()) || std::any_of(files.begin(),files.end(),[&](const auto& file){return file.schedule_repeat || file.silent_draft!=options.silent || file.schedule_draft_ms!=options.scheduled_at_ms;})) { show_native_toast("These attachment send options aren't available. Your files and selected time have been kept.",page); return false; }
+            options.schedule_repeat_period = files.front().schedule_repeat;
+            if (options.schedule_repeat_period != 0 && (!live || files.size() != 1)) {
+                show_native_toast("Repeating is available for one file at a time. Your files and selected time have been kept.", page);
+                return false;
+            }
+            if(!telegram_like::client::backend::valid_message_send_options(options) || (options.scheduled_at_ms>0 && options.scheduled_at_ms<=QDateTime::currentMSecsSinceEpoch()) || std::any_of(files.begin(),files.end(),[&](const auto& file){return file.schedule_repeat!=options.schedule_repeat_period || file.silent_draft!=options.silent || file.schedule_draft_ms!=options.scheduled_at_ms;})) { show_native_toast("These attachment send options aren't available. Your files and selected time have been kept.",page); return false; }
             if(!live && !options.is_default()) { show_native_toast("Media send options are unavailable. Your files and selected time have been kept.",page); return false; }
             const auto caption_state = live ? page->captionField()->editor()->appliedRichState() : NativeRichTextState{};
             const auto restore_failed = [this, valid, options, caption_state](std::vector<PreparedDesktopFile> failed, QString caption) {

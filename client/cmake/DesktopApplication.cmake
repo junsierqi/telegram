@@ -473,3 +473,7 @@ if(TARGET Qt6::Multimedia)
     target_compile_features(video_details_probe_test PRIVATE cxx_std_20)
     target_link_libraries(video_details_probe_test PRIVATE Qt6::Widgets Qt6::Multimedia)
 endif()
+
+target_sources(app_desktop PRIVATE
+    app_desktop/tests/recurring_schedule_smoke.cpp
+    app_desktop/tests/recurring_schedule_smoke.h)

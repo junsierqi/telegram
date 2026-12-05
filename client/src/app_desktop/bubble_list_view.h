@@ -39,6 +39,8 @@
 
 namespace telegram_like::client::app_desktop {
 
+QString native_schedule_repeat_label(int period);
+
 QString native_call_message_title(const calls::CallMessage& action, bool outgoing);
 QString native_call_message_status(qint64 created_at_ms, qint64 duration_ms);
 
@@ -118,6 +120,7 @@ public:
         CallKindRole,
         CallOutcomeRole,
         CallDurationRole,
+        ScheduleRepeatPeriodRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
