@@ -14,7 +14,7 @@ are separate from rendered pixel acceptance.
 
 | Surface | Implemented boundary | Evidence and remaining acceptance |
 | --- | --- | --- |
-| Settings Search | Scoped registry, normalized terms, aliases, recent32 entry IDs, keyboard/Back, locate without toggling | Native preview interaction; complete registry/FAQ/deep-link comparison remains open |
+| Settings Search | Scoped registry, source word-prefix candidate/ranking rules, declared aliases, recent32 entry IDs, keyboard/Back, locate without toggling | Native preview interaction; complete registry/FAQ/deep-link comparison remains open |
 | Project Email search | Existing session-owned Email editor and verified change form, public Username separate, reference Phone retained | Actual SDK/TCP/Python registration/query/result activation/owner highlight and strict search/editor captures |
 | Downloads | Device-local indexed history/tasks, cancellation prevents publication, provider/generation/actor/scope ownership and guarded actions | Native preview disk/cancel/owner cases plus retained real desktop media regressions; platform file access remains per-platform |
 | Gift recipients and Stars details | Conditional capability/recipient fixtures, histories/subscriptions/statistics/affiliate presentation | PreviewBackend-only data is fixture evidence; real purchase/payment/accounting APIs are not accepted here |

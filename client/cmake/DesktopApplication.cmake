@@ -76,6 +76,16 @@ if(WIN32)
     target_sources(app_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
     target_sources(app_desktop_preview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
 endif()
+add_library(chat_desktop_settings_search STATIC
+    app_desktop/settings/native_settings_search_index.h
+    app_desktop/settings/native_settings_search_index.cpp)
+target_include_directories(chat_desktop_settings_search PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(chat_desktop_settings_search PUBLIC chat_client_text Qt6::Core)
+target_compile_features(chat_desktop_settings_search PUBLIC cxx_std_20)
+target_link_libraries(app_desktop PRIVATE chat_desktop_settings_search)
+add_executable(settings_search_index_test app_desktop/tests/settings_search_index_test.cpp)
+target_link_libraries(settings_search_index_test PRIVATE chat_desktop_settings_search)
+
 add_library(chat_desktop_downloads STATIC
     app_desktop/downloads/native_downloads_pane.cpp app_desktop/downloads/native_downloads_pane.h)
 target_include_directories(chat_desktop_downloads PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -6,6 +6,7 @@
 #include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/design_tokens.h"
+#include "app_desktop/settings/native_settings_search_index.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
@@ -26251,17 +26252,6 @@ protected:
             "support contact feedback ask", [this](QDialog* page) { show_settings_support_confirmation(page); });
         return entries;
     }
-    static QString settings_search_terms(QString value) {
-        value = value.normalized(QString::NormalizationForm_KD).toCaseFolded();
-        QString result;
-        for (const auto character : value) {
-            if (character.category() != QChar::Mark_NonSpacing &&
-                character.category() != QChar::Mark_SpacingCombining && character.category() != QChar::Mark_Enclosing) {
-                result += character;
-            }
-        }
-        return result;
-    }
     QString settings_search_recent_key() const { return "settings/search_recent/" + account_preference_identity(); }
     void show_settings_search_dialog() {
         auto sheet = native_settings_sheet("Search settings", "settingsSearchModal", 620);
@@ -26290,19 +26280,26 @@ protected:
         sheet.body->addWidget(list, 1);
         input->setResults(list);
         const auto entries = std::make_shared<std::vector<SettingsSearchEntry>>(settings_search_entries());
+        std::vector<desktop_ui::NativeSettingsSearchEntry> indexed_entries;
+        indexed_entries.reserve(entries->size());
+        for (const auto& entry : *entries) {
+            const auto depth = entry.id == "storage/clear" ? 3 :
+                entry.section == "Settings" || entry.section.startsWith("Help") ? 1 : 2;
+            indexed_entries.push_back({entry.title, entry.keywords + " " + entry.section, depth});
+        }
+        const auto index = std::make_shared<desktop_ui::NativeSettingsSearchIndex>(indexed_entries);
         const auto key = settings_search_recent_key();
-        const auto rebuild = [entries, key, input, list, heading] {
-            const auto query = settings_search_terms(input->text().trimmed());
-            const auto terms = query.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        const auto rebuild = [entries, index, key, input, list, heading] {
+            const auto results = index->search(input->text());
             list->clear();
             const auto recent = QSettings().value(key).toStringList();
-            heading->setVisible(query.isEmpty());
+            heading->setVisible(results.empty_query);
             const auto append = [list](const SettingsSearchEntry& entry) {
                 auto* item = new QListWidgetItem(entry.title + "\n" + entry.section, list);
                 item->setData(Qt::UserRole, entry.id);
                 item->setSizeHint(QSize(0, 52));
             };
-            if (query.isEmpty()) {
+            if (results.empty_query) {
                 for (const auto& id : recent) {
                     for (const auto& entry : *entries) {
                         if (entry.id == id) {
@@ -26312,19 +26309,11 @@ protected:
                     }
                 }
             } else {
-                for (const auto& entry : *entries) {
-                    const auto searchable =
-                        settings_search_terms(entry.title + " " + entry.section + " " + entry.keywords);
-                    bool match = true;
-                    for (const auto& term : terms) {
-                        match = match && searchable.contains(term);
-                    }
-                    if (match) {
-                        append(entry);
-                    }
+                for (const auto entry_index : results.entry_indices) {
+                    append((*entries)[entry_index]);
                 }
             }
-            list->setStatus(list->count() ? QString() : query.isEmpty() ? "Search settings" : "No results");
+            list->setStatus(list->count() ? QString() : results.empty_query ? "Search settings" : "No results");
             list->setProperty("settingsSearchEmpty", list->count() == 0);
         };
         const auto activate = [this, page, current, entries, key, list](QListWidgetItem* item) {
@@ -38294,14 +38283,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto result=[&](const QString& id)->QListWidgetItem* { for(int i=0;i<list()->count();++i) if(list()->item(i)->data(Qt::UserRole).toString()==id) return list()->item(i); return nullptr; };
         show_settings_hub(); auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); require(hub,"Settings root missing"); auto* gift=hub->findChild<NativeSettingsRow*>("settingsHubGiftRow"); require(gift && gift->label()=="Premium Gifting" && !gift->icon().isNull(),"Source-capable gift row/caption/icon missing");
         hub->findChild<QToolButton*>("settingsSearch")->click(); require(search() && !hub->findChild<QLineEdit*>("settingsHubSearch"),"Settings retained root-only filter flow");
-        query("privacy phone"); require(result("privacy/phone") && list()->count()==1,"Cross-page multiple-term search failed");
+        query("rivacy");
+        require(list()->count() == 0, "Settings search matched an interior substring");
+        query("privacy bogus");
+        require(result("privacy/blocked"), "Source partial-match candidate was dropped");
+        query("privacy");
+        require(result("privacy/blocked") && result("privacy/phone") &&
+                    list()->row(result("privacy/blocked")) < list()->row(result("privacy/phone")),
+                "Settings results did not sort same-depth titles");
+        query("privacy phone");
+        require(result("privacy/phone") && list()->item(0) == result("privacy/phone"),
+                "Cross-page multiple-term search ranking failed");
         QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier),enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
         QCoreApplication::sendEvent(input(),&down); require(list()->currentItem() && input()->hasFocus(),"Settings search keyboard selection lost field focus"); QCoreApplication::sendEvent(input(),&enter); settle();
         auto* privacy=first_top_level("privacySettingsModal"); require(privacy,"Settings search did not navigate to privacy section"); NativeSettingsRow* phone=nullptr; for(auto* row:privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone=row;
         require(phone && phone->property("settingsSearchHighlighted").toBool() && !first_top_level("settingsChoiceModal"),"Search did not locate control or unexpectedly changed its value"); privacy->findChild<QToolButton*>("nativeSettingsBack")->click(); settle(); require(search() && input()->text()=="privacy phone","Search Back lost query page");
         query("connection proxy"); require(result("connection/proxy"),"Settings breadcrumb/alias search failed"); query("hotkeys"); require(result("chat/shortcuts") && result("help/keys"),"Settings aliases/Help entries missing");
-        query("no-such-setting-fixture"); require(list()->count()==0 && list()->property("settingsSearchEmpty").toBool(),"Settings search empty state missing"); QCoreApplication::sendEvent(input(),&escape); require(input()->text().isEmpty() && search(),"Search Escape closed page instead of clearing query");
-        require(result("privacy/phone"),"Settings recent entry not recorded");
+        query("zzzznonexistentsetting"); require(list()->count()==0 && list()->property("settingsSearchEmpty").toBool(),"Settings search empty state missing"); QCoreApplication::sendEvent(input(),&escape); require(input()->text().isEmpty() && search(),"Search Escape closed page instead of clearing query");
+        query("@_-!!!");
+        require(result("privacy/phone") && search()->findChild<QWidget*>("settingsSearchRecentTitle")->isVisible(),
+                "Punctuation-only query did not restore recents");
+        query("");
+        require(result("privacy/phone"), "Settings recent entry not recorded");
         bool removed=false; QTimer::singleShot(0,this,[&] { if(auto* menu=qobject_cast<QMenu*>(first_top_level("settingsSearchRecentMenu"))) { for(auto* action:menu->actions()) if(action->text()=="Remove from Recent") { removed=true; action->trigger(); break; } menu->close(); } });
         const auto point=list()->visualItemRect(result("privacy/phone")).center(); QMetaObject::invokeMethod(list(),"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,point)); require(removed && !QSettings().value(key).toStringList().contains("privacy/phone"),"Remove recent settings action failed");
         QStringList many; for(int i=0;i<40;++i) many.push_back("obsolete-"+QString::number(i)); QSettings().setValue(key,many); query("clear local"); auto* clear=result("storage/clear"); require(clear,"Storage search target missing"); list()->itemClicked(clear); settle(); auto* storage=first_top_level("storageUsageModal"); require(storage && !first_top_level("nativeMessageModal"),"Search auto-triggered destructive cache action"); storage->findChild<QToolButton*>("nativeSettingsBack")->click(); settle();

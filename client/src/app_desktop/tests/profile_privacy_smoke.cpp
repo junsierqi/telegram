@@ -374,7 +374,7 @@ void run_profile_privacy_smoke(const ProfilePrivacySmokeActions& a) {
                 found = list->item(i);
             }
         }
-        require(found && list->count() == 1, "Profile settings search omitted/ambiguously matched source entry");
+        require(found && list->item(0) == found, "Profile settings search did not rank the matching source entry first");
         list->setCurrentItem(found);
         key(input, Qt::Key_Return);
         require(wait([&] { return a.active() && a.active()->objectName() == "privacySettingsModal"; }),
