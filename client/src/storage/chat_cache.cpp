@@ -7,7 +7,8 @@
 #include <QSaveFile>
 #include <QTemporaryFile>
 #include <array>
-#include <istream>
+#include <sstream>
+#include <utility>
 #include <ostream>
 #include <streambuf>
 #include <algorithm>
@@ -46,41 +47,29 @@ public:
         return device_.write(&ch, 1) == 1 ? value : traits_type::eof();
     }
 };
-class CacheInputBuffer final : public std::streambuf {
-    QIODevice& device_;
-    std::array<char, 65536> bytes_{};
-
-public:
-    bool failed = false;
-    explicit CacheInputBuffer(QIODevice& device) : device_(device) {}
-    int_type underflow() override {
-        if (gptr() && gptr() < egptr()) {
-            return traits_type::to_int_type(*gptr());
-        }
-        const auto count = device_.read(bytes_.data(), qint64(bytes_.size()));
-        if (count <= 0) {
-            failed = failed || count < 0;
-            return traits_type::eof();
-        }
-        setg(bytes_.data(), bytes_.data(), bytes_.data() + count);
-        return traits_type::to_int_type(*gptr());
-    }
-};
 bool decode(chat::ChatStore& store, QIODevice& device, QString* error) {
-    auto candidate = store;
-    CacheInputBuffer buffer(device);
-    std::istream input(&buffer);
+    // Finish device reads before publishing a decoded model. A late read error
+    // must not accept a valid JSON prefix or detach existing account views.
+    std::string bytes;
+    std::array<char, 65536> buffer{};
+    for (;;) {
+        const auto count = device.read(buffer.data(), qint64(buffer.size()));
+        if (count < 0) {
+            return fail(error, "cache_read_failed");
+        }
+        if (count == 0) {
+            break;
+        }
+        bytes.append(buffer.data(), static_cast<std::size_t>(count));
+    }
+    std::istringstream input(std::move(bytes));
     std::string reason;
-    if (!candidate.load_from_stream(input, &reason)) {
+    if (!store.load_from_stream(input, &reason)) {
         if (error) {
             *error = QString::fromStdString(reason);
         }
         return false;
     }
-    if (buffer.failed) {
-        return fail(error, "cache_read_failed");
-    }
-    store = std::move(candidate);
     if (error) {
         error->clear();
     }

@@ -70,6 +70,32 @@ chat::ChatStore fixture(const QString& scope, const char* text = "cache original
     store.fail_pending_message("cache-peer", local, "fixture retry");
     return store;
 }
+void verify_shared_cache_views(const QDir& directory) {
+    const QString scope = "shared-cache-views";
+    auto owner = fixture(scope);
+    owner.ensure_local_conversation("other-peer", "Other peer", {"opaque-user-not-entered-name", "peer"});
+    auto child = owner.fork_view();
+    child.set_selected_conversation("other-peer");
+    const auto before_owner = encoded(owner), before_child = encoded(child);
+    const auto path = directory.filePath("shared-views.json");
+    write(path, "{malformed cache");
+    QString error;
+    require(!storage::load_chat_cache(owner, path, &error) && encoded(owner) == before_owner &&
+                encoded(child) == before_child && &owner.conversation_view() == &child.conversation_view(),
+            "Rejected Qt cache changed or detached a live view");
+    auto incoming = fixture(scope, "Reloaded shared cache");
+    incoming.ensure_local_conversation("other-peer", "Other peer", {"opaque-user-not-entered-name", "peer"});
+    require(storage::save_chat_cache(incoming, path, &error), "Shared-view fixture save failed");
+    require(storage::load_chat_cache(owner, path, &error), "Shared-view cache did not load");
+    require(&owner.conversation_view() == &child.conversation_view() &&
+                child.conversation_view().front().messages.front().text == "Reloaded shared cache" &&
+                owner.selected_conversation_id() == "cache-peer" && child.selected_conversation_id() == "other-peer",
+            "Qt cache load detached a live view or changed independent selection");
+    owner.apply_message_edited("cache-peer", "opaque_message_z", "Still shared");
+    require(child.conversation_view().front().messages.front().text == "Still shared",
+            "Qt cache reload stopped later canonical updates");
+    std::cout << "[ok] actual Qt file cache rejection/success preserve shared account data and independent view selection\n";
+}
 } // namespace
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -103,6 +129,7 @@ int main(int argc, char** argv) {
         QTemporaryDir temporary(QDir(args[1]).filePath("chat-cache-XXXXXX"));
         require(temporary.isValid(), "Owned cache root failed");
         const QDir dir(temporary.path());
+        verify_shared_cache_views(dir);
         const QString scope = "[\"project\",\"tcp\",\"cache-fixture.invalid\",8787,\"\",\"entered-alias\"]";
         const auto appRoot = dir.filePath(QStringLiteral("\u7528\u6237\u6570\u636e"));
         const auto cwd = dir.filePath(QStringLiteral("\u65e7\u76ee\u5f55"));

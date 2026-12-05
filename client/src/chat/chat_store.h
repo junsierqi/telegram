@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <iosfwd>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -109,12 +110,22 @@ struct DeliverySnapshot {
 // by mutations. Presentation, network clients and GUI ownership live elsewhere.
 class ChatStore {
 public:
+    ChatStore() = default;
+    ChatStore(const ChatStore& other);
+    ChatStore& operator=(const ChatStore& other);
+    ChatStore(ChatStore&& other) = default;
+    ChatStore& operator=(ChatStore&& other) noexcept = default;
+
+    // Explicitly share account data, starting an unselected, inactive view.
+    // Ordinary copies remain independent value snapshots. Adapters serialize
+    // mutations and invalidate views before replacing the account owner.
+    [[nodiscard]] ChatStore fork_view();
     void apply_group_member_tags(const std::string& conversation_id, const backend::GroupMemberTagSnapshot& tags);
     void clear();
     void set_account_scope(std::string scope);
-    [[nodiscard]] const std::string& account_scope() const noexcept { return account_scope_; }
+    [[nodiscard]] const std::string& account_scope() const noexcept { return account_data().account_scope; }
     void set_current_user(std::string user_id);
-    [[nodiscard]] const std::string& current_user_id() const { return current_user_id_; }
+    [[nodiscard]] const std::string& current_user_id() const { return account_data().current_user_id; }
     void set_selected_conversation(std::string conversation_id);
     void set_selected_read_active(bool active);
     [[nodiscard]] bool selected_read_active() const noexcept { return selected_read_active_; }
@@ -180,7 +191,7 @@ public:
     [[nodiscard]] const Conversation* selected_conversation() const;
     [[nodiscard]] std::vector<Conversation> conversations() const;
     // Borrowed UI-thread view; invalidated by store mutations. Avoids copying message histories for badge ticks.
-    [[nodiscard]] const std::vector<Conversation>& conversation_view() const noexcept { return conversations_; }
+    [[nodiscard]] const std::vector<Conversation>& conversation_view() const noexcept { return account_data().conversations; }
     [[nodiscard]] std::vector<Conversation> filtered_conversations(const std::string& query) const;
     [[nodiscard]] std::vector<MessageSearchResult> search_selected_messages(const std::string& query) const;
     // Canonical facts and the stable adapter vocabulary for known messages.
@@ -215,13 +226,24 @@ private:
                            const std::string& reader_user_id,
                            const std::string& last_read_message_id);
 
-    std::string account_scope_;
-    std::string current_user_id_;
+    struct AccountData {
+        std::string account_scope;
+        std::string current_user_id;
+        int local_message_counter = 0;
+        std::vector<Conversation> conversations;
+        std::unordered_map<std::string, std::unordered_set<std::string>> deleted_message_ids;
+    };
+    AccountData& account_data() noexcept {
+        return shared_data_ ? *shared_data_ : owned_data_;
+    }
+    const AccountData& account_data() const noexcept {
+        return shared_data_ ? *shared_data_ : owned_data_;
+    }
+
+    AccountData owned_data_;
+    std::shared_ptr<AccountData> shared_data_;
     std::string selected_conversation_id_;
     bool selected_read_active_ {true};
-    int local_message_counter_ {0};
-    std::vector<Conversation> conversations_;
-    std::unordered_map<std::string,std::unordered_set<std::string>> deleted_message_ids_;
 };
 
 }  // namespace telegram_like::client::chat

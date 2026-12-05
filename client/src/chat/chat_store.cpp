@@ -334,24 +334,50 @@ Message message_from_result(const std::string& conversation_id,
 
 }  // namespace
 
+ChatStore::ChatStore(const ChatStore& other)
+    : owned_data_(other.account_data()), selected_conversation_id_(other.selected_conversation_id_),
+      selected_read_active_(other.selected_read_active_) {
+}
+
+ChatStore& ChatStore::operator=(const ChatStore& other) {
+    if (this != &other) {
+        ChatStore copy(other);
+        *this = std::move(copy);
+    }
+    return *this;
+}
+
+ChatStore ChatStore::fork_view() {
+    static_assert(std::is_nothrow_move_assignable_v<AccountData>);
+    if (!shared_data_) {
+        auto shared = std::make_shared<AccountData>();
+        *shared = std::move(owned_data_);
+        shared_data_ = std::move(shared);
+    }
+    ChatStore view;
+    view.shared_data_ = shared_data_;
+    view.selected_read_active_ = false;
+    return view;
+}
+
 void ChatStore::clear() {
-    current_user_id_.clear();
-    conversations_.clear();
-    deleted_message_ids_.clear();
+    account_data().current_user_id.clear();
+    account_data().conversations.clear();
+    account_data().deleted_message_ids.clear();
     selected_conversation_id_.clear();
-    local_message_counter_ = 0;
+    account_data().local_message_counter = 0;
 }
 
 void ChatStore::set_account_scope(std::string scope) {
-    if (account_scope_ != scope) {
+    if (account_data().account_scope != scope) {
         clear();
-        account_scope_ = std::move(scope);
+        account_data().account_scope = std::move(scope);
     }
 }
 
 void ChatStore::set_current_user(std::string user_id) {
-    if (!current_user_id_.empty() && current_user_id_ != user_id) clear();
-    current_user_id_ = std::move(user_id);
+    if (!account_data().current_user_id.empty() && account_data().current_user_id != user_id) clear();
+    account_data().current_user_id = std::move(user_id);
 }
 
 void ChatStore::set_selected_read_active(bool active) {
@@ -364,10 +390,10 @@ void ChatStore::set_selected_read_active(bool active) {
 void ChatStore::set_selected_conversation(std::string conversation_id) {
     selected_conversation_id_ = std::move(conversation_id);
     if (!selected_conversation_id_.empty()) {
-        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+        auto selected = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) {
+        if (selected != account_data().conversations.end()) {
             if (selected_read_active_) selected->unread_count = 0;
         } else selected_conversation_id_.clear();
     }
@@ -384,13 +410,13 @@ void ChatStore::ensure_local_conversation(
 
 void ChatStore::apply_sync(const backend::SyncResult& sync) {
     std::unordered_map<std::string, std::vector<Message>> local_pending;
-    for (const auto& conversation : conversations_) {
-        auto pending = owned_local_pending(conversation, current_user_id_);
+    for (const auto& conversation : account_data().conversations) {
+        auto pending = owned_local_pending(conversation, account_data().current_user_id);
         if (!pending.empty()) {
             local_pending.emplace(conversation.conversation_id, std::move(pending));
         }
     }
-    conversations_.clear();
+    account_data().conversations.clear();
     for (const auto& source : sync.conversations) {
         Conversation conversation;
         conversation.conversation_id = source.conversation_id;
@@ -419,18 +445,18 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
             conversation.last_message_id = conversation.messages.back().message_id;
         }
         if (const auto pending = local_pending.find(conversation.conversation_id); pending != local_pending.end()) {
-            append_local_pending(conversation, pending->second, deleted_message_ids_);
+            append_local_pending(conversation, pending->second, account_data().deleted_message_ids);
         }
-        conversations_.push_back(std::move(conversation));
+        account_data().conversations.push_back(std::move(conversation));
     }
-    if (selected_conversation_id_.empty() && !conversations_.empty()) {
-        selected_conversation_id_ = conversations_.front().conversation_id;
+    if (selected_conversation_id_.empty() && !account_data().conversations.empty()) {
+        selected_conversation_id_ = account_data().conversations.front().conversation_id;
     }
     if (!selected_conversation_id_.empty()) {
-        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+        auto selected = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) {
+        if (selected != account_data().conversations.end()) {
             if (selected_read_active_) selected->unread_count = 0;
         } else selected_conversation_id_.clear();
     }
@@ -442,13 +468,13 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         return;
     }
     for (const auto& id : sync.removed_conversation_ids) {
-        std::erase_if(conversations_, [&](const auto& conversation) { return conversation.conversation_id == id; });
+        std::erase_if(account_data().conversations, [&](const auto& conversation) { return conversation.conversation_id == id; });
         if (selected_conversation_id_ == id) selected_conversation_id_.clear();
     }
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
         const auto pending = source.full_snapshot
-            ? owned_local_pending(conversation, current_user_id_) : std::vector<Message>{};
+            ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
         if (source.full_snapshot) {
             conversation = Conversation{};
             conversation.conversation_id = source.conversation_id;
@@ -509,16 +535,16 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                 conversation.sync_version = change.version;
             }
         }
-        append_local_pending(conversation, pending, deleted_message_ids_);
+        append_local_pending(conversation, pending, account_data().deleted_message_ids);
     }
-    if (selected_conversation_id_.empty() && !conversations_.empty()) {
-        selected_conversation_id_ = conversations_.front().conversation_id;
+    if (selected_conversation_id_.empty() && !account_data().conversations.empty()) {
+        selected_conversation_id_ = account_data().conversations.front().conversation_id;
     }
     if (!selected_conversation_id_.empty()) {
-        auto selected = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+        auto selected = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& conversation) {
             return conversation.conversation_id == selected_conversation_id_;
         });
-        if (selected != conversations_.end()) {
+        if (selected != account_data().conversations.end()) {
             if (selected_read_active_) selected->unread_count = 0;
         } else selected_conversation_id_.clear();
     }
@@ -566,10 +592,10 @@ void ChatStore::apply_history_page(const backend::SyncResult& sync) {
 
 void ChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result) {
     if (!result.ok) return;
-    const auto conversation = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& value) {
+    const auto conversation = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& value) {
         return value.conversation_id == result.conversation_id;
     });
-    if (conversation == conversations_.end()) return;
+    if (conversation == account_data().conversations.end()) return;
     auto& messages = conversation->messages;
     std::erase_if(messages, [](const auto& message) {
         const bool owned_intent = backend::valid_text_send_request_id(message.send_request_id) &&
@@ -577,7 +603,7 @@ void ChatStore::apply_scheduled_snapshot(const backend::ScheduledMessagesResult&
         return message.scheduled && !owned_intent;
     });
     for (const auto& incoming : result.messages) {
-        if (!incoming.scheduled || incoming.deleted || incoming.sender_user_id != current_user_id_ || incoming.message_id.empty()) continue;
+        if (!incoming.scheduled || incoming.deleted || incoming.sender_user_id != account_data().current_user_id || incoming.message_id.empty()) continue;
         const auto exists = std::find_if(messages.begin(), messages.end(), [&](const auto& current) {
             return current.message_id == incoming.message_id;
         });
@@ -598,8 +624,8 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
                                                   const backend::TextFormatting& formatting) {
     Message message;
     message.conversation_id = conversation_id;
-    message.message_id = next_local_message_id(local_message_counter_, conversations_, deleted_message_ids_);
-    message.sender_user_id = current_user_id_;
+    message.message_id = next_local_message_id(account_data().local_message_counter, account_data().conversations, account_data().deleted_message_ids);
+    message.sender_user_id = account_data().current_user_id;
     message.text = text;
     message.reply_to_message_id = reply_to_message_id;
     message.formatting = formatting;
@@ -611,7 +637,7 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
 
 std::string ChatStore::add_pending_text_send(const std::string& conversation_id, const std::string& text,
     const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
-    if (current_user_id_.empty() || conversation_id.empty() || text.empty() ||
+    if (account_data().current_user_id.empty() || conversation_id.empty() || text.empty() ||
         !backend::valid_message_send_options(options)) {
         return {};
     }
@@ -625,7 +651,7 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
                 encoded << std::setw(8) << static_cast<std::uint32_t>(random());
             }
             const auto candidate = encoded.str();
-            const bool used = std::any_of(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+            const bool used = std::any_of(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& peer) {
                 return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
                     return message.send_request_id == candidate;
                 });
@@ -655,18 +681,18 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
 
 std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& conversation_id,
     const std::string& local_message_id) const {
-    const auto peer = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& conversation) {
+    const auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& conversation) {
         return conversation.conversation_id == conversation_id;
     });
-    if (peer == conversations_.end()) {
+    if (peer == account_data().conversations.end()) {
         return {};
     }
     const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& candidate) {
         return candidate.message_id == local_message_id;
     });
     if (message == peer->messages.end() || message->deleted || message->text.empty() ||
-        message->message_id.rfind("local_", 0) != 0 || message->sender_user_id != current_user_id_ ||
-        current_user_id_.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
+        message->message_id.rfind("local_", 0) != 0 || message->sender_user_id != account_data().current_user_id ||
+        account_data().current_user_id.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
         (message->delivery_state != "pending" && message->delivery_state != "failed") ||
         !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
         message->contact_card || message->poll || message->checklist || message->call_action ||
@@ -716,8 +742,8 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     }
     Message message;
     message.conversation_id = conversation_id;
-    message.message_id = next_local_message_id(local_message_counter_, conversations_, deleted_message_ids_);
-    message.sender_user_id = current_user_id_;
+    message.message_id = next_local_message_id(account_data().local_message_counter, account_data().conversations, account_data().deleted_message_ids);
+    message.sender_user_id = account_data().current_user_id;
     message.text = caption;
     message.created_at_ms = created_at_ms > 0 ? created_at_ms : now_ms();
     message.delivery_state = "pending";
@@ -739,7 +765,7 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
                                                const std::string& local_message_id,
                                                const backend::MessageResult& message) {
     if (!message.ok) return;
-    if (!message.request_id.empty() && std::none_of(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+    if (!message.request_id.empty() && std::none_of(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& peer) {
             return peer.conversation_id == conversation_id;
         })) {
         return;
@@ -749,7 +775,7 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
         return m.message_id == local_message_id;
     });
     if (it != conversation.messages.end() && !it->send_request_id.empty()) {
-        if (it->deleted || it->sender_user_id != current_user_id_ ||
+        if (it->deleted || it->sender_user_id != account_data().current_user_id ||
             (it->delivery_state != "pending" && it->delivery_state != "failed") ||
             message.request_id != it->send_request_id || message.sender_user_id != it->sender_user_id ||
             message.conversation_id != conversation_id || message.message_id.empty()) {
@@ -794,17 +820,17 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
 void ChatStore::fail_pending_message(const std::string& conversation_id,
                                      const std::string& local_message_id,
                                      const std::string& error) {
-    const auto conversation = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+    const auto conversation = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& peer) {
         return peer.conversation_id == conversation_id;
     });
-    if (conversation == conversations_.end()) {
+    if (conversation == account_data().conversations.end()) {
         return;
     }
     const auto message = std::find_if(conversation->messages.begin(), conversation->messages.end(), [&](const auto& value) {
         return value.message_id == local_message_id;
     });
     if (message == conversation->messages.end() || message->deleted ||
-        (!message->send_request_id.empty() && message->sender_user_id != current_user_id_)) {
+        (!message->send_request_id.empty() && message->sender_user_id != account_data().current_user_id)) {
         return;
     }
     message->delivery_state = "failed";
@@ -825,10 +851,10 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         if (update.removed) {
             changed.removed_conversation_ids.push_back(update.conversation_id);
         } else if (update.conversation && update.conversation->conversation_id == update.conversation_id) {
-            const auto existing = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& peer) {
+            const auto existing = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& peer) {
                 return peer.conversation_id == update.conversation_id;
             });
-            if (existing != conversations_.end() && update.conversation->version < existing->sync_version) return;
+            if (existing != account_data().conversations.end() && update.conversation->version < existing->sync_version) return;
             changed.conversations.push_back(*update.conversation);
         }
         apply_incremental_sync(changed);
@@ -909,7 +935,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         message.forwarded_from_message_id = string_or_empty(*fields, "forwarded_from_message_id");
         message.forwarded_from_sender_user_id = string_or_empty(*fields, "forwarded_from_sender_user_id");
         message.forwarded_from_name = string_or_empty(*fields, "forwarded_from_name");
-        const bool unread = message.sender_user_id != current_user_id_
+        const bool unread = message.sender_user_id != account_data().current_user_id
                          && (conversation_id != selected_conversation_id_ || !selected_read_active_);
         upsert_message(std::move(message), unread);
         return;
@@ -953,13 +979,13 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         if (!identifiers.contains(string_or_empty(fields, "message_id"))) {
             return;
         }
-        const auto peer = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& item) {
+        const auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& item) {
             return item.conversation_id == conversation_id;
         });
-        if (peer == conversations_.end()) {
+        if (peer == account_data().conversations.end()) {
             return;
         }
-        auto& deleted = deleted_message_ids_[conversation_id];
+        auto& deleted = account_data().deleted_message_ids[conversation_id];
         deleted.insert(identifiers.begin(), identifiers.end());
         for (auto& item : peer->messages) {
             if (identifiers.contains(item.message_id)) {
@@ -1047,20 +1073,20 @@ const std::string& ChatStore::selected_conversation_id() const noexcept {
 }
 
 const Conversation* ChatStore::selected_conversation() const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == selected_conversation_id_;
     });
-    return it == conversations_.end() ? nullptr : &*it;
+    return it == account_data().conversations.end() ? nullptr : &*it;
 }
 
 std::vector<Conversation> ChatStore::conversations() const {
-    return conversations_;
+    return account_data().conversations;
 }
 
 std::vector<Conversation> ChatStore::filtered_conversations(const std::string& query) const {
-    if (query.empty()) return conversations_;
+    if (query.empty()) return account_data().conversations;
     std::vector<Conversation> matches;
-    for (const auto& conversation : conversations_) {
+    for (const auto& conversation : account_data().conversations) {
         bool matched = contains_case_insensitive(conversation.conversation_id, query)
                     || contains_case_insensitive(conversation.title, query);
         for (const auto& user_id : conversation.participant_user_ids) {
@@ -1097,17 +1123,17 @@ std::vector<MessageSearchResult> ChatStore::search_selected_messages(const std::
 
 DeliverySnapshot ChatStore::delivery_state(const std::string& conversation_id,
                                               const std::string& message_id) const {
-    const auto conversation=std::find_if(conversations_.begin(),conversations_.end(),
+    const auto conversation=std::find_if(account_data().conversations.begin(),account_data().conversations.end(),
         [&](const auto& value){return value.conversation_id==conversation_id;});
-    if(conversation==conversations_.end())return {};
+    if(conversation==account_data().conversations.end())return {};
     const auto message=std::find_if(conversation->messages.begin(),conversation->messages.end(),
         [&](const auto& value){return value.message_id==message_id;});
     if(message==conversation->messages.end())return {};
     DeliverySnapshot result;
-    if(message->sender_user_id!=current_user_id_)result.state=DeliveryState::Received;
+    if(message->sender_user_id!=account_data().current_user_id)result.state=DeliveryState::Received;
     else if(message->delivery_state=="pending")result.state=DeliveryState::Pending;
     else if(message->delivery_state=="failed")result.state=DeliveryState::Failed;
-    else {result.readers=readers_for(*conversation,*message,current_user_id_);result.state=result.readers.empty()?DeliveryState::Sent:DeliveryState::Read;}
+    else {result.readers=readers_for(*conversation,*message,account_data().current_user_id);result.state=result.readers.empty()?DeliveryState::Sent:DeliveryState::Read;}
     return result;
 }
 
@@ -1125,37 +1151,37 @@ std::string ChatStore::delivery_tick(const std::string& conversation_id,
 
 
 std::string ChatStore::last_message_id(const std::string& conversation_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    return it == conversations_.end() ? std::string {} : it->last_message_id;
+    return it == account_data().conversations.end() ? std::string {} : it->last_message_id;
 }
 
 std::string ChatStore::last_history_message_id(const std::string& conversation_id) const {
-    const auto peer=std::find_if(conversations_.begin(),conversations_.end(),[&](const auto& value) { return value.conversation_id==conversation_id; });
-    if(peer!=conversations_.end()) for(auto message=peer->messages.rbegin();message!=peer->messages.rend();++message) if(!message->scheduled && !message->deleted && !message->message_id.empty() && message->message_id.rfind("local_",0)!=0 && message->delivery_state!="pending" && message->delivery_state!="failed") return message->message_id;
+    const auto peer=std::find_if(account_data().conversations.begin(),account_data().conversations.end(),[&](const auto& value) { return value.conversation_id==conversation_id; });
+    if(peer!=account_data().conversations.end()) for(auto message=peer->messages.rbegin();message!=peer->messages.rend();++message) if(!message->scheduled && !message->deleted && !message->message_id.empty() && message->message_id.rfind("local_",0)!=0 && message->delivery_state!="pending" && message->delivery_state!="failed") return message->message_id;
     return {};
 }
 
 std::string ChatStore::history_next_before_message_id(const std::string& conversation_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    return it == conversations_.end() ? std::string {} : it->history_next_before_message_id;
+    return it == account_data().conversations.end() ? std::string {} : it->history_next_before_message_id;
 }
 
 bool ChatStore::history_has_more(const std::string& conversation_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    return it != conversations_.end() && it->history_has_more;
+    return it != account_data().conversations.end() && it->history_has_more;
 }
 
 std::string ChatStore::latest_attachment_id(const std::string& conversation_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    if (it == conversations_.end()) return {};
+    if (it == account_data().conversations.end()) return {};
     for (auto message = it->messages.rbegin(); message != it->messages.rend(); ++message) {
         if (!message->attachment_id.empty()) return message->attachment_id;
     }
@@ -1163,10 +1189,10 @@ std::string ChatStore::latest_attachment_id(const std::string& conversation_id) 
 }
 
 std::string ChatStore::latest_attachment_filename(const std::string& conversation_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    if (it == conversations_.end()) return {};
+    if (it == account_data().conversations.end()) return {};
     for (auto message = it->messages.rbegin(); message != it->messages.rend(); ++message) {
         if (!message->attachment_id.empty() && !message->filename.empty()) return message->filename;
     }
@@ -1175,10 +1201,10 @@ std::string ChatStore::latest_attachment_filename(const std::string& conversatio
 
 std::string ChatStore::attachment_filename(const std::string& conversation_id,
                                                   const std::string& attachment_id) const {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    if (it == conversations_.end()) return {};
+    if (it == account_data().conversations.end()) return {};
     for (auto message = it->messages.rbegin(); message != it->messages.rend(); ++message) {
         if (message->attachment_id == attachment_id && !message->filename.empty()) {
             return message->filename;
@@ -1189,7 +1215,7 @@ std::string ChatStore::attachment_filename(const std::string& conversation_id,
 
 std::vector<backend::SyncCursor> ChatStore::sync_cursors() const {
     std::vector<backend::SyncCursor> cursors;
-    for (const auto& conversation : conversations_) {
+    for (const auto& conversation : account_data().conversations) {
         if (!conversation.conversation_id.empty()) {
             cursors.push_back(backend::SyncCursor {
                 .conversation_id = conversation.conversation_id,
@@ -1215,15 +1241,15 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
     out << "{";
     out << "\"version\":2,";
     out << "\"account_scope\":";
-    write_string(out, account_scope_);
+    write_string(out, account_data().account_scope);
     out << ",";
     out << "\"current_user_id\":";
-    write_string(out, current_user_id_);
+    write_string(out, account_data().current_user_id);
     out << ",\"selected_conversation_id\":";
     write_string(out, selected_conversation_id_);
     out << ",\"conversations\":[";
-    for (std::size_t ci = 0; ci < conversations_.size(); ++ci) {
-        const auto& conversation = conversations_[ci];
+    for (std::size_t ci = 0; ci < account_data().conversations.size(); ++ci) {
+        const auto& conversation = account_data().conversations[ci];
         if (ci > 0) out << ",";
         out << "{";
         out << "\"conversation_id\":";
@@ -1270,7 +1296,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         out << ",\"archived\":" << (conversation.archived ? "true" : "false");
         out << ",\"muted_until_ms\":" << conversation.muted_until_ms;
         out << ",\"deleted_message_ids\":[";
-        if(const auto known=deleted_message_ids_.find(conversation.conversation_id);known!=deleted_message_ids_.end()) {
+        if(const auto known=account_data().deleted_message_ids.find(conversation.conversation_id);known!=account_data().deleted_message_ids.end()) {
             std::vector<std::string> ids(known->second.begin(),known->second.end()); std::sort(ids.begin(),ids.end());
             bool first=true; for(const auto& id:ids) { if(!first) out << ","; first=false; write_string(out,id); }
         }
@@ -1424,7 +1450,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     }
     const auto& object = *root.as_object();
     const auto saved_scope = string_or_empty(object, "account_scope");
-    if (!account_scope_.empty() && saved_scope != account_scope_) {
+    if (!account_data().account_scope.empty() && saved_scope != account_data().account_scope) {
         if (error) {
             *error = "cache_scope_mismatch";
         }
@@ -1432,8 +1458,8 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     }
     // Decode without changing the published model, including invisible deletion state.
     ChatStore decoded;
-    decoded.deleted_message_ids_ = deleted_message_ids_;
-    decoded.local_message_counter_ = local_message_counter_;
+    decoded.account_data().deleted_message_ids = account_data().deleted_message_ids;
+    decoded.account_data().local_message_counter = account_data().local_message_counter;
     decoded.selected_read_active_ = selected_read_active_;
     std::vector<Conversation> loaded;
     std::unordered_set<std::string> send_request_ids;
@@ -1478,7 +1504,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             if (const auto* deleted = find_member(conv_object, "deleted_message_ids"); deleted && deleted->is_array()) {
                 for (const auto& id : *deleted->as_array()) {
                     if (id.is_string() && !id.as_string()->empty()) {
-                        decoded.deleted_message_ids_[conversation.conversation_id].insert(*id.as_string());
+                        decoded.account_data().deleted_message_ids[conversation.conversation_id].insert(*id.as_string());
                     }
                 }
             }
@@ -1556,7 +1582,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         if (!value ||
                             (!value->empty() &&
                              (!backend::valid_text_send_request_id(*value) || saved_user.empty() ||
-                              (!current_user_id_.empty() && current_user_id_ != saved_user) ||
+                              (!account_data().current_user_id.empty() && account_data().current_user_id != saved_user) ||
                               message.sender_user_id != saved_user || message.deleted || message.text.empty() ||
                               message.conversation_id != conversation.conversation_id ||
                               message.message_id.rfind("local_", 0) != 0 ||
@@ -1591,46 +1617,50 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
         }
     }
 
-    decoded.conversations_ = std::move(loaded);
-    decoded.account_scope_ = saved_scope;
-    decoded.current_user_id_ = string_or_empty(object, "current_user_id");
+    decoded.account_data().conversations = std::move(loaded);
+    decoded.account_data().account_scope = saved_scope;
+    decoded.account_data().current_user_id = string_or_empty(object, "current_user_id");
     // Legacy snapshots carry local IDs but no allocator state. Recover only
     // representable numbers; opaque IDs remain unchanged and collision-checked.
-    for (const auto& conversation : decoded.conversations_) {
+    for (const auto& conversation : decoded.account_data().conversations) {
         for (const auto& message : conversation.messages) {
-            recover_local_message_counter(decoded.local_message_counter_, message.message_id);
+            recover_local_message_counter(decoded.account_data().local_message_counter, message.message_id);
         }
     }
-    for (const auto& entry : decoded.deleted_message_ids_) {
+    for (const auto& entry : decoded.account_data().deleted_message_ids) {
         for (const auto& id : entry.second) {
-            recover_local_message_counter(decoded.local_message_counter_, id);
+            recover_local_message_counter(decoded.account_data().local_message_counter, id);
         }
     }
     decoded.selected_conversation_id_ = string_or_empty(object, "selected_conversation_id");
-    if (decoded.selected_conversation_id_.empty() && !decoded.conversations_.empty()) {
-        decoded.selected_conversation_id_ = decoded.conversations_.front().conversation_id;
+    if (decoded.selected_conversation_id_.empty() && !decoded.account_data().conversations.empty()) {
+        decoded.selected_conversation_id_ = decoded.account_data().conversations.front().conversation_id;
     }
     static_assert(std::is_nothrow_move_assignable_v<ChatStore>);
-    *this = std::move(decoded);
+    static_assert(std::is_nothrow_move_assignable_v<AccountData>);
+    // Preserve explicitly shared account bindings while committing atomically.
+    account_data() = std::move(decoded.account_data());
+    selected_conversation_id_ = std::move(decoded.selected_conversation_id_);
+    selected_read_active_ = decoded.selected_read_active_;
     return true;
 }
 
 Conversation& ChatStore::ensure_conversation(const std::string& conversation_id) {
-    auto it = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& c) {
+    auto it = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& c) {
         return c.conversation_id == conversation_id;
     });
-    if (it != conversations_.end()) return *it;
+    if (it != account_data().conversations.end()) return *it;
 
     Conversation conversation;
     conversation.conversation_id = conversation_id;
-    conversations_.push_back(std::move(conversation));
-    return conversations_.back();
+    account_data().conversations.push_back(std::move(conversation));
+    return account_data().conversations.back();
 }
 
 void ChatStore::preserve_message_deletion(Message& message) {
     if(message.message_id.empty()) return;
-    if(message.deleted) deleted_message_ids_[message.conversation_id].insert(message.message_id);
-    else if(const auto known=deleted_message_ids_.find(message.conversation_id);known!=deleted_message_ids_.end() && known->second.contains(message.message_id)) message.deleted=true;
+    if(message.deleted) account_data().deleted_message_ids[message.conversation_id].insert(message.message_id);
+    else if(const auto known=account_data().deleted_message_ids.find(message.conversation_id);known!=account_data().deleted_message_ids.end() && known->second.contains(message.message_id)) message.deleted=true;
     if(message.deleted) {
         message.send_request_id.clear();
         message.text.clear();
@@ -1672,9 +1702,9 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
 
 void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const std::string& message_id,
                                   backend::PollSnapshot poll) {
-    auto peer = std::find_if(conversations_.begin(), conversations_.end(),
+    auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
         [&](const auto& item) { return item.conversation_id == conversation_id; });
-    if (peer == conversations_.end()) return;
+    if (peer == account_data().conversations.end()) return;
     auto message = std::find_if(peer->messages.begin(), peer->messages.end(),
         [&](const auto& item) { return item.message_id == message_id; });
     if (message == peer->messages.end() || message->deleted) return;
@@ -1713,16 +1743,16 @@ void ChatStore::apply_poll_update(const backend::PollActionResult& update) {
     message.filename = update.filename;
     message.mime_type = update.mime_type;
     message.size_bytes = update.size_bytes;
-    const bool unread = message.sender_user_id != current_user_id_
+    const bool unread = message.sender_user_id != account_data().current_user_id
         && (message.conversation_id != selected_conversation_id_ || !selected_read_active_);
     upsert_message(std::move(message), unread);
 }
 
 void ChatStore::apply_checklist_snapshot(const std::string& conversation_id, const std::string& message_id,
                                        backend::ChecklistSnapshot checklist) {
-    auto peer = std::find_if(conversations_.begin(), conversations_.end(),
+    auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
         [&](const auto& item) { return item.conversation_id == conversation_id; });
-    if (peer == conversations_.end()) return;
+    if (peer == account_data().conversations.end()) return;
     auto message = std::find_if(peer->messages.begin(), peer->messages.end(),
         [&](const auto& item) { return item.message_id == message_id; });
     if (message == peer->messages.end() || message->deleted) return;
@@ -1737,9 +1767,9 @@ void ChatStore::apply_checklist_update(const std::string& conversation_id, const
 
 void ChatStore::apply_message_deleted(const std::string& conversation_id,const std::string& message_id) {
     if(message_id.empty()) return;
-    auto peer=std::find_if(conversations_.begin(),conversations_.end(),[&](const auto& p) { return p.conversation_id==conversation_id; });
-    if(peer==conversations_.end()) return;
-    deleted_message_ids_[conversation_id].insert(message_id);
+    auto peer=std::find_if(account_data().conversations.begin(),account_data().conversations.end(),[&](const auto& p) { return p.conversation_id==conversation_id; });
+    if(peer==account_data().conversations.end()) return;
+    account_data().deleted_message_ids[conversation_id].insert(message_id);
     auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return m.message_id==message_id; });
     if(found!=peer->messages.end()) { found->deleted=true; preserve_message_deletion(*found); }
 }
@@ -1755,10 +1785,10 @@ void ChatStore::apply_conversation_flags(const std::string& conversation_id,
 }
 
 void ChatStore::apply_group_member_tags(const std::string& conversation_id, const backend::GroupMemberTagSnapshot& tags) {
-    const auto conversation = std::find_if(conversations_.begin(), conversations_.end(), [&](const auto& item) {
+    const auto conversation = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& item) {
         return item.conversation_id == conversation_id;
     });
-    if (conversation != conversations_.end() && tags.revision >= conversation->group_member_tags.revision)
+    if (conversation != account_data().conversations.end() && tags.revision >= conversation->group_member_tags.revision)
         conversation->group_member_tags = tags;
 }
 
@@ -1799,7 +1829,7 @@ void ChatStore::mark_conversation_read(const std::string& conversation_id,
     if (conversation_id.empty() || message_id.empty()) return;
     auto& conversation = ensure_conversation(conversation_id);
     conversation.unread_count = 0;
-    apply_read_marker(conversation_id, current_user_id_, message_id);
+    apply_read_marker(conversation_id, account_data().current_user_id, message_id);
 }
 
 void ChatStore::apply_reaction_summary(const std::string& conversation_id,
