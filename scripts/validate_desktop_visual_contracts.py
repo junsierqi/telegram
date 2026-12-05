@@ -18,17 +18,14 @@ if __package__:
     from . import validate_desktop_image_diff as pixels
 else:
     import validate_desktop_image_diff as pixels
-
 if __package__:
     from . import validate_desktop_reference_map as references
 else:
     import validate_desktop_reference_map as references
-
 if __package__:
     from .validate_desktop_gui_smoke import validate_native_capture_geometry
 else:
     from validate_desktop_gui_smoke import validate_native_capture_geometry
-
 
 
 def png(path: Path, width: int, height: int, rgba: bytes) -> None:

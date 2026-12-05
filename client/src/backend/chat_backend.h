@@ -2,11 +2,11 @@
 
 #include "backend/backend_models.h"
 #include "backend/push_subscriptions.h"
+#include "privacy/account_inactivity.h"
 #include "backend/message_send_options.h"
 #include "backend/text_send_operation.h"
 #include "media/gif_catalog.h"
 #include "media/sticker_catalog.h"
-#include "privacy/account_inactivity.h"
 #include <cstddef>
 #include <functional>
 #include <memory>

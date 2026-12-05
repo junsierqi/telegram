@@ -1,5 +1,8 @@
 # Desktop UI trace — TASK-5 / REQ-5
 
+> 当前执行与整页验收以 [桌面 UI 交付计划](desktop-ui-delivery-plan.md) 为准：全量功能轮 → 全量布局轮；随后 Python 服务端，再移动端。本文为历史局部证据，不能推断整页或整体已完成。
+
+
 ### Pass520: Quick Replies primary and shortcut naming (partial REQ-9)
 
 TASK-8 implements the source Quick Replies primary and native shortcut-name dialog. This is a partial REQ-9 checkpoint with no requirement coverage; the shared rich template-message editor is the next dependent frontend task. The Business entry now opens the primary, with the original100px writing.tgs cover and all176frames at1x/2x/3x. Source metadata rows appear in reverse order only when their message count is positive. Empty drafts stay hidden; Add hides at the limit of100 nonempty shortcuts, and nonpremium Add opens the existing native upsell. No authoritative empty server result or saved server template is fabricated.
@@ -4960,3 +4963,15 @@ Pass530 / TASK-18 (partial REQ-9): before-change actual embedded Full panel at a
 Pass530 strict2x grid exposed a separate coordinate defect: parent anchor430 became431 after global-coordinate roundtrip, giving323px versus source322px. The metadata/failure is retained. Embedded Full QWidget anchors in their own parent hierarchy now pass a direct local rectangle by value through private showAtImpl; explicit global-QRect entry and unrelated windows/other modes retain global behavior. Ordinary policy stays278/640/.75 while its same Full widget-anchor rounding defect is corrected too. Tests cover both APIs and nested ancestry without tolerance. Protected non-emoji suffix now starts at DesktopCaption, covering the entire intended EmojiPanel implementation while preserving caption/input/worker bytes.
 
 Pass530 whole-host inspection found the selector detached to the main window right edge despite correct isolated surface/height. Source chain confirms content ownership: IntroWidget::contentGeometry removes topbar, _wrap uses it, its scroll parent is passed by ShortcutMessages to ComposeControls, whose panelsParent defaults to that content parent. Template selector now belongs to NativeBusinessTemplateEditor below header, not modal_host root. The old root-owner fixture was incorrect and now requires editor ownership plus strict page/header/container bounds and a source equation relative to actual content owner. Whole-host frames remain mandatory; separate surface grabs alone missed this real placement defect. No ordinary selector or other-mode ownership changes.
+
+
+### Pass531 — template message selection (partial REQ-9, pending verification)
+
+Pinned Telegram7.4.4 ShortcutMessages explicitly enables multi-selection for confirmed messages and exports delete-only selected item capabilities. Info TopBar supplies clear/count/delete, with the source `lng_forum_messages` title and `lng_selected_delete_sure` confirmation. The preview now adds Select to template text context menus, ordered ID selection with native selected outgoing palette, pointer toggling, clear/Escape and selected header. Batch delete uses one guarded atomic preview mutation; empty/duplicate/missing IDs reject without partial writes. Confirmation binds revision and selected IDs. Cancel/error/stale paths preserve data and selection; ACK reconciles history and parent counts.
+
+| Trace | Source | Implementation | Verification |
+|---|---|---|---|
+| I-T19-select | ShortcutMessages::listAllowsMultiSelect/listSelectionChanged | NativeTemplateHistory stable IDs and Main Select/header/pointer | Pending actual component/Main checks |
+| S-T19-delete | Info TopBar delete capability and confirmDeleteSelected | Native confirmation and isolated DeleteMessages all-or-nothing ACK | Pending cancel/error/stale/ACK and ordinary-store fingerprint |
+
+Still open: attachments/voice, drag-range/global text selection, full template context inventory and complete source/physical acceptance. Python services/data/persistence, mobile UI/shared backend and official provider are mandatory later phases; this preview is not their implementation. Wallet remains last. Protected user mobile edits and preview process remain outside scope.

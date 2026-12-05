@@ -63,7 +63,9 @@ void verify_parser() {
         require(!parse_notification_rules_event(invalid, "owned-session", "owned-user"),
                 "Malformed or foreign notification event was accepted");
     }
-    const auto inherited_payload = replace(payload, "\"revision\":7", "\"revision\":7,\"category_sounds\":{\"private\":false,\"groups\":true,\"channels\":true}");
+    const auto inherited_payload =
+        replace(payload, "\"revision\":7",
+                "\"revision\":7,\"category_sounds\":{\"private\":false,\"groups\":true,\"channels\":true}");
     const auto inherited = parse_notification_rules_event(
         event(replace(inherited_payload, "\"sound_enabled\":false", "\"sound_enabled\":true,\"inherit_sound\":true")),
         "owned-session", "owned-user");
@@ -73,7 +75,8 @@ void verify_parser() {
     for (const auto& invalid : {
              event(replace(inherited_payload, "\"category_sounds\":{", "\"category_sounds\":null,\"ignored\":{")),
              event(replace(inherited_payload, "\"private\":false", "\"private\":null")),
-             event(replace(inherited_payload, "\"sound_enabled\":false", "\"sound_enabled\":false,\"inherit_sound\":null")),
+             event(replace(inherited_payload, "\"sound_enabled\":false",
+                           "\"sound_enabled\":false,\"inherit_sound\":null")),
          }) {
         require(!parse_notification_rules_event(invalid, "owned-session", "owned-user"),
                 "Malformed category/inheritance sound policy was accepted");
@@ -152,8 +155,8 @@ void verify_sdk(const std::string& host, unsigned short port) {
     peer_sound.revision = tones.revision;
     peer_sound.exceptions = {entry};
     tones = reader.notification_rules(peer_sound);
-    require(tones.ok && tones.revision == 3 && tones.exceptions.size() == 1 &&
-                tones.exceptions[0].inherit_sound && !tones.exceptions[0].sound_enabled &&
+    require(tones.ok && tones.revision == 3 && tones.exceptions.size() == 1 && tones.exceptions[0].inherit_sound &&
+                !tones.exceptions[0].sound_enabled &&
                 !tones.conversation_sound_enabled(entry.conversation_id, "private"),
             "SDK lost inherited category no-sound policy");
     entry.inherit_sound = false;

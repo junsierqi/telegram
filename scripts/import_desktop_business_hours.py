@@ -3,6 +3,11 @@ from pathlib import Path
 import argparse,gzip,hashlib,json,os,re,subprocess,tempfile
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/application/business'
 TD='bf4f714036f21c750d535dab199c811b3f9bfdd4'
@@ -54,7 +59,7 @@ def generate(reference,renderer=RENDERER,renderer_repo=RENDERER_REPO):
             assert image.size==(2000*scale,((frames+19)//20)*100*scale) and image.getchannel('A').getextrema()[1]>0
             payload[name]=data;catalog['animation']['atlases'].append(dict(path=name,scale=scale,sha256=digest(data),rgba_sha256=digest(image.tobytes()),size=list(image.size)))
     payload['catalog.json']=(json.dumps(catalog,ensure_ascii=False,indent=2)+'\n').encode()
-    payload['NOTICE.md']=(f'# Business Hours artwork\n\nOriginal Telegram Desktop resources at {TD};GPL-3.0-or-later.\nAll original hours.tgs frames rendered without recoloring or cropping at100px and1x/2x/3x with desktop-app/rlottie {RL}.\nShared renderer source: tools/desktop_assets/security/export.cpp and CMakeLists.txt.\nSource inputs,raw TGS,renderer recipes and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n').encode()
+    payload['NOTICE.md']=(f'# Business Hours artwork\n\nOriginal Telegram Desktop resources at {TD};GPL-3.0-or-later.\nAll original hours.tgs frames rendered without recoloring or cropping at100px and1x/2x/3x with desktop-app/rlottie {RL}.\nShared renderer source: ../security/tools/export.cpp and CMakeLists.txt.\nSource inputs,raw TGS,renderer recipes and atlas/RGBA hashes are recorded in catalog.json.\nSee https://github.com/telegramdesktop/tdesktop/blob/{TD}/LEGAL.\n').encode()
     return payload
 
 def main():
@@ -63,10 +68,10 @@ def main():
     payload=generate(args.reference_root,args.renderer,args.renderer_repo)
     if args.verify_only:
         assert {p.name for p in TARGET.iterdir()if p.is_file()}==set(payload)
-        for name,data in payload.items():assert (TARGET/name).read_bytes()==data,name
+        for name,data in payload.items():assert (desktop_asset_path(TARGET, name)).read_bytes()==data,name
     else:
         TARGET.mkdir(parents=True,exist_ok=True)
-        for name,data in payload.items():(TARGET/name).write_bytes(data)
+        for name,data in payload.items():(desktop_asset_path(TARGET, name)).write_bytes(data)
     print('PASS'if args.verify_only else'Imported','Business Hours original labels/styles/allframes/three scales;source-only')
 if __name__=='__main__':
     if __package__:

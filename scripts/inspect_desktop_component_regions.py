@@ -9,17 +9,14 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-
 if __package__:
     from .validate_desktop_image_diff import read_image, diff_images, _Image
 else:
     from validate_desktop_image_diff import read_image, diff_images, _Image
-
 if __package__:
     from .validate_desktop_reference_map import crop_image, normalize_reference, validate_capture_contract
 else:
     from validate_desktop_reference_map import crop_image, normalize_reference, validate_capture_contract
-
 if __package__:
     from .validate_desktop_gui_smoke import validate_native_capture_geometry
 else:

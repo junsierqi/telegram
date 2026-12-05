@@ -33,8 +33,13 @@ the visible action's font bounds, and editor captures are inspected separately.
 This caller-specific repair preserves loading, unchanged/over-limit enablement,
 service-owned limits and durable save/reload. It does not accept the whole page.
 
-The newer Settings Search implementation and several callback dependencies remain
-in inherited working-tree changes. Exact candidate isolation detected that they
-are absent from the current committed base. Completing and publishing that full
-dependency set, including Email discoverability, is immediate subsequent work;
-this field correction does not claim search alignment is complete.
+Settings Search includes a project-only Email result using static labels and
+scoped recent entry IDs. It opens the existing authenticated owner editor and
+locates the Email row without changing it. No private email value is indexed or
+stored in search recents. Reference preview retains Phone and has no project
+Email result. The actual registration workflow searches, activates and checks
+the owner field, captures search/editor, then continues public username checks.
+The driver requires both result-activation evidence and both PNGs. The complete
+frontend dependency set is published together; preview gift/Stars data remains
+separate from real service acceptance. Whole search registry/FAQ/deep-link and
+whole-page pixel acceptance still require their own source/runtime audit.

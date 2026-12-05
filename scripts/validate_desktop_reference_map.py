@@ -12,7 +12,6 @@ if __package__:
 else:
     from validate_desktop_image_diff import PngImage, diff_images, read_image, _Image
 
-
 REPO = Path(__file__).resolve().parent.parent
 DEFAULT_MAP = REPO / "docs/architecture/desktop-reference-map.json"
 

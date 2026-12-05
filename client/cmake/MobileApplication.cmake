@@ -1,9 +1,11 @@
-# Mobile targets configured from client/src.
+# Included from client/src: retain its source/binary context for stable paths.
+# Mobile Quick/QML UI and Android/iOS or host-preview packaging.
 qt_add_executable(app_mobile
     app_mobile/main.cpp
     app_mobile/mobile_chat_bridge.cpp
     app_mobile/mobile_chat_bridge.h
 )
+# Host-only lifecycle probe exercises the real bridge without opening a GUI.
 if(NOT ANDROID AND NOT TELEGRAM_LIKE_TARGET_IS_IOS)
     add_executable(mobile_request_lifecycle_test
         app_mobile/mobile_request_lifecycle_test.cpp
@@ -14,6 +16,7 @@ if(NOT ANDROID AND NOT TELEGRAM_LIKE_TARGET_IS_IOS)
         client_core chat_client_presentation Qt6::Core Qt6::Qml)
     target_include_directories(mobile_request_lifecycle_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
+
 # AUTOMOC is required for the Q_OBJECT / QML_ELEMENT / Q_INVOKABLE
 # plumbing in mobile_chat_bridge.h; CMake's qt6_extract_metatypes
 # explicitly errors if it's off.
@@ -54,6 +57,9 @@ target_link_libraries(app_mobile
         Qt6::Quick
         Qt6::QuickControls2
 )
+if(TARGET chat_client_animation)
+    target_link_libraries(app_mobile PRIVATE chat_client_animation chat_client_sticker_playback)
+endif()
 target_include_directories(app_mobile PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/app_mobile  # so the qmltyperegistrations.cpp autogen finds <mobile_chat_bridge.h>

@@ -8,6 +8,11 @@ from pathlib import Path
 import subprocess
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 TD = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
@@ -23,10 +28,10 @@ def main():
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root), 'rev-parse', 'HEAD'], text=True).strip() == TD
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     assert manifest['tdesktop_commit'] == TD
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
     for name, side in (('menu/network',24), ('menu/colors',24), ('settings/premium/features/feature_color_names',24), ('dialogs/dialogs_cancel_search',18), ('info/info_back',32), ('menu/payment_email',24), ('settings/photo',24), ('info/edit/links_link',32), ('stickers_reorder',20), ('history_file_download',32), ('menu/submenu_arrow',24), ('menu/export',24), ('menu/clear',24), ('menu/manage',24), ('menu/report',24), ('menu/boosts',24), ('menu/select',24), ('menu/save_image',24), ('menu/download',24), ('info/edit/links_copy',32), ('info/edit/links_share',32), ('info/edit/links_reactivate',32), ('info/edit/links_delete',32), ('info/edit/dotsmini',32), ('info/edit/roundbtn_plus',32), ('qr_mini',24),('limits/boost', 24),('settings/premium/features/feature_wallpaper', 24),('settings/premium/features/feature_custombg', 24),('settings/premium/features/feature_emoji_pack', 24),('settings/premium/features/feature_links2', 24),('settings/premium/features/feature_reactions', 24),('settings/premium/features/feature_status', 24),('settings/premium/features/feature_links', 24),('settings/premium/features/feature_stories', 24),('settings/premium/features/feature_voice', 24),('menu/translate', 24),('settings/premium/features/feature_off_sponsored', 24),('settings/premium/features/feature_color_profile', 24),('settings/premium/features/feature_profile_cover', 24),('info/edit/links_revoked',32)):
         for scale in (1, 2, 3):
@@ -70,7 +75,7 @@ def main():
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons['settings_network'] = 'menu/network'
     icons['settings_account_colors'] = 'menu/colors'
     icons['settings_account_color_pattern'] = 'settings/premium/features/feature_color_names'
@@ -90,7 +95,7 @@ def main():
     icons['boost_name_color'] = 'settings/premium/features/feature_color_names'
     icons.update(menu_save_image='menu/save_image',menu_download='menu/download',wallpaper_check='overview_photo_check')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Settings connection masks' not in notice:
         notice += (f'\n## Settings connection masks\n\nOriginal menu/network PNGs from Telegram Desktop {TD}\n'
                    'are preserved byte-for-byte at1x/2x/3x on24px logical canvas, matching menuIconNetwork.\n'
@@ -149,7 +154,7 @@ def main():
             if entry['path']=='NOTICE.md': entry['sha256']=digest(prepared['NOTICE.md'])
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     for path, data in prepared.items():
-        destination = TARGET / path
+        destination = desktop_asset_path(TARGET, path)
         if args.verify_only:
             assert destination.read_bytes() == data, path
         else:

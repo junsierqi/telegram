@@ -8,6 +8,11 @@ from pathlib import Path
 import subprocess
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 TD = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
@@ -22,9 +27,9 @@ def main():
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root), 'rev-parse', 'HEAD'], text=True).strip() == TD
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
     # codegen/style/parsed_file.cpp: image.mirrored(true, false).
     variants = [('rotate', False), ('flip', False), ('paint', False),
@@ -74,13 +79,13 @@ def main():
     manifest['assets'] = original_records[:index] + records + original_records[index:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons.update(photo_rotate='photo_editor/rotate-flip_horizontal', photo_flip='photo_editor/flip',
                  photo_paint='photo_editor/paint', photo_undo='photo_editor/undo',
                  photo_redo='photo_editor/undo-flip_horizontal')
     icons.update({f'photo_text_{name}': f'photo_editor/text_style_{name}.svg' for name in ('plain', 'framed', 'semi')})
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Photo editor control masks' not in notice:
         notice += ('\n## Photo editor control masks\n\n'
                    f'Original32px rotate, flip, paint and undo PNGs are copied from Telegram Desktop {TD}\n'
@@ -99,11 +104,11 @@ def main():
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     if args.verify_only:
         for path, data in prepared.items():
-            assert (TARGET / path).read_bytes() == data, path
+            assert (desktop_asset_path(TARGET, path)).read_bytes() == data, path
         print('Verified676 assets/22support;18photo-editor masks and3original text-style SVGs including exact horizontal variants; no files changed')
     else:
         for path, data in prepared.items():
-            destination = TARGET / path
+            destination = desktop_asset_path(TARGET, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         print('Imported18photo-editor masks and3original text-style SVGs;788 assets/22support')

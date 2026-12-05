@@ -8,6 +8,11 @@ from pathlib import Path
 import subprocess
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 UI = '2485c73fa0d5bd387a218461467d048ba7203f6a'
@@ -22,10 +27,10 @@ def main():
     parser.add_argument('--lib-ui-root', required=True, type=Path)
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     assert manifest['lib_ui_commit'] == UI
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
     for scale in (1, 2, 3):
         suffix = '' if scale == 1 else f'@{scale}x'
@@ -97,13 +102,13 @@ def main():
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons['checkbox_check'] = 'controls/default_checkbox_check'
     icons['intro_back'] = 'box_button_back'
     icons['notification_close'] = 'simple_close'
     icons['notification_fade'] = 'fade_horizontal'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Checkbox control masks' not in notice:
         notice += (f'\n## Checkbox control masks\n\nOriginal lib_ui {UI} default_checkbox_check PNGs at1x/2x/3x\n'
                    'are copied byte-for-byte. widgets.style places the14x10 mask at4,7 on22px canvas.\n'
@@ -122,7 +127,7 @@ def main():
             entry['sha256'] = digest(prepared[entry['path']])
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     for path, data in prepared.items():
-        destination = TARGET / path
+        destination = desktop_asset_path(TARGET, path)
         if args.verify_only:
             assert destination.read_bytes() == data, path
         else:

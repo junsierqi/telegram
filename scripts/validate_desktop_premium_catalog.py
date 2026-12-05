@@ -3,11 +3,10 @@ from __future__ import annotations
 import argparse,base64,io,json,subprocess
 from pathlib import Path
 from PIL import Image
-
 if __package__:
-    from .import_desktop_premium_catalog import ROOT,TARGET,COMMIT,generate
+    from .import_desktop_premium_catalog import ROOT, TARGET, COMMIT, generate
 else:
-    from import_desktop_premium_catalog import ROOT,TARGET,COMMIT,generate
+    from import_desktop_premium_catalog import ROOT, TARGET, COMMIT, generate
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)

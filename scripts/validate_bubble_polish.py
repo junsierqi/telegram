@@ -5,7 +5,7 @@ after the M137 refactor:
 
   1. desktop_chat_store.h: DesktopBubblePalette struct exists with the 10
      expected color fields; render_selected_timeline_html accepts a palette
-     parameter; ChatStore exposes a delivery_tick() member.
+     parameter; DesktopChatStore exposes a delivery_tick() member.
   2. desktop_chat_store.cpp: the timeline CSS uses palette tokens (no stray
      literal hex apart from a few neutral state colors), and the tick span
      is emitted for outgoing messages.

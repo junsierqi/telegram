@@ -1,4 +1,5 @@
-# Desktop targets configured from client/src.
+# Included from client/src: retain its source/binary context for stable paths.
+# Desktop-only Widgets, resources, native adapters and host packaging.
 # qt_add_executable is the modern Qt 6 API that knows how to package the
 # binary differently per platform (plain .exe on Windows, .so wrapped in
 # an APK on Android). Falls back to add_executable on older Qt builds.
@@ -24,7 +25,6 @@ else()
     )
 endif()
 target_sources(app_desktop PRIVATE
-    app_desktop/tests/cache_storage_smoke.cpp app_desktop/tests/cache_storage_smoke.h
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/activity_notifications.h"
@@ -76,6 +76,39 @@ if(WIN32)
     target_sources(app_desktop PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
     target_sources(app_desktop_preview PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/desktop_application_icon.rc")
 endif()
+add_library(chat_desktop_downloads STATIC
+    app_desktop/downloads/native_downloads_pane.cpp app_desktop/downloads/native_downloads_pane.h)
+target_include_directories(chat_desktop_downloads PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(chat_desktop_downloads PUBLIC chat_client_downloads Qt6::Widgets)
+target_compile_features(chat_desktop_downloads PUBLIC cxx_std_20)
+target_link_libraries(app_desktop PRIVATE chat_client_downloads chat_desktop_downloads chat_client_exports chat_client_files)
+target_link_libraries(app_desktop PRIVATE client_qrcode)
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopLocalPasscode.cmake")
+# Retain existing legal-resource aliases after moving the source library.
+qt_add_resources(app_desktop desktop_qrcode_legal PREFIX "/native/qrcodegen"
+    BASE "${PROJECT_SOURCE_DIR}/third_party/qrcodegen"
+    FILES "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/LICENSE-MIT.txt"
+          "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/provenance.json")
+
+qt_add_resources(app_desktop desktop_document_assets PREFIX "/application/documents"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents"
+    FILES app_desktop/assets/application/documents/history_file_document.png
+          app_desktop/assets/application/documents/history_file_document@2x.png
+          app_desktop/assets/application/documents/history_file_document@3x.png
+          app_desktop/assets/application/documents/manifest.json)
+
+qt_add_resources(app_desktop desktop_image_saved_assets PREFIX "/application/media_saved"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/media_saved"
+    FILES app_desktop/assets/application/media_saved/save_check.png
+          app_desktop/assets/application/media_saved/save_check@2x.png
+          app_desktop/assets/application/media_saved/save_check@3x.png
+          app_desktop/assets/application/media_saved/manifest.json)
+
+file(GLOB_RECURSE TELEGRAM_DOWNLOAD_UI_ASSETS CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads/*")
+qt_add_resources(app_desktop desktop_download_ui_assets PREFIX "/downloads"
+    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads"
+    FILES ${TELEGRAM_DOWNLOAD_UI_ASSETS})
 file(GLOB_RECURSE TELEGRAM_SECURITY_ASSETS CONFIGURE_DEPENDS
     app_desktop/assets/application/security/*.png
     app_desktop/assets/application/security/*.json
@@ -87,16 +120,7 @@ qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
           app_desktop/assets/application/tray_monochrome.svg
           ${TELEGRAM_SECURITY_ASSETS})
 find_package(Qt6 REQUIRED COMPONENTS Svg)
-target_link_libraries(app_desktop PRIVATE chat_client_exports)
-
-target_link_libraries(app_desktop PRIVATE chat_client_files chat_client_downloads)
-
 target_sources(app_desktop PRIVATE
-    app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
-    app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
-    app_desktop/tests/real_sticker_workflow.cpp app_desktop/tests/real_sticker_workflow.h
-    app_desktop/tests/real_media_workflow.cpp app_desktop/tests/real_media_workflow.h
-    app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
     app_desktop/prepared_archive.cpp app_desktop/prepared_archive.h
     app_desktop/desktop_chat_export.cpp app_desktop/desktop_chat_export.h
     app_desktop/desktop_animation_policy.cpp app_desktop/desktop_animation_policy.h
@@ -121,15 +145,34 @@ target_sources(app_desktop PRIVATE
     app_desktop/desktop_qr_export.cpp app_desktop/desktop_qr_export.h
     app_desktop/native_panel_animation.cpp app_desktop/native_panel_animation.h
     app_desktop/desktop_widgets.cpp app_desktop/desktop_widgets.h
-    app_desktop/settings/account_inactivity_pane.cpp
-    app_desktop/settings/account_inactivity_pane.h
-    app_desktop/settings/native_download_path_pane.cpp
-    app_desktop/settings/native_download_path_pane.h
-    app_desktop/settings/native_file_open_confirmations_pane.cpp
-    app_desktop/settings/native_file_open_confirmations_pane.h
+    app_desktop/emoji/native_gif_panel.cpp app_desktop/emoji/native_gif_panel.h
+    app_desktop/emoji/native_sticker_panel.cpp app_desktop/emoji/native_sticker_panel.h
+    app_desktop/settings/native_download_path_pane.cpp app_desktop/settings/native_download_path_pane.h
+    app_desktop/tests/download_path_smoke.cpp app_desktop/tests/download_path_smoke.h
+    app_desktop/tests/download_storage_smoke.cpp app_desktop/tests/download_storage_smoke.h
+    app_desktop/tests/viewer_download_smoke.cpp app_desktop/tests/viewer_download_smoke.h
+    app_desktop/media/native_image_saved_toast.cpp app_desktop/media/native_image_saved_toast.h
+    app_desktop/settings/native_file_open_confirmations_pane.cpp app_desktop/settings/native_file_open_confirmations_pane.h
+    app_desktop/tests/download_history_smoke.cpp app_desktop/tests/download_history_smoke.h
+    app_desktop/tests/cache_storage_smoke.cpp app_desktop/tests/cache_storage_smoke.h
+    app_desktop/tests/local_download_smoke.cpp app_desktop/tests/local_download_smoke.h
     app_desktop/platform/local_file_actions.cpp app_desktop/platform/local_file_actions.h
-    app_desktop/downloads/native_downloads_pane.cpp
-    app_desktop/downloads/native_downloads_pane.h
+    app_desktop/tests/file_open_confirmations_smoke.cpp app_desktop/tests/file_open_confirmations_smoke.h
+    app_desktop/tests/sticker_catalog_smoke.cpp app_desktop/tests/sticker_catalog_smoke.h
+    app_desktop/tests/real_sticker_workflow.cpp app_desktop/tests/real_sticker_workflow.h
+    app_desktop/tests/real_media_workflow.cpp app_desktop/tests/real_media_workflow.h
+    app_desktop/tests/media_stash_options_smoke.cpp app_desktop/tests/media_stash_options_smoke.h
+    app_desktop/tests/media_sheet_options_smoke.cpp app_desktop/tests/media_sheet_options_smoke.h
+    app_desktop/tests/sticker_send_options_smoke.cpp app_desktop/tests/sticker_send_options_smoke.h
+    app_desktop/tests/download_tasks_smoke.cpp app_desktop/tests/download_tasks_smoke.h
+    app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
+    app_desktop/tests/export_settings_smoke.cpp app_desktop/tests/export_settings_smoke.h
+    app_desktop/settings/account_inactivity_pane.h app_desktop/settings/account_inactivity_pane.cpp
+    app_desktop/tests/account_inactivity_smoke.h app_desktop/tests/account_inactivity_smoke.cpp
+    app_desktop/settings/profile_privacy_rules.h
+    app_desktop/tests/profile_privacy_smoke.cpp app_desktop/tests/profile_privacy_smoke.h
+    app_desktop/tests/media_summary_smoke.cpp app_desktop/tests/media_summary_smoke.h
+    app_desktop/tests/sticker_playback_smoke.cpp app_desktop/tests/sticker_playback_smoke.h
     app_desktop/desktop_rich_text.h
     app_desktop/desktop_rich_message.cpp app_desktop/desktop_rich_message.h
     app_desktop/desktop_message_bubble.h
@@ -156,7 +199,9 @@ qt_add_resources(app_desktop desktop_sticker_assets
         app_desktop/assets/application/stickers/unfavorite.png
         app_desktop/assets/application/stickers/unfavorite@2x.png
         app_desktop/assets/application/stickers/unfavorite@3x.png)
-target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_sticker_playback chat_client_presentation)
+target_link_libraries(app_desktop PRIVATE Qt6::Svg chat_client_emoji chat_client_presentation)
+target_compile_definitions(app_desktop PRIVATE
+    STICKER_TEST_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/animation/tests/fixtures")
 find_package(Qt6 REQUIRED COMPONENTS ZlibPrivate)
 target_link_libraries(app_desktop PRIVATE Qt6::ZlibPrivate)
 add_executable(app_desktop_animation_policy_test
@@ -230,9 +275,10 @@ if(TARGET Qt6::Multimedia)
     target_compile_definitions(app_desktop_notification_sound_test PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
     target_compile_definitions(app_desktop PRIVATE DESKTOP_HAVE_AUDIO_CAPTURE=1)
 endif()
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/DesktopCalls.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopCalls.cmake")
 file(GLOB_RECURSE TELEGRAM_NATIVE_ASSETS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native/*")
+list(FILTER TELEGRAM_NATIVE_ASSETS EXCLUDE REGEX "\\.(cpp|hpp|inc|cmake)$|/CMakeLists\\.txt$|/tools/")
 qt_add_resources(app_desktop desktop_native_assets PREFIX "/native"
     BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/native"
     FILES ${TELEGRAM_NATIVE_ASSETS})
@@ -288,20 +334,18 @@ set_target_properties(app_desktop PROPERTIES
     AUTOMOC ON
 )
 
-add_subdirectory("${PROJECT_SOURCE_DIR}/third_party/qrcodegen" "${CMAKE_CURRENT_BINARY_DIR}/qrcodegen")
-qt_add_resources(app_desktop desktop_qrcode_legal PREFIX "/native/qrcodegen"
-    BASE "${PROJECT_SOURCE_DIR}/third_party/qrcodegen"
-    FILES "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/LICENSE-MIT.txt"
-          "${PROJECT_SOURCE_DIR}/third_party/qrcodegen/provenance.json")
 target_link_libraries(app_desktop
     PRIVATE
         chat_desktop_presentation
         chat_client_storage
-    client_qrcode
         Qt6::Widgets
 )
-
-include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/DesktopLocalPasscode.cmake")
+if(WIN32)
+    target_link_libraries(app_desktop PRIVATE shell32 advapi32)
+endif()
+if(TARGET chat_client_animation)
+    target_link_libraries(app_desktop PRIVATE chat_client_animation chat_client_sticker_playback)
+endif()
 
 file(GLOB TELEGRAM_INTRO_MASKS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/*.png")
@@ -312,19 +356,6 @@ qt_add_resources(app_desktop desktop_intro_assets
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/LICENSE"
         "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/intro/NOTICE.md"
 )
-
-# Android-specific packaging: point at deploy/android/ so the
-# AndroidManifest.xml lives where Qt for Android expects.
-if(ANDROID)
-    set_target_properties(app_desktop PROPERTIES
-        QT_ANDROID_PACKAGE_SOURCE_DIR
-            "${PROJECT_SOURCE_DIR}/deploy/android"
-        QT_ANDROID_MIN_SDK_VERSION 26
-        QT_ANDROID_TARGET_SDK_VERSION 33
-        QT_ANDROID_VERSION_NAME "0.1.0-dev"
-        QT_ANDROID_VERSION_CODE 1
-    )
-endif()
 
 # macOS .app bundle properties — only fires on real macOS, not iOS.
 # Strictly additive: existing target sources / link libraries / Android
@@ -394,22 +425,6 @@ if(APPLE AND NOT TELEGRAM_LIKE_TARGET_IS_IOS AND NOT TELEGRAM_LIKE_SKIP_MACDEPLO
         message(STATUS "macdeployqt not found; app_desktop.app will require Qt on the runtime path")
     endif()
 endif()
-
-if(WIN32)
-    target_link_libraries(app_desktop PRIVATE shell32 advapi32)
-endif()
-
-file(GLOB_RECURSE TELEGRAM_DOWNLOAD_UI_ASSETS CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads/icons/*")
-qt_add_resources(app_desktop desktop_download_ui_assets PREFIX "/downloads"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/downloads"
-    FILES ${TELEGRAM_DOWNLOAD_UI_ASSETS})
-
-file(GLOB TELEGRAM_DOCUMENT_UI_ASSETS CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents/*.png")
-qt_add_resources(app_desktop desktop_document_ui_assets PREFIX "/application/documents"
-    BASE "${CMAKE_CURRENT_SOURCE_DIR}/app_desktop/assets/application/documents"
-    FILES ${TELEGRAM_DOCUMENT_UI_ASSETS})
 
 target_sources(app_desktop PRIVATE
     app_desktop/history/message_anchor_navigator.cpp

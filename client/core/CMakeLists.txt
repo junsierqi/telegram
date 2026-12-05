@@ -6,10 +6,6 @@ endif()
 
 set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 add_library(client_core STATIC
-    "${core_sources}/media/sticker_catalog.cpp"
-    "${core_sources}/media/sticker_catalog.h"
-    "${core_sources}/media/gif_catalog.cpp"
-    "${core_sources}/media/gif_catalog.h"
     "${core_sources}/app/application.cpp"
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/chat/chat_store.cpp"
@@ -19,6 +15,11 @@ add_library(client_core STATIC
     "${core_sources}/calls/call_transition.cpp"
     "${core_sources}/calls/call_transition.h"
     "${core_sources}/calls/push_to_talk.h"
+    "${core_sources}/media/gif_catalog.cpp"
+    "${core_sources}/media/gif_catalog.h"
+    "${core_sources}/media/sticker_catalog.cpp"
+    "${core_sources}/media/sticker_catalog.h"
+    "${core_sources}/media/document_media.h"
     "${core_sources}/remote_control/remote_session_controller.cpp"
     "${core_sources}/net/socket_error.cpp"
     "${core_sources}/net/socket_subsystem.cpp"

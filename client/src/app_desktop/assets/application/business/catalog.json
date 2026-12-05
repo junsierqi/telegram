@@ -25,6 +25,11 @@
     "Telegram/SourceFiles/data/data_premium_limits.cpp": "c6ccf7a7465127510707e5d4e1f93051795097f59d0e4cc0d920208410067dee",
     "Telegram/SourceFiles/settings/business/settings_recipients_helper.cpp": "c2b0e3c6233d7ea84645426a2d4d1c35d3d71deca95370a8d38e5fa8b8c0203b",
     "Telegram/SourceFiles/settings/settings_common.cpp": "4b3a4f1388d9a6627e836e64cf14df724525586c0be55ece99ed33bc4bc6cf06",
+    "Telegram/SourceFiles/settings/business/settings_chat_links.cpp": "a2e4ab34b2d3ca63f0370dd43c0d50f4d9da8964381177521d295b6e32b0ed64",
+    "Telegram/SourceFiles/settings/business/settings_location.cpp": "0b59303221dc515f05ce52f69354a7a1a824dd89c9ccde125c8053e7d7617a96",
+    "Telegram/SourceFiles/settings/business/settings_chat_intro.cpp": "c19b4276e45b6a7da5abd18ea3fd4174b24a9aef306412ce2112e8ca7fb67f88",
+    "Telegram/SourceFiles/settings/business/settings_chatbots.cpp": "070f1d21a43aca4fa87d7bd716c785a749dc109b7a895631f4bbbf0743686b5b",
+    "Telegram/SourceFiles/data/business/data_business_chatbots.cpp": "12ced1ac5d30a91688a2b2c84e1e6054bfcd1f223d1eab39ea5b616a5c003779",
     "Telegram/SourceFiles/boxes/filters/edit_filter_chats_list.cpp": "1b45ab9a7ef101f316d53a325c4595bc3aec1b20d023b5a55bce038bceb058ca",
     "Telegram/SourceFiles/boxes/filters/edit_filter_chats_preview.cpp": "988f41a444ef41c189eb1dd1a806bfb2e5ef6f3f8da8cd5fc6bb09df46e7a062",
     "Telegram/SourceFiles/window/window.style": "2076ac99806d76f8584e6db5b8ecce909366856e0488c3acfd42c984a55c2b5a",
@@ -77,7 +82,12 @@
     "Telegram/Resources/icons/chat/large_welcome.svg": "bf1b4603ddd3aa3d10b5b288b8e30ff1037f1230d8ee977decb0523e197066b1",
     "Telegram/Resources/animations/greeting.tgs": "4f6b8b281cacc15d412a47b7291f670073602cf769b71308b13ef109470e455c",
     "Telegram/Resources/animations/sleep.tgs": "734452d1c33cdb8e3dd918d3d677c6b56aed04ab954e43690ef906e867eb73ea",
-    "Telegram/Resources/animations/writing.tgs": "200176f939c3d075e9696d567fa579180cd4eabb5aa96c0ef3351dba3e6a47e1"
+    "Telegram/Resources/animations/writing.tgs": "200176f939c3d075e9696d567fa579180cd4eabb5aa96c0ef3351dba3e6a47e1",
+    "Telegram/Resources/animations/phone.tgs": "9ed70602e989079168cc8dba6c8e9521d9aa3758f7bf0e7cb92f2e95c7d32c0d",
+    "Telegram/Resources/animations/chat_link.tgs": "e41fb3dcc22e63d929c04a62fdf0540cf87e192f21a4db2ee2f03f1e0a18c387",
+    "Telegram/Resources/animations/settings/chat_automation.tgs": "4f2425456c77dc7303acf261548871cfd4944aa4a53dad1f5a99696f679660c7",
+    "Telegram/SourceFiles/history/view/history_view_about_view.cpp": "a6213615ccf37baf0761fad2db2f904c47cdd5387ca8bc448addb5db7ee5e375",
+    "Telegram/SourceFiles/history/view/history_view_about_view.style": "41973460cbedb4ee008d44b0f0b1dba34d0ffffd6d2926f2b3f4e1a3d1f31b93"
   },
   "labels": {
     "lng_cancel": "Cancel",
@@ -122,21 +132,89 @@
     "lng_away_schedule_outside": "Outside of Business Hours",
     "lng_away_title": "Away Message",
     "lng_box_delete": "Delete",
+    "lng_box_leave": "Leave",
     "lng_business_edit_messages": "Edit messages",
     "lng_business_limit_reached#one": "Limit of {count} message reached.",
     "lng_business_limit_reached#other": "Limit of {count} messages reached.",
+    "lng_chat_automation_about": "Add a bot to answer messages on your behalf.",
+    "lng_chat_automation_add_about": "Choose a bot to manage your chats automatically.",
+    "lng_chat_automation_title": "Chat Automation",
+    "lng_chat_intro_about": "You can customize the message people see before they start a chat with you.",
+    "lng_chat_intro_choose_sticker": "Choose Sticker",
+    "lng_chat_intro_default_message": "Send a message or click on the greeting below",
+    "lng_chat_intro_default_title": "No messages here yet...",
+    "lng_chat_intro_enter_message": "Enter Message",
+    "lng_chat_intro_enter_title": "Enter Title",
+    "lng_chat_intro_random_sticker": "Random",
+    "lng_chat_intro_reset": "Reset to Default",
+    "lng_chat_intro_title": "Start Page",
+    "lng_chat_link_copied": "Chat link copied to clipboard.",
+    "lng_chat_link_delete_sure": "Are you sure you want to delete this chat link?",
+    "lng_chat_link_description": "Add a message that will be entered in the message field for anyone who starts a chat with you using this link.",
+    "lng_chat_link_edit_title": "Edit Link",
+    "lng_chat_link_name": "Link Name (optional)",
+    "lng_chat_link_new_title": "New Link",
+    "lng_chat_link_placeholder": "Add Preset Message",
+    "lng_chat_link_qr_about": "Everyone on Telegram can scan this code to contact you.",
+    "lng_chat_link_qr_title": "Chat Link QR Code",
+    "lng_chat_link_saved": "Chat link saved.",
+    "lng_chat_links_about": "Give your customers short links that start a chat with you – and suggest the first message from them to you.",
+    "lng_chat_links_clicks#one": "{count} click",
+    "lng_chat_links_clicks#other": "{count} clicks",
+    "lng_chat_links_create_link": "Create a Link to Chat",
+    "lng_chat_links_footer": "You can also use a simple link for a chat with you – {links}",
+    "lng_chat_links_footer_both": "{username} or {link}",
+    "lng_chat_links_no_clicks": "no clicks",
+    "lng_chat_links_title": "Links to Chat",
+    "lng_chatbots_access_title": "Chats accessible for the bot",
+    "lng_chatbots_add": "Add",
+    "lng_chatbots_added_success": "{bot} now manages your account.",
     "lng_chatbots_all_except": "All 1-to-1 Chats Except...",
+    "lng_chatbots_delete_received": "Delete Received Messages",
+    "lng_chatbots_delete_sent": "Delete Sent Messages",
+    "lng_chatbots_edit_bio": "Edit Bio",
+    "lng_chatbots_edit_name": "Edit Name",
+    "lng_chatbots_edit_username": "Edit Username",
+    "lng_chatbots_edit_userpic": "Edit Profile Picture",
+    "lng_chatbots_exclude_about": "Select chats or entire chat categories which the bot will not have access to.",
     "lng_chatbots_exclude_button": "Exclude Chats",
     "lng_chatbots_excluded_title": "Excluded chats",
+    "lng_chatbots_gift_settings": "Change Gift Settings",
     "lng_chatbots_include_button": "Select Chats",
     "lng_chatbots_included_title": "Included chats",
+    "lng_chatbots_leave_without_added_text": "You haven't added a bot to manage your account. Leave anyway?",
+    "lng_chatbots_leave_without_added_title": "No Bot Added",
+    "lng_chatbots_manage_gifts": "Manage Gifts and Stars",
+    "lng_chatbots_manage_messages": "Manage Messages",
+    "lng_chatbots_manage_profile": "Manage Profile",
+    "lng_chatbots_manage_stories": "Manage Stories",
+    "lng_chatbots_mark_as_read": "Mark Messages as Read",
+    "lng_chatbots_not_found": "Chatbot not found.",
+    "lng_chatbots_not_supported": "This bot doesn't support Telegram Business yet.",
+    "lng_chatbots_permissions_title": "Bot permissions",
+    "lng_chatbots_placeholder": "Enter bot URL or username",
+    "lng_chatbots_read": "Read Messages",
+    "lng_chatbots_remove_bot": "Remove Bot",
+    "lng_chatbots_reply": "Reply to Messages",
     "lng_chatbots_selected": "Only Selected Chats",
+    "lng_chatbots_sell_gifts": "Sell Gifts",
+    "lng_chatbots_transfer_gifts": "Transfer and Upgrade Gifts",
+    "lng_chatbots_transfer_stars": "Transfer Stars",
+    "lng_chatbots_view_gifts": "View Gifts",
+    "lng_chatbots_warning_both_text": "The bot {bot} will be able to **manage your gifts and stars**, including giving them away to other users.",
+    "lng_chatbots_warning_gifts_text": "The bot {bot} will be able to **manage your gifts**, including giving them away to other users.",
+    "lng_chatbots_warning_stars_text": "The bot {bot} will be able to **transfer your stars**.",
+    "lng_chatbots_warning_title": "Warning",
+    "lng_chatbots_warning_username_text": "The bot {bot} will be able to **set and remove usernames** for your account, which may result in the loss of your current username.",
     "lng_choose_files": "Choose Files",
+    "lng_context_clear_selection": "Clear Selection",
     "lng_context_copy_text": "Copy Text",
     "lng_context_delete_msg": "Delete",
+    "lng_context_delete_selected": "Delete Selected",
     "lng_context_delete_shortcut": "Delete Quick Reply",
     "lng_context_edit_msg": "Edit",
     "lng_context_edit_shortcut": "Edit Shortcut",
+    "lng_context_select_msg": "Select",
     "lng_days#one": "{count} day",
     "lng_days#other": "{count} days",
     "lng_edit_error": "You can't edit this message.",
@@ -172,6 +250,17 @@
     "lng_greeting_recipients": "Recipients",
     "lng_greeting_recipients_empty": "Please choose at least one recipient.",
     "lng_greeting_title": "Greeting Message",
+    "lng_group_invite_context_copy": "Copy",
+    "lng_group_invite_context_delete": "Delete",
+    "lng_group_invite_context_edit": "Edit",
+    "lng_group_invite_context_qr": "Get QR Code",
+    "lng_group_invite_context_share": "Share",
+    "lng_location_about": "Display the location of your business on your account.",
+    "lng_location_address": "Enter Address",
+    "lng_location_fallback": "You can set your location on the map from your mobile device.",
+    "lng_location_set_map": "Set Location on Map",
+    "lng_location_title": "Location",
+    "lng_maps_point_set": "Set This Location",
     "lng_mediaview_date_time": "{date} at {time}",
     "lng_month1": "January",
     "lng_month10": "October",
@@ -239,6 +328,8 @@
     "lng_schedule_repeat_never": "Never",
     "lng_schedule_repeat_weekly": "Weekly",
     "lng_schedule_repeat_yearly": "Yearly",
+    "lng_selected_delete_sure#one": "Do you want to delete {count} message?",
+    "lng_selected_delete_sure#other": "Do you want to delete {count} messages?",
     "lng_selected_delete_sure_this": "Do you want to delete this message?",
     "lng_verification_codes": "Verification Codes",
     "lng_weekday1": "Mon",
@@ -545,7 +636,163 @@
           ]
         }
       ]
+    },
+    "phone": {
+      "source": "Telegram/Resources/animations/phone.tgs",
+      "source_sha256": "9ed70602e989079168cc8dba6c8e9521d9aa3758f7bf0e7cb92f2e95c7d32c0d",
+      "json_sha256": "881c266246925aa35252634faee37edde21654ec2217c8e258917fde0f84dc7a",
+      "frames": 139,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "phone@1x.png",
+          "scale": 1,
+          "sha256": "269e3713c9b8d6d4fd86529df420ab1df0e847410a3dbbcc22ebafe88ce8ecfc",
+          "rgba_sha256": "02269873d66d97ac0985e38bd75f68b51073af0ab489b27f57e8796434e60a51",
+          "size": [
+            2000,
+            700
+          ]
+        },
+        {
+          "path": "phone@2x.png",
+          "scale": 2,
+          "sha256": "43c520392f6503d78400de2ff550eaa3233e296358bc53bdeedd18e1b1b26e1c",
+          "rgba_sha256": "5f2ef1c79a50a34426b9a21732aef4c9a7282000d7ca6654440445d472871c85",
+          "size": [
+            4000,
+            1400
+          ]
+        },
+        {
+          "path": "phone@3x.png",
+          "scale": 3,
+          "sha256": "60860048493200d45f922c81e87183a937177af8a358270fa15d5105ccdf9fb3",
+          "rgba_sha256": "8a2d08bb18841e7994432001cfe69eccb9fa5f32cf24df85332a87969db8a458",
+          "size": [
+            6000,
+            2100
+          ]
+        }
+      ]
+    },
+    "chat_link": {
+      "source": "Telegram/Resources/animations/chat_link.tgs",
+      "source_sha256": "e41fb3dcc22e63d929c04a62fdf0540cf87e192f21a4db2ee2f03f1e0a18c387",
+      "json_sha256": "44f5a15d2249446bd78c77f5f33bac807ea82a0e1ce966d833009c9148672ae1",
+      "frames": 125,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "chat_link@1x.png",
+          "scale": 1,
+          "sha256": "deceffb38854028ac69db85a6af72b1d27fc68fe4bb6241bf83a03e9887e58ad",
+          "rgba_sha256": "b1f0d28e92f644de80b025966c693872b9f650771b7365afdfb9b30a8ba48ef0",
+          "size": [
+            2000,
+            700
+          ]
+        },
+        {
+          "path": "chat_link@2x.png",
+          "scale": 2,
+          "sha256": "66af10a2b563b1d695a879e07a96b7de699d56114b1a12dd0170579353cf1bae",
+          "rgba_sha256": "374836bc3c8ab71365bbadb7d5ae943040c3609a77ae6dfb65357c6c08223001",
+          "size": [
+            4000,
+            1400
+          ]
+        },
+        {
+          "path": "chat_link@3x.png",
+          "scale": 3,
+          "sha256": "5ae23882e04acf831d57b8cd5912020aee4dabbc46433fd7fd6edd20f517fb4f",
+          "rgba_sha256": "e95ab20dbcd456164954e8b039da6909d614398c2ef8bf65a0409929a18925b1",
+          "size": [
+            6000,
+            2100
+          ]
+        }
+      ]
+    },
+    "chat_automation": {
+      "source": "Telegram/Resources/animations/settings/chat_automation.tgs",
+      "source_sha256": "4f2425456c77dc7303acf261548871cfd4944aa4a53dad1f5a99696f679660c7",
+      "json_sha256": "1179ecba0dfec7e7af5007040c03421a650b91c8e94cfb05eadfd9c4870292ea",
+      "frames": 180,
+      "fps": 60,
+      "columns": 20,
+      "atlases": [
+        {
+          "path": "chat_automation@1x.png",
+          "scale": 1,
+          "sha256": "10da5a400eb822bd8e31dee24889a5f9c651fddc97b0ffaa40b3c3c89c4a74a3",
+          "rgba_sha256": "7aa2b4d8a547eb6b81e0826256c80467a2455641b0e42efad88f037cb49830b1",
+          "size": [
+            2000,
+            900
+          ]
+        },
+        {
+          "path": "chat_automation@2x.png",
+          "scale": 2,
+          "sha256": "a8505715f545de38f4d4792c4158f33263a38c66a3af16c7f155dadaf97e98f7",
+          "rgba_sha256": "f44fc01ef3c17e38dde10558499f12e8e9ba58904708a4b50822bb254b5a3e44",
+          "size": [
+            4000,
+            1800
+          ]
+        },
+        {
+          "path": "chat_automation@3x.png",
+          "scale": 3,
+          "sha256": "e7b35580ebeb237d712bdc25afb3bbd59832d3efe3850d6243d9566abf2a091f",
+          "rgba_sha256": "219f830652a528d6440c11be6d826f68faf2ee2753591f8d29cdfbe825742b89",
+          "size": [
+            6000,
+            2700
+          ]
+        }
+      ],
+      "source_frame_start": 60
     }
+  },
+  "chat_intro": {
+    "title_limit_default": 32,
+    "description_limit_default": 70,
+    "input_allow_exceed": "max(limit/2,9)",
+    "counter_threshold": "min(limit/2,9), shown strictly below threshold",
+    "preview_width": 224,
+    "sticker_size": 96,
+    "title_margins": [
+      11,
+      16,
+      11,
+      4
+    ],
+    "description_margins": [
+      11,
+      0,
+      11,
+      0
+    ],
+    "sticker_padding": [
+      10,
+      8,
+      10,
+      16
+    ],
+    "input_margins": [
+      20,
+      15,
+      20,
+      8
+    ],
+    "custom_phrases": "either title or description nonempty; defaults only when both empty",
+    "save": "leave/destruction except application quitting; outside-click disabled",
+    "random": "provider hello sticker preview; not stored as explicit selected sticker"
   },
   "quick_replies": {
     "shortcut_limit_default": 100,

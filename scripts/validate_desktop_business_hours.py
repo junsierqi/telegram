@@ -1,5 +1,4 @@
 """Verify the Business Hours bundle against its pinned source and renderer."""
-
 if __package__:
     from .import_desktop_business_catalog import main
 else:

@@ -1,26 +1,12 @@
+#include "presentation/message_media_summary.h"
+#include "app_desktop/tests/media_summary_smoke.h"
+#include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/bubble_list_view.h"
-#include "animation/sticker_playback.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/desktop_chat_export.h"
-#include "app_desktop/exports/native_export_panel.h"
-#include "exports/export_preferences.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/desktop_widgets.h"
-#include "app_desktop/tests/fixtures/animation_mp4.h"
-#include "app_desktop/tests/real_sticker_workflow.h"
-#include "app_desktop/tests/real_media_workflow.h"
-#include "presentation/message_media_summary.h"
-#include "app_desktop/settings/account_inactivity_pane.h"
-#include "downloads/download_preferences.h"
-#include "downloads/local_download_index.h"
-#include "downloads/download_history.h"
-#include "text/search_words.h"
-#include "app_desktop/downloads/native_downloads_pane.h"
-#include "app_desktop/platform/local_file_actions.h"
-#include "downloads/download_storage.h"
-#include "app_desktop/settings/native_download_path_pane.h"
-#include "app_desktop/settings/native_file_open_confirmations_pane.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
 #include "app_desktop/desktop_profile_header.h"
@@ -65,7 +51,6 @@
 #include "app_desktop/tests/reaction_settings_smoke.h"
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
-#include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -95,17 +80,52 @@
 #include "app_desktop/desktop_qr_export.h"
 #include "qrcodegen.hpp"
 #include "app_desktop/preview_backend.h"
+#include "app_desktop/tests/fixtures/animation_mp4.h"
+#include "app_desktop/tests/real_sticker_workflow.h"
+#include "app_desktop/tests/real_media_workflow.h"
+#include "animation/sticker_playback.h"
+#include "app_desktop/tests/sticker_playback_smoke.h"
+#include "app_desktop/tests/sticker_catalog_smoke.h"
 #include "files/prepared_file_content.h"
 #include "app_desktop/prepared_archive.h"
 #include "app_desktop/native_media_layout.h"
 #include "app_desktop/desktop_chat_store.h"
-#include "storage/chat_cache.h"
-#include "app_desktop/tests/cache_storage_smoke.h"
 #include "app_desktop/typing_indicator.h"
 #include "app_desktop/native_typing.h"
 #include "transport/control_plane_client.h"
+#include "app_desktop/settings/native_download_path_pane.h"
+#include "app_desktop/tests/download_path_smoke.h"
+#include "downloads/download_preferences.h"
+#include "downloads/download_storage.h"
+#include "app_desktop/tests/download_storage_smoke.h"
+#include "app_desktop/tests/viewer_download_smoke.h"
+#include "app_desktop/tests/media_stash_options_smoke.h"
+#include "app_desktop/tests/media_sheet_options_smoke.h"
+#include "app_desktop/tests/sticker_send_options_smoke.h"
+#include "app_desktop/tests/download_tasks_smoke.h"
+#include "app_desktop/tests/export_settings_smoke.h"
+#include "app_desktop/settings/profile_privacy_rules.h"
+#include "app_desktop/settings/account_inactivity_pane.h"
+#include "app_desktop/tests/account_inactivity_smoke.h"
+#include "app_desktop/tests/profile_privacy_smoke.h"
+#include "app_desktop/exports/native_export_panel.h"
+#include "exports/export_preferences.h"
+#include "downloads/download_tasks.h"
+#include "app_desktop/media/native_image_saved_toast.h"
+#include "downloads/file_launch_policy.h"
+#include "app_desktop/settings/native_file_open_confirmations_pane.h"
+#include "app_desktop/tests/file_open_confirmations_smoke.h"
+#include "downloads/local_download_index.h"
+#include "app_desktop/platform/local_file_actions.h"
+#include "app_desktop/tests/local_download_smoke.h"
+#include "downloads/download_history.h"
+#include "app_desktop/downloads/native_downloads_pane.h"
+#include "app_desktop/tests/download_history_smoke.h"
+#include "storage/chat_cache.h"
+#include "app_desktop/tests/cache_storage_smoke.h"
 
 #include <QItemSelectionModel>
+#include <QShortcut>
 #include <QColorSpace>
 #include <QPersistentModelIndex>
 #include <QCryptographicHash>
@@ -204,8 +224,6 @@
 #include <QTextBoundaryFinder>
 #include <QAbstractTextDocumentLayout>
 #include <QProgressBar>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QPushButton>
 #include <QPainter>
 #include <QPainterPath>
@@ -218,6 +236,8 @@
 #include <QScrollBar>
 #include <QEnterEvent>
 #include <QScreen>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QSettings>
 #include <QScopeGuard>
 #include <QDataStream>
@@ -270,6 +290,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -306,6 +327,7 @@ std::unique_ptr<QMimeData> snapshot_native_clipboard() {
 using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
+namespace privacy = telegram_like::client::privacy;
 using telegram_like::client::app_desktop::ComposerField;
 using telegram_like::client::app_desktop::NativeTaggedTextEdit;
 using telegram_like::client::app_desktop::NativeRichTextState;
@@ -330,11 +352,9 @@ using telegram_like::client::app_desktop::DesktopCaption;
 
 namespace desktop_ui = telegram_like::client::app_desktop;
 namespace client_files = telegram_like::client::files;
-namespace client_downloads = telegram_like::client::downloads;
-namespace privacy = telegram_like::client::privacy;
 namespace client_media = telegram_like::client::media;
 namespace client_animation = telegram_like::client::animation;
-namespace client_presentation = telegram_like::client::presentation;
+namespace client_presentation=telegram_like::client::presentation;
 
 QList<QPushButton*> native_emoji_section_cells(QWidget* panel,int section) {
     QList<QPushButton*> result;for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSection").toInt()==section)result.push_back(cell);return result;
@@ -400,6 +420,8 @@ struct Args {
     bool preview_proxy = false;
     bool preview_colors = false;
     bool preview_menus = false;
+    bool preview_drawer = false;
+    bool preview_downloads = false;
     bool preview_calls = false;
     bool preview_shortcuts = false;
     bool preview_security = false;
@@ -412,6 +434,7 @@ struct Args {
     bool preview_tray = false;
     bool preview_sharing = false;
     bool preview_selector = false;
+    bool preview_stickers = false;
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
     bool ui_call_history_smoke = false;
@@ -1596,7 +1619,7 @@ protected:
         const bool ttl=key_=="compose_ttl",scheduled=key_=="compose_scheduled",historyBack=property("nativeHistoryBack").toBool(); const int side=info || infoCancel ? 32 : smallClose ? 10 : historyBack ? 32 : ttl || scheduled || settingsHub ? 40 : 24;
         // infoLayerTopBarSearch uses a32px source mask at x7; native_icon's
         // 40px canvas already contributes4px. Close/menu use x4/x16.
-        const QRect icon_rect(photoControl ? (key_=="send_file_more" ? 2 : 0) : infoCancel ? 6 : info ? (key_=="close" ? 5 : 11) : historyBack ? 11 : settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(infoCancel || key_=="group_call" ? 1 : 0),side,side);
+        const QRect icon_rect(property("nativeTemplateSelectionAction").toBool() ? (key_=="close" ? 10 : 7) : photoControl ? (key_=="send_file_more" ? 2 : 0) : infoCancel ? 6 : info ? (key_=="close" ? 5 : 11) : historyBack ? 11 : settingsHub ? (key_=="search" ? 3 : key_=="settings_back" ? 6 : 0) : property("nativeBoxTopMenu").toBool() ? 10 : key_.startsWith("contacts_sort_") ? 10 : key_=="more" && width()==44 ? 8 : (width()-side)/2,(height()-side)/2+(infoCancel || key_=="group_call" ? 1 : 0),side,side);
         desktop_assets::native_icon(key_,side,ink).paint(&painter,icon_rect,Qt::AlignCenter,isEnabled() ? QIcon::Normal : QIcon::Disabled);
         if(scheduled) desktop_assets::native_icon("compose_scheduled_dot",40,native_resolved_color("attentionButtonFg",QColor("#d14e4e"))).paint(&painter,icon_rect);
         if(ttl) { QFont font("Open Sans"); font.setPixelSize(10); font.setWeight(QFont::DemiBold); painter.setFont(font); painter.setPen(ink); painter.drawText(QRect(21,20,20,19),Qt::AlignLeft|Qt::AlignTop,property("ttlText").toString()); }
@@ -1604,7 +1627,7 @@ protected:
         // Keep Qt keyboard focus/activation without an extra focus-ring layer.
     }
 private:
-    QRectF rippleBounds() const { if(property("nativeInfoTopBarAction").toBool()) return QRectF(key_=="close" ? 0 : 6,6,42,42); if(property("nativeHistoryBack").toBool()) return QRectF(6,6,42,42); if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
+    QRectF rippleBounds() const { if(property("nativeTemplateSelectionAction").toBool()) return QRectF(key_=="close"?6:3,8,40,40); if(property("nativeInfoTopBarAction").toBool()) return QRectF(key_=="close" ? 0 : 6,6,42,42); if(property("nativeHistoryBack").toBool()) return QRectF(6,6,42,42); if(key_=="notification_close") return QRectF(5,5,20,20); if(property("nativeSidebarSuggestionClose").toBool()) return QRectF(3,3,34,34); if(property("nativeSettingsHubAction").toBool()) return QRectF(key_=="settings_back" ? 6 : 0,8,40,40); if(property("nativeBoxTopMenu").toBool()) return QRectF(1,6,42,42); if(key_.startsWith("contacts_sort_")) return QRectF(1,6,42,42); if(key_=="compose_close") return QRectF(4,4,40,40); return QRectF(key_=="more" && width()==44 ? 0. : (width()-40)/2.0,(height()-40)/2.0,40,40); }
     QString key_; NativeRippleAnimation ripple_; std::function<bool()> active_provider_; bool right_pressed_=false;
 };
 
@@ -2985,6 +3008,31 @@ private:
     NativeContactNoteEditor* editor_=nullptr; QToolButton* emoji_=nullptr; QLabel* counter_=nullptr; bool sizing_=false,emojiHovered_=false;
 };
 
+class NativeGuardedSettingsDialog final : public QDialog {
+public:
+    using QDialog::QDialog;
+    std::function<bool()> beforeLeave;
+    void done(int result) override { if(!beforeLeave || beforeLeave()) QDialog::done(result); }
+};
+
+class NativeBusinessIntroPreview final : public QWidget {
+public:
+    explicit NativeBusinessIntroPreview(QWidget* parent=nullptr):QWidget(parent) { setObjectName("businessIntroPreview"); }
+    void setContent(QString title,QString description,QImage sticker) { title_=std::move(title);description_=std::move(description);sticker_=std::move(sticker);fit();update(); }
+    QString title()const {return title_;} QString description()const {return description_;} QImage sticker()const {return sticker_;}
+protected:
+    void resizeEvent(QResizeEvent* event)override {QWidget::resizeEvent(event);fit();}
+    void paintEvent(QPaintEvent*)override {
+        QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);desktop_assets::paint_native_wallpaper(painter,rect(),rect(),desktop_ui::design::is_dark_theme(),QColor(desktop_ui::design::active_theme().chat_area));
+        const QRect bubble((width()-bubbleWidth_)/2,16,bubbleWidth_,height()-32);painter.setPen(Qt::NoPen);painter.setBrush(native_resolved_color("msgServiceBg",QColor(90,120,80,150)));painter.drawRoundedRect(bubble,12,12);painter.setPen(native_resolved_color("msgServiceFg",Qt::white));
+        int y=bubble.top()+16;QFont font("Open Sans");font.setPixelSize(13);font.setBold(true);painter.setFont(font);if(!title_.isEmpty()){painter.drawText(QRect(bubble.left()+11,y,bubbleWidth_-22,titleHeight_),Qt::AlignHCenter|Qt::TextWordWrap,title_);y+=titleHeight_+4;}font.setBold(false);painter.setFont(font);if(!description_.isEmpty()){painter.drawText(QRect(bubble.left()+11,y,bubbleWidth_-22,descriptionHeight_),Qt::AlignHCenter|Qt::TextWordWrap,description_);y+=descriptionHeight_;}y+=8;
+        if(!sticker_.isNull()){auto size=sticker_.size();size.scale(96,96,Qt::KeepAspectRatio);painter.drawImage(QRect(QPoint(bubble.center().x()-size.width()/2,y+(96-size.height())/2),size),sticker_);}
+    }
+private:
+    void fit(){bubbleWidth_=std::min(224,std::max(32,width()-32));QFont font("Open Sans");font.setPixelSize(13);font.setBold(true);titleHeight_=title_.isEmpty()?0:QFontMetrics(font).boundingRect(QRect(0,0,bubbleWidth_-22,1000),Qt::TextWordWrap|Qt::AlignHCenter,title_).height();font.setBold(false);descriptionHeight_=description_.isEmpty()?0:QFontMetrics(font).boundingRect(QRect(0,0,bubbleWidth_-22,1000),Qt::TextWordWrap|Qt::AlignHCenter,description_).height();const int h=32+16+titleHeight_+(title_.isEmpty()?0:4)+descriptionHeight_+8+96+16;if(height()!=h)setFixedHeight(h);}
+    QString title_,description_;QImage sticker_;int bubbleWidth_=224,titleHeight_=0,descriptionHeight_=0;
+};
+
 class NativeGiftPreview final : public QWidget {
 public:
     NativeGiftPreview(QString service,QString title,QString fallback,QWidget* parent=nullptr):QWidget(parent),service_(std::move(service)),title_(std::move(title)),fallback_(std::move(fallback)) {
@@ -3443,6 +3491,20 @@ private:
     NightModeToggle* toggle_;
 };
 
+class NativeBusinessBotPermissionGroupRow final : public desktop_ui::NativeSettingsRow {
+public:
+    explicit NativeBusinessBotPermissionGroupRow(QString text):NativeSettingsRow(text),caption_(std::move(text)),toggle_(new NightModeToggle(this)) {setTrailingChevron(false);toggle_->setAutoDefault(false);toggle_->setAccessibleName(caption_);}
+    NightModeToggle* toggle()const{return toggle_;}
+    void setCount(int count,int total){count_=count;total_=total;setAccessibleName(caption_+QString(" %1/%2").arg(count).arg(total));update();}
+    bool expanded()const{return expanded_;}
+    void setExpanded(bool expanded){expanded_=expanded;setAccessibleDescription(expanded?"Expanded":"Collapsed");update();}
+protected:
+    void resizeEvent(QResizeEvent* event)override{NativeSettingsRow::resizeEvent(event);toggle_->move(width()-toggle_->width()-20,(height()-toggle_->height())/2);}
+    void paintEvent(QPaintEvent* event)override{NativeSettingsRow::paintEvent(event);QPainter painter(this);QFont font("Open Sans");font.setPixelSize(13);const int left=22+QFontMetrics(font).horizontalAdvance(caption_+"  ");font.setWeight(QFont::DemiBold);painter.setFont(font);painter.setPen(native_settings_body_ink());const auto count=QString("%1/%2").arg(count_).arg(total_);painter.drawText(QPoint(left,(height()-QFontMetrics(font).height())/2+QFontMetrics(font).ascent()),count);const int x=left+QFontMetrics(font).horizontalAdvance(count)+8;painter.translate(x,height()/2.);if(expanded_)painter.rotate(180);desktop_assets::native_icon("power_expand",16,native_settings_body_ink()).paint(&painter,QRect(-8,-8,16,16));}
+private:
+    QString caption_;NightModeToggle* toggle_;int count_=0,total_=0;bool expanded_=false;
+};
+
 class NativePermissionMediaRow final : public desktop_ui::NativeSettingsRow {
 public:
     NativePermissionMediaRow():NativeSettingsRow("Send media"),motion_(this) { setTrailingChevron(false); setProperty("nativeSettingsValueFontSize",13); motion_.setDuration(150); connect(&motion_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { angle_=value.toReal(); update(); }); }
@@ -3483,7 +3545,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             const auto* value = next("--backend");
             if (!value) return false;
             out.backend_provider = value;
-        } else if (arg == "--ui-preview-qr-shutdown-smoke" || arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-premium-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke") {
+        } else if (arg == "--ui-preview-qr-shutdown-smoke" || arg == "--ui-preview-qr-smoke" || arg == "--ui-preview" || arg == "--ui-preview-smoke" || arg == "--ui-preview-login" || arg == "--ui-preview-login-smoke" || arg == "--ui-preview-profile-smoke" || arg == "--ui-preview-contacts-smoke" || arg == "--ui-preview-power-smoke" || arg == "--ui-preview-typing-smoke" || arg == "--ui-preview-covers-smoke" || arg == "--ui-preview-mime-smoke" || arg == "--ui-preview-format-smoke" || arg == "--ui-preview-gifts-smoke" || arg == "--ui-preview-polls-smoke" || arg == "--ui-preview-quotes-smoke" || arg == "--ui-preview-media-smoke" || arg == "--ui-preview-birthday-smoke" || arg == "--ui-preview-group-smoke" || arg == "--ui-preview-channel-smoke" || arg == "--ui-preview-language-smoke" || arg == "--ui-preview-premium-smoke" || arg == "--ui-preview-photo-smoke" || arg == "--ui-preview-proxy-smoke" || arg == "--ui-preview-colors-smoke" || arg == "--ui-preview-security-smoke" || arg == "--ui-preview-files-smoke" || arg == "--ui-preview-stash-smoke" || arg == "--ui-preview-timeline-smoke" || arg == "--ui-preview-shortcuts-smoke" || arg == "--ui-preview-menus-smoke" || arg == "--ui-preview-drawer-smoke" || arg == "--ui-preview-downloads-smoke" || arg == "--ui-preview-calls-smoke" || arg == "--ui-preview-notifications-smoke" || arg == "--ui-preview-tray-smoke" || arg == "--ui-preview-boost-smoke" || arg == "--ui-preview-checklist-smoke" || arg == "--ui-preview-manage-smoke" || arg == "--ui-preview-sharing-smoke" || arg == "--ui-preview-selector-smoke" || arg == "--ui-preview-stickers-smoke") {
             out.ui_preview = true;
             out.preview_smoke = arg.ends_with("-smoke");
             out.preview_qr = arg == "--ui-preview-qr-smoke";
@@ -3491,6 +3553,8 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_profile = arg == "--ui-preview-profile-smoke";
             out.preview_contacts = arg == "--ui-preview-contacts-smoke";
             out.preview_menus = arg == "--ui-preview-menus-smoke";
+            out.preview_drawer = arg == "--ui-preview-drawer-smoke";
+            out.preview_downloads = arg == "--ui-preview-downloads-smoke";
             out.preview_calls = arg == "--ui-preview-calls-smoke";
             out.preview_shortcuts = arg == "--ui-preview-shortcuts-smoke";
             out.preview_security = arg == "--ui-preview-security-smoke";
@@ -3503,6 +3567,7 @@ bool parse_args(int argc, char** argv, Args& out) {
             out.preview_manage = arg == "--ui-preview-manage-smoke";
             out.preview_sharing = arg == "--ui-preview-sharing-smoke";
             out.preview_selector = arg == "--ui-preview-selector-smoke";
+            out.preview_stickers = arg == "--ui-preview-stickers-smoke";
             out.preview_notifications = arg == "--ui-preview-notifications-smoke";
             out.preview_power = arg == "--ui-preview-power-smoke";
             out.preview_typing = arg == "--ui-preview-typing-smoke";
@@ -3697,6 +3762,7 @@ enum ChatListRole {
     ChatTypingStartedRole,
     ChatTypingGroupRole,
     ChatTypingAllowedRole,
+    ChatAvatarImageRole,
 };
 
 enum DetailRowRole {
@@ -3776,7 +3842,12 @@ public:
         const auto seed=index.data(ChatAvatarSeedRole).toString(),delivery=index.data(ChatDeliveryRole).toString();
         const int unread=index.data(ChatUnreadRole).toInt(); const bool pinned=index.data(ChatPinnedRole).toBool(),muted=index.data(ChatMutedRole).toBool(),verified=index.data(ChatVerifiedRole).toBool();
         const QRect avatar(row.left()+10,row.top()+8,46,46);
-        if(index.data(ChatSavedMessagesRole).toBool()) p->drawPixmap(avatar,native_saved_messages_avatar(46,p->device()->devicePixelRatioF()));
+        const auto photo=index.data(ChatAvatarImageRole).value<QImage>();
+        if(!photo.isNull()) {
+            p->save(); QPainterPath clip; clip.addEllipse(QRectF(avatar)); p->setClipPath(clip); p->setRenderHint(QPainter::SmoothPixmapTransform);
+            const int edge=std::min(photo.width(),photo.height()); p->drawImage(QRectF(avatar),photo,QRectF((photo.width()-edge)/2.,(photo.height()-edge)/2.,edge,edge)); p->restore();
+        }
+        else if(index.data(ChatSavedMessagesRole).toBool()) p->drawPixmap(avatar,native_saved_messages_avatar(46,p->device()->devicePixelRatioF()));
         else if(verified) p->drawPixmap(avatar,native_telegram_sample_avatar(46,p->device()->devicePixelRatioF()));
         else { p->setPen(Qt::NoPen); p->setBrush(native_avatar_gradient(seed,avatar)); p->drawEllipse(avatar); p->setPen(Qt::white); QFont font("Open Sans"); font.setPixelSize(18); font.setWeight(QFont::DemiBold); p->setFont(font); p->drawText(avatar,Qt::AlignCenter,chat_initials_for(title.isEmpty() ? seed : title)); }
         const int left=row.left()+68,right=row.x()+row.width()-10;
@@ -5875,6 +5946,7 @@ public:
             if(eligible()&&recipient==field_)recipient->insertPlainText(token);
         });
     }
+    void setKeywordSearchProvider(NativeEmojiPanel::KeywordSearchProvider provider){if(panel_)panel_->setKeywordSearchProvider(std::move(provider));}
     void bind(NativePollInput* field,NativeFieldEmojiToggle* anchor) {
         const auto self=QPointer<NativePollEmojiSelector>(this);const auto input=QPointer<NativePollInput>(field);
         const auto button=QPointer<NativeFieldEmojiToggle>(anchor);
@@ -6752,24 +6824,14 @@ public:
         setProperty("viewerRestoredGeometry",restoreGeometry(QSettings().value("media_viewer/window_geometry").toByteArray()));
         previous_=button("viewerPrevious","Previous photo","viewer_next",false,"viewer_next_shadow",true);
         next_=button("viewerNext","Next photo","viewer_next",false,"viewer_next_shadow");
-        save_=button("viewerSave","Save As...","viewer_save"); rotate_=button("viewerRotate","Rotate counterclockwise","viewer_rotate");
+        save_=button("viewerSave","Download","viewer_save"); rotate_=button("viewerRotate","Rotate counterclockwise","viewer_rotate");
         draw_=button("viewerDraw","Draw","poll_media_edit");
         share_=button("viewerShare","Forward","viewer_share"); more_=button("viewerMore","More options","more");
         close_=button("viewerClose","Close","viewer_title_close",true,"viewer_title_close_shadow");
         maximize_=button("viewerMaximize","Maximize","viewer_title_maximize",true,"viewer_title_maximize_shadow");
         minimize_=button("viewerMinimize","Minimize","viewer_title_minimize",true,"viewer_title_minimize_shadow");
         connect(previous_,&QToolButton::clicked,this,[this] { select(index_-1); }); connect(next_,&QToolButton::clicked,this,[this] { select(index_+1); });
-        connect(rotate_, &QToolButton::clicked, this, [this] { rotate(); });
-        connect(save_, &QToolButton::clicked, this, [this] {
-            if (!valid()) {
-                return;
-            }
-            if (downloadRequested) {
-                downloadRequested(index_);
-            } else if (saveRequested) {
-                saveRequested(index_);
-            }
-        });
+        connect(rotate_,&QToolButton::clicked,this,[this] { rotate(); }); connect(save_,&QToolButton::clicked,this,[this] { if(!valid())return;if(downloadRequested)downloadRequested(index_);else if(saveRequested)saveRequested(index_); });
         connect(draw_,&QToolButton::clicked,this,[this] { if(valid() && drawAllowed && drawAllowed(index_) && !currentImage().isNull() && drawRequested) drawRequested(index_); });
         connect(share_,&QToolButton::clicked,this,[this] { if(valid() && shareRequested) shareRequested(index_); });
         connect(more_,&QToolButton::clicked,this,[this] { if(valid() && moreRequested) moreRequested(more_->mapToGlobal(QPoint(0,0))); });
@@ -6807,8 +6869,7 @@ public:
     }
     ~NativePhotoViewer() override { resetVideo(); }
     std::function<bool()> contextValid;
-    std::function<void(int)> requestImage,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
-    std::function<void(int)> downloadRequested;
+    std::function<void(int)> requestImage,downloadRequested,saveRequested,shareRequested,showInChatRequested,showAllRequested,deleteRequested,profileRequested,copyRequested;
     std::function<bool(int)> drawAllowed;
     std::function<void(int)> drawRequested;
     std::function<void(QPoint)> moreRequested,speedMenuRequested;
@@ -6917,6 +6978,7 @@ public:
     }
     void select(int index) {
         if(!valid() || index<0 || index>=int(items_.size())) return;
+        desktop_ui::NativeImageSavedToast::dismissFor(this);
         resetVideo();if(selectionChanged)selectionChanged();
         index_=index;if(streamingMode())items_[index_].image={};
         for(int i=0;i<int(items_.size());++i) if(std::abs(i-index_)>1) items_[i].image={};
@@ -6965,6 +7027,11 @@ protected:
     void changeEvent(QEvent* event) override { QWidget::changeEvent(event);if(videoBoost_&&event->type()==QEvent::ActivationChange&&!isActiveWindow()){videoBoost_->cancel();if(videoStepper_)videoStepper_->cancel();if(videoCaption_)videoCaption_->cancelInteraction();}if(event->type()==QEvent::WindowStateChange){syncVideoPlayback();refreshVideoControls();} }
     void keyPressEvent(QKeyEvent* event) override {
         if(!valid()) return; const auto key=event->key(); const bool control=event->modifiers().testFlag(Qt::ControlModifier);
+        // Source Save/SaveAs shortcuts always open explicit Save As, even
+        // though the pointer toolbar command uses the configured download path.
+        if(event->matches(QKeySequence::Save)||event->matches(QKeySequence::SaveAs)){
+            if(save_->isEnabled()&&saveRequested)saveRequested(index_);event->accept();return;
+        }
         if(streamingMode()&&videoPlayer_){
             const bool enter=key==Qt::Key_Enter||key==Qt::Key_Return;
             if(videoMode()&&((enter&&(control||event->modifiers().testFlag(Qt::AltModifier)))||(control&&key==Qt::Key_F)||key==Qt::Key_F11)){toggleVideoFullScreen();event->accept();return;}
@@ -6976,9 +7043,8 @@ protected:
                 const auto progress=videoDuration_>0?qreal(videoPosition_)/videoDuration_:0.;const bool next=key==Qt::Key_Right;const auto target=next?videoControls_->nextTimestamp(progress):videoControls_->prevTimestamp(progress);
                 if(target){seekVideo(qint64(videoDuration_*std::clamp(target->progress,0.,1.)),true);videoChapter_->showChapter(target->label,next?1:-1);}else if(!next)seekVideo(0,true);event->accept();return;
             }
-            if(control&&(key==Qt::Key_S||key==Qt::Key_C)){
-                if(key==Qt::Key_S&&save_->isEnabled())save_->click();
-                else if(key==Qt::Key_C&&currentItem()&&currentItem()->canSave&&!currentImage().isNull()&&copyRequested)copyRequested(index_);
+            if(control&&key==Qt::Key_C){
+                if(currentItem()&&currentItem()->canSave&&!currentImage().isNull()&&copyRequested)copyRequested(index_);
                 event->accept();return;
             }
             if(videoMode()&&isFullScreen()){
@@ -6991,7 +7057,7 @@ protected:
         if(key==Qt::Key_Escape) close(); else if(key==Qt::Key_Left) select(index_-1); else if(key==Qt::Key_Right) select(index_+1);
         else if(key==Qt::Key_Plus || key==Qt::Key_Equal) setZoom(zoom_*1.25); else if(key==Qt::Key_Minus) setZoom(zoom_/1.25);
         else if(control && key==Qt::Key_0) fitImage(); else if(control && key==Qt::Key_1) setZoom(1.);
-        else if(control && key==Qt::Key_R) rotate(); else if(control && key==Qt::Key_S && save_->isEnabled()) save_->click();
+        else if(control && key==Qt::Key_R) rotate();
         else if(control && key==Qt::Key_C && currentItem() && currentItem()->canSave && !currentImage().isNull() && copyRequested) copyRequested(index_);
         else if(key==Qt::Key_F11) isFullScreen() ? showNormal() : showFullScreen(); else { QWidget::keyPressEvent(event); return; }
         event->accept(); showControls();
@@ -7450,8 +7516,8 @@ struct PreparedDesktopArchive;
 struct PreparedDesktopFile {
     std::shared_ptr<const char> identity=std::make_shared<const char>(0);
     QString path,name,mime,caption,source_mime; NativeRichTextState caption_rich; client_files::PreparedFileContent content; QImage thumbnail; QSize dimensions,photo_original_dimensions;
-    bool animated=false,as_document=true;
     std::optional<client_media::DocumentMedia> document_media;
+    bool animated=false,as_document=true;
     std::optional<bool> group_files;
     std::shared_ptr<const PreparedDesktopArchive> archive; qint64 source_modified_ms=0;
     bool spoiler=false, high_quality=false, caption_above=false, selected=false;
@@ -8204,6 +8270,60 @@ private:
     QWidget* sendWay_=nullptr; NativeCheckBox *asDocuments_=nullptr,*groupFiles_=nullptr,*remember_=nullptr; bool fitting_=false,initialGroup_=true,initialDocuments_=false,changingCaptionAnchor_=false; NativeRichTextState cancelCaption_; std::vector<PreparedDesktopFile> files_; QVBoxLayout* root_; NativeSettingsTitle* title_; QScrollArea* scroll_; NativeContactNoteField* caption_;
 };
 
+class NativeListSearchInput final : public QLineEdit {
+public:
+    explicit NativeListSearchInput(QWidget* parent=nullptr):QLineEdit(parent) { setClearButtonEnabled(true); }
+    void setResults(QListWidget* list) { results_=list; }
+protected:
+    void keyPressEvent(QKeyEvent* event) override {
+        if(event->key()==Qt::Key_Escape && !text().isEmpty()) { clear(); event->accept(); return; }
+        if(results_ && event->modifiers()==Qt::NoModifier && (event->key()==Qt::Key_Down || event->key()==Qt::Key_Up || event->key()==Qt::Key_PageDown || event->key()==Qt::Key_PageUp)) {
+            QCoreApplication::sendEvent(results_,event); event->accept(); return;
+        }
+        QLineEdit::keyPressEvent(event);
+    }
+private:
+    QPointer<QListWidget> results_;
+};
+
+class NativeArchiveFolderRow final : public QPushButton {
+public:
+    explicit NativeArchiveFolderRow(QWidget* parent=nullptr):QPushButton(parent) {
+        setObjectName("archiveFolderRow"); setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus); setAutoDefault(false);
+        setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed);
+    }
+    void setArchiveState(bool collapsed,QString summary,int unread) {
+        collapsed_=collapsed; summary_=std::move(summary); unread_=unread;
+        setFixedHeight(collapsed ? 37 : tdstyle::kDialogsRowHeight);
+        setAccessibleName(unread ? QString("Archived Chats, %1 unread messages").arg(unread) : QString("Archived Chats"));
+        setAccessibleDescription(collapsed ? "Collapsed" : "Expanded"); update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        using Role=desktop_ui::design::NativeDialogColor;
+        const auto color=[](Role role) { return desktop_ui::design::native_dialog_color(role); };
+        QPainter p(this); p.setRenderHint(QPainter::Antialiasing);
+        p.fillRect(rect(),color(underMouse() || hasFocus() ? Role::HoverBackground : Role::Background));
+        QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); p.setFont(font); p.setPen(color(Role::Name));
+        const int badgeWidth=unread_ ? QFontMetrics(font).horizontalAdvance(QString::number(unread_))+20 : 0;
+        if(collapsed_) {
+            p.drawText(rect().adjusted(12,0,-12-badgeWidth,0),Qt::AlignCenter,"Archived Chats");
+        } else {
+            const QRect avatar(10,8,46,46); p.setPen(Qt::NoPen); p.setBrush(QColor(desktop_ui::design::active_theme().primary)); p.drawEllipse(avatar);
+            line_icon("archive",28,Qt::white).paint(&p,QRect(19,17,28,28));
+            p.setPen(color(Role::Name)); p.drawText(QRect(68,10,std::max(0,width()-80-badgeWidth),22),Qt::AlignLeft|Qt::AlignTop,"Archived Chats");
+            font.setWeight(QFont::Normal); p.setFont(font); p.setPen(color(Role::Date));
+            p.drawText(QRect(68,32,std::max(0,width()-80-badgeWidth),22),Qt::AlignLeft|Qt::AlignTop,QFontMetrics(font).elidedText(summary_,Qt::ElideRight,std::max(0,width()-80-badgeWidth)));
+        }
+        if(unread_) { p.setPen(color(Role::Date)); p.drawText(QRect(width()-badgeWidth-10,0,badgeWidth,height()),Qt::AlignRight|Qt::AlignVCenter,QString::number(unread_)); }
+    }
+private:
+    bool collapsed_=false;
+    QString summary_;
+    int unread_=0;
+};
+
 class DesktopWindow final : public QMainWindow {
     enum class DeviceAction { Revoke, Trust, Untrust };
     enum class RightInfoMode { Profile = 0, Media = 1, Members = 2, Requests = 3 };
@@ -8581,22 +8701,11 @@ public:
         folders_layout->addStretch(1);
         folders_tabs->setVisible(false);
         auto* folders_scroll=new QScrollArea(); sidebar_folders_scroll_=folders_scroll; folders_scroll->setFrameShape(QFrame::NoFrame); folders_scroll->setWidgetResizable(true); folders_scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded); folders_scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff); folders_scroll->setFixedHeight(50); folders_scroll->setWidget(folders_tabs); folders_scroll->hide(); sidebar_layout->addWidget(folders_scroll);
-        sidebar_archive_entry_ = new QPushButton("Archived Chats");
-        sidebar_archive_entry_->setObjectName("sidebarArchiveEntry");
-        sidebar_archive_entry_->setIcon(line_icon("folder", 22, native_settings_body_ink()));
-        sidebar_archive_entry_->setMinimumHeight(38);
-        sidebar_archive_entry_->setCursor(Qt::PointingHandCursor);
-        sidebar_archive_entry_->setContextMenuPolicy(Qt::CustomContextMenu);
-        sidebar_archive_entry_->hide();
-        sidebar_layout->addWidget(sidebar_archive_entry_);
-        connect(sidebar_archive_entry_, &QPushButton::clicked, this, [this] {
-            set_sidebar_folder(sidebar_folder_ == SidebarFolder::Archived ? SidebarFolder::All : SidebarFolder::Archived);
-        });
-        connect(sidebar_archive_entry_, &QPushButton::customContextMenuRequested, this, [this](const QPoint& position) {
-            if (sidebar_folder_ == SidebarFolder::All) {
-                show_archive_entry_menu(sidebar_archive_entry_, position, false);
-            }
-        });
+        archive_folder_row_=new NativeArchiveFolderRow(sidebar); archive_folder_row_->hide();
+        sidebar_layout->addWidget(archive_folder_row_);
+        QObject::connect(archive_folder_row_,&QPushButton::clicked,this,[this] { set_sidebar_folder(SidebarFolder::Archived); });
+        archive_folder_row_->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(archive_folder_row_,&QPushButton::customContextMenuRequested,this,[this](const QPoint& point) { show_archive_context_menu(archive_folder_row_,point,false); });
         sidebar_layout->addWidget(conversations_, 1);
         auto* reconnect_button=new NativeConnectingButton(sidebar); reconnect_indicator_=reconnect_button;
         reconnect_indicator_text_=new QLabel("Loading...",reconnect_button); reconnect_indicator_text_->setObjectName("reconnectIndicatorText"); reconnect_indicator_text_->hide();
@@ -8864,11 +8973,6 @@ public:
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this, &DesktopWindow::show_poll_results);
         connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this, &DesktopWindow::show_checklist_tasks);
-        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
-            if (state == Qt::ApplicationActive) {
-                refresh_document_availability();
-            }
-        });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
             if (peer) for (const auto& message : peer->messages) {
@@ -8880,12 +8984,8 @@ public:
                     return;
                 }
             }
-            if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0)) { open_photo_viewer(id); return; }
-            const auto attachment = attachment_id_for_message(id);
-            if (!attachment.isEmpty() && !try_open_downloaded_attachment(attachment)) {
-                attachment_id_->setText(attachment);
-                save_attachment(attachment, {}, {}, client_downloads::SaveIntent::Download, id);
-            }
+            if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0||client_media::is_animation(message.document_media,message.mime_type))) { open_photo_viewer(id); return; }
+            const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()&&!try_open_downloaded_document(aid)) save_attachment(aid,{},{},telegram_like::client::downloads::SaveIntent::Download,id);
         });
         QObject::connect(qApp,&QCoreApplication::aboutToQuit,voice_playback_,&VoicePlayback::stop);
         voice_recording_bar_=new QWidget(); voice_recording_bar_->setObjectName("voiceRecordingBar"); voice_recording_bar_->setFixedHeight(46);
@@ -9993,7 +10093,7 @@ public:
         } else if (args_.ui_preview) {
             if(args_.preview_login) QTimer::singleShot(0,this,[this] { show_login_dialog(); if(args_.preview_smoke) QTimer::singleShot(250,this,[this] { run_preview_login_frontend_smoke(); }); });
             else QTimer::singleShot(0, this, [this] { connect_and_sync(); });
-            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
+            if(args_.preview_smoke && !args_.preview_login) QTimer::singleShot(250,this,[this] { if(args_.preview_document_media) QApplication::exit(desktop_ui::run_preview_document_media_test()); else if(args_.preview_qr_shutdown) run_preview_qr_shutdown_smoke(); else if(args_.preview_qr) run_preview_qr_frontend_smoke(); else if(args_.preview_profile) run_preview_profile_frontend_smoke(); else if(args_.preview_drawer || args_.preview_downloads || args_.preview_quotes || args_.preview_polls || args_.preview_gifts || args_.preview_format || args_.preview_security || args_.preview_files || args_.preview_stash || args_.preview_timeline || args_.preview_shortcuts || args_.preview_tray || args_.preview_boost || args_.preview_checklist || args_.preview_manage || args_.preview_sharing || args_.preview_stickers || args_.preview_selector || args_.preview_notifications || args_.preview_menus || args_.preview_calls || args_.preview_contacts || args_.preview_typing || args_.preview_covers || args_.preview_mime || args_.preview_power || args_.preview_media || args_.preview_birthday || args_.preview_group || args_.preview_channel || args_.preview_language || args_.preview_premium || args_.preview_photo || args_.preview_proxy || args_.preview_colors) run_preview_focused_frontend_smoke(); else run_preview_frontend_smoke(); });
         } else if (args_.ui_workflow_smoke) {
             QTimer::singleShot(250, this, [this] {
                 if (args_.ui_recurring_schedule_smoke) {
@@ -12643,6 +12743,25 @@ private:
         else if(group && !incoming) status->setText("Video chats are not available for this account.");
     }
 
+    NativeEmojiPanel::KeywordSearchProvider native_emoji_keyword_provider(){
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        return [this,life=QPointer<DesktopWindow>(this),provider,generation,actor,scope](const QString& query){
+            desktop_ui::NativeEmojiKeywordResults result;
+            if(!life||shutting_down_||!provider||client_!=provider||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return result;
+            const auto snapshot=desktop_ui::preview_emoji_keywords(*provider,actor);if(!snapshot)return result;
+            result.scope=qstr(snapshot->account_scope);result.revision=snapshot->revision;result.error=snapshot->error;
+            using State=desktop_ui::NativeEmojiKeywordResults::State;using Source=desktop_ui::PreviewEmojiKeywordState;
+            result.state=snapshot->state==Source::Ready?State::Ready:snapshot->state==Source::Loading?State::Loading:State::Unavailable;
+            if(result.state!=State::Ready||!snapshot->index)return result;
+            auto matches=snapshot->index->query(query);
+            const auto base=[](const QString& token){const auto variants=desktop_assets::native_emoji_variants(token);return variants.isEmpty()?token:variants.front();};
+            // queryMine prioritizes recent base glyphs before applying variants.
+            for(const auto& recent:recent_composer_tokens_){const auto original=base(recent);const auto found=std::find_if(matches.begin(),matches.end(),[&](const auto& match){return base(match.token)==original;});if(found!=matches.end()){result.matches.push_back(*found);matches.erase(found);if(result.matches.size()==32)return result;}}
+            for(const auto& match:matches){result.matches.push_back(match);if(result.matches.size()==32)break;}
+            return result;
+        };
+    }
+
     void show_emoji_sticker_panel(bool toggle=true) {
         if(emoji_dock_enabled_){if(toggle){emoji_dock_enabled_=false;detach_emoji_selector(true);}return;}
         if(!client_ || !store_.selected_conversation() || !composer_wrap_->isVisible() || !emoji_panel_->isEnabled())return;
@@ -12652,7 +12771,7 @@ private:
             const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
             native_emoji_actor_valid_=[this,life=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return life&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
             auto* center=findChild<QWidget*>("centerPane");if(!center)return;
-            auto* panel=new NativeEmojiPanel(center);native_emoji_popup_=panel;panel->setEmbedded(true);panel->setHoverEnabled(true);panel->setPresentationGuard(native_emoji_actor_valid_);
+            auto* panel=new NativeEmojiPanel(center);panel->setKeywordSearchProvider(native_emoji_keyword_provider());native_emoji_popup_=panel;panel->setEmbedded(true);panel->setHoverEnabled(true);panel->setPresentationGuard(native_emoji_actor_valid_);
             connect(panel,&NativeEmojiPanel::tokenSelected,this,[this,panel=QPointer<NativeEmojiPanel>(panel)](const QString& token){
                 if(!panel||panel!=native_emoji_popup_||!panel->selectionContextValid())return;
                 remember_recent_composer_token(token);composer_->insert(token);
@@ -13185,7 +13304,7 @@ private:
         if (!message->call_action) add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
         const auto attachment=attachment_id_for_message(messageId);
         if(!attachment.isEmpty()) {
-            addShared("Save As...",message->inline_mime().rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment] { save_attachment(attachment); });
+            addShared("Save As...",message->inline_mime().rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment,messageId,peerId] { save_attachment(attachment,{},peerId,telegram_like::client::downloads::SaveIntent::SaveAs,messageId); });
             if(message->inline_mime().rfind("image/",0)==0) addShared("Copy Image","copy",[this,attachment] { copy_attachment_image(attachment); });
         }
         if (uses_project_backend() && notification_tone_cache_current() &&
@@ -13755,7 +13874,7 @@ private:
 
     }
 
-    void show_invite_share_dialog(const std::shared_ptr<NativeInvitePageContext>& state,const desktop_ui::PreviewInviteLink& link,std::function<bool()> linkCurrent={}) {
+    void show_invite_share_dialog(const std::shared_ptr<NativeInvitePageContext>& state,const desktop_ui::PreviewInviteLink& link,std::function<bool()> linkCurrent={},QString copiedText={}) {
         if(!state->valid() || link.revoked)return;
         if(!desktop_ui::is_preview_backend(*state->provider)){show_native_toast("Sharing isn't available for this account yet.",state->page);return;}
         const bool imageShare=!state->sharedImage.isNull(),storyShare=bool(state->storyShare),mediaShare=imageShare||storyShare;
@@ -13797,8 +13916,8 @@ private:
         refreshSend();
         const auto valid=[state,page=QPointer<QDialog>(dialog)] { return page && page->isVisible() && state->valid(); };
         if(mediaShare){auto* expiry=new QTimer(dialog);expiry->setInterval(100);QObject::connect(expiry,&QTimer::timeout,dialog,[state,dialog,refreshSend]{if(!state->valid())dialog->reject();else refreshSend();});expiry->start();}
-        const auto submit=[this,state,link,dialog,selected,comment,error,allowed,valid,imageShare,storyShare,mediaShare,copyLink,actor,linkCurrent](bool silent=false,qint64 scheduled=0,bool whenOnline=false) {
-            if(!valid()) { dialog->reject(); return; } if(linkCurrent&&!linkCurrent()){error->setText(storyShare?"This story is no longer available.":"This link is no longer available.");error->show();return;} if(selected->selectedItems().isEmpty()) { if(!copyLink)return;QApplication::clipboard()->setText(qstr(link.url)); show_native_toast(storyShare?"Link copied":"Invite link copied",dialog); return; }
+        const auto submit=[this,state,link,dialog,selected,comment,error,allowed,valid,imageShare,storyShare,mediaShare,copyLink,actor,linkCurrent,copiedText](bool silent=false,qint64 scheduled=0,bool whenOnline=false) {
+            if(!valid()) { dialog->reject(); return; } if(linkCurrent&&!linkCurrent()){error->setText(storyShare?"This story is no longer available.":"This link is no longer available.");error->show();return;} if(selected->selectedItems().isEmpty()) { if(!copyLink)return;QApplication::clipboard()->setText(qstr(link.url)); show_native_toast(copiedText.isEmpty() ? (storyShare ? QString("Link copied") : QString("Invite link copied")) : copiedText,dialog); return; }
             if(!linkCurrent){const auto latest=desktop_ui::preview_peer_details(*state->provider,state->peer).invite_links;if(!mediaShare&&(!latest||std::none_of(latest->begin(),latest->end(),[&](const auto& value){return value.id==link.id&&!value.revoked;}))){error->setText("This invite link was revoked.");error->show();return;}}
             const auto recipients=selected->selectedItems();
             const auto storySendError=[this,error,multiple=recipients.size()>1](const QString& name) {
@@ -14608,9 +14727,8 @@ private:
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
             if(aid.empty()||thumbnail_inflight_.size()>=8)return;
-            const auto key=qstr(aid);
-            const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
-            const bool typed_mp4=!option_photo&&client_media::is_gifv(m.document_media,m.mime_type);
+            const auto key=qstr(aid);const bool gif=!option_photo&&client_media::is_animation(m.document_media,m.mime_type);
+            const bool typedAnimation=!option_photo&&m.document_media&&m.document_media->kind==client_media::DocumentMediaKind::Animation;
             const auto type=gif?desktop_ui::NativeAutoDownloadType::Gif:desktop_ui::NativeAutoDownloadType::Photo;
             const bool manual=!option_photo&&manual_gif_pending_.contains(qstr(m.message_id));
             if(!manual&&!preferences.allows(desktop_ui::native_auto_download_source(qstr(conv->peer_kind)),type,
@@ -14619,7 +14737,7 @@ private:
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
             const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typed_mp4,option_photo]{
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,option_photo]{
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
@@ -14627,25 +14745,18 @@ private:
                     QImageReader reader(&buffer);const auto dimensions=reader.size();
                     // Bound decoded allocation independently of compressed attachment size.
                     if(!dimensions.isEmpty()&&qint64(dimensions.width())*dimensions.height()<=64*1024*1024){
-                        if(gif){info.kind=reader.format()=="gif"&&reader.supportsAnimation()&&reader.imageCount()>1?1:0;info.dimensions=dimensions;}
+                        if(gif){info.kind=typedAnimation||(reader.format()=="gif"&&reader.supportsAnimation()&&reader.imageCount()>1)?1:0;info.dimensions=dimensions;}
                         image=reader.read();
                         if(!image.isNull()&&(image.width()>480||image.height()>480))image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
                         if(gif&&info.kind==1&&!image.isNull())asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(client_files::PreparedFileContent::fromBytes(std::move(data)),qstr(filename));
                     }
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
-                    if (typed_mp4 && image.isNull() && fetched.mime_type == "video/mp4") {
-                        PreparedDesktopFile video;
-                        video.path = video.name = qstr(filename);
-                        video.mime = QStringLiteral("video/mp4");
-                        video.content = client_files::PreparedFileContent::fromBytes(std::move(data));
+                    if(typedAnimation&&image.isNull()){
+                        PreparedDesktopFile video;video.path=qstr(filename);video.name=qstr(filename);video.mime=qstr(fetched.mime_type);video.content=client_files::PreparedFileContent::fromBytes(data);
                         prepare_desktop_video_details(video);
-                        if (video.video && !video.thumbnail.isNull() &&
-                                qint64(video.dimensions.width()) * video.dimensions.height() <= client_media::maximum_decoded_document_pixels) {
-                            image = video.thumbnail.size().boundedTo(QSize(480, 480)) == video.thumbnail.size()
-                                ? video.thumbnail : video.thumbnail.scaled(480, 480, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-                            info.kind = 1;
-                            info.dimensions = video.dimensions;
-                            asset = std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(video.content), video.name);
+                        if(video.video&&!video.thumbnail.isNull()&&qint64(video.dimensions.width())*video.dimensions.height()<=client_media::maximum_decoded_document_pixels){
+                            image=video.thumbnail;if(image.width()>480||image.height()>480)image=image.scaled(480,480,Qt::KeepAspectRatio,Qt::SmoothTransformation);
+                            info.kind=1;info.dimensions=video.dimensions;asset=std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(video.content),qstr(filename));
                         }
                     }
 #endif
@@ -14682,7 +14793,8 @@ private:
         for(auto it=conv->messages.rbegin();it!=conv->messages.rend()&&thumbnail_inflight_.size()<8;++it){
             const auto& m=*it;
             if(m.deleted)continue;
-            if (m.inline_mime().rfind("image/",0)==0 || client_media::is_gifv(m.document_media,m.mime_type))
+            if(!client_media::is_sticker(m.document_media,m.mime_type)
+                && (m.inline_mime().rfind("image/",0)==0 || client_media::is_animation(m.document_media,m.mime_type)))
                 request(m,m.attachment_id,false);
             if(m.poll)for(const auto& option:m.poll->options)
                 request(m,option.photo_attachment_id,true);
@@ -15038,6 +15150,21 @@ private:
         }
         set_right_info_mode(RightInfoMode::Profile);
         update_details_profile_panel();
+    }
+
+    static void update_scale_recovery_button(QPushButton* button,const QRect& available) {
+        // window.style logical minima; QScreen already accounts for Qt scaling.
+        button->setVisible(available.width()<380 || available.height()<480);
+    }
+
+    static QProcessEnvironment scale_recovery_environment() {
+        auto environment=QProcessEnvironment::systemEnvironment();
+        environment.remove("QT_SCALE_FACTOR");
+        return environment;
+    }
+
+    bool restart_with_default_scale() {
+        return apply_interface_scale_settings({true, 100}, true);
     }
 
     struct InterfaceScaleSelection {
@@ -15445,7 +15572,19 @@ private:
         const QString drawer_display=display_name_->text().trimmed().isEmpty() ? (args_.gui_smoke ? QStringLiteral("XZMQ") : user_->text().trimmed()) : display_name_->text().trimmed();
         const std::string drawer_seed=args_.gui_smoke && store_.current_user_id().empty() ? std::string("xirmir") : (store_.current_user_id().empty() ? args_.user : store_.current_user_id());
         auto* avatar=new QLabel(header); avatar->setObjectName("drawerAvatar"); avatar->setGeometry(24,20,48,48); avatar->setPixmap(avatar_pixmap_for(drawer_seed,drawer_display,48));bind_own_photo_label(avatar);
-        auto* reset_scale_top=new QPushButton("100%",header); reset_scale_top->setObjectName("drawerResetScaleButton"); reset_scale_top->setGeometry(panelW-80,2,76,40); reset_scale_top->hide();
+        auto* reset_scale_top=new QPushButton("100%",header); reset_scale_top->setObjectName("drawerResetScaleButton"); reset_scale_top->setGeometry(panelW-80,2,76,40);
+        reset_scale_top->setAccessibleName("Reset interface scale");
+        const auto geometryConnection=std::make_shared<QMetaObject::Connection>();
+        const auto observeScreen=[reset_scale_top,geometryConnection](QScreen* screen) {
+            QObject::disconnect(*geometryConnection);
+            if(!screen) { reset_scale_top->hide(); return; }
+            update_scale_recovery_button(reset_scale_top,screen->availableGeometry());
+            *geometryConnection=QObject::connect(screen,&QScreen::availableGeometryChanged,reset_scale_top,[reset_scale_top](const QRect& geometry) {
+                update_scale_recovery_button(reset_scale_top,geometry);
+            });
+        };
+        observeScreen(screen());
+        if(windowHandle()) QObject::connect(windowHandle(),&QWindow::screenChanged,reset_scale_top,observeScreen);
         auto* name=new QLabel(drawer_display,header); name->setTextFormat(Qt::PlainText); name->setObjectName("drawerName"); name->setGeometry(26,84,panelW-72,20); name->setAttribute(Qt::WA_TransparentForMouseEvents);
         auto* status=new QLabel("Set Emoji Status",header); status->setObjectName("drawerStatus"); status->setGeometry(26,103,panelW-80,22); status->setCursor(Qt::PointingHandCursor); status->setProperty("drawerEmojiStatusAction",true); status->installEventFilter(this);
         refresh_drawer_emoji_status();
@@ -15453,6 +15592,8 @@ private:
         auto* statusTimer=new QTimer(drawer); statusTimer->setInterval(1000);
         QObject::connect(statusTimer,&QTimer::timeout,drawer,[this] { refresh_drawer_emoji_status(); }); statusTimer->start();
         auto* account_switch_row=new NativeAccountToggle(header); account_switch_row->setObjectName("drawerAccountSwitchRow"); account_switch_row->setGeometry(0,84,panelW,50); account_switch_row->setExpanded(drawer_accounts_expanded_); account_switch_row->setToolTip("Switch Accounts"); status->raise();
+        auto* avatar_action=new QToolButton(header);avatar_action->setObjectName("drawerAvatarButton");avatar_action->setGeometry(avatar->geometry());avatar_action->setCursor(Qt::PointingHandCursor);avatar_action->setAccessibleName("Show accounts");avatar_action->setToolTip("Switch Accounts");avatar_action->setAutoRaise(true);avatar_action->setStyleSheet("QToolButton{background:transparent;border:none;padding:0;}");
+        connect(avatar_action,&QToolButton::clicked,account_switch_row,&QPushButton::click);
         root->insertWidget(0,header); content_layout->addSpacing(6);
 
         auto* accounts = new QWidget(content);
@@ -15499,17 +15640,14 @@ private:
         content_layout->addWidget(accounts);
 
         const auto reset_scale = [this, close_drawer] {
-            close_drawer();
-            QSettings prefs;
-            prefs.setValue(QStringLiteral("appearance/interface_scale"), 100);
-            open_settings_page_by_name(QStringLiteral("Appearance"));
-            statusBar()->showMessage("Interface scale reset to 100%", 2600);
+            if(restart_with_default_scale()) close_drawer();
         };
         QObject::connect(reset_scale_top, &QPushButton::clicked, drawer, reset_scale);
 
         QObject::connect(account_switch_row, &QPushButton::clicked, drawer,
                          [this, accounts, account_switch_row] {
             drawer_accounts_expanded_ = !drawer_accounts_expanded_;
+            QSettings().setValue("window/main_menu_accounts_shown",drawer_accounts_expanded_);
             accounts->setVisible(drawer_accounts_expanded_);
             account_switch_row->setExpanded(drawer_accounts_expanded_);
             if (account_drawer_ != nullptr) sync_account_drawer_geometry();
@@ -15547,14 +15685,15 @@ private:
             set_sidebar_folder(SidebarFolder::Archived);
         });
         QObject::connect(archive_row, &QPushButton::customContextMenuRequested, drawer,
-                         [this, archive_row, close_drawer](const QPoint& pos) {
-            show_archive_entry_menu(archive_row, pos, true, close_drawer);
+                         [this, archive_row](const QPoint& pos) {
+            show_archive_context_menu(archive_row,pos,true);
         });
         auto* archive_separator_wrap=new QWidget(content); archive_separator_wrap->setObjectName("drawerArchiveSeparatorWrap"); archive_separator_wrap->setFixedHeight(13);
         auto* archive_separator_layout=new QVBoxLayout(archive_separator_wrap); archive_separator_layout->setContentsMargins(0,6,0,6); archive_separator_layout->setSpacing(0);
         archive_separator_layout->addWidget(new NativePlainDivider(archive_separator_wrap));
         archive_separator_wrap->setVisible(!archive_row->isHidden());
         content_layout->addWidget(archive_separator_wrap);
+        refresh_archive_entries();
 
         auto* profile_row = add_row("profile", "My Profile");
         QObject::connect(profile_row, &QPushButton::clicked, drawer, [this, close_drawer] {
@@ -15985,7 +16124,9 @@ protected:
     }
     void closeEvent(QCloseEvent* event) override {
         finish_voice_capture(false);
-        if(!quitting_ && tray_icon_ && tray_icon_->isVisible()) { hide(); event->ignore(); return; }
+        const auto disposition=native_close_disposition(quitting_,tray_icon_ && tray_icon_->isVisible(),QSettings().value("appearance/close_to_taskbar",false).toBool());
+        if(disposition==1) { hide(); event->ignore(); return; }
+        if(disposition==2) { showMinimized(); event->ignore(); return; }
         QMainWindow::closeEvent(event);
     }
 
@@ -17198,7 +17339,7 @@ protected:
         auto* note_row=new QWidget(); note_row->setObjectName("peerContactNoteContainer"); auto* note_layout=new QVBoxLayout(note_row); note_layout->setContentsMargins(19,0,19,10);
         auto* note_field=new NativeContactNoteField(note_row); auto* note=note_field->editor(); auto* emoji=note_field->emojiButton(); const auto noteState=private_contact_note_formats_.value(note_key);if(noteState.text==private_contact_notes_.value(note_key)) note->setRichState(noteState);else note->setPlainText(private_contact_notes_.value(note_key));
         configure_rich_input(note,true,[this,dialog=QPointer<QDialog>(dialog),owner=client_,generation=session_generation_] {return dialog && dialog->isVisible() && owner==client_ && generation==session_generation_;}); note_layout->addWidget(note_field); content->addWidget(note_row);
-        auto* note_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);
+        auto* note_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);note_panel->setKeywordSearchProvider(native_emoji_keyword_provider());
         note_panel->setObjectName("contactNoteEmojiPanel");note_panel->setEmbedded(true);note_panel->setHoverEnabled(true);note_panel->setFieldAnchor(emoji);
         const auto note_context=[this,page=QPointer<QDialog>(dialog),field=QPointer<NativeTaggedTextEdit>(note),owner=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
             return page&&field&&page->isVisible()&&field->isEnabled()&&owner==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope()&&modal_host_&&modal_host_->activeDialog()==page;
@@ -18192,13 +18333,14 @@ protected:
             });
         };
         viewer->copyRequested=[guarded,mediaValid](int){if(mediaValid()&&!guarded->currentImage().isNull())QApplication::clipboard()->setImage(guarded->currentImage());};
-        viewer->saveRequested=[this,guarded,mediaValid](int){
+        const auto saveProfile=[this,guarded,mediaValid](telegram_like::client::downloads::SaveIntent intent){
             if(!mediaValid()||guarded->currentImage().isNull())return;
             const auto id=guarded->currentItem()->id;const auto image=guarded->currentImage();
-            const auto path=QFileDialog::getSaveFileName(this,"Save As...","photo.png","PNG image (*.png);;JPEG image (*.jpg)");
-            if(path.isEmpty()||!mediaValid()||guarded->currentItem()->id!=id)return;
-            if(!image.save(path))show_native_toast("Could not save this image.");
+            const auto current=[guarded,mediaValid,id,key=image.cacheKey()]{return guarded&&!guarded->closed()&&mediaValid()&&guarded->currentItem()->id==id&&guarded->currentImage().cacheKey()==key;};
+            save_loaded_profile_image(image,guarded,current,intent);
         };
+        viewer->saveRequested=[saveProfile](int){saveProfile(telegram_like::client::downloads::SaveIntent::SaveAs);};
+        viewer->downloadRequested=[saveProfile](int){saveProfile(telegram_like::client::downloads::SaveIntent::Download);};
         viewer->profileRequested=[this,guarded,mediaValid](int){if(!mediaValid())return;guarded->close();if(!modal_host_->activeDialog()||modal_host_->activeDialog()->objectName()!="profileModal")show_profile_reference_dialog();};
         const auto remove=[this,guarded,mediaValid,provider,actor,scope,accountValid,revision](int){
             if(!mediaValid()||!guarded->currentItem()->canDelete)return;
@@ -18257,7 +18399,7 @@ protected:
             return;
         }
         const auto result = picker ? policy::write_selected(path, bytes)
-            : policy::write_download(download_directory(preferences), "photo.png", bytes);
+            : policy::write_download(configured_download_directory(preferences), "photo.png", bytes);
         if (!result.ok()) {
             show_native_toast("Could not save this image.", page);
         } else {
@@ -18502,7 +18644,13 @@ protected:
         const auto image=own_photo_image();if(!valid()||image.isNull())return;
         auto* viewer=new NativePhotoViewer({{"own-profile","","Profile photo",display_name_->text(),"","",image,true,false,"",NativePhotoContext::Profile}},0,this);viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);viewer->contextValid=valid;
         viewer->copyRequested=[guarded,valid](int){if(guarded&&valid())QApplication::clipboard()->setImage(guarded->currentImage());};
-        viewer->saveRequested=[this,guarded,valid](int){if(!guarded||!valid())return;const auto image=guarded->currentImage();const auto path=QFileDialog::getSaveFileName(this,"Save As...","photo.png","PNG image (*.png);;JPEG image (*.jpg)");if(path.isEmpty()||!guarded||!valid())return;if(!image.save(path))show_native_toast("Could not save this image.");};
+        const auto saveProfile=[this,guarded,valid](telegram_like::client::downloads::SaveIntent intent){
+            if(!guarded||guarded->closed()||!valid()||guarded->currentImage().isNull())return;const auto image=guarded->currentImage();
+            const auto current=[guarded,valid,key=image.cacheKey()]{return guarded&&!guarded->closed()&&valid()&&guarded->currentImage().cacheKey()==key;};
+            save_loaded_profile_image(image,guarded,current,intent);
+        };
+        viewer->saveRequested=[saveProfile](int){saveProfile(telegram_like::client::downloads::SaveIntent::SaveAs);};
+        viewer->downloadRequested=[saveProfile](int){saveProfile(telegram_like::client::downloads::SaveIntent::Download);};
         viewer->moreRequested=[this,guarded,valid](QPoint point){
             if(!guarded||!valid())return;
             QMenu menu(this);menu.setObjectName("ownPhotoContextMenu");configure_native_viewer_menu(&menu);
@@ -18534,13 +18682,21 @@ protected:
     }
 
     void attach_photo_picker(QLabel* avatar) {
+        const auto original=avatar->pixmap();
+        const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,provider,generation,actor,scope] { return client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope; };
         auto* picker=new QToolButton(avatar); picker->setGeometry(avatar->rect()); picker->setAccessibleName("Choose photo"); picker->setToolTip("Choose photo"); picker->setCursor(Qt::PointingHandCursor);
         picker->setStyleSheet("QToolButton { background:transparent;border:none; } QToolButton:hover { background:rgba(255,255,255,0.12); }");
-        picker->setFocusPolicy(Qt::NoFocus);
-        QObject::connect(picker,&QToolButton::clicked,avatar,[this,avatar=QPointer<QLabel>(avatar)] {
-            if(!avatar || !modal_host_->activeDialog()) return;
-            show_photo_selection(modal_host_->activeDialog(),{},"Done",true,[this,avatar](QImage image) {
-            if(!avatar || image.isNull()) return;
+        picker->setFocusPolicy(Qt::StrongFocus); picker->setObjectName("createPhotoPicker"); picker->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(picker,&QToolButton::customContextMenuRequested,avatar,[this,picker,avatar=QPointer<QLabel>(avatar),valid,original](const QPoint& point) {
+            if(!avatar || !valid() || avatar->property("selectedAvatarImage").value<QImage>().isNull()) return;
+            QMenu menu(this); menu.setObjectName("createPhotoContextMenu"); configure_telegram_menu(&menu);
+            menu.addAction("Remove Photo",[avatar,valid,original] { if(avatar && valid()) { avatar->setProperty("selectedAvatarImage",QVariant()); avatar->setProperty("selectedAvatarPath",QVariant()); avatar->setPixmap(original); } }); menu.exec(picker->mapToGlobal(point));
+        });
+        QObject::connect(picker,&QToolButton::clicked,avatar,[this,avatar=QPointer<QLabel>(avatar),valid] {
+            if(!avatar || !valid() || !modal_host_->activeDialog()) return;
+            show_photo_selection(modal_host_->activeDialog(),{},"Done",true,[this,avatar,valid](QImage image) {
+            if(!avatar || !valid() || image.isNull()) return;
             const int side=avatar->width(); QPixmap result(side*2,side*2); result.setDevicePixelRatio(2); result.fill(Qt::transparent);
             QPainter painter(&result); painter.setRenderHint(QPainter::Antialiasing); QPainterPath clip; clip.addEllipse(QRectF(0,0,side,side)); painter.setClipPath(clip);
             painter.drawImage(QRect(0,0,side,side),image); painter.end();
@@ -18834,7 +18990,7 @@ protected:
     desktop_ui::NativeShortInfoData story_view_peer_info(const desktop_ui::NativeStoryViewPeer& peer,const desktop_ui::PreviewPeerDetails& details)const{
         desktop_ui::NativeShortInfoData result;result.name=peer.name;result.status=details.online?QStringLiteral("online"):qstr(details.last_seen);if(!peer.photo.isNull())result.photos.push_back(peer.photo);
         result.background=native_resolved_color("groupCallMembersBg",QColor("#2c333d"));result.text=native_resolved_color("mediaviewCaptionFg",Qt::white);result.muted=native_resolved_color("storiesComposeGrayText",QColor(255,255,255,128));result.statusInk=native_resolved_color("groupCallVideoSubTextFg",QColor(255,255,255,192));result.linkInk=native_resolved_color("mediaviewTextLinkFg",QColor("#4db8ff"));
-        if(!details.phone.empty())result.fields.push_back({"Mobile",qstr(details.phone),"Copy Phone Number",false});if(!details.bio.empty())result.fields.push_back({"Bio",qstr(details.bio),{},true,{},desktop_ui::NativeShortInfoFieldKind::Bio});if(!details.username.empty())result.fields.push_back({"Username","@"+qstr(details.username),"Copy Username",false,{},desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+qstr(details.username)});return result;
+        if(!details.phone.empty())result.fields.push_back({"Mobile",qstr(details.phone),"Copy Phone Number",false});if(!details.bio.empty())result.fields.push_back({"Bio",qstr(details.bio),{},true,{},desktop_ui::NativeShortInfoFieldKind::Bio});if(!details.username.empty())result.fields.push_back({"Username","@"+qstr(details.username),"Copy Username",false,{},desktop_ui::NativeShortInfoFieldKind::Text,(details.public_link.empty() ? "https://t.me/"+qstr(details.username) : qstr(details.public_link))});return result;
     }
     struct NativeOwnStoryUiContext {QPointer<QDialog> page;std::shared_ptr<backend::ChatBackend> provider;std::string actor,scope;std::function<bool()> valid;};
     std::shared_ptr<NativeOwnStoryUiContext> native_own_story_context(QDialog* page){auto state=std::make_shared<NativeOwnStoryUiContext>();state->page=page;state->provider=client_;state->actor=store_.current_user_id();state->scope=store_.account_scope();state->valid=own_photo_context(page);return state;}
@@ -18913,7 +19069,7 @@ protected:
         if(preview){
             const auto channel=QJsonDocument::fromJson(QSettings().value(personal_channel_key()).toByteArray()).object();
             const auto details=desktop_ui::preview_peer_details(*client_,str(channel.value("id").toString()));
-            if(!channel.value("title").toString().isEmpty()&&!details.username.empty())data.fields.push_back({"Channel",channel.value("title").toString(),"Copy Link",false,"https://t.me/"+qstr(details.username),desktop_ui::NativeShortInfoFieldKind::Text,"https://t.me/"+qstr(details.username)});
+            if(!channel.value("title").toString().isEmpty()&&!details.username.empty())data.fields.push_back({"Channel",channel.value("title").toString(),"Copy Link",false,(details.public_link.empty() ? "https://t.me/"+qstr(details.username) : qstr(details.public_link)),desktop_ui::NativeShortInfoFieldKind::Text,(details.public_link.empty() ? "https://t.me/"+qstr(details.username) : qstr(details.public_link))});
             data.fields.push_back({"Mobile","+1 302 276 8530","Copy Phone Number",false});
             data.fields.push_back({"Bio",QSettings().value("preview/account_bio/"+qstr(actor)).toString(),{},true,{},desktop_ui::NativeShortInfoFieldKind::Bio});
         }
@@ -20261,6 +20417,11 @@ protected:
             dlg->setObjectName("newGroupModal");
         }
         dlg->setAttribute(Qt::WA_DeleteOnClose);
+        const auto ownerProvider=client_; const auto ownerGeneration=session_generation_;
+        const auto ownerActor=store_.current_user_id(),ownerScope=store_.account_scope();
+        const auto ownerValid=[this,page=QPointer<QDialog>(dlg),ownerProvider,ownerGeneration,ownerActor,ownerScope] {
+            return page && page->isVisible() && client_==ownerProvider && session_generation_==ownerGeneration && store_.current_user_id()==ownerActor && store_.account_scope()==ownerScope && !shutting_down_;
+        };
         dlg->setWindowTitle(channel_mode ? "New Channel" : "New Group");
         dlg->resize(364, channel_mode ? 225 : 153);
         dlg->setStyleSheet(QStringLiteral(
@@ -20371,7 +20532,8 @@ protected:
         });
 
         QObject::connect(create, &QPushButton::clicked, this,
-            [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions,avatar] {
+            [this, dlg, name, nameField, participants, description, members, member_step, create, status, channel_mode,first_row,member_header,member_search_wrap,member_search,more,root,member_spacer_index,actions,avatar,ownerValid,ownerActor] {
+                if(!ownerValid()) { dlg->reject(); return; }
                 if (channel_mode) {
                     if (name->toPlainText().trimmed().isEmpty()) { nameField->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
                     show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg,avatar->property("selectedAvatarImage").value<QImage>());
@@ -20397,11 +20559,11 @@ protected:
                     QPointer<QDialog> dialog_guard(dlg);
                     QPointer<QListWidget> list_guard(members);
                     const auto seeded_ids=parse_user_ids(participants->text());
-                    std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, dialog_guard, list_guard, seeded_ids] {
+                    std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, dialog_guard, list_guard, seeded_ids,ownerValid] {
                         const auto contacts = client->list_contacts();
-                        QMetaObject::invokeMethod(qApp, [this, client, dialog_guard, list_guard, contacts, window_guard, seeded_ids] {
+                        QMetaObject::invokeMethod(qApp, [this, client, dialog_guard, list_guard, contacts, window_guard, seeded_ids,ownerValid] {
                 if (!window_guard || client_ != client) return;
-                            if (!dialog_guard || !list_guard || client_ != client) return;
+                            if (!dialog_guard || !list_guard || !ownerValid()) return;
                             list_guard->setProperty("loadingContacts",false);
                             auto* native_list=dynamic_cast<NativeConversationList*>(list_guard.data());
                             if(!contacts.ok) { if(native_list) native_list->setStatus("Could not load contacts"); return; }
@@ -20431,6 +20593,7 @@ protected:
                     status->setText("Select at least one member"); status->show();
                     return;
                 }
+                const auto photo=avatar->property("selectedAvatarImage").value<QImage>();
                 create->setEnabled(false);
                 const auto title = str(typed_title.isEmpty()
                     ? (channel_mode ? QStringLiteral("New Channel") : QStringLiteral("New Group"))
@@ -20442,9 +20605,11 @@ protected:
                 QPointer<QPushButton> create_guard(create);
                 const auto timerSelection=dlg->property("groupAutoDeleteOverride");
                 const auto timer=timerSelection.isValid() ? std::optional<int>(timerSelection.toInt()) : std::nullopt;
-                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,timer,photo=avatar->property("selectedAvatarImage").value<QImage>(),ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
+                std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, ids, title, guard, status_guard, create_guard,photo,ownerActor,ownerValid,timer,ttl_seconds=dlg->property("groupDraftAutoDeleteSeconds").toInt()] {
                     backend::ConversationActionResult result;
-                    if(photo.isNull()) {
+                    if(desktop_ui::is_preview_backend(*client)) {
+                        result=desktop_ui::preview_create_group(*client,ownerActor,ids,title,photo);
+                    } else if(photo.isNull()) {
                         result=client->create_group(ids,title,timer);
                     } else {
                         const auto png=encode_conversation_photo(photo);
@@ -20457,9 +20622,9 @@ protected:
                     if(result.ok && ttl_seconds && desktop_ui::is_preview_backend(*client)) {
                         const auto ttl=desktop_ui::preview_set_auto_delete(*client,result.conversation.conversation_id,ttl_seconds); if(ttl.ok) result=ttl;
                     }
-                    QMetaObject::invokeMethod(qApp, [this, client, result, guard, status_guard, create_guard, window_guard] {
+                    QMetaObject::invokeMethod(qApp, [this, client, result, guard, status_guard, create_guard, window_guard,ownerValid] {
                 if (!window_guard || client_ != client) return;
-                        if (!guard || client_ != client || shutting_down_) return;
+                        if (!guard || !ownerValid()) return;
                         if (create_guard) create_guard->setEnabled(true);
                         if (!result.ok) {
                             if (status_guard) {
@@ -20477,7 +20642,8 @@ protected:
                     }, Qt::QueuedConnection);
                 }).detach();
             });
-        QObject::connect(member_back,&QToolButton::clicked,dlg,[this,dlg,first_row,member_header,member_search_wrap,members,more,root,create,status,member_step,name,member_spacer_index,actions] {
+        QObject::connect(member_back,&QToolButton::clicked,dlg,[this,dlg,first_row,member_header,member_search_wrap,members,more,root,create,status,member_step,name,member_spacer_index,actions,ownerValid] {
+            if(!ownerValid()) { dlg->reject(); return; }
             *member_step=false; member_header->hide(); member_search_wrap->hide(); members->hide(); more->show(); first_row->show(); status->hide(); root->setContentsMargins(24,18,24,14); root->setStretch(member_spacer_index,1); root->setStretch(root->indexOf(members),0); actions->setContentsMargins(0,0,0,0); create->setText("Next"); dlg->resize(364,153); present_dialog(dlg); name->setFocus();
         });
         if(description) {
@@ -20555,11 +20721,14 @@ protected:
             };
             const auto username=public_type->isChecked() ? str(link->text().trimmed()) : std::string();
             if(desktop_ui::is_preview_backend(*client_)) {
-                if(!photo.isNull()) {
-                    status->setText("Channel photos require a connected service.");
-                    return;
-                }
-                completed(desktop_ui::preview_create_channel(*client_,str(title),str(description)));
+                desktop_ui::PreviewChannelCreationRequest request;
+                request.actor=actor;
+                request.title=str(title);
+                request.description=str(description);
+                request.is_public=public_type->isChecked();
+                request.username=username;
+                request.photo=photo;
+                completed(desktop_ui::preview_create_channel(*client_,request));
                 return;
             }
             save->setEnabled(false);
@@ -20713,11 +20882,11 @@ protected:
     }
     struct NativeSheet { QDialog* dialog; QVBoxLayout* body; };
 
-    NativeSheet native_settings_sheet(const QString& title,const QString& name,int height=600) {
+    NativeSheet native_settings_sheet(const QString& title,const QString& name,int height=600,QDialog* supplied=nullptr) {
         // Info::WrapWidget has a Back button only when a layer has history.
         // A direct settings link does not invent privacy/search ancestors.
         const bool hasParent=modal_host_ && modal_host_->activeDialog();
-        auto* dialog=new QDialog(this); dialog->setObjectName(name); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(392,height);
+        auto* dialog=supplied ? supplied : new QDialog(this); dialog->setObjectName(name); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(392,height);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* header=new QWidget(); header->setFixedHeight(56); auto* bar=new QHBoxLayout(header); bar->setContentsMargins(0,0,0,0); bar->setSpacing(0);
         auto* back=new NativeTopBarButton("settings_back"); back->setObjectName("nativeSettingsBack"); back->setFixedSize(60,56); back->setIcon(line_icon("settings_back",40,native_settings_header_ink())); back->setAccessibleName("Back"); back->setProperty("nativeSettingsHeaderIcon","settings_back"); bar->addWidget(back); back->setVisible(hasParent); if(!hasParent) bar->setContentsMargins(24,0,0,0);
@@ -20763,13 +20932,15 @@ protected:
         return result;
     }
 
-    void show_birthday_exception_picker(QPointer<QDialog> owner,std::shared_ptr<QJsonObject> draft,const QString& key,std::function<void()> refresh) {
+    void show_birthday_exception_picker(QPointer<QDialog> owner,std::shared_ptr<QJsonObject> draft,const QString& key,std::function<void()> refresh,bool premiumOption=false,bool generic=false,QString pickerTitle={}) {
         if(!owner) return;
-        auto* dialog=new QDialog(this); dialog->setObjectName("birthdayExceptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        auto* dialog=new QDialog(this); dialog->setObjectName(generic ? "privacyExceptionsModal" : "birthdayExceptionsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
-        auto* title=new NativeSettingsTitle(key=="always" ? "Always allow" : "Never allow"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
+        auto* title=new NativeSettingsTitle(!pickerTitle.isEmpty() ? pickerTitle : key=="always" ? "Always allow" : "Never allow"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& title) { return avatar_pixmap_for(str(id),title,32); },dialog); searchWrap->setObjectName("birthdayExceptionSearchWrap"); auto* search=searchWrap->searchField(); search->setObjectName("birthdayExceptionSearch"); root->addWidget(searchWrap);
         auto* list=new NativeConversationList(); list->setObjectName("birthdayExceptionPeers"); list->setPeerListStyle(true); list->setSelectionMode(QAbstractItemView::MultiSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1); searchWrap->bind(list);
+        QCheckBox* premium=nullptr; if(premiumOption) { premium=new QCheckBox("Premium users"); premium->setObjectName("privacyExceptionPremium"); premium->setChecked(draft->value("always_premium").toBool()); root->insertWidget(2,premium); }
         const auto selected=draft->value(key).toArray(); QSet<QString> added;
         const auto add=[&](const QString& id,const QString& label,const QString& status) { if(id.isEmpty() || id==qstr(store_.current_user_id()) || added.contains(id)) return; added.insert(id); auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(str(id),label,42)),label+"\n"+status,list); item->setData(Qt::UserRole,id); item->setData(Qt::UserRole+1,id); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52)); item->setSelected(selected.contains(id)); };
         // Frontend directory is loaded peers. Remote contact/chat search and
@@ -20779,7 +20950,7 @@ protected:
         QObject::connect(search,&QLineEdit::textChanged,list,[list](const QString& query) { int shown=0; for(int i=0;i<list->count();++i) { auto* item=list->item(i); const bool match=item->text().contains(query.trimmed(),Qt::CaseInsensitive) || item->data(Qt::UserRole).toString().contains(query.trimmed(),Qt::CaseInsensitive); item->setHidden(!match); shown+=match; } list->setStatus(shown ? QString() : QString("No contacts found")); });
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new QPushButton("Cancel"); auto* save=new QPushButton("Save"); for(auto* button:{cancel,save}) { button->setObjectName("ghost"); button->setAutoDefault(false); button->setFixedHeight(34); actions->addWidget(button); } root->addLayout(actions);
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject); QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
-        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner,draft,key,refresh,list,provider=client_,generation=session_generation_] { if(!owner || provider!=client_ || generation!=session_generation_) { dialog->reject(); return; } QJsonArray values; for(auto* item:list->selectedItems()) values.append(item->data(Qt::UserRole).toString()); draft->insert(key,values); const auto opposite=key=="always" ? QString("never") : QString("always"); QJsonArray remaining; for(const auto& value:draft->value(opposite).toArray()) if(!values.contains(value)) remaining.append(value); draft->insert(opposite,remaining); refresh(); dialog->accept(); });
+        QObject::connect(save,&QPushButton::clicked,dialog,[this,dialog,owner,draft,key,refresh,list,premium,actor,scope,provider=client_,generation=session_generation_] { if(!owner || provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope()) { dialog->reject(); return; } QJsonArray values; for(auto* item:list->selectedItems()) values.append(item->data(Qt::UserRole).toString()); draft->insert(key,values); const auto opposite=key=="always" ? QString("never") : QString("always"); QJsonArray remaining; for(const auto& value:draft->value(opposite).toArray()) if(!values.contains(value)) remaining.append(value); draft->insert(opposite,remaining); if(premium) draft->insert("always_premium",premium->isChecked()); refresh(); dialog->accept(); });
         dialog->setAccessibleDescription("Loaded-peer selection only; remote privacy directory and production persistence are unverified."); present_dialog(dialog); search->setFocus();
     }
 
@@ -21656,6 +21827,426 @@ protected:
             });
     }
 
+    QString account_preference_identity() const {
+        const auto identity=QJsonDocument(QJsonArray{qstr(store_.current_user_id()),qstr(store_.account_scope())}).toJson(QJsonDocument::Compact);
+        return QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
+    }
+    QString archive_preference_prefix() const { return "window/archive/"+account_preference_identity()+"/"; }
+    bool archive_in_main_menu() const { return QSettings().value(archive_preference_prefix()+"in_main_menu",false).toBool(); }
+    void close_archive_drawer() {
+        if(account_drawer_layer_) {
+            auto* layer=static_cast<AccountDrawerLayer*>(account_drawer_layer_.data());
+            if(layer->closeRequested) layer->closeRequested();
+        }
+    }
+    void refresh_archive_entries() {
+        if(!archive_folder_row_) return;
+        int count=0,unread=0; QStringList names;
+        for(const auto& chat:store_.conversation_view()) if(chat.archived) {
+            ++count; unread+=int(std::min<std::size_t>(chat.unread_count,std::size_t(std::numeric_limits<int>::max()-unread)));
+            if(names.size()<3) names.push_back(qstr(chat.title));
+        }
+        const bool inMenu=archive_in_main_menu();
+        archive_folder_row_->setArchiveState(QSettings().value(archive_preference_prefix()+"collapsed",false).toBool(),names.join(", "),unread);
+        archive_folder_row_->setVisible(logged_in_ && !connecting_ && !args_.gui_smoke && count>0 && !inMenu
+            && sidebar_folder_==SidebarFolder::All && selected_native_folder_.isEmpty() && chat_filter_->text().trimmed().isEmpty());
+        if(account_drawer_) {
+            const bool visible=!args_.gui_smoke && logged_in_ && count>0 && inMenu;
+            if(auto* row=account_drawer_->findChild<QPushButton*>("drawerArchiveRow")) {
+                row->setVisible(visible); row->setText(unread ? QString("Archived Chats  %1").arg(unread) : QString("Archived Chats"));
+            }
+            if(auto* separator=account_drawer_->findChild<QWidget*>("drawerArchiveSeparatorWrap")) separator->setVisible(visible);
+        }
+    }
+    void show_archive_context_menu(QWidget* anchor,const QPoint& point,bool fromDrawer) {
+        const auto provider=client_; const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto current=[this,provider,generation,actor,scope] { return client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope; };
+        QMenu menu(this); menu.setObjectName(fromDrawer ? "drawerArchiveContextMenu" : "archiveListContextMenu"); configure_telegram_menu(&menu);
+        if(!archive_in_main_menu()) {
+            const auto key=archive_preference_prefix()+"collapsed";
+            const bool collapsed=QSettings().value(key,false).toBool();
+            auto* collapse=menu.addAction(collapsed ? "Expand" : "Collapse",[this,current,key,collapsed] {
+                if(!current()) return; QSettings().setValue(key,!collapsed); refresh_archive_entries();
+            }); collapse->setObjectName("archiveToggleCollapsed");
+        }
+        const bool inMenu=archive_in_main_menu(); const auto key=archive_preference_prefix()+"in_main_menu";
+        auto* move=menu.addAction(inMenu ? "Move to chat list" : "Move to main menu",[this,current,key,inMenu] {
+            if(!current()) return; QSettings().setValue(key,!inMenu); close_archive_drawer(); refresh_archive_entries();
+        }); move->setObjectName("archiveMoveLocation");
+        bool unread=false;
+        for(const auto& chat:store_.conversation_view()) unread=unread || (chat.archived && chat.unread_count>0);
+        if(unread) { auto* read=menu.addAction("Mark as read",[this,current] { if(current()) { close_archive_drawer(); mark_archive_read(); } }); read->setObjectName("archiveMarkRead"); }
+        menu.addSeparator();
+        auto* settings=menu.addAction("Archive settings",[this,current] { if(current()) { close_archive_drawer(); show_archive_settings_dialog(); } }); settings->setObjectName("archiveOpenSettings");
+        auto* hint=menu.addAction("How does it work?",[this,current] { if(current()) { close_archive_drawer(); show_archive_hint(); } }); hint->setObjectName("archiveOpenHint");
+        menu.exec(anchor->mapToGlobal(point));
+    }
+    void mark_archive_read() {
+        if(!client_) return;
+        const auto provider=client_; const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        std::vector<std::pair<std::string,std::string>> targets; std::size_t unread=0; int unavailable=0;
+        for(const auto& chat:store_.conversation_view()) if(chat.archived && chat.unread_count>0) {
+            unread=std::min<std::size_t>(1001,unread+std::min<std::size_t>(1001,chat.unread_count)); const auto last=store_.last_history_message_id(chat.conversation_id);
+            if(last.empty()) ++unavailable; else targets.emplace_back(chat.conversation_id,last);
+        }
+        if(targets.empty()) { if(unavailable) show_native_toast("Unread archived chats are not available yet."); return; }
+        if(unread>1000 && ask_confirmation(this,{},"Are you sure you want to mark all archived chats as read?","Mark as read")!=QMessageBox::Yes) return;
+        if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope()) return;
+        std::thread([this,guard=QPointer<DesktopWindow>(this),provider,generation,actor,scope,targets=std::move(targets),unavailable] {
+            std::vector<backend::AckResult> results; results.reserve(targets.size());
+            for(const auto& target:targets) results.push_back(provider->mark_read(target.first,target.second));
+            QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,actor,scope,targets=std::move(targets),results=std::move(results),unavailable] {
+                if(!guard) return;
+                const auto finished=qScopeGuard([guard] { if(guard && guard->args_.preview_smoke) guard->setProperty("archiveReadFinished",guard->property("archiveReadFinished").toInt()+1); });
+                if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || shutting_down_) return;
+                int failures=unavailable,changed=0;
+                for(std::size_t i=0;i<targets.size();++i) {
+                    if(!results[i].ok) { ++failures; continue; }
+                    const auto& target=targets[i];
+                    const auto& chats=store_.conversation_view();
+                    const auto found=std::find_if(chats.begin(),chats.end(),[&](const auto& chat) { return chat.conversation_id==target.first; });
+                    if(found!=chats.end() && found->archived && store_.last_history_message_id(target.first)==target.second) store_.mark_conversation_read(target.first,target.second);
+                    else ++changed;
+                }
+                save_cache(); render_store();
+                if(failures) show_native_toast("Some archived chats could not be marked as read.",nullptr,3200);
+                else statusBar()->showMessage(changed ? "Archive changed. New or updated chats were kept unread." : "Archived chats marked as read.",3200);
+            },Qt::QueuedConnection);
+        }).detach();
+    }
+    void show_archive_hint() {
+        auto sheet=native_settings_sheet("This is your Archive","archiveHintModal",600);
+        const auto provider=client_; const auto generation=session_generation_;
+        const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto settings=provider ? desktop_ui::preview_archive_settings(*provider,actor) : std::nullopt;
+        QString about="Archive settings are unavailable for this account.";
+        if(settings) about=settings->policy==desktop_ui::PreviewUnarchivePolicy::None
+            ? "Archived chats will remain in the Archive when you receive a new message."
+            : "When you receive a new message, muted chats will remain in the Archive, while unmuted chats will be moved to Chats.";
+        auto* explanation=new QLabel(about+" <a href='settings'>Tap to change ⋯</a>");
+        explanation->setObjectName("archiveHintSettingsLink"); explanation->setWordWrap(true); explanation->setContentsMargins(22,14,22,14); sheet.body->addWidget(explanation);
+        QObject::connect(explanation,&QLabel::linkActivated,sheet.dialog,[this,page=QPointer<QDialog>(sheet.dialog),provider,generation,actor,scope](const QString& link) {
+            if(!page) return;
+            if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope()) { page->reject(); return; }
+            if(link=="settings") show_archive_settings_dialog();
+        });
+        for(const auto& entry:std::array<std::pair<const char*,const char*>,3>{{
+            {"Archived Chats","Move any chat into your Archive and back by swiping on it."},
+            {"Hiding Archive","Hide the Archive from your Main screen by swiping on it."},
+            {"Stories","Archive Stories from your contacts separately from chats with them."}}}) {
+            native_settings_section(sheet.body,entry.first); native_settings_help(sheet.body,entry.second);
+        }
+        auto* done=new NativeBoxButton("Got it"); done->setObjectName("archiveHintDone"); done->setProperty("nativeCallFooter",true); style_native_box_button(done); done->setFixedHeight(34);
+        sheet.body->addWidget(done,0,Qt::AlignRight); QObject::connect(done,&QPushButton::clicked,sheet.dialog,&QDialog::accept);
+        present_dialog(sheet.dialog);
+    }
+
+    void show_archive_settings_dialog() {
+        using Policy=desktop_ui::PreviewUnarchivePolicy;
+        const auto provider=client_;
+        const auto user=store_.current_user_id();
+        const auto scope=store_.account_scope();
+        const auto generation=session_generation_;
+        const bool project = uses_project_account_provider();
+        auto state=std::make_shared<std::optional<desktop_ui::PreviewArchiveSettings>>(
+            provider ? desktop_ui::preview_archive_settings(*provider,user) : std::nullopt);
+        auto* dialog=new QDialog(this);
+        dialog->setObjectName("archiveSettingsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setWindowTitle("Archive Settings");
+        dialog->setFixedWidth(420);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,10); root->setSpacing(0);
+        auto* heading=new NativeSettingsTitle("Archive Settings");
+        heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); root->addWidget(heading);
+        auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0);
+        scroll->setWidget(content); root->addWidget(scroll,1);
+        native_settings_section(body,"Unmuted chats");
+        auto* unmuted=new NativeSettingsToggleRow("Always keep archived");
+        unmuted->setObjectName("archiveKeepUnmuted"); body->addWidget(unmuted);
+        body->addWidget(new NativeSettingsHelpDivider("Keep archived chats in the Archive even if they are unmuted and get a new message."));
+        auto* folders=new QWidget(); folders->setObjectName("archiveFoldersSection");
+        auto* folderBody=new QVBoxLayout(folders); folderBody->setContentsMargins(0,0,0,0); folderBody->setSpacing(0);
+        native_settings_section(folderBody,"Chats from folders");
+        auto* folderToggle=new NativeSettingsToggleRow("Always keep archived");
+        folderToggle->setObjectName("archiveKeepFolders"); folderBody->addWidget(folderToggle);
+        folderBody->addWidget(new NativeSettingsHelpDivider("Keep archived chats from folders in the Archive even if they are unmuted and get a new message."));
+        body->addWidget(folders);
+        auto* unknown=new QWidget(); unknown->setObjectName("archiveUnknownSection");
+        auto* unknownBody=new QVBoxLayout(unknown); unknownBody->setContentsMargins(0,0,0,0); unknownBody->setSpacing(0);
+        native_settings_section(unknownBody,"New chats from unknown users");
+        auto* autoArchive=new NativeSettingsToggleRow("Archive and Mute");
+        autoArchive->setObjectName("archiveAndMute"); unknownBody->addWidget(autoArchive);
+        unknownBody->addWidget(new NativeSettingsHelpDivider("Automatically archive and mute new chats, groups and channels from non-contacts."));
+        body->addWidget(unknown);
+        auto* error=new QLabel(); error->setObjectName("archiveSettingsError"); error->setWordWrap(true);
+        error->setContentsMargins(22,10,22,10); error->setTextFormat(Qt::PlainText); body->addWidget(error);
+        body->addStretch();
+        const auto refresh=[state,unmuted,folderToggle,autoArchive,folders,unknown,error,project,dialog] {
+            const bool available=state->has_value();
+            for(auto* row:{unmuted,folderToggle,autoArchive}) row->setEnabled(available && !dialog->property("archiveSettingsSaving").toBool());
+            const QSignalBlocker first(unmuted->toggleButton()),second(folderToggle->toggleButton()),third(autoArchive->toggleButton());
+            if(available) {
+                const auto& value=state->value();
+                unmuted->toggleButton()->setChecked(value.policy==Policy::None);
+                folderToggle->toggleButton()->setChecked(value.policy!=Policy::AnyUnmuted);
+                autoArchive->toggleButton()->setChecked(value.archive_and_mute);
+                for(auto* row:{unmuted,folderToggle,autoArchive}) row->setAccessibleDescription(row->toggleButton()->isChecked() ? "On" : "Off");
+                folders->setVisible(value.policy!=Policy::None);
+                unknown->setVisible(value.show_archive_and_mute);
+            } else {
+                folders->show(); unknown->hide();
+                for(auto* row:{unmuted,folderToggle}) row->setAccessibleDescription("Unavailable");
+                error->setText(project ? "Loading archive settings..." : "Archive settings are unavailable for this account.");
+            }
+        };
+        const QPointer<QDialog> page(dialog);
+        const auto acceptProject = [page, state, refresh, error, user, scope](const backend::ArchiveSettingsResult& result) {
+            if (!page) return;
+            if (result.ok && (!*state || static_cast<unsigned long long>(result.revision) >= (*state)->revision)) {
+                const auto policy = result.unarchive_policy == "none" ? Policy::None
+                    : result.unarchive_policy == "not_in_folders_unmuted" ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted;
+                *state = desktop_ui::PreviewArchiveSettings{user, scope, static_cast<unsigned long long>(result.revision),
+                    policy, true, result.archive_and_mute};
+            }
+            refresh();
+            error->setText(result.ok ? QString() : result.error_message.empty()
+                ? QString("Could not load or save archive settings. Try again.") : qstr(result.error_message));
+        };
+        const auto reload = [this, page, acceptProject] {
+            if (page) run_project_invite_task(page, [](auto& backend) { return backend.get_archive_settings(); }, acceptProject, false);
+        };
+        const auto apply=[this,page,provider,user,scope,generation,state,refresh,error,project,acceptProject,reload,
+                          unmuted,folderToggle,autoArchive](Policy policy,bool archiveAndMute) {
+            if(!page) return;
+            if(provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id() || scope!=store_.account_scope()) { page->reject(); return; }
+            if(!provider || !*state) return;
+            if (project) {
+                if (page->property("archiveSettingsSaving").toBool()) return;
+                if (!provider->is_connected()) {
+                    refresh();
+                    error->setText("Connect to save your archive settings.");
+                    return;
+                }
+                page->setProperty("archiveSettingsSaving", true);
+                for (auto* row : {unmuted,folderToggle,autoArchive}) row->setEnabled(false);
+                const std::string id = policy == Policy::None ? "none"
+                    : policy == Policy::NotInFoldersUnmuted ? "not_in_folders_unmuted" : "any_unmuted";
+                run_project_invite_task(page, [revision=static_cast<long long>((*state)->revision),id,archiveAndMute](auto& backend) {
+                    return backend.set_archive_settings(revision, id, archiveAndMute);
+                }, [page, acceptProject, reload](const auto& result) {
+                    page->setProperty("archiveSettingsSaving", false);
+                    acceptProject(result);
+                    if (result.error_code == "archive_settings_conflict") reload();
+                }, false);
+                return;
+            }
+            const auto result=desktop_ui::preview_update_archive_settings(*provider,state->value(),policy,archiveAndMute);
+            *state=desktop_ui::preview_archive_settings(*provider,user);
+            refresh();
+            error->setText(result.ok ? QString() : qstr(result.error_message));
+        };
+        QObject::connect(unmuted->toggleButton(),&QPushButton::toggled,dialog,[state,folderToggle,apply](bool on) {
+            if(*state) apply(on ? Policy::None : folderToggle->toggleButton()->isChecked() ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
+        });
+        QObject::connect(folderToggle->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
+            if(*state) apply(on ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
+        });
+        QObject::connect(autoArchive->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
+            if(*state) apply(state->value().policy,on);
+        });
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(16,4,16,0); footer->addStretch();
+        auto* done=new NativeBoxButton("Done"); done->setObjectName("archiveSettingsDone");
+        done->setProperty("nativeCallFooter",true); style_native_box_button(done);
+        done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer);
+        QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
+        refresh(); dialog->resize(420,560); present_dialog(dialog);
+        if (project) {
+            auto* update = new QAction(dialog);
+            update->setObjectName("projectArchiveReload");
+            QObject::connect(update, &QAction::triggered, dialog, reload);
+            if (provider->is_connected()) reload();
+            else error->setText("Connect to load your archive settings.");
+        }
+    }
+
+    QString privacy_rule_key(const QString& id) const { return "settings/privacy/"+account_preference_identity()+"/"+id; }
+
+    QJsonObject privacy_rule_draft(const QString& id) const {
+        auto result=QJsonDocument::fromJson(QSettings().value(privacy_rule_key(id)).toByteArray()).object();
+        const QStringList options={"everyone","contacts","nobody"};
+        if(!options.contains(result.value("option").toString())) result.insert("option","contacts");
+        if(result.value("discovery").toString()!="contacts") result.insert("discovery","everyone");
+        return result;
+    }
+
+    QString privacy_rule_summary(const QString& id) const {
+        if(!client_ || !desktop_ui::is_preview_backend(*client_)) return "Unavailable";
+        const auto rule=privacy_rule_draft(id); const auto option=rule.value("option").toString();
+        QString value=option=="everyone" ? "Everybody" : option=="nobody" ? "Nobody" : "My contacts";
+        const auto always=birthday_exception_user_count(rule.value("always").toArray()); const auto never=birthday_exception_user_count(rule.value("never").toArray());
+        if(always || never) value+=QString(" (+%1, -%2)").arg(always).arg(never);
+        return value;
+    }
+
+    void show_privacy_rule_editor(const QString& id,const QString& title,std::function<void()> changed={}) {
+        const QMap<QString,QString> headers={{"phone","Who can see my phone number"},{"last_seen","Who can see my last seen time"},{"photo","Who can see my profile photos"},{"forwards","Who can add a link to my account when forwarding my messages"},{"calls","Who can call me"},{"groups","Who can add me to groups and channels"},{"p2p","Use peer-to-peer with"}};
+        const auto* profileRule=desktop_ui::profile_privacy_rule(id);
+        if(!headers.contains(id) && !profileRule) return;
+        if(id=="voices") request_header_account_features();
+        const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),actor=store_.current_user_id();
+        const auto voicePremium=[this,provider,generation,actor] { return provider && provider==client_ && generation==session_generation_ && header_features_owner_.lock()==provider && header_features_generation_==generation && header_features_user_==actor && header_premium_.value_or(false); };
+        const bool preview=provider && desktop_ui::is_preview_backend(*provider); const auto modelKey=privacy_rule_key(id);
+        auto draft=std::make_shared<QJsonObject>(preview ? privacy_rule_draft(id) : QJsonObject{{"option","contacts"},{"discovery","everyone"}});
+        if(id=="voices" && !voicePremium()) draft->insert("option","everyone");
+        auto sheet=native_settings_sheet(profileRule ? profileRule->title : title,"privacyRuleModal",560); sheet.dialog->setProperty("privacyRuleId",id); const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,provider,generation,scope,actor] { const bool ok=page && provider==client_ && generation==session_generation_ && scope==store_.account_scope() && actor==store_.current_user_id(); if(!ok && page) page->reject(); return ok; };
+        native_settings_section(sheet.body,profileRule ? profileRule->question : headers.value(id)); auto* options=new QButtonGroup(sheet.dialog);
+        const auto ownedException=std::make_shared<QPointer<QDialog>>();
+        const auto subscribe=[this,page,valid] { if(valid() && page->isVisible() && modal_host_ && modal_host_->activeDialog()==page) show_native_premium_page(); };
+        const auto lockedVoice=[this,page,valid,subscribe] { if(!valid() || !page->isVisible() || !modal_host_ || modal_host_->activeDialog()!=page) return;
+            const auto ink=native_resolved_color("toastLinkFg",Qt::white).name();
+            show_native_rich_toast(QString("Only subscribers of <a href=\"local:premium-voice-privacy\" style=\"color:%1;text-decoration:none\"><b>Telegram Premium</b></a> can restrict receiving voice messages.").arg(ink),page,[subscribe](const QString& link) { if(link=="local:premium-voice-privacy") subscribe(); });
+        };
+        for(const auto& choice:QVector<QPair<QString,QString>>{{"everyone","Everybody"},{"contacts","My contacts"},{"nobody","Nobody"}}) {
+            auto* radio=new NativeRadioButton(choice.second); radio->setObjectName("privacyRuleOption"); radio->setProperty("privacyOption",choice.first); radio->setContentsMargins(22,8,16,8); radio->setFixedHeight(38); options->addButton(radio); radio->setChecked(draft->value("option").toString()==choice.first); sheet.body->addWidget(radio);
+        }
+        if(id=="voices") for(auto* radio:options->buttons()) QObject::connect(radio,&QAbstractButton::clicked,page,[radio,lockedVoice] { if(radio->property("privacyPremiumLocked").toBool()) lockedVoice(); });
+        NativeSlideWrap* discoveryWrap=nullptr;
+        if(id=="phone") {
+            auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); native_settings_section(body,"Who can find me by my number"); auto* group=new QButtonGroup(content);
+            for(const auto& choice:QVector<QPair<QString,QString>>{{"everyone","Everybody"},{"contacts","My contacts"}}) { auto* radio=new NativeRadioButton(choice.second); radio->setObjectName("privacyDiscoveryOption"); radio->setProperty("privacyOption",choice.first); radio->setContentsMargins(22,8,16,8); radio->setFixedHeight(38); group->addButton(radio); radio->setChecked(draft->value("discovery").toString()==choice.first); body->addWidget(radio); QObject::connect(radio,&QAbstractButton::toggled,page,[radio,draft](bool checked) { if(checked) draft->insert("discovery",radio->property("privacyOption").toString()); }); }
+            discoveryWrap=new NativeSlideWrap(content); discoveryWrap->setObjectName("privacyDiscoveryWrap"); sheet.body->addWidget(discoveryWrap);
+        }
+        native_settings_section(sheet.body,"Add exceptions");
+        auto* always=new NativeSettingsRow(profileRule ? profileRule->always_label : QString("Always allow"),"Add users"); always->setObjectName("privacyRuleAlways"); auto* never=new NativeSettingsRow(profileRule ? profileRule->never_label : QString("Never allow"),"Add users"); never->setObjectName("privacyRuleNever");
+        auto* alwaysWrap=new NativeSlideWrap(always); alwaysWrap->setObjectName("privacyRuleAlwaysWrap"); auto* neverWrap=new NativeSlideWrap(never); neverWrap->setObjectName("privacyRuleNeverWrap"); sheet.body->addWidget(alwaysWrap); sheet.body->addWidget(neverWrap);
+        NativeSlideWrap* readWrap=nullptr;
+        if(id=="last_seen") {
+            auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); auto* toggle=new QCheckBox("Hide read time"); toggle->setObjectName("privacyHideReadTime"); toggle->setContentsMargins(22,10,22,10); toggle->setChecked(draft->value("hide_read_time").toBool()); body->addWidget(toggle);
+            native_settings_help(body,"Hide the time when you read messages from people who can't see your last seen. If you turn this on, their read time will also be hidden from you (unless you are a Premium user).\n\nThis setting does not affect group chats.");
+            QObject::connect(toggle,&QCheckBox::toggled,page,[draft](bool checked) { draft->insert("hide_read_time",checked); }); readWrap=new NativeSlideWrap(content); readWrap->setObjectName("privacyReadTimeWrap"); sheet.body->addWidget(readWrap);
+        }
+        native_settings_help(sheet.body,profileRule ? profileRule->explanation : id=="p2p" ? QString("Peer-to-peer in calls will or will not be used with these users regardless of the settings above.") : QString("These exceptions override the setting above. Group entries apply to their members."));
+        if(id=="calls") { native_settings_section(sheet.body,"Peer-to-peer"); auto* p2p=native_settings_row(sheet.body,"Use peer-to-peer with",privacy_rule_summary("p2p")); p2p->setObjectName("privacyP2p"); QObject::connect(p2p,&QPushButton::clicked,page,[this,valid,p2p=QPointer<NativeSettingsRow>(p2p)] { if(valid()) show_privacy_rule_editor("p2p","Peer-to-peer in calls",[this,p2p] { if(p2p) p2p->setValue(privacy_rule_summary("p2p")); }); }); }
+        const auto refresh=[this,draft,always,never,alwaysWrap,neverWrap,discoveryWrap,readWrap] {
+            const auto option=draft->value("option").toString(); alwaysWrap->setShown(option!="everyone",false); neverWrap->setShown(option!="nobody",false); if(discoveryWrap) discoveryWrap->setShown(option=="nobody",false); if(readWrap) readWrap->setShown(option!="everyone" || !draft->value("never").toArray().isEmpty(),false);
+            for(const auto& pair:{qMakePair(always,QString("always")),qMakePair(never,QString("never"))}) { const auto count=birthday_exception_user_count(draft->value(pair.second).toArray()); QString text=count ? QString::number(count)+(count==1 ? " user" : " users") : "Add users"; if(pair.second=="always" && draft->value("always_premium").toBool()) text=count ? "Premium users and "+text : "Premium users"; pair.first->setValue(text); }
+        };
+        for(auto* button:options->buttons()) QObject::connect(button,&QAbstractButton::toggled,page,[button,draft,refresh](bool checked) { if(checked) { draft->insert("option",button->property("privacyOption").toString()); refresh(); } });
+        for(const auto& pair:{qMakePair(always,QString("always")),qMakePair(never,QString("never"))}) QObject::connect(pair.first,&QPushButton::clicked,page,[this,page,draft,refresh,valid,id,profileRule,ownedException,key=pair.second] { if(valid()) { show_birthday_exception_picker(page,draft,key,refresh,id=="groups" && key=="always",true,profileRule ? (key=="always" ? profileRule->always_picker_title : profileRule->never_picker_title) : QString()); if(id=="voices" && modal_host_ && modal_host_->activeDialog()!=page) *ownedException=modal_host_->activeDialog(); } });
+        if(id=="voices") {
+            auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0);
+            auto* subscribeButton=native_settings_row(body,"Subscribe to Telegram Premium"); subscribeButton->setObjectName("voicePrivacySubscribe");
+            QObject::connect(subscribeButton,&QPushButton::clicked,page,subscribe);
+            native_settings_help(body,"Subscribe now to change this setting and get access to other exclusive features of Telegram Premium.");
+            auto* wrap=new NativeSlideWrap(content); wrap->setObjectName("voicePrivacyPremiumWrap"); sheet.body->addWidget(wrap);
+            const auto lastPremium=std::make_shared<bool>(voicePremium());
+            const auto refreshPremium=[page,options,wrap,draft,refresh,voicePremium,lastPremium,ownedException] {
+                if(!page) return; const bool premium=voicePremium();
+                if(*lastPremium && !premium) { if(*ownedException) (*ownedException)->reject(); page->reject(); return; }
+                *lastPremium=premium; wrap->setShown(!premium,false);
+                for(auto* radio:options->buttons()) { radio->setProperty("privacyPremiumLocked",!premium && radio->property("privacyOption")!="everyone"); radio->update(); }
+                if(!premium) { draft->insert("option","everyone"); for(auto* radio:options->buttons()) if(radio->property("privacyOption")=="everyone") radio->setChecked(true); refresh(); }
+            };
+            refreshPremium(); auto* timer=new QTimer(page); timer->setInterval(150);
+            QObject::connect(timer,&QTimer::timeout,page,[this,page,valid,refreshPremium,timer] { if(!page || !modal_host_ || !modal_host_->containsDialog(page)) { timer->stop(); return; } if(valid()) refreshPremium(); }); timer->start();
+        }
+        refresh(); if(!preview) native_settings_help(sheet.body,"Privacy controls are not supported by this account service.");
+        sheet.body->addStretch(); auto* actions=new QHBoxLayout(); actions->setContentsMargins(16,8,16,12); actions->addStretch(); auto* cancel=new QPushButton("Cancel"); auto* save=new QPushButton("Save"); cancel->setObjectName("privacyRuleCancel"); save->setObjectName("privacyRuleSave"); for(auto* button:{cancel,save}) { button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } save->setEnabled(preview); sheet.body->addLayout(actions);
+        QObject::connect(cancel,&QPushButton::clicked,page,&QDialog::reject); QObject::connect(save,&QPushButton::clicked,page,[this,page,valid,preview,modelKey,draft,changed,id,voicePremium] { if(id=="voices" && !voicePremium() && draft->value("option")!="everyone") return; if(!valid() || !preview || !page->isVisible() || !page->isEnabled() || !modal_host_ || modal_host_->activeDialog()!=page) return; QSettings().setValue(modelKey,QJsonDocument(*draft).toJson(QJsonDocument::Compact)); if(changed) changed(); page->accept(); });
+        sheet.dialog->setAccessibleDescription("Local preview privacy rules only; remote directory, server enforcement and production persistence are pending."); present_dialog(sheet.dialog);
+    }
+
+    QDialog* show_file_open_confirmations() {
+        auto* dialog = new QDialog(this);
+        dialog->setObjectName("fileOpenSettingsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto* layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+
+        auto* title = new NativeSettingsTitle("File open confirmations");
+        title->setFixedHeight(60);
+        title->setContentsMargins(24, 0, 24, 0);
+        layout->addWidget(title);
+        auto* ip = new NativeSettingsToggleRow("IP reveal warning");
+        QSettings settings;
+        auto* pane = new desktop_ui::NativeFileOpenConfirmationsPane(
+            telegram_like::client::downloads::read_file_open_preferences(settings), ip, ip->toggleButton(), dialog);
+        pane->setObjectName("fileOpenConfirmationsPane");
+        layout->addWidget(pane);
+
+        auto* footer = new QHBoxLayout();
+        footer->setContentsMargins(6, 10, 10, 10);
+        footer->addStretch();
+        auto* cancel = new NativeBoxButton("Cancel");
+        cancel->setObjectName("fileOpenSettingsCancel");
+        auto* save = new NativeBoxButton("Save");
+        save->setObjectName("fileOpenSettingsSave");
+        for (auto* button : {cancel, save}) {
+            button->setAutoDefault(false);
+            button->setProperty("nativeCallFooter", true);
+            style_native_box_button(button);
+            button->setFixedHeight(34);
+            footer->addWidget(button);
+        }
+        layout->addLayout(footer);
+        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+        const auto generation = session_generation_;
+        const auto provider = client_;
+        const auto account = download_owner_key();
+        connect(save, &QPushButton::clicked, dialog, [this, dialog, pane, generation, provider, account] {
+            if (shutting_down_ || client_ != provider || session_generation_ != generation || download_owner_key() != account) {
+                dialog->reject();
+                return;
+            }
+            QSettings live;
+            if (!telegram_like::client::downloads::set_file_open_preferences(live, pane->preferences())) {
+                pane->set_error("The file opening settings could not be saved.");
+                return;
+            }
+            dialog->accept();
+        });
+        dialog->resize(364, layout->sizeHint().height());
+        present_dialog(dialog);
+        return dialog;
+    }
+
+    void request_file_open_confirmation(const QString& path,bool verifiedPeer,std::function<bool(telegram_like::client::downloads::FileOpenAction,QString)> open,std::function<bool()> allowed={}) {
+        namespace policy=telegram_like::client::downloads;
+        if(!open||path.contains(QChar(u'\0'))||path.startsWith(":/")||!QDir::isAbsolutePath(path))return;
+        const QFileInfo initial(path);if(!initial.isFile()||!initial.isReadable()){show_native_toast("This file is no longer available.");return;}
+        const auto size=initial.size();const auto modified=initial.lastModified();
+        const auto fileValid=[path,size,modified]{const QFileInfo now(path);return now.isFile()&&now.isReadable()&&now.size()==size&&now.lastModified()==modified;};
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const QPointer<DesktopWindow> window(this);
+        const auto ownerValid=[window,provider,generation,actor,scope,allowed]{return window&&!window->shutting_down_&&window->client_==provider&&window->session_generation_==generation&&window->store_.current_user_id()==actor&&window->store_.account_scope()==scope&&(!allowed||allowed());};
+        const auto perform=[window,ownerValid,fileValid,open,path](policy::FileOpenAction action){if(!ownerValid()||!fileValid())return;const bool ok=open(action,path);if(!ok&&window)window->show_native_toast("Could not open this file.");};
+        QSettings settings;const auto preferences=policy::read_file_open_preferences(settings);const auto type=policy::detect_file_launch_type(path);const auto decision=policy::decide_file_open(type,preferences,verifiedPeer);
+        if(decision.action!=policy::FileOpenAction::Confirm){perform(decision.action);return;}
+        const auto extension="<b>"+("."+type.extension).toHtmlEscaped()+"</b>";
+        const bool ip=decision.warning==policy::FileWarning::IpReveal,executable=decision.warning==policy::FileWarning::Executable;
+        const auto text=ip?QStringLiteral("Opening this file can potentially expose your IP address to its creator. Continue?"):executable?QString("This file has the extension %1\nIt may harm your computer.\nAre you sure you want to run it?").arg(extension):QString("This file has %1 extension.\nAre you sure you want to open it?").arg(extension);
+        auto* box=new NativeMessageDialog(this,{},text,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,executable?"Run":"Open","Cancel",false,{}, {},true);box->setObjectName("fileOpenWarningModal");box->setAttribute(Qt::WA_DeleteOnClose);
+        connect(box,&QDialog::finished,box,[box]{box->setProperty("fileOpenWarningClosed",true);});
+        QPointer<NativeCheckBox> remember;
+        if(decision.can_remember){
+            remember=new NativeCheckBox(ip||executable?"Don't ask me again":"Remember for this file type");remember->setObjectName("fileOpenRemember");remember->setFixedWidth(272);box->appendContent(remember,8,0);
+            auto* hint=new QLabel("You can later edit trusted file types in Settings > Privacy and Security > File open confirmations.");hint->setObjectName("fileOpenRememberHint");hint->setTextFormat(Qt::PlainText);hint->setWordWrap(true);hint->setFixedWidth(272);hint->setContentsMargins(0,8,0,0);hint->setStyleSheet(QString("color:%1;font-size:14px;background:transparent;").arg(native_resolved_color("windowSubTextFg",QColor("#707579")).name()));box->appendContent(hint,0,0);hint->hide();
+            connect(remember,&QCheckBox::toggled,box,[hint,page=QPointer<NativeMessageDialog>(box)](bool checked){hint->setVisible(checked);if(page)page->refreshContentGeometry();});
+        }
+        box->setConfirmationHandler([page=QPointer<NativeMessageDialog>(box),ownerValid,fileValid,remember,decision,type,perform]{
+            if(!page||page->property("fileOpenWarningClosed").toBool())return;
+            if(!ownerValid()||!fileValid()){page->reject();return;}
+            if(remember&&remember->isChecked()){QSettings live;auto preferences=policy::read_file_open_preferences(live);if(!policy::remember_file_confirmation(preferences,type,decision)||!policy::set_file_open_preferences(live,preferences)){page->setErrorMessage("The file opening settings could not be saved.");return;}}
+            page->accept();perform(policy::FileOpenAction::Open);
+        });
+        present_dialog(box);
+    }
+
     template <typename Call, typename Complete>
     void run_account_inactivity_task(QDialog* page, Call call, Complete complete) {
         if (desktop_ui::is_preview_backend(*client_)) {
@@ -21784,61 +22375,6 @@ protected:
         return page;
     }
 
-
-    QDialog* show_file_open_confirmations() {
-        auto* dialog = new QDialog(this);
-        dialog->setObjectName("fileOpenSettingsModal");
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        auto* layout = new QVBoxLayout(dialog);
-        layout->setContentsMargins(0, 0, 0, 0);
-        layout->setSpacing(0);
-
-        auto* title = new NativeSettingsTitle("File open confirmations");
-        title->setFixedHeight(60);
-        title->setContentsMargins(24, 0, 24, 0);
-        layout->addWidget(title);
-        auto* ip = new NativeSettingsToggleRow("IP reveal warning");
-        QSettings settings;
-        auto* pane = new desktop_ui::NativeFileOpenConfirmationsPane(
-            client_downloads::read_file_open_preferences(settings), ip, ip->toggleButton(), dialog);
-        pane->setObjectName("fileOpenConfirmationsPane");
-        layout->addWidget(pane);
-
-        auto* footer = new QHBoxLayout();
-        footer->setContentsMargins(6, 10, 10, 10);
-        footer->addStretch();
-        auto* cancel = new NativeBoxButton("Cancel");
-        cancel->setObjectName("fileOpenSettingsCancel");
-        auto* save = new NativeBoxButton("Save");
-        save->setObjectName("fileOpenSettingsSave");
-        for (auto* button : {cancel, save}) {
-            button->setAutoDefault(false);
-            button->setProperty("nativeCallFooter", true);
-            style_native_box_button(button);
-            button->setFixedHeight(34);
-            footer->addWidget(button);
-        }
-        layout->addLayout(footer);
-        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
-        const auto generation = session_generation_;
-        const auto provider = client_;
-        const auto account = download_owner_key();
-        connect(save, &QPushButton::clicked, dialog, [this, dialog, pane, generation, provider, account] {
-            if (shutting_down_ || client_ != provider || session_generation_ != generation || download_owner_key() != account) {
-                dialog->reject();
-                return;
-            }
-            QSettings live;
-            if (!client_downloads::set_file_open_preferences(live, pane->preferences())) {
-                pane->set_error("The file opening settings could not be saved.");
-                return;
-            }
-            dialog->accept();
-        });
-        dialog->resize(364, layout->sizeHint().height());
-        present_dialog(dialog);
-        return dialog;
-    }
 
     void add_account_inactivity_section(QVBoxLayout* body, QDialog* page) {
         native_settings_section(body, "Delete my account");
@@ -22429,178 +22965,46 @@ protected:
         request({});
     }
 
-    void show_archive_settings_dialog() {
-        using Policy=desktop_ui::PreviewUnarchivePolicy;
-        const auto provider=client_;
-        const auto user=store_.current_user_id();
-        const auto scope=store_.account_scope();
-        const auto generation=session_generation_;
-        const bool project = uses_project_account_provider();
-        auto state=std::make_shared<std::optional<desktop_ui::PreviewArchiveSettings>>(
-            provider ? desktop_ui::preview_archive_settings(*provider,user) : std::nullopt);
-        auto* dialog=new QDialog(this);
-        dialog->setObjectName("archiveSettingsModal");
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle("Archive Settings");
-        dialog->setFixedWidth(420);
-        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,10); root->setSpacing(0);
-        auto* heading=new NativeSettingsTitle("Archive Settings");
-        heading->setContentsMargins(22,0,22,0); heading->setFixedHeight(56); root->addWidget(heading);
-        auto* scroll=new NativeSettingsScrollArea(); scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame); scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0);
-        scroll->setWidget(content); root->addWidget(scroll,1);
-        native_settings_section(body,"Unmuted chats");
-        auto* unmuted=new NativeSettingsToggleRow("Always keep archived");
-        unmuted->setObjectName("archiveKeepUnmuted"); body->addWidget(unmuted);
-        body->addWidget(new NativeSettingsHelpDivider("Keep archived chats in the Archive even if they are unmuted and get a new message."));
-        auto* folders=new QWidget(); folders->setObjectName("archiveFoldersSection");
-        auto* folderBody=new QVBoxLayout(folders); folderBody->setContentsMargins(0,0,0,0); folderBody->setSpacing(0);
-        native_settings_section(folderBody,"Chats from folders");
-        auto* folderToggle=new NativeSettingsToggleRow("Always keep archived");
-        folderToggle->setObjectName("archiveKeepFolders"); folderBody->addWidget(folderToggle);
-        folderBody->addWidget(new NativeSettingsHelpDivider("Keep archived chats from folders in the Archive even if they are unmuted and get a new message."));
-        body->addWidget(folders);
-        auto* unknown=new QWidget(); unknown->setObjectName("archiveUnknownSection");
-        auto* unknownBody=new QVBoxLayout(unknown); unknownBody->setContentsMargins(0,0,0,0); unknownBody->setSpacing(0);
-        native_settings_section(unknownBody,"New chats from unknown users");
-        auto* autoArchive=new NativeSettingsToggleRow("Archive and Mute");
-        autoArchive->setObjectName("archiveAndMute"); unknownBody->addWidget(autoArchive);
-        unknownBody->addWidget(new NativeSettingsHelpDivider("Automatically archive and mute new chats, groups and channels from non-contacts."));
-        body->addWidget(unknown);
-        auto* error=new QLabel(); error->setObjectName("archiveSettingsError"); error->setWordWrap(true);
-        error->setContentsMargins(22,10,22,10); error->setTextFormat(Qt::PlainText); body->addWidget(error);
-        body->addStretch();
-        const auto refresh=[state,unmuted,folderToggle,autoArchive,folders,unknown,error,project,dialog] {
-            const bool available=state->has_value();
-            for(auto* row:{unmuted,folderToggle,autoArchive}) row->setEnabled(available && !dialog->property("archiveSettingsSaving").toBool());
-            const QSignalBlocker first(unmuted->toggleButton()),second(folderToggle->toggleButton()),third(autoArchive->toggleButton());
-            if(available) {
-                const auto& value=state->value();
-                unmuted->toggleButton()->setChecked(value.policy==Policy::None);
-                folderToggle->toggleButton()->setChecked(value.policy!=Policy::AnyUnmuted);
-                autoArchive->toggleButton()->setChecked(value.archive_and_mute);
-                for(auto* row:{unmuted,folderToggle,autoArchive}) row->setAccessibleDescription(row->toggleButton()->isChecked() ? "On" : "Off");
-                folders->setVisible(value.policy!=Policy::None);
-                unknown->setVisible(value.show_archive_and_mute);
-            } else {
-                folders->show(); unknown->hide();
-                for(auto* row:{unmuted,folderToggle}) row->setAccessibleDescription("Unavailable");
-                error->setText(project ? "Loading archive settings..." : "Archive settings are unavailable for this account.");
-            }
-        };
-        const QPointer<QDialog> page(dialog);
-        const auto acceptProject = [page, state, refresh, error, user, scope](const backend::ArchiveSettingsResult& result) {
-            if (!page) return;
-            if (result.ok && (!*state || static_cast<unsigned long long>(result.revision) >= (*state)->revision)) {
-                const auto policy = result.unarchive_policy == "none" ? Policy::None
-                    : result.unarchive_policy == "not_in_folders_unmuted" ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted;
-                *state = desktop_ui::PreviewArchiveSettings{user, scope, static_cast<unsigned long long>(result.revision),
-                    policy, true, result.archive_and_mute};
-            }
-            refresh();
-            error->setText(result.ok ? QString() : result.error_message.empty()
-                ? QString("Could not load or save archive settings. Try again.") : qstr(result.error_message));
-        };
-        const auto reload = [this, page, acceptProject] {
-            if (page) run_project_invite_task(page, [](auto& backend) { return backend.get_archive_settings(); }, acceptProject, false);
-        };
-        const auto apply=[this,page,provider,user,scope,generation,state,refresh,error,project,acceptProject,reload,
-                          unmuted,folderToggle,autoArchive](Policy policy,bool archiveAndMute) {
-            if(!page) return;
-            if(provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id() || scope!=store_.account_scope()) { page->reject(); return; }
-            if(!provider || !*state) return;
-            if (project) {
-                if (page->property("archiveSettingsSaving").toBool()) return;
-                if (!provider->is_connected()) {
-                    refresh();
-                    error->setText("Connect to save your archive settings.");
-                    return;
-                }
-                page->setProperty("archiveSettingsSaving", true);
-                for (auto* row : {unmuted,folderToggle,autoArchive}) row->setEnabled(false);
-                const std::string id = policy == Policy::None ? "none"
-                    : policy == Policy::NotInFoldersUnmuted ? "not_in_folders_unmuted" : "any_unmuted";
-                run_project_invite_task(page, [revision=static_cast<long long>((*state)->revision),id,archiveAndMute](auto& backend) {
-                    return backend.set_archive_settings(revision, id, archiveAndMute);
-                }, [page, acceptProject, reload](const auto& result) {
-                    page->setProperty("archiveSettingsSaving", false);
-                    acceptProject(result);
-                    if (result.error_code == "archive_settings_conflict") reload();
-                }, false);
-                return;
-            }
-            const auto result=desktop_ui::preview_update_archive_settings(*provider,state->value(),policy,archiveAndMute);
-            *state=desktop_ui::preview_archive_settings(*provider,user);
-            refresh();
-            error->setText(result.ok ? QString() : qstr(result.error_message));
-        };
-        QObject::connect(unmuted->toggleButton(),&QPushButton::toggled,dialog,[state,folderToggle,apply](bool on) {
-            if(*state) apply(on ? Policy::None : folderToggle->toggleButton()->isChecked() ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
-        });
-        QObject::connect(folderToggle->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
-            if(*state) apply(on ? Policy::NotInFoldersUnmuted : Policy::AnyUnmuted,state->value().archive_and_mute);
-        });
-        QObject::connect(autoArchive->toggleButton(),&QPushButton::toggled,dialog,[state,apply](bool on) {
-            if(*state) apply(state->value().policy,on);
-        });
-        auto* footer=new QHBoxLayout(); footer->setContentsMargins(16,4,16,0); footer->addStretch();
-        auto* done=new NativeBoxButton("Done"); done->setObjectName("archiveSettingsDone");
-        done->setProperty("nativeCallFooter",true); style_native_box_button(done);
-        done->setFixedHeight(34); done->setAutoDefault(false); footer->addWidget(done); root->addLayout(footer);
-        QObject::connect(done,&QPushButton::clicked,dialog,&QDialog::accept);
-        refresh(); dialog->resize(420,560); present_dialog(dialog);
-        if (project) {
-            auto* update = new QAction(dialog);
-            update->setObjectName("projectArchiveReload");
-            QObject::connect(update, &QAction::triggered, dialog, reload);
-            if (provider->is_connected()) reload();
-            else error->setText("Connect to load your archive settings.");
-        }
-    }
-
     void show_native_privacy_page() {
         auto sheet=native_settings_sheet("Privacy and Security","privacySettingsModal");
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         native_settings_section(sheet.body,"Privacy");
         auto* blocked=native_settings_row(sheet.body,"Blocked Users",preview ? QString::number(desktop_ui::preview_blocked_users(*client_).size()) : QString());
         QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
-        const QStringList labels={"Phone Number","Last Seen & Online","Profile Photos","Bio","Date of Birth","Forwarded Messages","Calls","Groups & Channels"};
-        for(const auto& title:labels) {
-            if (title == "Groups & Channels" && uses_project_backend()) {
-                auto* voices = native_settings_row(sheet.body, "Voice messages");
-                bind_voice_privacy(sheet.dialog, voices);
-            }
-            if (title == "Groups & Channels" && client_ && !preview &&
-                args_.backend_provider == "project" && client_->is_connected()) {
-                auto* row = native_settings_row(sheet.body, "Group Invitations");
-                row->setObjectName("liveGroupInvitePrivacy");
-                bind_group_invite_privacy(sheet.dialog, row);
-                continue;
-            }
-            if ((title == "Last Seen & Online" || title == "Calls" || title == "Forwarded Messages"
-                    || title == "Profile Photos" || title == "Bio") && uses_project_backend()) {
-                const auto id = title == "Calls" ? QStringLiteral("calls") :
-                    title == "Forwarded Messages" ? QStringLiteral("forwards") :
-                    title == "Profile Photos" ? QStringLiteral("photo") :
-                    title == "Bio" ? QStringLiteral("bio") : QStringLiteral("last_seen");
-                bind_project_people_privacy(sheet.dialog, native_settings_row(sheet.body, title), id);
-                continue;
-            }
+        const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),actor=store_.current_user_id(); const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,owner,generation,scope,actor] { const bool ok=page && owner==client_ && generation==session_generation_ && scope==store_.account_scope() && actor==store_.current_user_id(); if(!ok && page) page->reject(); return ok; };
+        QVector<QPair<QString,QString>> rules={{"phone","Phone Number"},{"last_seen","Last Seen & Online"},{"photo","Profile Photos"},{"forwards","Forwarded Messages"},{"calls","Calls"},{"voices","Voice messages"},{"birthday","Date of Birth"}};
+        for(const auto& rule:desktop_ui::profile_privacy_rules()) rules.push_back({rule.id,rule.title});
+        rules.push_back({"groups","Groups & Channels"});
+        for(const auto& rule:rules) { const auto id=rule.first,title=rule.second;
             if (title == "Date of Birth" && uses_project_backend()) {
                 auto* row = native_settings_row(sheet.body, title, project_birthday_privacy_summary());
                 row->setObjectName("projectBirthdayPrivacyRow");
-                connect(row, &QPushButton::clicked, sheet.dialog, [this, provider = client_, generation = session_generation_] {
-                    if (provider == client_ && generation == session_generation_) show_project_birthday_privacy();
+                connect(row, &QPushButton::clicked, sheet.dialog, [this, valid] {
+                    if (valid()) show_project_birthday_privacy();
                 });
                 request_project_birthday();
                 continue;
             }
-            if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary] { show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
-            const QString key="privacy/"+title; const auto value=preview ? native_setting_choices_.value(key,"My Contacts") : QStringLiteral("Unavailable"); auto* row=native_settings_row(sheet.body,title,value);
-            QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),key,title,preview] {
-                native_settings_choice(title,{"Everybody","My Contacts","Nobody"},preview ? native_setting_choices_.value(key,"My Contacts") : QString(),preview,[this,row,key](const QString& selected) { native_setting_choices_[key]=selected; if(row) row->setValue(selected); });
-            });
+            if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary,valid] { if(!valid()) return; show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
+            auto* row=native_settings_row(sheet.body,title,privacy_rule_summary(id)); row->setProperty("privacyRuleId",id);
+            if ((id == "last_seen" || id == "calls" || id == "forwards" || id == "photo" || id == "bio")
+                && uses_project_backend()) {
+                bind_project_people_privacy(sheet.dialog, row, id);
+                continue;
+            }
+            if (id == "voices" && uses_project_backend()) {
+                bind_voice_privacy(sheet.dialog, row);
+                continue;
+            }
+            if (id == "groups" && owner && !preview && args_.backend_provider == "project" && owner->is_connected()) {
+                row->setObjectName("liveGroupInvitePrivacy");
+                row->setText("Group Invitations");
+                row->setAccessibleName(row->text());
+                bind_group_invite_privacy(sheet.dialog, row);
+                continue;
+            }
+            QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),id,title,valid] { if(valid()) show_privacy_rule_editor(id,title,[this,row,id] { if(row) row->setValue(privacy_rule_summary(id)); }); });
         }
         if (uses_project_backend()) bind_message_privacy(sheet.dialog, native_settings_row(sheet.body, "Messages"));
         if(!preview) native_settings_help(sheet.body,"Privacy controls will be available when supported by your account service.");
@@ -22637,15 +23041,18 @@ protected:
         native_settings_help(confirmations_layout,
                              "Open files with the following extensions without additional confirmation.");
         sheet.body->addWidget(file_confirmations);
-        const auto refresh_confirmations = [section = QPointer<QWidget>(file_confirmations)] {
-            if (section) {
+        const auto refresh_confirmations = [section = QPointer<QWidget>(file_confirmations), valid] {
+            if (section && valid()) {
                 QSettings settings;
-                section->setVisible(client_downloads::has_file_open_overrides(
-                    client_downloads::read_file_open_preferences(settings)));
+                section->setVisible(telegram_like::client::downloads::has_file_open_overrides(
+                    telegram_like::client::downloads::read_file_open_preferences(settings)));
             }
         };
         refresh_confirmations();
-        connect(extensions, &QPushButton::clicked, sheet.dialog, [this, page = sheet.dialog, refresh_confirmations] {
+        connect(extensions, &QPushButton::clicked, sheet.dialog, [this, page = sheet.dialog, valid, refresh_confirmations] {
+            if (!valid()) {
+                return;
+            }
             auto* editor = show_file_open_confirmations();
             connect(editor, &QDialog::finished, page, refresh_confirmations);
         });
@@ -23509,6 +23916,53 @@ protected:
         sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
+    static int native_close_disposition(bool quitting,bool usableTray,bool closeToTaskbar) { return quitting ? 0 : usableTray ? 1 : closeToTaskbar ? 2 : 0; }
+
+    void refresh_native_window_title() {
+        QSettings prefs; const auto total=prefs.value("appearance/title_total_unread",true).toBool() ? tray_unread_state().count : 0;
+        const QString added=total ? QString(" (%1)").arg(total) : QString();
+        const auto* peer=store_.current_user_id().empty() || !prefs.value("appearance/title_chat_name",true).toBool() ? nullptr : store_.selected_conversation();
+        if(!peer) { setWindowTitle("Telegram-like Desktop"+added); return; }
+        const auto name=peer_display_title(*peer); const auto primary=peer->unread_count ? QString("(%1) ").arg(qulonglong(peer->unread_count))+name : name;
+        setWindowTitle(primary+(added.isEmpty() ? QString() : QString::fromUtf8(" \xe2\x80\x93"))+added);
+    }
+
+    // Explicit UI tests inject the platform picker; production uses the native dialog.
+    std::function<void(QString,desktop_ui::NativeDownloadPathPane::FolderResult)> download_path_picker_;
+
+    QDialog* show_native_download_path_dialog() {
+        namespace policy=telegram_like::client::downloads;
+        QSettings settings;
+        auto* dialog=new QDialog(this);dialog->setObjectName("downloadPathModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog,&QDialog::finished,dialog,[dialog]{dialog->setProperty("downloadPathClosed",true);});
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),provider,generation,actor,scope]{
+            return guard&&page&&!page->property("downloadPathClosed").toBool()&&!shutting_down_&&client_==provider&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;
+        };
+        auto* root=new QVBoxLayout(dialog);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* title=new NativeSettingsTitle("Choose download path");title->setFixedHeight(60);title->setContentsMargins(22,0,22,0);root->addWidget(title);
+        auto* pane=new desktop_ui::NativeDownloadPathPane(policy::read_preferences(settings),!QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty(),dialog);
+        pane->setObjectName("downloadPathPane");pane->valid=valid;root->addWidget(pane);
+        pane->chooseDirectory=[this,page=QPointer<QDialog>(dialog),valid](QString initial,desktop_ui::NativeDownloadPathPane::FolderResult done){
+            if(!valid())return;
+            if(download_path_picker_){download_path_picker_(std::move(initial),std::move(done));return;}
+            const auto selected=QFileDialog::getExistingDirectory(page,"Choose download path",initial);
+            if(valid())done(selected);
+        };
+        auto* footer=new QHBoxLayout();footer->setContentsMargins(6,10,10,10);footer->setSpacing(0);footer->addStretch();
+        auto* cancel=new NativeBoxButton("Cancel");cancel->setObjectName("downloadPathCancel");auto* save=new NativeBoxButton("Save");save->setObjectName("downloadPathSave");
+        for(auto* button:{cancel,save}){button->setAutoDefault(false);button->setProperty("nativeCallFooter",true);style_native_box_button(button);button->setFixedHeight(34);footer->addWidget(button);}root->addLayout(footer);
+        pane->changed=[pane,button=QPointer<NativeBoxButton>(save)]{if(button)button->setEnabled(!pane->pending());};
+        connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        connect(save,&QPushButton::clicked,dialog,[dialog,pane,valid]{
+            if(!valid()){dialog->reject();return;}if(pane->pending())return;
+            QSettings settings;const auto draft=pane->preferences();
+            if(!policy::set_directory(settings,draft.directory,draft.custom_directory)){pane->setError("The download path could not be saved.");return;}
+            dialog->accept();
+        });
+        dialog->resize(420,root->sizeHint().height());present_dialog(dialog);return dialog;
+    }
+
     QPointer<desktop_ui::NativeExportPanel> native_export_panel_;
     std::function<void(QString,std::function<void(QString)>)> export_directory_picker_;
     QString native_export_settings_key()const{return telegram_like::client::exports::preference_key({qstr(store_.account_scope()),qstr(store_.current_user_id())});}
@@ -23566,699 +24020,55 @@ protected:
         panel->move(mapToGlobal(rect().center())-panel->rect().center());panel->show();panel->raise();panel->activateWindow();
     }
 
-    std::function<void(QString, desktop_ui::NativeDownloadPathPane::FolderResult)> download_path_picker_;
-    client_downloads::TemporaryDownloads temporary_downloads_;
-
-    std::unique_ptr<client_downloads::LocalDownloadIndex> local_download_index_;
-    std::function<bool(client_downloads::FileOpenAction, QString)> download_open_operation_;
-
-    client_downloads::LocalDownloadIndex& local_download_index() {
-        if (!local_download_index_) {
-            const auto root = args_.smoke_save_dir.empty()
-                ? QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-                : qstr(args_.smoke_save_dir);
-            const auto path = root.isEmpty() ? QString() : QDir(root).filePath("local-download-index.json");
-            local_download_index_ = std::make_unique<client_downloads::LocalDownloadIndex>(path);
-        }
-        return *local_download_index_;
-    }
-
-    QString download_owner_key() const {
-        const auto scope = qstr(store_.account_scope());
-        const auto user = qstr(store_.current_user_id());
-        if (scope.isEmpty() || user.isEmpty()) {
-            return {};
-        }
-        return QString::fromUtf8(QJsonDocument(QJsonArray{scope, user}).toJson(QJsonDocument::Compact));
-    }
-
-    QString document_availability_account_;
-    std::string document_availability_peer_;
-    bool document_availability_restricted_ = false;
-
-    void refresh_document_availability(bool force = true) {
-        if (!messages_) {
-            return;
-        }
-        const auto account = download_owner_key();
-        const auto peer = store_.selected_conversation_id();
-        const auto restricted = preview_content_sharing_disabled(peer);
-        if (!force && document_availability_account_ == account && document_availability_peer_ == peer
-            && document_availability_restricted_ == restricted) {
-            return;
-        }
-        document_availability_account_ = account;
-        document_availability_peer_ = peer;
-        document_availability_restricted_ = restricted;
-        QSet<QString> available;
-        if (!account.isEmpty() && !peer.empty() && !restricted) {
-            const auto peer_id = qstr(peer);
-            for (const auto& file : local_download_index().records()) {
-                if (file.key.account == account && file.key.peer == peer_id
-                    && file.key.origin == client_downloads::LocalDownloadOrigin::Attachment
-                    && !available.contains(file.key.attachment) && client_downloads::LocalDownloadIndex::valid(file)) {
-                    available.insert(file.key.attachment);
-                }
-            }
-        }
-        messages_->set_document_availability(std::move(available));
-    }
-
-    bool try_open_downloaded_attachment(const QString& attachment) {
-        const auto peer = store_.selected_conversation_id();
-        if (preview_content_sharing_disabled(peer)) {
-            return true;
-        }
-        const auto account = download_owner_key();
-        if (account.isEmpty() || peer.empty()) {
-            return false;
-        }
-        const auto record = local_download_index().find({account, qstr(peer), attachment});
-        if (!record) {
-            refresh_document_availability();
-            return false;
-        }
-
-        open_recorded_download(*record, [this, peer] { return store_.selected_conversation_id() == peer; });
-        return true;
-    }
-
-    void open_recorded_download(const client_downloads::LocalDownload& record, std::function<bool()> active) {
-        if (!client_ || download_owner_key() != record.key.account
-            || !client_downloads::LocalDownloadIndex::valid(record)) {
-            return;
-        }
-        const auto peer = str(record.key.peer);
-        const auto generation = session_generation_;
-        const auto provider = client_;
-        const QPointer<DesktopWindow> window(this);
-        const auto current = [window, provider, generation, peer, record, active = std::move(active)] {
-            return window && !window->shutting_down_ && window->client_ == provider
-                && window->session_generation_ == generation && window->download_owner_key() == record.key.account
-                && active()
-                && (record.key.origin == client_downloads::LocalDownloadOrigin::GeneratedFile
-                    || !window->preview_content_sharing_disabled(peer))
-                && client_downloads::LocalDownloadIndex::valid(record);
-        };
-        const auto open = [window, current, path = record.path](client_downloads::FileOpenAction action) {
-            if (!current()) {
-                return;
-            }
-            if (const auto& operation = window->download_open_operation_) {
-                if (!operation(action, path)) {
-                    window->show_native_toast("Could not open this file.");
-                }
-                return;
-            }
-            const auto& args = window->args_;
-            if (args.ui_preview || args.preview_smoke || args.gui_smoke || args.ui_workflow_smoke || args.smoke) {
-                window->show_native_toast("File opening is unavailable in this preview.");
-                return;
-            }
-            if (!desktop_ui::platform::open_local_file(action, path)) {
-                window->show_native_toast("Could not open this file.");
-            }
-        };
-        QSettings settings;
-        const auto type = client_downloads::detect_file_launch_type(record.path);
-        const auto decision = client_downloads::decide_file_open(type, client_downloads::read_file_open_preferences(settings));
-        if (decision.action != client_downloads::FileOpenAction::Confirm) {
-            open(decision.action);
-            return;
-        }
-
-        const auto executable = decision.warning == client_downloads::FileWarning::Executable;
-        const auto extension = "." + type.extension;
-        const auto message = decision.warning == client_downloads::FileWarning::IpReveal
-            ? QStringLiteral("Opening this file can potentially expose your IP address to its creator. Continue?")
-            : executable
-                ? QString("This file has the extension %1. It may harm your computer. Continue?").arg(extension)
-                : QString("This file has the extension %1. Are you sure you want to open it?").arg(extension);
-        auto* dialog = new NativeMessageDialog(this, {}, message, QMessageBox::Yes | QMessageBox::No,
-                                               QMessageBox::No, executable ? "Run" : "Open", "Cancel");
-        dialog->setObjectName("fileOpenWarningModal");
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        QPointer<NativeCheckBox> remember;
-        if (decision.can_remember) {
-            const bool ip_warning = decision.warning == client_downloads::FileWarning::IpReveal;
-            remember = new NativeCheckBox(executable || ip_warning ? "Don't ask me again" : "Remember for this file type");
-            remember->setObjectName("fileOpenRemember");
-            remember->setFixedWidth(272);
-            dialog->appendContent(remember, 8, 0);
-            auto* hint = new QLabel("You can later edit trusted file types in Settings > Privacy and Security > "
-                                    "File open confirmations.");
-            hint->setObjectName("fileOpenRememberHint");
-            hint->setTextFormat(Qt::PlainText);
-            hint->setWordWrap(true);
-            hint->setFixedWidth(272);
-            hint->setContentsMargins(0, 8, 0, 0);
-            const auto color = native_resolved_color("windowSubTextFg", QColor("#707579"));
-            hint->setStyleSheet(QString("color:%1;font-size:14px;background:transparent;").arg(color.name()));
-            dialog->appendContent(hint, 0, 0);
-            hint->hide();
-            connect(remember, &QCheckBox::toggled, dialog, [dialog, hint](bool checked) {
-                hint->setVisible(checked);
-                dialog->refreshContentGeometry();
-            });
-        }
-        dialog->setConfirmationHandler(
-            [page = QPointer<NativeMessageDialog>(dialog), current, open, remember, type, decision] {
-                if (!page) {
-                    return;
-                }
-                if (!current()) {
-                    page->reject();
-                    return;
-                }
-                if (remember && remember->isChecked()) {
-                    QSettings live;
-                    auto preferences = client_downloads::read_file_open_preferences(live);
-                    if (!client_downloads::remember_file_confirmation(preferences, type, decision)
-                        || !client_downloads::set_file_open_preferences(live, preferences)) {
-                        page->setErrorMessage("The file opening settings could not be saved.");
-                        return;
-                    }
-                }
-                page->accept();
-                open(client_downloads::FileOpenAction::Open);
-            });
-        present_dialog(dialog);
-    }
-
-    QString temporary_download_owner() const {
-        const auto scope = qstr(store_.account_scope());
-        const auto user = qstr(store_.current_user_id());
-        return scope.isEmpty() || user.isEmpty() ? QString() : scope + '/' + user;
-    }
-
-    static QString temporary_download_parent() {
-        const auto root = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
-        return root.isEmpty() ? QString() : QDir(root).filePath("telegram-like-downloads");
-    }
-
-    QString download_directory(const client_downloads::DownloadPreferences& preferences) {
-        const auto system = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-        if (preferences.directory == client_downloads::DirectoryMode::Custom) {
-            return client_downloads::resolve_directory(preferences, {});
-        }
-        const bool temporary = preferences.directory == client_downloads::DirectoryMode::Temporary || system.isEmpty();
-        const auto base = temporary
-            ? temporary_downloads_.directory(temporary_download_owner(), temporary_download_parent())
-            : QDir(system).filePath("Telegram-like Desktop");
-        return client_downloads::resolve_directory(preferences, {temporary ? QString() : base, temporary ? base : QString()});
-    }
-
-    QDialog* show_native_download_path_dialog() {
-        auto sheet = native_settings_sheet("Choose download path", "downloadPathModal", 420);
-        const QPointer<QDialog> page(sheet.dialog);
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto actor = store_.current_user_id();
-        const auto scope = store_.account_scope();
-        const auto valid = [this, page, provider, generation, actor, scope] {
-            return page && !page->property("downloadPathClosed").toBool() && !shutting_down_
-                && client_ == provider && session_generation_ == generation && store_.current_user_id() == actor
-                && store_.account_scope() == scope;
-        };
-        connect(page, &QDialog::finished, page, [page] {
-            if (page) {
-                page->setProperty("downloadPathClosed", true);
-            }
-        });
-
-        QSettings settings;
-        const bool system_available = !QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty();
-        auto* pane = new desktop_ui::NativeDownloadPathPane(
-            client_downloads::read_preferences(settings), system_available, page);
-        pane->setObjectName("downloadPathPane");
-        pane->valid = valid;
-        pane->chooseDirectory = [this, page, valid](QString initial, desktop_ui::NativeDownloadPathPane::FolderResult done) {
-            if (!valid()) {
-                return;
-            }
-            if (download_path_picker_) {
-                download_path_picker_(std::move(initial), std::move(done));
-                return;
-            }
-            const auto folder = QFileDialog::getExistingDirectory(page, "Choose download path", initial);
-            if (valid()) {
-                done(folder);
-            }
-        };
-        sheet.body->addWidget(pane);
-        auto* footer = new QHBoxLayout();
-        footer->setContentsMargins(16, 8, 16, 12);
-        footer->addStretch();
-        auto* cancel = new NativeBoxButton("Cancel");
-        auto* save = new NativeBoxButton("Save");
-        cancel->setObjectName("downloadPathCancel");
-        save->setObjectName("downloadPathSave");
-        for (auto* button : {cancel, save}) {
-            button->setAutoDefault(false);
-            button->setFixedHeight(34);
-            button->setProperty("nativeCallFooter", true);
-            style_native_box_button(button);
-            footer->addWidget(button);
-        }
-        sheet.body->addLayout(footer);
-        pane->changed = [pane, save] { save->setEnabled(!pane->pending()); };
-        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(save, &QPushButton::clicked, page, [page, pane, valid] {
-            if (!valid()) {
-                page->reject();
-                return;
-            }
-            if (pane->pending()) {
-                return;
-            }
-            QSettings current;
-            const auto draft = pane->preferences();
-            if (!client_downloads::set_directory(current, draft.directory, draft.custom_directory)) {
-                pane->setError("The download path could not be saved.");
-                return;
-            }
-            page->accept();
-        });
-        present_dialog(page);
-        return page;
-    }
-
-    struct DownloadHistoryPage {
-        QPointer<QDialog> dialog;
-        QPointer<desktop_ui::NativeDownloadsPane> pane;
-        std::shared_ptr<backend::ChatBackend> provider;
-        QString account;
-        QString task_owner;
-        std::uint64_t generation = 0;
-        bool closed = false;
-    };
-    std::shared_ptr<DownloadHistoryPage> download_history_page_;
-    client_downloads::DownloadTasks download_tasks_;
-    QHash<QString, QString> ordinary_downloads_;
-
-    static QString download_task_owner(const QString& account, std::uint64_t generation) {
-        return account + ':' + QString::number(generation);
-    }
-
-    bool history_page_current(const std::shared_ptr<DownloadHistoryPage>& state) const {
-        return state && !state->closed && state->dialog && state->pane && !shutting_down_
-            && client_ == state->provider && session_generation_ == state->generation
-            && download_owner_key() == state->account;
-    }
-
-    void refresh_download_history(const std::shared_ptr<DownloadHistoryPage>& state) {
-        if (!history_page_current(state)) {
-            return;
-        }
-        QVector<desktop_ui::NativeDownloadRow> rows;
-        QHash<QString, QHash<QString, QString>> available_messages;
-        for (const auto& conversation : store_.conversation_view()) {
-            auto& attachments = available_messages[qstr(conversation.conversation_id)];
-            for (const auto& message : conversation.messages) {
-                if (!message.deleted && !message.attachment_id.empty()) {
-                    attachments.insert(qstr(message.message_id), qstr(message.attachment_id));
-                }
-            }
-        }
-        for (auto& record : client_downloads::history_rows(local_download_index(), state->account)) {
-            const auto& key = record.latest.key;
-            const auto peer = str(key.peer);
-            const auto& message = record.latest.details.message_id;
-            const auto attachments = available_messages.constFind(key.peer);
-            const bool can_show_chat = key.origin == client_downloads::LocalDownloadOrigin::Attachment
-                && !message.isEmpty() && attachments != available_messages.cend()
-                && attachments->value(message) == key.attachment;
-            rows.push_back({std::move(record), can_show_chat, can_show_chat && !preview_content_sharing_disabled(peer)});
-        }
-        state->pane->setRows(std::move(rows));
-        state->pane->setTasks(download_tasks_.active(state->task_owner));
-        state->pane->setError(local_download_index().writable()
-            ? QString() : QStringLiteral("Download history could not be loaded."));
-    }
-
-    void open_download_history_row(const std::shared_ptr<DownloadHistoryPage>& state, const QString& id) {
-        if (!history_page_current(state)) {
-            return;
-        }
-        const auto row = state->pane->row(id);
-        if (!row) {
-            return;
-        }
-        if (row->file.usable) {
-            open_recorded_download(*row->file.usable, [this, state] { return history_page_current(state); });
-        } else {
-            show_native_toast("This file is no longer available.", state->dialog);
-        }
-    }
-
-    void open_download_history_chat(const std::shared_ptr<DownloadHistoryPage>& state, const QString& id) {
-        if (!history_page_current(state)) {
-            return;
-        }
-        refresh_download_history(state);
-        const auto row = state->pane->row(id);
-        if (!row || !row->can_show_chat) {
-            return;
-        }
-        const auto peer = str(row->file.latest.key.peer);
-        const auto message = row->file.latest.details.message_id;
-        navigate_to_message(peer, message);
-    }
-
-    void forward_download_history_rows(const std::shared_ptr<DownloadHistoryPage>& state, const QStringList& ids) {
-        if (!history_page_current(state) || ids.isEmpty()) {
-            return;
-        }
-        refresh_download_history(state);
-        QString peer;
-        QStringList messages;
-        for (const auto& id : ids) {
-            const auto row = state->pane->row(id);
-            if (!row || !row->can_forward || (!peer.isEmpty() && peer != row->file.latest.key.peer)) {
-                return;
-            }
-            peer = row->file.latest.key.peer;
-            messages.push_back(row->file.latest.details.message_id);
-        }
-        forward_messages(messages, peer);
-    }
-
-    struct DownloadDeletion {
-        std::shared_ptr<DownloadHistoryPage> page;
-        QVector<client_downloads::LocalDownload> files;
-        QVector<client_downloads::LocalDownload> failed;
-        qsizetype next = 0;
-    };
-
-    void remove_download_files(const std::shared_ptr<DownloadDeletion>& deletion) {
-        auto& index = local_download_index();
-        const auto end = std::min(deletion->next + 8, deletion->files.size());
-        while (deletion->next < end) {
-            const auto& file = deletion->files[deletion->next++];
-            const auto result = client_downloads::remove_recorded_file(file, &index);
-            if (result == client_downloads::DownloadFileRemoval::Failed
-                || result == client_downloads::DownloadFileRemoval::Changed) {
-                deletion->failed.push_back(file);
-            }
-        }
-        if (deletion->next < deletion->files.size()) {
-            QTimer::singleShot(0, this, [this, deletion] { remove_download_files(deletion); });
-            return;
-        }
-        if (!deletion->failed.isEmpty()) {
-            const bool restored = index.restore_entries(deletion->failed);
-            if (history_page_current(deletion->page)) {
-                show_native_toast(restored ? "Some files changed or could not be deleted."
-                    : "Some files could not be deleted, and download history could not be updated.",
-                    deletion->page->dialog);
-            }
-        }
-        refresh_document_availability();
-        refresh_download_history(download_history_page_);
-    }
-
-    void delete_download_history_rows(const std::shared_ptr<DownloadHistoryPage>& state, QStringList ids,
-                                      bool all = false) {
-        if (!history_page_current(state)) {
-            return;
-        }
-        if (all) {
-            ids.clear();
-            for (const auto& row : state->pane->rows()) {
-                ids.push_back(row.file.id);
-            }
-        }
-        const auto confirmed = client_downloads::snapshot_history_delete(local_download_index(), state->account, ids);
-        if (confirmed.isEmpty()) {
-            return;
-        }
-        const auto message = all ? QStringLiteral("Do you want to delete all files?")
-            : ids.size() == 1 ? QStringLiteral("Do you want to delete this file?")
-                              : QString("Do you want to delete %1 files?").arg(ids.size());
-        auto* dialog = new NativeMessageDialog(this, {}, message, QMessageBox::Yes | QMessageBox::No,
-                                               QMessageBox::No, "Delete", "Cancel", true);
-        dialog->setObjectName("downloadHistoryDeleteModal");
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        connect(state->dialog, &QDialog::finished, dialog, &QDialog::reject);
-        dialog->setConfirmationHandler([this, state, confirmed, page = QPointer<NativeMessageDialog>(dialog)] {
-            if (!page || !history_page_current(state) || modal_host_->activeDialog() != page) {
-                return;
-            }
-            auto& index = local_download_index();
-            auto plan = client_downloads::commit_history_delete(index, state->account, confirmed);
-            if (!plan.ok()) {
-                page->setErrorMessage(plan.error);
-                return;
-            }
-            page->accept();
-            if (history_page_current(state)) {
-                state->pane->clearSelection();
-                refresh_download_history(state);
-            }
-            if (!plan.files.isEmpty()) {
-                auto deletion = std::make_shared<DownloadDeletion>();
-                deletion->page = state;
-                deletion->files = std::move(plan.files);
-                QTimer::singleShot(0, this, [this, deletion] { remove_download_files(deletion); });
-            }
-        });
-        present_dialog(dialog);
-    }
-
-    void show_download_history_menu(const std::shared_ptr<DownloadHistoryPage>& state, const QString& id,
-                                    const QPoint& point) {
-        if (!history_page_current(state)) {
-            return;
-        }
-        auto* menu = new QMenu(state->dialog);
-        menu->setAttribute(Qt::WA_DeleteOnClose);
-        menu->setAttribute(Qt::WA_NoMouseReplay);
-        configure_native_icon_menu(menu);
-        const auto add = [this, state, menu](QString title, QString icon, std::function<void()> action, bool attention = false) {
-            add_native_icon_menu_action(menu, title, icon, [this, state, action = std::move(action)] {
-                if (history_page_current(state)) {
-                    action();
-                }
-            }, attention);
-        };
-        if (id.isEmpty()) {
-            add("Delete All Files", "delete", [this, state] { delete_download_history_rows(state, {}, true); }, true);
-        } else if (const auto row = state->pane->row(id)) {
-            if (row->can_show_chat) {
-                add("Show in Chat", "call_show_in_chat", [this, state, id] { open_download_history_chat(state, id); });
-            }
-            if (row->file.usable) {
-                add("Show in Folder", "folder", [this, state, id] {
-                    const auto current = state->pane->row(id);
-                    if (!current || !current->file.usable || !client_downloads::LocalDownloadIndex::valid(*current->file.usable)) {
-                        return;
-                    }
-                    if (args_.ui_preview || args_.ui_workflow_smoke || args_.gui_smoke || args_.smoke) {
-                        show_native_toast("Opening folders is unavailable in this preview.", state->dialog);
-                        return;
-                    }
-                    if (!desktop_ui::platform::show_local_file_in_folder(current->file.usable->path)) {
-                        show_native_toast("Could not open the folder.", state->dialog);
-                    }
-                });
-            }
-            if (row->can_forward) {
-                add("Forward", "forward", [this, state, id] { forward_download_history_rows(state, {id}); });
-            }
-            const auto selection = state->pane->selectedIds();
-            const auto targets = selection.contains(id) ? selection : QStringList{id};
-            add("Delete from Disk", "delete", [this, state, targets] { delete_download_history_rows(state, targets); }, true);
-            add("Select", "header_checklist", [state, id] { state->pane->select(id); });
-        }
-        menu->popup(point);
-    }
-
-    void show_download_history() {
-        const auto account = download_owner_key();
-        if (!client_ || account.isEmpty()) {
-            return;
-        }
-        if (!local_download_index().writable()) {
-            local_download_index().reload();
-        }
-        if (download_history_page_ && download_history_page_->dialog) {
-            download_history_page_->dialog->reject();
-        }
-
-        auto state = std::make_shared<DownloadHistoryPage>();
-        state->provider = client_;
-        state->account = account;
-        state->generation = session_generation_;
-        state->task_owner = download_task_owner(account, state->generation);
-        auto* dialog = new QDialog(this);
-        dialog->setObjectName("downloadsManagerModal");
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->resize(392, std::clamp(height() - 80, 260, 560));
-        state->dialog = dialog;
-        auto* layout = new QVBoxLayout(dialog);
-        layout->setContentsMargins(0, 0, 0, 0);
-        auto* pane = new desktop_ui::NativeDownloadsPane(
-            [](desktop_ui::DownloadHeaderAction action, QWidget* parent) -> QAbstractButton* {
-                using Action = desktop_ui::DownloadHeaderAction;
-                switch (action) {
-                case Action::Close:
-                case Action::ClearSelection: return new NativeTopBarButton("close", parent);
-                case Action::Search: return new NativeTopBarButton("search", parent);
-                case Action::More: return new NativeTopBarButton("more", parent);
-                case Action::Delete: return new NativeTopBarButton("story_select_delete", parent);
-                case Action::Forward: return new NativeTopBarButton("forward", parent);
-                }
-                return nullptr;
-            }, [](QString key, QColor fallback) { return native_resolved_color(key, fallback); }, dialog);
-        state->pane = pane;
-        layout->addWidget(pane);
-        download_history_page_ = state;
-        connect(dialog, &QDialog::finished, dialog, [this, state] {
-            state->closed = true;
-            if (download_history_page_ == state) {
-                download_history_page_.reset();
-            }
-        });
-        pane->contextValid = [this, state] { return history_page_current(state); };
-        pane->closeRequested = [state] {
-            if (state->dialog) {
-                state->dialog->reject();
-            }
-        };
-        pane->openRequested = [this, state](QString id) { open_download_history_row(state, id); };
-        pane->showChatRequested = [this, state](QString id) { open_download_history_chat(state, id); };
-        pane->forwardRequested = [this, state](QStringList ids) { forward_download_history_rows(state, ids); };
-        pane->deleteRequested = [this, state](QStringList ids) { delete_download_history_rows(state, std::move(ids)); };
-        pane->contextRequested = [this, state](QString id, QPoint point) { show_download_history_menu(state, id, point); };
-        pane->moreRequested = [this, state](QPoint point) { show_download_history_menu(state, {}, point); };
-        pane->taskCancelRequested = [this, state](QString id) { cancel_download(state, id); };
-        pane->taskContextRequested = [this, state](QString id, QPoint point) {
-            if (!history_page_current(state) || !download_tasks_.mayCommit(id, state->task_owner)) {
-                return;
-            }
-            auto* menu = new QMenu(state->dialog);
-            menu->setAttribute(Qt::WA_DeleteOnClose);
-            menu->setAttribute(Qt::WA_NoMouseReplay);
-            configure_native_icon_menu(menu);
-            const auto icon = desktop_assets::application_grayscale_icon(
-                ":/downloads/icons/menu_cancel", menu->palette().color(QPalette::Text));
-            auto* action = menu->addAction(icon, "Cancel download");
-            connect(action, &QAction::triggered, menu, [this, state, id] { cancel_download(state, id); });
-            menu->popup(point);
-        };
-        refresh_download_history(state);
-        present_dialog(dialog);
-    }
-
-    void cancel_download(const std::shared_ptr<DownloadHistoryPage>& state, const QString& id) {
-        if (!history_page_current(state) || !download_tasks_.cancel(id, state->task_owner)) {
-            return;
-        }
-        ordinary_downloads_.removeIf([&](QHash<QString, QString>::iterator entry) { return entry.value() == id; });
-        save_attachment_->setEnabled(download_tasks_.active(state->task_owner).isEmpty());
-        set_transfer_progress("Download cancelled", 0);
-        refresh_download_history(state);
-    }
-
-    void add_data_storage_settings(QVBoxLayout* body, QDialog* page, const std::function<bool()>& current) {
-        native_settings_section(body, "Data and storage");
-        auto* connection = native_settings_row(body, "Connection Type", {}, "link");
-        connection->setObjectName("advancedConnectionType");
-        connect(connection, &QPushButton::clicked, page, [this, current] {
-            if (current()) {
-                show_proxy_settings_dialog();
-            }
-        });
-
-        QSettings settings;
-        const auto preferences = client_downloads::read_preferences(settings);
-        const bool system_available = !QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).isEmpty();
-        auto* path = native_settings_row(body, "Download path",
-            client_downloads::directory_label(preferences, system_available), "folder");
-        path->setObjectName("advancedDownloadPath");
-        path->setVisible(!preferences.ask_path);
-        connect(path, &QPushButton::clicked, page, [this, path, page, system_available, current] {
-            if (!current()) {
-                return;
-            }
-            auto* chooser = show_native_download_path_dialog();
-            connect(chooser, &QDialog::finished, page, [path, system_available, current] {
-                if (current()) {
-                    QSettings live;
-                    path->setValue(client_downloads::directory_label(client_downloads::read_preferences(live),
-                                                                     system_available));
-                }
-            });
-        });
-
-        auto* storage = native_settings_row(body, "Manage Local Storage", {}, "battery");
-        storage->setObjectName("advancedLocalStorage");
-        connect(storage, &QPushButton::clicked, page, [this, current] {
-            if (current()) {
-                show_native_storage_page(true);
-            }
-        });
-        auto* downloads = native_settings_row(body, "Downloads", {}, "download");
-        downloads->setObjectName("advancedDownloads");
-        connect(downloads, &QPushButton::clicked, page, [this, current] {
-            if (current()) {
-                show_download_history();
-            }
-        });
-
-        auto* ask = new NativeSettingsToggleRow("Ask download path for each file");
-        ask->setObjectName("advancedAskDownloadPath");
-        ask->toggleButton()->setChecked(preferences.ask_path);
-        body->addWidget(ask);
-        connect(ask->toggleButton(), &QPushButton::toggled, page, [this, path, ask, current](bool enabled) {
-            if (!current()) {
-                return;
-            }
-            QSettings live;
-            if (!client_downloads::set_ask_path(live, enabled)) {
-                const QSignalBlocker block(ask->toggleButton());
-                ask->toggleButton()->setChecked(!enabled);
-                show_native_toast("The download preference could not be saved.");
-                return;
-            }
-            path->setVisible(!enabled);
-        });
-    }
-
-
     void show_native_advanced_page() {
-        const auto sheet = native_settings_sheet("Advanced", "nativeAdvancedModal");
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto account = download_owner_key();
-        QObject::connect(sheet.dialog, &QDialog::finished, sheet.dialog, [dialog = sheet.dialog] {
-            dialog->setProperty("advancedClosed", true);
+        auto sheet=native_settings_sheet("Advanced","nativeAdvancedModal"); const QPointer<QDialog> page(sheet.dialog); const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto valid=[this,page,provider,generation,actor,scope] { const bool ok=page && provider==client_ && generation==session_generation_ && actor==store_.current_user_id() && scope==store_.account_scope(); if(!ok && page) page->reject(); return ok; };
+        native_settings_section(sheet.body,"Data and storage");
+        auto* connection = native_settings_row(sheet.body, "Connection Type", {}, "link");
+        connection->setObjectName("advancedConnectionType");
+        QObject::connect(connection,&QPushButton::clicked,page,[this,valid] { if(valid()) show_proxy_settings_dialog(); });
+        namespace policy=telegram_like::client::downloads;
+        QSettings downloadSettings;
+        auto* downloadPath=native_settings_row(sheet.body,"Download path",policy::directory_label(policy::read_preferences(downloadSettings)),"folder");downloadPath->setObjectName("advancedDownloadPath");
+        downloadPath->setVisible(!policy::read_preferences(downloadSettings).ask_path);
+        connect(downloadPath,&QPushButton::clicked,page,[this,valid,row=QPointer<NativeSettingsRow>(downloadPath)]{
+            if(!valid())return;auto* chooser=show_native_download_path_dialog();
+            connect(chooser,&QDialog::finished,row,[valid,row]{if(row&&valid()){QSettings settings;row->setValue(policy::directory_label(policy::read_preferences(settings)));}});
         });
-        const auto current = [this, dialog = QPointer<QDialog>(sheet.dialog), provider, generation, account] {
-            return dialog && !dialog->property("advancedClosed").toBool() && !shutting_down_
-                && client_ == provider && session_generation_ == generation && download_owner_key() == account;
+        auto* storage = native_settings_row(sheet.body, "Manage Local Storage", {}, "battery");
+        storage->setObjectName("advancedLocalStorage");
+        QObject::connect(storage,&QPushButton::clicked,page,[this,valid] { if(valid()) show_native_storage_page(true); });
+        auto* downloads=native_settings_row(sheet.body,"Downloads",{},"menu_download");downloads->setObjectName("advancedDownloads");connect(downloads,&QPushButton::clicked,page,[this,valid]{if(valid())show_native_downloads_manager();});
+        auto* askPath=new NativeSettingsToggleRow("Ask download path for each file");askPath->setObjectName("advancedAskDownloadPath");
+        askPath->toggleButton()->setChecked(policy::read_preferences(downloadSettings).ask_path);sheet.body->addWidget(askPath);
+        connect(askPath->toggleButton(),&QPushButton::toggled,page,[this,valid,row=QPointer<NativeSettingsRow>(downloadPath),toggle=QPointer<NightModeToggle>(askPath->toggleButton())](bool enabled){
+            if(!valid())return;QSettings settings;
+            if(!policy::set_ask_path(settings,enabled)){if(toggle){QSignalBlocker block(toggle);toggle->setChecked(!enabled);}show_native_toast("The download preference could not be saved.");return;}
+            if(row)row->setVisible(!enabled);
+        });
+        add_auto_download_settings_rows(sheet.body,sheet.dialog);
+        const auto check=[&](const QString& text,const QString& key,bool fallback) {
+            auto* result=new NativeCheckBox(text); result->setObjectName("advancedPreference"); result->setProperty("preferenceKey",key); result->setContentsMargins(22,0,12,0); result->setFixedHeight(42); result->setChecked(QSettings().value(key,fallback).toBool()); sheet.body->addWidget(result); return result;
         };
-        add_data_storage_settings(sheet.body, sheet.dialog, current);
-        add_auto_download_settings_rows(sheet.body, sheet.dialog);
-        native_settings_section(sheet.body, "Version and updates");
-        const auto version = QCoreApplication::applicationVersion();
-        native_settings_row(sheet.body, "Version", version.isEmpty() ? QStringLiteral("0.1") : version)->setEnabled(false);
-        auto* updates = native_settings_row(sheet.body, "Check for Updates");
-        updates->setObjectName("advancedCheckUpdates");
-        connect(updates, &QPushButton::clicked, sheet.dialog, [this, current] {
-            if (current()) {
-                statusBar()->showMessage("Updates are unavailable from this account service", 3500);
-            }
+        const auto bind=[&](NativeCheckBox* control,const QString& key,bool window) { QObject::connect(control,&QCheckBox::toggled,page,[this,valid,key,window](bool on) { if(!valid()) return; QSettings().setValue(key,on); if(window) apply_window_preferences(); refresh_native_window_title(); }); };
+        native_settings_section(sheet.body,"Window title bar");
+        auto* chatName=check("Show chat name","appearance/title_chat_name",true); bind(chatName,"appearance/title_chat_name",false);
+        auto* totalUnread=check("Total unread count","appearance/title_total_unread",true); bind(totalUnread,"appearance/title_total_unread",false);
+        auto* frame=check("Use system window frame","appearance/system_window_frame",false); bind(frame,"appearance/system_window_frame",true);
+        native_settings_section(sheet.body,"System integration");
+        auto* tray=check("Show tray icon","appearance/show_tray_icon",true); auto* taskbar=check("Show taskbar icon","appearance/show_taskbar_icon",true);
+        if(!tray->isChecked() && !taskbar->isChecked()) { taskbar->setChecked(true); QSettings().setValue("appearance/show_taskbar_icon",true); }
+        auto* monochrome=check("Use monochrome icon","appearance/monochrome_icon",true); auto* closeTaskbar=check("Close to taskbar","appearance/close_to_taskbar",false);
+        const auto visibility=[this,tray,taskbar,monochrome,closeTaskbar] { monochrome->setVisible(tray->isChecked()); closeTaskbar->setVisible(!tray_icon_ || !tray_icon_->isVisible()); taskbar->setEnabled(tray->isChecked()); };
+        const auto workMode=[this,page,valid,tray,taskbar,visibility](bool trayChanged) { if(!valid()) return; if(!tray->isChecked() && !taskbar->isChecked()) { auto* required=trayChanged ? taskbar : tray; const QSignalBlocker blocker(required); required->setChecked(true); } QSettings prefs; prefs.setValue("appearance/show_tray_icon",tray->isChecked()); prefs.setValue("appearance/show_taskbar_icon",taskbar->isChecked()); apply_window_preferences(); visibility(); };
+        QObject::connect(tray,&QCheckBox::toggled,page,[workMode](bool) { workMode(true); }); QObject::connect(taskbar,&QCheckBox::toggled,page,[workMode](bool) { workMode(false); }); bind(monochrome,"appearance/monochrome_icon",true); bind(closeTaskbar,"appearance/close_to_taskbar",false); visibility();
+        native_settings_section(sheet.body,"Performance"); auto* power=native_settings_row(sheet.body,"Battery and Animations"); power->setObjectName("advancedPower"); QObject::connect(power,&QPushButton::clicked,page,[this,valid] { if(valid()) show_power_usage_dialog(); });
+        native_settings_section(sheet.body,"Version and updates"); native_settings_row(sheet.body,"Version",QCoreApplication::applicationVersion().isEmpty() ? QStringLiteral("0.1") : QCoreApplication::applicationVersion())->setEnabled(false); auto* updates=native_settings_row(sheet.body,"Check for Updates"); QObject::connect(updates,&QPushButton::clicked,page,[this,page,valid] { if(valid()) show_native_toast("Updates are unavailable from this account service.",page); });
+        native_settings_section(sheet.body,"Export");
+        auto* export_data=native_settings_row(sheet.body,"Export Data",{},"download"); QObject::connect(export_data,&QPushButton::clicked,sheet.dialog,[this,valid] {
+            if(valid())show_native_export_panel();
         });
-        auto* export_data = native_settings_row(sheet.body, "Export Data", {}, "download");
-        export_data->setObjectName("advancedExportData");
-        connect(export_data, &QPushButton::clicked, sheet.dialog, [this, current] {
-            if (current()) {
-                show_native_export_panel();
-            }
-        });
-        sheet.body->addStretch();
-        present_dialog(sheet.dialog);
+        sheet.body->addStretch(); present_dialog(sheet.dialog);
     }
 
     QString native_folder_settings_key() const {
@@ -26116,7 +25926,8 @@ protected:
         centralWidget()->setEnabled(!local_desktop_locked_);
         if (modal_host_) modal_host_->setEnabled(true);
         if (secondary_sign_in_) secondary_sign_in_->cancel();
-        (void)temporary_downloads_.retire(temporary_download_owner(), temporary_download_parent());
+        if(!download_storage_.retire(download_owner_key(),temporary_download_parent()))statusBar()->showMessage("Some temporary downloads could not be removed.",5000);
+        if(!local_download_index().forget_account(download_owner_key()))statusBar()->showMessage("Local download history could not be cleared.",5000);
         if (account_deleted) {
             const auto cache = qstr(std::exchange(active_cache_file_, {}));
             if (!cache.isEmpty() && QFileInfo::exists(cache) && !QFile::remove(cache))
@@ -26305,101 +26116,421 @@ protected:
         row->setProperty("starsBalanceKnown",known);return known;
     }
 
-    void add_nested_settings_search(QDialog* dialog, QLineEdit* input, QVBoxLayout* layout) {
-        struct SearchTarget {
-            QString title;
-            QString section;
-            QString keywords;
-            std::function<void()> open;
-            const char* object_name = nullptr;
+    struct SettingsSearchEntry {
+        QString id, title, section, keywords, target;
+        std::function<void(QDialog*)> open;
+    };
+    std::vector<SettingsSearchEntry> settings_search_entries() {
+        std::vector<SettingsSearchEntry> entries;
+        const auto add = [&](QString id, QString title, QString section, QString keywords,
+                             std::function<void(QDialog*)> open, QString target = {}) {
+            entries.push_back({std::move(id), std::move(title), std::move(section), std::move(keywords),
+                               std::move(target), std::move(open)});
         };
-        auto targets = std::make_shared<std::vector<SearchTarget>>(std::initializer_list<SearchTarget>{
-            {"Download path", "Advanced", "download custom folder directory temporary",
-             [this] { show_native_download_path_dialog(); }},
-            {"Downloads", "Advanced", "downloads files saved local disk history",
-             [this] { show_download_history(); }},
-            {"Ask download path for each file", "Advanced", "download path ask choose save destination",
-             [this] { show_native_advanced_page(); }, "advancedAskDownloadPath"},
-            {"Export Data", "Advanced", "export backup archive history",
-             [this] { show_native_export_panel(); }},
-            {"Proxy settings", "Advanced", "connection proxy socks network",
-             [this] { show_proxy_settings_dialog(); }},
-            {"If away for...", "Privacy and Security", "delete inactive account inactivity self destruction retention",
-             [this] { show_account_inactivity_editor(); }},
-        });
-        QSettings settings;
-        if (client_downloads::has_file_open_overrides(client_downloads::read_file_open_preferences(settings))) {
-            targets->push_back({"File open confirmations", "Privacy and Security",
-                                "open files trusted extensions whitelist IP reveal",
-                                [this] { show_file_open_confirmations(); }});
+        const auto privacy = [this](QDialog*) { show_native_privacy_page(); };
+        add("account", "My Account", "Settings", "profile name phone photo bio",
+            [this](QDialog*) { show_profile_reference_dialog(); });
+        if (client_ && !store_.current_user_id().empty() && args_.backend_provider == "project" &&
+            !desktop_ui::is_preview_backend(*client_)) {
+            add(
+                "account/email", "Email", "My Account", "email address sign in account",
+                [this](QDialog*) { show_account_information_dialog(); }, "Email");
         }
-        auto* results = new NativeConversationList(dialog);
-        results->setObjectName("settingsNestedSearchResults");
-        results->setAccessibleName("Settings search results");
-        results->setPeerListStyle(false);
-        results->setSelectionMode(QAbstractItemView::SingleSelection);
-        results->hide();
-        layout->addWidget(results);
-
+        add("notifications", "Notifications and Sounds", "Settings", "alerts banners unread notification tone",
+            [this](QDialog*) { show_native_notifications_page(); });
+        add("privacy", "Privacy and Security", "Settings", "permissions blocked security", privacy);
+        for (const auto& item :
+             std::array<std::pair<const char*, const char*>, 12>{{{"phone", "Phone Number"},
+                                                                  {"last-seen", "Last Seen & Online"},
+                                                                  {"photo", "Profile Photos"},
+                                                                  {"birthday", "Date of Birth"},
+                                                                  {"forward", "Forwarded Messages"},
+                                                                  {"calls", "Calls"},
+                                                                  {"groups", "Groups & Channels"},
+                                                                  {"blocked", "Blocked Users"},
+                                                                  {"passcode", "Local Passcode"},
+                                                                  {"two-step", "Two-Step Verification"},
+                                                                  {"sessions", "Active Sessions"},
+                                                                  {"auto-delete", "Auto-Delete Messages"}}}) {
+            const auto label = QString::fromUtf8(item.second);
+            add("privacy/" + QString::fromUtf8(item.first), label, "Privacy and Security",
+                "privacy permissions security", privacy, label);
+        }
+        for (const auto& rule : desktop_ui::profile_privacy_rules()) {
+            add("privacy/" + rule.id, rule.title, "Privacy and Security", "privacy profile visibility " + rule.keywords,
+                privacy, rule.title);
+        }
+        add("privacy/voices", "Voice messages", "Privacy and Security", "privacy voice video messages", privacy,
+            "Voice messages");
+        add("privacy/self_destruct_button", "If away for...", "Privacy and Security / Delete my account",
+            "privacy delete destroy inactive account retention", privacy, "If away for...");
+        {
+            QSettings settings;
+            if (telegram_like::client::downloads::has_file_open_overrides(
+                    telegram_like::client::downloads::read_file_open_preferences(settings))) {
+                add("privacy/file_confirmations", "File open confirmations", "Privacy and Security",
+                    "extensions files confirmations trusted whitelist IP reveal",
+                    [this](QDialog*) { show_file_open_confirmations(); });
+                add("privacy/file_confirmations_button", "Extensions whitelist",
+                    "Privacy and Security / File open confirmations",
+                    "extensions files confirmations trusted IP reveal",
+                    [this](QDialog*) { show_file_open_confirmations(); });
+            }
+        }
+        add("privacy/archive", "Archive Settings", "Privacy and Security", "archived unmuted folders",
+            [this](QDialog*) { show_archive_settings_dialog(); });
+        add("devices", "Devices", "Privacy and Security", "active sessions logout terminate device",
+            [this](QDialog*) { show_native_devices_page(); });
+        add("chat", "Chat Settings", "Settings", "theme background wallpaper text emoji sticker send",
+            [this](QDialog*) { show_chat_settings_dialog(); });
+        add(
+            "chat/background", "Chat background", "Chat Settings", "wallpaper color image theme",
+            [this](QDialog*) { show_chat_settings_dialog(); }, "Use Theme Background");
+        add("chat/shortcuts", "Keyboard shortcuts", "Chat Settings", "keyboard hotkeys bindings",
+            [this](QDialog*) { show_keyboard_shortcuts_dialog(); });
+        add("folders", "Folders", "Settings", "filters chats include exclude",
+            [this](QDialog*) { show_native_folders_page(); });
+        add("advanced", "Advanced", "Settings", "storage connection download export updates",
+            [this](QDialog*) { show_native_advanced_page(); });
+        add("advanced/download_path", "Download path", "Advanced", "download folder directory temporary custom",
+            [this](QDialog*) { show_native_download_path_dialog(); });
+        add("advanced/downloads", "Downloads", "Advanced", "downloads files saved disk",
+            [this](QDialog*) { show_native_downloads_manager(); });
+        add(
+            "advanced/ask_download", "Ask download path for each file", "Advanced", "download ask folder save files",
+            [this](QDialog*) { show_native_advanced_page(); }, "Ask download path for each file");
+        add("storage", "Storage Usage", "Advanced", "cache local files memory disk",
+            [this](QDialog*) { show_native_storage_page(true); });
+        add(
+            "storage/clear", "Clear Local Cache", "Advanced / Storage Usage", "disk free space images",
+            [this](QDialog*) { show_native_storage_page(true); }, "Clear Local Cache");
+        add("connection/proxy", "Proxy settings", "Advanced / Connection Type", "network socks http connection",
+            [this](QDialog*) { show_proxy_settings_dialog(); });
+        for (const auto& item : QVector<QPair<QString, QString>>{{"chat-name", "Show chat name"},
+                                                                 {"unread-count", "Total unread count"},
+                                                                 {"native-frame", "Use system window frame"},
+                                                                 {"tray", "Show tray icon"},
+                                                                 {"taskbar", "Show taskbar icon"},
+                                                                 {"monochrome", "Use monochrome icon"},
+                                                                 {"close-to-taskbar", "Close to taskbar"}}) {
+            add(
+                "advanced/" + item.first, item.second, "Advanced", "window title bar system integration " + item.first,
+                [this](QDialog*) { show_native_advanced_page(); }, item.second);
+        }
+        add(
+            "advanced/export", "Export Data", "Advanced", "export download archive history",
+            [this](QDialog*) { show_native_advanced_page(); }, "Export Data");
+        add("media", "Speakers and Camera", "Settings", "microphone audio video input output devices",
+            [this](QDialog*) { show_media_preferences_dialog(); });
+        add("power", "Battery and Animations", "Settings", "power saving autoplay battery animation",
+            [this](QDialog*) { show_power_usage_dialog(); });
+        add("language", "Language", "Settings", "translation languages locale english",
+            [this](QDialog*) { show_language_dialog(); });
+        add("premium", "Telegram Premium", "Settings", "subscription benefits upgrade",
+            [this](QDialog*) { show_native_premium_page(); });
+        add("stars", "My Stars", "Settings", "balance credits transactions",
+            [this](QDialog*) { show_native_stars_page(); });
+        add("business", "Telegram Business", "Settings", "hours greeting away quick replies location bots links",
+            [this](QDialog*) { show_native_business_page(); });
+        if (client_) {
+            if (const auto capabilities =
+                    desktop_ui::preview_gift_entry_capabilities(*client_, store_.current_user_id());
+                capabilities && capabilities->premium_possible && capabilities->can_buy) {
+                add("main/send-gift", "Premium Gifting", "Settings", "gift stars present send recipient",
+                    [this](QDialog*) { show_settings_gift_recipients(); });
+            }
+        }
+        add("help/keys", "Keyboard shortcuts legend", "Help / FAQ", "keyboard hotkeys gestures legend",
+            [this](QDialog*) { show_keys_legend(); });
+        add("help/faq", desktop_ui::nativeSettingsHelpText("lng_settings_faq"), "Help", "support questions faq",
+            [this](QDialog* page) { open_settings_help_url(page, "lng_settings_faq_link"); });
+        add("help/features", desktop_ui::nativeSettingsHelpText("lng_settings_features"), "Help",
+            "features tutorial tips",
+            [this](QDialog* page) { open_settings_help_url(page, "lng_telegram_features_url"); });
+        add("help/ask", desktop_ui::nativeSettingsHelpText("lng_settings_ask_question"), "Help",
+            "support contact feedback ask", [this](QDialog* page) { show_settings_support_confirmation(page); });
+        return entries;
+    }
+    static QString settings_search_terms(QString value) {
+        value = value.normalized(QString::NormalizationForm_KD).toCaseFolded();
+        QString result;
+        for (const auto character : value) {
+            if (character.category() != QChar::Mark_NonSpacing &&
+                character.category() != QChar::Mark_SpacingCombining && character.category() != QChar::Mark_Enclosing) {
+                result += character;
+            }
+        }
+        return result;
+    }
+    QString settings_search_recent_key() const { return "settings/search_recent/" + account_preference_identity(); }
+    void show_settings_search_dialog() {
+        auto sheet = native_settings_sheet("Search settings", "settingsSearchModal", 620);
+        const QPointer<QDialog> page(sheet.dialog);
         const auto provider = client_;
         const auto generation = session_generation_;
-        const auto account = download_owner_key();
-        const auto activate = [this, page = QPointer<QDialog>(dialog), provider, generation, account,
-                               targets](QListWidgetItem* item) {
-            if (!item || !page || !modal_host_ || modal_host_->activeDialog() != page
-                || client_ != provider || session_generation_ != generation || download_owner_key() != account) {
-                return;
-            }
-            const auto& result = targets->at(static_cast<std::size_t>(item->data(Qt::UserRole).toInt()));
-            result.open();
-            if (!result.object_name || !modal_host_ || modal_host_->activeDialog() == page) {
-                return;
-            }
-            auto* destination = modal_host_->activeDialog();
-            auto* target = destination ? destination->findChild<QWidget*>(result.object_name) : nullptr;
-            if (!target) {
-                return;
-            }
-            for (auto* scroll : destination->findChildren<QScrollArea*>()) {
-                if (scroll->widget() && scroll->widget()->isAncestorOf(target)) {
-                    scroll->ensureWidgetVisible(target);
-                }
-            }
-            target->setFocus(Qt::OtherFocusReason);
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        const auto current = [this, page, provider, generation, actor, scope] {
+            return page && page->isVisible() && modal_host_ && modal_host_->activeDialog() == page &&
+                   client_ == provider && session_generation_ == generation && store_.current_user_id() == actor &&
+                   store_.account_scope() == scope;
         };
-        connect(input, &QLineEdit::textChanged, dialog, [results, targets](const QString& text) {
-            const auto query = telegram_like::client::text::search_words(text);
-            results->clear();
-            if (!query.isEmpty()) {
-                for (std::size_t i = 0; i < targets->size(); ++i) {
-                    const auto& target = (*targets)[i];
-                    const auto words = telegram_like::client::text::search_words(
-                        target.title + ' ' + target.section + ' ' + target.keywords);
-                    if (telegram_like::client::text::matches_word_prefixes(words, query)) {
-                        auto* item = new QListWidgetItem(target.title + '\n' + target.section, results);
-                        item->setData(Qt::UserRole, static_cast<int>(i));
-                        item->setSizeHint(QSize(0, 52));
+        auto* input = new NativeListSearchInput();
+        input->setObjectName("settingsSearchInput");
+        input->setPlaceholderText("Search settings");
+        sheet.body->addWidget(input);
+        auto* heading = new NativeSettingsTitle("Recent");
+        heading->setObjectName("settingsSearchRecentTitle");
+        heading->setContentsMargins(22, 8, 22, 8);
+        sheet.body->addWidget(heading);
+        auto* list = new NativeConversationList();
+        list->setObjectName("settingsSearchResults");
+        list->setPeerListStyle(false);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setSelectionMode(QAbstractItemView::SingleSelection);
+        sheet.body->addWidget(list, 1);
+        input->setResults(list);
+        const auto entries = std::make_shared<std::vector<SettingsSearchEntry>>(settings_search_entries());
+        const auto key = settings_search_recent_key();
+        const auto rebuild = [entries, key, input, list, heading] {
+            const auto query = settings_search_terms(input->text().trimmed());
+            const auto terms = query.split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+            list->clear();
+            const auto recent = QSettings().value(key).toStringList();
+            heading->setVisible(query.isEmpty());
+            const auto append = [list](const SettingsSearchEntry& entry) {
+                auto* item = new QListWidgetItem(entry.title + "\n" + entry.section, list);
+                item->setData(Qt::UserRole, entry.id);
+                item->setSizeHint(QSize(0, 52));
+            };
+            if (query.isEmpty()) {
+                for (const auto& id : recent) {
+                    for (const auto& entry : *entries) {
+                        if (entry.id == id) {
+                            append(entry);
+                            break;
+                        }
+                    }
+                }
+            } else {
+                for (const auto& entry : *entries) {
+                    const auto searchable =
+                        settings_search_terms(entry.title + " " + entry.section + " " + entry.keywords);
+                    bool match = true;
+                    for (const auto& term : terms) {
+                        match = match && searchable.contains(term);
+                    }
+                    if (match) {
+                        append(entry);
                     }
                 }
             }
-            results->setVisible(results->count() > 0);
-            if (results->count() > 0) {
-                results->setFixedHeight(std::min(results->count(), 4) * 52);
-                results->setCurrentRow(0);
+            list->setStatus(list->count() ? QString() : query.isEmpty() ? "Search settings" : "No results");
+            list->setProperty("settingsSearchEmpty", list->count() == 0);
+        };
+        const auto activate = [this, page, current, entries, key, list](QListWidgetItem* item) {
+            if (!current()) {
+                if (page) {
+                    page->reject();
+                }
+                return;
+            }
+            if (!item) {
+                return;
+            }
+            const auto id = item->data(Qt::UserRole).toString();
+            for (const auto& entry : *entries) {
+                if (entry.id == id) {
+                    auto recent = QSettings().value(key).toStringList();
+                    recent.removeAll(id);
+                    recent.prepend(id);
+                    while (recent.size() > 32) {
+                        recent.removeLast();
+                    }
+                    QSettings().setValue(key, recent);
+                    page->setProperty("settingsSearchActivatedId", id);
+                    entry.open(page);
+                    auto* target = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                    QWidget* located = nullptr;
+                    if (target && target != page && !entry.target.isEmpty()) {
+                        for (auto* row : target->findChildren<NativeSettingsRow*>()) {
+                            if (row->label() == entry.target) {
+                                located = row;
+                                break;
+                            }
+                        }
+                        if (!located) {
+                            for (auto* widget : target->findChildren<QWidget*>()) {
+                                if (auto* check = dynamic_cast<NativeCheckBox*>(widget);
+                                    check && check->text() == entry.target && check->isVisibleTo(target)) {
+                                    located = check;
+                                    break;
+                                }
+                            }
+                        }
+                        if (located) {
+                            for (auto* scroll : target->findChildren<QScrollArea*>()) {
+                                if (scroll->widget() && scroll->widget()->isAncestorOf(located)) {
+                                    scroll->ensureWidgetVisible(located);
+                                }
+                            }
+                            located->setProperty("settingsSearchHighlighted", true);
+                            located->setFocus(Qt::TabFocusReason);
+                        }
+                    }
+                    return;
+                }
+            }
+        };
+        QObject::connect(input, &QLineEdit::textChanged, sheet.dialog, [rebuild] { rebuild(); });
+        QObject::connect(list, &QListWidget::itemClicked, sheet.dialog, activate);
+        QObject::connect(list, &QListWidget::itemActivated, sheet.dialog, activate);
+        QObject::connect(input, &QLineEdit::returnPressed, sheet.dialog,
+                         [list, activate] { activate(list->currentItem() ? list->currentItem() : list->item(0)); });
+        list->setContextMenuPolicy(Qt::CustomContextMenu);
+        QObject::connect(list, &QListWidget::customContextMenuRequested, sheet.dialog,
+                         [this, page, current, key, list, rebuild](const QPoint& point) {
+                             if (!current()) {
+                                 if (page) {
+                                     page->reject();
+                                 }
+                                 return;
+                             }
+                             auto* item = list->itemAt(point);
+                             if (!item) {
+                                 return;
+                             }
+                             const auto id = item->data(Qt::UserRole).toString();
+                             if (!QSettings().value(key).toStringList().contains(id)) {
+                                 return;
+                             }
+                             QMenu menu(this);
+                             menu.setObjectName("settingsSearchRecentMenu");
+                             configure_telegram_menu(&menu);
+                             menu.addAction("Remove from Recent", [current, key, id, rebuild] {
+                                 if (!current()) {
+                                     return;
+                                 }
+                                 auto recent = QSettings().value(key).toStringList();
+                                 recent.removeAll(id);
+                                 QSettings().setValue(key, recent);
+                                 rebuild();
+                             });
+                             menu.exec(list->viewport()->mapToGlobal(point));
+                         });
+        rebuild();
+        present_dialog(sheet.dialog);
+        input->setFocus();
+    }
+    void show_settings_gift_recipients() {
+        auto sheet = native_settings_sheet("Gift Premium or Stars", "settingsGiftRecipientsModal", 620);
+        const QPointer<QDialog> page(sheet.dialog);
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope();
+        const auto current = [this, page, provider, generation, actor, scope] {
+            return page && page->isVisible() && client_ == provider && session_generation_ == generation &&
+                   store_.current_user_id() == actor && store_.account_scope() == scope && modal_host_ &&
+                   modal_host_->activeDialog() == page;
+        };
+        auto* input = new NativeListSearchInput();
+        input->setObjectName("settingsGiftRecipientSearch");
+        input->setPlaceholderText("Search people to send a gift to...");
+        sheet.body->addWidget(input);
+        auto* list = new NativeConversationList();
+        list->setObjectName("settingsGiftRecipients");
+        list->setFrameShape(QFrame::NoFrame);
+        list->setSelectionMode(QAbstractItemView::SingleSelection);
+        list->setItemDelegate(new ContactsDelegate(list));
+        sheet.body->addWidget(list, 1);
+        input->setResults(list);
+        const auto directory = std::make_shared<std::optional<std::vector<desktop_ui::PreviewGiftRecipient>>>(
+            provider ? desktop_ui::preview_gift_recipients(*provider, actor) : std::nullopt);
+        if (*directory) {
+            for (const auto& recipient : directory->value()) {
+                auto* item =
+                    new QListWidgetItem(QIcon(avatar_pixmap_for(recipient.user_id, qstr(recipient.display_name), 42)),
+                                        qstr(recipient.display_name) +
+                                            (recipient.self ? "\nbuy yourself a gift" : "\n" + qstr(recipient.user_id)),
+                                        list);
+                item->setData(Qt::UserRole, qstr(recipient.user_id));
+                item->setSizeHint(QSize(0, 52));
+            }
+        }
+        const auto filter = [directory, input, list] {
+            int count = 0;
+            for (int i = 0; i < list->count(); ++i) {
+                auto* item = list->item(i);
+                const bool match = item->text().contains(input->text().trimmed(), Qt::CaseInsensitive);
+                item->setHidden(!match);
+                count += match;
+            }
+            list->setStatus(!*directory ? "Gift recipients are unavailable for this account."
+                            : count     ? QString()
+                                        : "No results");
+        };
+        const auto activate = [this, page, current, directory, list, actor](QListWidgetItem* item) {
+            if (!current()) {
+                if (page) {
+                    page->reject();
+                }
+                return;
+            }
+            if (!item || !*directory) {
+                return;
+            }
+            const auto id = str(item->data(Qt::UserRole).toString());
+            for (const auto& recipient : directory->value()) {
+                if (recipient.user_id == id) {
+                    desktop_ui::DesktopConversation peer;
+                    peer.conversation_id = id;
+                    peer.title = recipient.display_name;
+                    peer.peer_kind = "user";
+                    peer.participant_user_ids = {actor};
+                    if (id != actor) {
+                        peer.participant_user_ids.push_back(id);
+                    }
+                    send_gift_to_peer(std::move(peer));
+                    return;
+                }
+            }
+        };
+        QObject::connect(input, &QLineEdit::textChanged, sheet.dialog, [filter] { filter(); });
+        QObject::connect(list, &QListWidget::itemClicked, sheet.dialog, activate);
+        QObject::connect(list, &QListWidget::itemActivated, sheet.dialog, activate);
+        QObject::connect(input, &QLineEdit::returnPressed, sheet.dialog, [list, activate] {
+            auto* selected = list->currentItem();
+            if (selected && !selected->isHidden()) {
+                activate(selected);
+                return;
+            }
+            for (int i = 0; i < list->count(); ++i) {
+                if (!list->item(i)->isHidden()) {
+                    activate(list->item(i));
+                    break;
+                }
             }
         });
-        connect(input, &QLineEdit::returnPressed, dialog, [results, activate] {
-            if (results->isVisible()) {
-                activate(results->currentItem());
-            }
-        });
-        connect(results, &QListWidget::itemClicked, dialog, activate);
-        connect(results, &QListWidget::itemActivated, dialog, activate);
+        auto* cancel = new NativeBoxButton("Cancel");
+        cancel->setObjectName("settingsGiftRecipientsCancel");
+        cancel->setProperty("nativeCallFooter", true);
+        style_native_box_button(cancel);
+        cancel->setFixedHeight(34);
+        sheet.body->addWidget(cancel, 0, Qt::AlignRight);
+        QObject::connect(cancel, &QPushButton::clicked, sheet.dialog, &QDialog::reject);
+        filter();
+        input->setEnabled(directory->has_value());
+        present_dialog(sheet.dialog);
+        input->setFocus();
     }
 
     void show_settings_hub() {
         auto* dialog=new QDialog(this); dialog->setObjectName("settingsHubModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
+        const auto accountProvider=client_;const auto accountGeneration=session_generation_;const auto accountActor=store_.current_user_id();const auto accountScope=store_.account_scope();
+        const auto current=[this,page=QPointer<QDialog>(dialog),accountProvider,accountGeneration,accountActor,accountScope] {
+            return page && modal_host_ && modal_host_->activeDialog()==page && accountProvider==client_
+                && accountGeneration==session_generation_ && accountActor==store_.current_user_id() && accountScope==store_.account_scope();
+        };
         const auto& theme=desktop_ui::design::active_theme();
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* heading=new QWidget(); heading->setFixedHeight(56); auto* title_row=new QHBoxLayout(heading); title_row->setContentsMargins(24,0,0,0); title_row->setSpacing(0);
@@ -26416,9 +26547,7 @@ protected:
         };
         auto* search_action=make_action("search","Search"); auto* more=make_action("more","More"); auto* close=make_action("close","Close"); root->addWidget(heading);
         QObject::connect(close,&QToolButton::clicked,dialog,&QDialog::reject);
-        auto* search=new QLineEdit(); search->setObjectName("settingsHubSearch"); search->setPlaceholderText("Search settings"); search->setClearButtonEnabled(true); search->hide(); root->addWidget(search);
-        add_nested_settings_search(dialog, search, root);
-        QObject::connect(search_action,&QToolButton::clicked,dialog,[search] { search->setVisible(!search->isVisible()); if(search->isVisible()) search->setFocus(); else search->clear(); });
+        QObject::connect(search_action,&QToolButton::clicked,dialog,[this,current] { if(current()) show_settings_search_dialog(); });
         QObject::connect(more,&QToolButton::clicked,dialog,[this,more,page=QPointer<QDialog>(dialog),
             provider=client_,generation=session_generation_,actor=store_.current_user_id(),scope=store_.account_scope()] {
             const auto current=[this,page,provider,generation,actor,scope] {
@@ -26459,8 +26588,8 @@ protected:
         const std::vector<std::pair<QString,QString>> rows={{"profile","My Account"},{"bell","Notifications and Sounds"},{"lock","Privacy and Security"},{"chat","Chat Settings"},{"folder","Folders"},{"settings_advanced","Advanced"},{"unmute","Speakers and Camera"},{"battery","Battery and Animations"},{"language","Language"}};
         for(const auto& [key,label]:rows) {
             auto* button=new NativeSettingsRow(label,label=="Language" ? QStringLiteral("English") : QString(),line_icon(key,24,native_settings_body_ink())); button->setObjectName("settingsHubRow"); button->setProperty("nativeSettingsIcon",key); button->setProperty("nativeSettingsIconTone","body"); layout->addWidget(button);
-            QObject::connect(search,&QLineEdit::textChanged,button,[button,label](const QString& text) { button->setVisible(label.contains(text,Qt::CaseInsensitive)); });
-            QObject::connect(button,&QPushButton::clicked,dialog,[this,label] {
+            QObject::connect(button,&QPushButton::clicked,dialog,[this,label,current] {
+                if(!current()) return;
                 if(label=="My Account") show_profile_reference_dialog();
                 else if(label=="Language") show_language_dialog();
                 else if(label=="Chat Settings") show_chat_settings_dialog();
@@ -26480,27 +26609,23 @@ protected:
         });
         layout->addSpacing(6); divider(); layout->addSpacing(6);
         NativeSettingsRow* starsRow=nullptr;
-        const auto accountProvider=client_;const auto accountGeneration=session_generation_;const auto accountActor=store_.current_user_id();const auto accountScope=store_.account_scope();
-        const auto current=[this,page=QPointer<QDialog>(dialog),accountProvider,accountGeneration,accountActor,accountScope] {
-            return page && modal_host_ && modal_host_->activeDialog()==page && accountProvider==client_
-                && accountGeneration==session_generation_ && accountActor==store_.current_user_id() && accountScope==store_.account_scope();
-        };
         for(const auto& label:{QString("Telegram Premium"),QString("My Stars")}) {
             auto* button=new NativeSettingsRow(label,{},line_icon(label=="My Stars" ? "settings_stars" : "settings_premium",24,QColor(theme.primary)));
             layout->addWidget(button);button->setObjectName(label=="My Stars" ? "settingsHubStarsRow" : "settingsHubPremiumRow");if(label=="My Stars"){starsRow=button;button->setProperty("starsBalanceScope",qstr(accountScope));}
             QObject::connect(button,&QPushButton::clicked,dialog,[this,label,current] {if(!current())return;if(label=="Telegram Premium")show_native_premium_page();else show_native_stars_page();});
-            connect(search,&QLineEdit::textChanged,button,[button,label](const QString& text){button->setVisible((label+" subscription stars balance").contains(text,Qt::CaseInsensitive));});
         }
         auto* business=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_business_title"),{},desktop_ui::nativePromoSourceIcon("menuIconShop",native_resolved_color("menuIconFg",native_settings_muted_ink())));business->setObjectName("settingsHubBusinessRow");layout->addWidget(business);
         connect(business,&QPushButton::clicked,dialog,[this,current]{if(current())show_native_business_page();});
-        connect(search,&QLineEdit::textChanged,business,[business](const QString& text){business->setVisible((business->label()+" work company").contains(text,Qt::CaseInsensitive));});
+        if(accountProvider) if(const auto capabilities=desktop_ui::preview_gift_entry_capabilities(*accountProvider,accountActor);capabilities && capabilities->premium_possible && capabilities->can_buy) {
+            auto* gift=new NativeSettingsRow("Premium Gifting",{},line_icon("gift",24,native_settings_body_ink())); gift->setObjectName("settingsHubGiftRow"); gift->setProperty("sourceLabelKey","lng_settings_gift_premium"); layout->addWidget(gift);
+            connect(gift,&QPushButton::clicked,dialog,[this,current] { if(current()) show_settings_gift_recipients(); });
+        }
         layout->addSpacing(6);divider();layout->addSpacing(6);
         for(const auto& item:{std::pair{"faq","lng_settings_faq"},std::pair{"features","lng_settings_features"},std::pair{"ask","lng_settings_ask_question"}}){
             const auto id=QString::fromLatin1(item.first),label=desktop_ui::nativeSettingsHelpText(item.second);
             auto* button=new NativeSettingsRow(label,{},desktop_ui::nativeSettingsHelpIcon(id,native_resolved_color("menuIconFg",native_settings_muted_ink())));
             button->setObjectName("settingsHelp_"+id);layout->addWidget(button);
             const auto keywords=id=="faq"?QString(" help support questions shortcuts keyboard hotkeys legend gestures"):id=="features"?QString(" tips tutorial"):QString(" contact feedback");
-            connect(search,&QLineEdit::textChanged,button,[button,label,keywords](const QString& text){button->setVisible((label+keywords).contains(text,Qt::CaseInsensitive));});
             connect(button,&QPushButton::clicked,dialog,[this,current,page=QPointer<QDialog>(dialog),id]{if(!current())return;if(id=="ask")show_settings_support_confirmation(page);else open_settings_help_url(page,id=="faq"?"lng_settings_faq_link":"lng_telegram_features_url");});
             if(id=="faq"){
                 auto* legend=new NativeTopBarButton("settings_help_keyboard",button);legend->setObjectName("settingsKeysLegendButton");legend->setFixedSize(40,40);legend->setAccessibleName(desktop_ui::nativeSettingsHelpText("lng_keys_legend_title"));legend->setAutoRaise(true);
@@ -26515,6 +26640,334 @@ protected:
                 const auto result=accountProvider->account_features_get();QMetaObject::invokeMethod(qApp,[this,window,row,accountProvider,accountGeneration,accountActor,result]{if(window)apply_native_settings_stars_balance(row,accountProvider,accountGeneration,accountActor,result);},Qt::QueuedConnection);
             }).detach();
         }
+    }
+
+    struct NativeStarsEntryContext {
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        QPointer<QDialog> root;
+        std::function<bool()> valid;
+    };
+    std::shared_ptr<NativeStarsEntryContext> stars_entry_context(QDialog* root) {
+        auto context=std::make_shared<NativeStarsEntryContext>();context->provider=client_;context->actor=store_.current_user_id();context->root=root;
+        const auto generation=session_generation_;const auto scope=store_.account_scope();const auto provider=client_;const auto actor=context->actor;
+        context->valid=[this,window=QPointer<DesktopWindow>(this),root=QPointer<QDialog>(root),generation,scope,provider,actor]{return window && root && root->isVisible() && provider && !actor.empty() && !shutting_down_ && provider==client_ && generation==session_generation_ && scope==store_.account_scope() && actor==store_.current_user_id();};return context;
+    }
+    struct NativeStarsAffiliateScreen {
+        struct Cache {bool known=false,all=false,waiting=false,loading=false,expired=false;unsigned long long revision=0;std::string scope,cursor;QString error;std::vector<desktop_ui::PreviewStarsAffiliateProgram> programs;std::vector<desktop_ui::PreviewStarsAffiliateConnection> connections;};
+        std::shared_ptr<NativeStarsEntryContext> root;
+        QPointer<QDialog> page;QPointer<desktop_ui::NativeStarsAffiliateView> view;
+        Cache my;std::map<int,Cache> suggested;int sort=0;bool dirty=false;
+        std::function<void(bool,bool)> load;
+    };
+    bool stars_affiliate_live(const std::shared_ptr<NativeStarsAffiliateScreen>& screen)const{return screen&&screen->root->valid()&&screen->page&&screen->page->isVisible();}
+    bool stars_affiliate_active(const std::shared_ptr<NativeStarsAffiliateScreen>& screen)const{return stars_affiliate_live(screen)&&modal_host_->activeDialog()==screen->page;}
+    static bool stars_affiliate_available(const desktop_ui::PreviewStarsAffiliateContext& value){return value.state==desktop_ui::PreviewStarsDataState::Ready&&value.capability_known&&value.allowed;}
+    static QString stars_affiliate_commission(int value){return QString::number(value/10)+(value%10?"."+QString::number(value%10):QString())+"%";}
+    static QString stars_affiliate_duration(int months,bool sentence=false){
+        if(!months)return desktop_ui::nativePromoSourceLabel(sentence?"lng_star_ref_one_about_for_forever":"lng_star_ref_duration_forever");const bool years=months>=12;const int count=years?months/12:months;const auto key=sentence?(years?(count==1?"lng_star_ref_one_about_for_years#one":"lng_star_ref_one_about_for_years#other"):(count==1?"lng_star_ref_one_about_for_months#one":"lng_star_ref_one_about_for_months#other")):(years?(count==1?"lng_years#one":"lng_years#other"):(count==1?"lng_months#one":"lng_months#other"));return desktop_ui::nativePromoSourceLabel(key).replace("{count}",QString::number(count));
+    }
+    static QString stars_affiliate_markup(QString text,const std::map<QString,QString>& values={}){
+        const auto pieces=text.split("**");QString source;for(int i=0;i<pieces.size();++i)source+=(i%2?"<b>":QString())+pieces[i].toHtmlEscaped().replace("\n","<br>")+(i%2?"</b>":QString());
+        const QRegularExpression token("\\{[A-Za-z_]+\\}");auto matches=token.globalMatch(source);QString result;qsizetype previous=0;while(matches.hasNext()){const auto match=matches.next();result+=source.mid(previous,match.capturedStart()-previous);const auto found=values.find(match.captured());result+=found==values.end()?match.captured():found->second;previous=match.capturedEnd();}return result+source.mid(previous);
+    }
+    static bool stars_affiliate_receiver(const desktop_ui::PreviewStarsAffiliateContext& context,const std::string& id,const std::string& programBot={}){
+        return id!=programBot&&std::any_of(context.recipients.begin(),context.recipients.end(),[&](const auto& recipient){return recipient.id==id&&desktop_ui::preview_stars_affiliate_recipient_eligible(recipient,context.actor)&&(context.recipient_state==desktop_ui::PreviewStarsDataState::Ready||recipient.kind==desktop_ui::PreviewStarsAffiliateRecipientKind::Self);});
+    }
+    void render_native_stars_affiliate(const std::shared_ptr<NativeStarsAffiliateScreen>& screen,bool joined){
+        if(!screen->view)return;const auto& cache=joined?screen->my:screen->suggested[screen->sort];QVector<desktop_ui::NativeStarsAffiliateProgramPresentation> programs;for(const auto& entry:cache.programs)programs.push_back({qstr(entry.id),entry.name,stars_affiliate_commission(entry.commission),stars_affiliate_duration(entry.duration_months)});screen->view->setSort(screen->sort);screen->view->setPrograms(joined,std::move(programs),cache.known,cache.waiting,cache.error);
+    }
+    QDialog* show_native_stars_affiliate(const std::shared_ptr<NativeStarsEntryContext>& context){
+        if(!context->valid()||modal_host_->activeDialog()!=context->root)return nullptr;
+        auto screen=std::make_shared<NativeStarsAffiliateScreen>();screen->root=context;auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_star_ref_list_title"),"starsAffiliateModal",650);box.dialog->setFixedWidth(420);screen->page=box.dialog;screen->view=new desktop_ui::NativeStarsAffiliateView(box.dialog);box.body->addWidget(screen->view);auto* close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"),box.dialog);close->setObjectName("starsAffiliateClose");close->setFixedHeight(34);style_native_box_button(close);box.buttons->insertWidget(1,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const std::weak_ptr<NativeStarsAffiliateScreen> weak=screen;
+        screen->load=[this,weak](bool joined,bool reset){auto screen=weak.lock();if(!stars_affiliate_active(screen))return;auto& cache=joined?screen->my:screen->suggested[screen->sort];if(cache.loading)return;if(reset)cache=NativeStarsAffiliateScreen::Cache{};if(cache.all)return;cache.loading=true;
+            const auto value=desktop_ui::preview_stars_affiliate_page(*screen->root->provider,screen->root->actor,joined?desktop_ui::PreviewStarsAffiliateList::Joined:desktop_ui::PreviewStarsAffiliateList::Suggested,joined?desktop_ui::PreviewStarsAffiliateSort::Profitability:desktop_ui::PreviewStarsAffiliateSort(screen->sort),cache.cursor);cache.loading=false;cache.waiting=value&&value->context.state==desktop_ui::PreviewStarsDataState::Loading;
+            if(!value||value->context.actor!=screen->root->actor)cache.error="Affiliate programs are unavailable.";
+            else if(!stars_affiliate_available(value->context)){cache.error=cache.waiting?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):value->context.error.isEmpty()?QString("Affiliate programs are unavailable."):value->context.error;cache.expired=value->error_code=="stars_affiliate_cursor_expired";}
+            else if(cache.known&&(cache.revision!=value->context.revision||cache.scope!=value->context.account_scope)){cache.expired=true;cache.error="Affiliate programs changed. Reload to continue.";}
+            else{cache.known=true;cache.error.clear();cache.expired=false;cache.revision=value->context.revision;cache.scope=value->context.account_scope;cache.cursor=value->next_cursor;cache.all=value->all_loaded;std::set<std::string> ids;for(const auto& entry:cache.programs)ids.insert(entry.id);for(const auto& entry:value->programs)if(ids.insert(entry.id).second)cache.programs.push_back(entry);for(const auto& entry:value->connections)if(std::none_of(cache.connections.begin(),cache.connections.end(),[&](const auto& old){return old.id==entry.id;}))cache.connections.push_back(entry);}
+            render_native_stars_affiliate(screen,joined);
+        };
+        screen->view->programRequested=[this,screen](QString id,bool joined){if(stars_affiliate_active(screen))show_native_stars_affiliate_program(screen,id.toStdString(),joined);};screen->view->contextRequested=[this,screen](QString id,QPoint point){show_native_stars_affiliate_menu(screen,id.toStdString(),point);};screen->view->retryRequested=[screen](bool joined){const auto& cache=joined?screen->my:screen->suggested[screen->sort];screen->load(joined,cache.expired);};
+        screen->view->sortRequested=[this,screen]{if(!stars_affiliate_active(screen))return;auto* menu=new QMenu(screen->page);menu->setObjectName("starsAffiliateSortMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);for(int i=0;i<3;++i){const auto key=i==1?"lng_star_ref_sort_revenue":i==2?"lng_star_ref_sort_date":"lng_star_ref_sort_profitability";auto* action=menu->addAction(desktop_ui::nativePromoSourceLabel(key));action->setCheckable(true);action->setChecked(screen->sort==i);QObject::connect(action,&QAction::triggered,screen->page,[this,screen,i]{if(!stars_affiliate_active(screen))return;screen->sort=i;QTimer::singleShot(0,screen->page,[screen]{screen->load(false,true);});});}menu->popup(QCursor::pos());};
+        auto* scroll=box.dialog->findChild<QScrollArea*>();if(scroll)QObject::connect(scroll->verticalScrollBar(),&QScrollBar::valueChanged,box.dialog,[this,screen,scroll]{if(!stars_affiliate_active(screen))return;for(bool joined:{true,false}){const auto& cache=joined?screen->my:screen->suggested[screen->sort];auto* section=screen->view->section(joined);const int bottom=section->mapTo(scroll->viewport(),QPoint(0,section->height())).y();if(section->isVisibleTo(screen->page)&&cache.known&&!cache.all&&!cache.loading&&cache.error.isEmpty()&&bottom>=-80&&bottom<=scroll->viewport()->height()+80)QTimer::singleShot(0,screen->page,[screen,joined]{screen->load(joined,false);});}});
+        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[this,screen]{if(!screen->page)return;if(!stars_affiliate_live(screen)){screen->page->reject();return;}if(!stars_affiliate_active(screen))return;if(screen->dirty){screen->dirty=false;screen->my={};screen->suggested.clear();screen->load(true,true);screen->load(false,true);}else{if(screen->my.waiting)screen->load(true,true);if(screen->suggested[screen->sort].waiting)screen->load(false,true);}});timer->start();QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);present_dialog(box.dialog);screen->load(true,true);screen->load(false,true);return box.dialog;
+    }
+
+    void show_native_stars_affiliate_link(const std::shared_ptr<NativeStarsAffiliateScreen>& screen,const std::string& programId,const std::string& recipientId){
+        if(!stars_affiliate_active(screen))return;const auto detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,recipientId);if(!detail||!stars_affiliate_available(detail->context)||!detail->program||!detail->connection||detail->connection->revoked||!stars_affiliate_receiver(detail->context,recipientId,detail->program->bot_id)){show_native_toast("This referral link is unavailable.",screen->page);screen->dirty=true;return;}
+        auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_star_ref_link_title"),"starsAffiliateLinkModal",480);box.dialog->setFixedWidth(364);const QPointer<QDialog> page(box.dialog);const auto connection=*detail->connection;const auto program=*detail->program;
+        const auto active=[this,screen,page]{return stars_affiliate_live(screen)&&page&&page->isVisible()&&modal_host_->activeDialog()==page;};
+        const auto current=[screen,detail,programId,recipientId,active]{if(!active())return false;const auto latest=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,recipientId);return latest&&stars_affiliate_available(latest->context)&&latest->context.actor==detail->context.actor&&latest->context.account_scope==detail->context.account_scope&&latest->context.revision==detail->context.revision&&latest->program==detail->program&&latest->connection==detail->connection&&stars_affiliate_receiver(latest->context,recipientId,detail->program->bot_id);};
+        const auto receiver=std::find_if(detail->context.recipients.begin(),detail->context.recipients.end(),[&](const auto& value){return value.id==recipientId;});auto* about=new QLabel();about->setObjectName("starsAffiliateLinkAbout");about->setWordWrap(true);about->setTextFormat(Qt::RichText);about->setContentsMargins(24,24,24,16);const auto key=receiver->kind==desktop_ui::PreviewStarsAffiliateRecipientKind::Broadcast?"lng_star_ref_link_about_channel":"lng_star_ref_link_about_user";about->setText(stars_affiliate_markup(desktop_ui::nativePromoSourceLabel(key),{{"{amount}","<b>"+stars_affiliate_commission(program.commission)+"</b>"},{"{app}","<b>"+program.name.toHtmlEscaped()+"</b>"},{"{duration}",stars_affiliate_markup(stars_affiliate_duration(program.duration_months,true))}}));box.body->addWidget(about);
+        auto* recipientLabel=new QLabel(desktop_ui::nativePromoSourceLabel("lng_star_ref_link_recipient"));recipientLabel->setAlignment(Qt::AlignCenter);box.body->addWidget(recipientLabel);auto* recipient=new NativeSettingsRow(receiver->name);recipient->setObjectName("starsAffiliateLinkRecipient");recipient->setTrailingChevron(false);recipient->setAttribute(Qt::WA_TransparentForMouseEvents);recipient->setFocusPolicy(Qt::NoFocus);box.body->addWidget(recipient);auto* link=new NativeSettingsRow(connection.link);link->setObjectName("starsAffiliateLinkPreview");link->setTrailingChevron(false);link->setProperty("starsAffiliatePublicLink",connection.link);box.body->addWidget(link);
+        auto* footer=new QLabel();footer->setObjectName("starsAffiliateLinkFooter");footer->setWordWrap(true);footer->setTextFormat(Qt::PlainText);footer->setContentsMargins(24,18,24,12);footer->setText(desktop_ui::nativePromoSourceLabel(connection.users>0?(connection.users==1?"lng_star_ref_link_copy_users#one":"lng_star_ref_link_copy_users#other"):"lng_star_ref_link_copy_none").replace("{count}",QString::number(connection.users)).replace("{app}",program.name));box.body->addWidget(footer);auto* error=new QLabel();error->setObjectName("starsAffiliateLinkError");error->setWordWrap(true);error->setContentsMargins(24,8,24,8);box.body->addWidget(error);box.body->addStretch();
+        auto* copy=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_star_ref_link_copy"),box.dialog);copy->setObjectName("starsAffiliateLinkCopy");copy->setFixedHeight(34);style_native_box_button(copy);box.buttons->insertWidget(1,copy);auto* close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"),box.dialog);close->setObjectName("starsAffiliateLinkClose");close->setFixedHeight(34);style_native_box_button(close);box.buttons->insertWidget(2,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const auto doCopy=[this,page,current,error,connection](bool close){if(!current()){if(page){error->setText("This referral link changed or is no longer available.");page->setProperty("starsAffiliateCopyRejected",true);}return;}QGuiApplication::clipboard()->setText(connection.link);show_native_toast(desktop_ui::nativePromoSourceLabel("lng_username_copied"),page);if(close)page->accept();};QObject::connect(copy,&QPushButton::clicked,box.dialog,[doCopy]{doCopy(true);});QObject::connect(link,&QAbstractButton::clicked,box.dialog,[doCopy]{doCopy(false);});QObject::connect(screen->page,&QDialog::finished,box.dialog,&QDialog::reject);auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[this,screen,page]{if(page&&!stars_affiliate_live(screen))page->reject();});timer->start();page->setProperty("starsAffiliateRecipientId",qstr(recipientId));page->setProperty("starsAffiliateConnectionId",qstr(connection.id));present_dialog(box.dialog);
+    }
+    void show_native_stars_affiliate_recipient(const std::shared_ptr<NativeStarsAffiliateScreen>& screen,QDialog* owner,const std::string& programId,const std::string& selected,std::function<void(std::string)> chosen){
+        if(!stars_affiliate_live(screen)||!owner||!owner->isVisible()||modal_host_->activeDialog()!=owner)return;const auto initial=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,selected);if(!initial||!initial->program||!stars_affiliate_available(initial->context))return;
+        auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_star_ref_link_recipient"),"starsAffiliateRecipientsModal",480);box.dialog->setFixedWidth(364);const QPointer<QDialog> page(box.dialog),parent(owner);const auto active=[this,screen,page,parent]{return stars_affiliate_live(screen)&&page&&page->isVisible()&&parent&&parent->isVisible()&&modal_host_->activeDialog()==page;};
+        auto* search=new NativeListSearchInput();search->setObjectName("starsAffiliateRecipientSearch");search->setPlaceholderText(desktop_ui::nativePromoSourceLabel("lng_search"));box.body->addWidget(search);auto* list=new NativeConversationList();list->setObjectName("starsAffiliateRecipientList");list->setPeerListStyle(true);list->setProperty("nativePeerListNoTopInset",true);list->setItemDelegate(new ContactsDelegate(list));list->setSelectionMode(QAbstractItemView::SingleSelection);list->setFrameShape(QFrame::NoFrame);list->setMinimumHeight(240);box.body->addWidget(list);auto* state=new QLabel();state->setObjectName("starsAffiliateRecipientState");state->setWordWrap(true);state->setContentsMargins(24,8,24,8);box.body->addWidget(state);auto* retry=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_retry"),box.dialog);retry->setObjectName("starsAffiliateRecipientRetry");style_native_box_button(retry);box.buttons->insertWidget(1,retry);auto* cancel=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_cancel"),box.dialog);cancel->setObjectName("starsAffiliateRecipientCancel");style_native_box_button(cancel);box.buttons->insertWidget(2,cancel);QObject::connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        auto waiting=std::make_shared<bool>(false);
+        const auto render=[this,screen,page,parent,programId,selected,list,search,state,retry,waiting]{if(!page||!parent)return;const auto detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,selected);const auto current=list->currentItem()?list->currentItem()->data(Qt::UserRole).toString():qstr(selected);const auto scroll=list->verticalScrollBar()->value();list->clear();QString error;
+            if(detail&&stars_affiliate_available(detail->context)&&detail->program){std::vector<desktop_ui::PreviewStarsAffiliateRecipient> recipients;for(const auto& value:detail->context.recipients)if(stars_affiliate_receiver(detail->context,value.id,detail->program->bot_id)&&value.name.contains(search->text(),Qt::CaseInsensitive))recipients.push_back(value);std::stable_sort(recipients.begin(),recipients.end(),[](const auto& left,const auto& right){return QString::localeAwareCompare(left.name.toCaseFolded(),right.name.toCaseFolded())<0;});for(const auto& value:recipients){auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(value.id,value.name,42)),value.name,list);item->setData(Qt::UserRole,qstr(value.id));item->setData(Qt::UserRole+3,true);if(qstr(value.id)==current)list->setCurrentItem(item);}if(recipients.empty())error="No eligible recipients.";if(detail->context.recipient_state!=desktop_ui::PreviewStarsDataState::Ready)error=detail->context.recipient_state==desktop_ui::PreviewStarsDataState::Loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):detail->context.recipient_error.isEmpty()?QString("Other recipient information is unavailable."):detail->context.recipient_error;}
+            else error="Recipient information is unavailable.";*waiting=detail&&detail->context.recipient_state==desktop_ui::PreviewStarsDataState::Loading;state->setText(error);state->setVisible(!error.isEmpty());retry->setVisible(!*waiting&&!error.isEmpty());list->verticalScrollBar()->setValue(scroll);};
+        QObject::connect(search,&QLineEdit::textChanged,box.dialog,render);QObject::connect(retry,&QPushButton::clicked,box.dialog,[active,render]{if(active())render();});QObject::connect(list,&QListWidget::itemClicked,box.dialog,[screen,page,active,programId,state,chosen](QListWidgetItem* item){if(!active()||!item)return;const auto id=item->data(Qt::UserRole).toString().toStdString();const auto detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,id);if(!detail||!detail->program||!stars_affiliate_available(detail->context)||!stars_affiliate_receiver(detail->context,id,detail->program->bot_id)){state->setText("This recipient is no longer eligible.");state->show();return;}chosen(id);page->accept();});QObject::connect(owner,&QDialog::finished,box.dialog,&QDialog::reject);auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[this,screen,page,parent,active,waiting,render]{if(page&&(!stars_affiliate_live(screen)||!parent||!parent->isVisible())){page->reject();return;}if(active()&&*waiting)render();});timer->start();render();present_dialog(box.dialog);
+    }
+    void show_native_stars_affiliate_program(const std::shared_ptr<NativeStarsAffiliateScreen>& screen,const std::string& programId,bool requireConnection=false){
+        if(!stars_affiliate_active(screen))return;const auto initial=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,screen->root->actor);if(!initial||!stars_affiliate_available(initial->context)||!initial->program){show_native_toast("This affiliate program is unavailable.",screen->page);return;}if(initial->connection){show_native_stars_affiliate_link(screen,programId,screen->root->actor);return;}if(requireConnection){screen->dirty=true;show_native_toast("This referral link is no longer available.",screen->page);return;}
+        using Detail=desktop_ui::PreviewStarsAffiliateDetail;auto detail=std::make_shared<std::optional<Detail>>(initial);auto target=std::make_shared<std::string>(screen->root->actor);auto busy=std::make_shared<bool>(false);auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_star_ref_title"),"starsAffiliateJoinModal",540);box.dialog->setFixedWidth(364);const QPointer<QDialog> page(box.dialog);const auto active=[this,screen,page]{return stars_affiliate_live(screen)&&page&&page->isVisible()&&modal_host_->activeDialog()==page;};
+        auto* avatars=new QWidget();auto* photos=new QHBoxLayout(avatars);photos->setContentsMargins(24,20,24,8);photos->addStretch();auto* appImage=new QLabel();appImage->setObjectName("starsAffiliateJoinAppImage");photos->addWidget(appImage);auto* receiverImage=new QLabel();receiverImage->setObjectName("starsAffiliateJoinRecipientImage");photos->addWidget(receiverImage);photos->addStretch();box.body->addWidget(avatars);auto* about=new QLabel();about->setObjectName("starsAffiliateJoinAbout");about->setTextFormat(Qt::RichText);about->setWordWrap(true);about->setContentsMargins(24,12,24,12);box.body->addWidget(about);auto* revenue=new QLabel();revenue->setObjectName("starsAffiliateJoinRevenue");revenue->setTextFormat(Qt::RichText);revenue->setWordWrap(true);revenue->setContentsMargins(24,6,24,12);box.body->addWidget(revenue);auto* label=new QLabel(desktop_ui::nativePromoSourceLabel("lng_star_ref_link_recipient"));label->setAlignment(Qt::AlignCenter);box.body->addWidget(label);auto* recipient=new NativeSettingsRow({});recipient->setObjectName("starsAffiliateJoinRecipient");box.body->addWidget(recipient);auto* error=new QLabel();error->setObjectName("starsAffiliateJoinError");error->setWordWrap(true);error->setTextFormat(Qt::PlainText);error->setContentsMargins(24,8,24,8);box.body->addWidget(error);auto* terms=new QLabel();terms->setObjectName("starsAffiliateJoinTerms");terms->setTextFormat(Qt::RichText);terms->setWordWrap(true);terms->setOpenExternalLinks(false);terms->setContentsMargins(24,16,24,12);const auto tos=desktop_ui::nativePromoSourceLabel("lng_star_ref_tos_url");terms->setText(stars_affiliate_markup(desktop_ui::nativePromoSourceLabel("lng_star_ref_one_join_text"),{{"{terms}","<a href='"+tos.toHtmlEscaped()+"'>"+desktop_ui::nativePromoSourceLabel("lng_star_ref_button_link").toHtmlEscaped()+"</a>"}}));box.body->addWidget(terms);box.body->addStretch();auto* join=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_star_ref_one_join"),box.dialog);join->setObjectName("starsAffiliateJoin");join->setFixedHeight(34);style_native_box_button(join);box.buttons->insertWidget(1,join);auto* cancel=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_cancel"),box.dialog);cancel->setObjectName("starsAffiliateJoinCancel");cancel->setFixedHeight(34);style_native_box_button(cancel);box.buttons->insertWidget(2,cancel);QObject::connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        auto render=std::make_shared<std::function<void()>>();*render=[this,screen,page,detail,target,busy,appImage,receiverImage,about,revenue,recipient,join]{if(!page)return;const bool ready=*detail&&stars_affiliate_available((**detail).context)&&(**detail).program;if(!ready){about->setText("This affiliate program is unavailable.");join->setEnabled(false);recipient->setAttribute(Qt::WA_TransparentForMouseEvents);return;}const auto& value=**detail;const auto& program=*value.program;about->setText(stars_affiliate_markup(desktop_ui::nativePromoSourceLabel("lng_star_ref_one_about"),{{"{app}","<b>"+program.name.toHtmlEscaped()+"</b>"},{"{amount}","<b>"+stars_affiliate_commission(program.commission)+"</b>"},{"{duration}",stars_affiliate_markup(stars_affiliate_duration(program.duration_months,true))}}));appImage->setPixmap(avatar_pixmap_for(program.bot_id,program.name,48));revenue->setText(stars_affiliate_markup(desktop_ui::nativePromoSourceLabel("lng_star_ref_one_daily_revenue"),{{"{amount}","<b>"+program.revenue_text.toHtmlEscaped()+"</b>"}}));revenue->setVisible(!program.revenue_text.isEmpty());const auto selected=std::find_if(value.context.recipients.begin(),value.context.recipients.end(),[&](const auto& item){return item.id==*target;});recipient->setText(selected==value.context.recipients.end()?QString("Recipient is unavailable"):selected->name);if(selected!=value.context.recipients.end())receiverImage->setPixmap(avatar_pixmap_for(selected->id,selected->name,48));else receiverImage->clear();int count=0;for(const auto& item:value.context.recipients)if(stars_affiliate_receiver(value.context,item.id,program.bot_id))++count;recipient->setTrailingChevron(count>1);recipient->setAttribute(Qt::WA_TransparentForMouseEvents,count<=1);recipient->setFocusPolicy(count>1?Qt::StrongFocus:Qt::NoFocus);page->setProperty("starsAffiliateRecipientCount",count);page->setProperty("starsAffiliateSelectedRecipient",qstr(*target));join->setEnabled(!*busy&&program.is_bot&&program.can_join&&!program.unresolved&&stars_affiliate_receiver(value.context,*target,program.bot_id));};
+        QObject::connect(recipient,&QAbstractButton::clicked,box.dialog,[this,screen,page,programId,detail,target,active,render]{if(!active()||page->property("starsAffiliateRecipientCount").toInt()<=1)return;show_native_stars_affiliate_recipient(screen,page,programId,*target,[screen,programId,detail,target,render](std::string selected){*target=std::move(selected);*detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,*target);(*render)();});});
+        QObject::connect(join,&QPushButton::clicked,box.dialog,[this,screen,page,programId,detail,target,busy,active,render,error]{if(!active()||*busy||!*detail)return;*busy=true;(*render)();QTimer::singleShot(0,page,[this,screen,page,programId,detail,target,busy,active,render,error]{if(!active())return;const auto fresh=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,*target);if(!fresh||!stars_affiliate_available(fresh->context)||fresh->context.account_scope!=(**detail).context.account_scope||fresh->context.revision!=(**detail).context.revision||fresh->program!=(**detail).program){*detail=fresh;*busy=false;(*render)();error->setText("Affiliate information changed. Review the latest details and try again.");return;}const auto result=desktop_ui::preview_join_stars_affiliate(*screen->root->provider,fresh->context,programId,*target);*busy=false;if(!result.ack.ok){*detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,*target);(*render)();error->setText(qstr(result.ack.error_message));return;}const auto receiver=*target;screen->dirty=true;page->accept();QTimer::singleShot(0,screen->page,[this,screen,programId,receiver]{if(stars_affiliate_active(screen))show_native_stars_affiliate_link(screen,programId,receiver);});});});
+        QObject::connect(terms,&QLabel::linkActivated,box.dialog,[active,tos](const QString& url){const QUrl target(url);if(active()&&url==tos&&target.isValid()&&target.scheme()=="https"&&!target.host().isEmpty()&&target.userInfo().isEmpty())QDesktopServices::openUrl(target);});QObject::connect(screen->page,&QDialog::finished,box.dialog,&QDialog::reject);auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[this,screen,page]{if(page&&!stars_affiliate_live(screen))page->reject();});timer->start();(*render)();present_dialog(box.dialog);
+    }
+    void show_native_stars_affiliate_menu(const std::shared_ptr<NativeStarsAffiliateScreen>& screen,const std::string& programId,QPoint position){
+        if(!stars_affiliate_active(screen))return;const auto detail=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,screen->root->actor);if(!detail||!stars_affiliate_available(detail->context)||!detail->program||!detail->connection||!stars_affiliate_receiver(detail->context,screen->root->actor,detail->program->bot_id))return;
+        const auto current=[this,screen,detail,programId]{if(!stars_affiliate_active(screen))return false;const auto fresh=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,screen->root->actor);return fresh&&stars_affiliate_available(fresh->context)&&fresh->context.account_scope==detail->context.account_scope&&fresh->context.revision==detail->context.revision&&fresh->program==detail->program&&fresh->connection==detail->connection;};auto* menu=new QMenu(screen->page);menu->setObjectName("starsAffiliateContextMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
+        add_native_icon_menu_action(menu,desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_open"),"bot",[this,screen,detail,current]{if(!current())return;const auto& program=*detail->program;const auto& conversations=store_.conversation_view();const auto found=std::find_if(conversations.begin(),conversations.end(),[&](const auto& value){return value.conversation_id==program.conversation_id&&!program.conversation_id.empty()&&value.peer_kind=="user"&&std::find(value.participant_user_ids.begin(),value.participant_user_ids.end(),program.bot_id)!=value.participant_user_ids.end();});if(found==conversations.end()){show_native_toast("This app conversation is unavailable.",screen->page);return;}const auto id=program.conversation_id;modal_host_->dismissAll();narrow_show_list_=false;store_.set_selected_conversation(id);conversation_->setText(qstr(id));attachment_id_->setText(qstr(store_.latest_attachment_id(id)));message_action_id_->setText(qstr(store_.last_message_id(id)));current_search_index_=-1;refresh_message_search();update_chat_header();render_store();});
+        add_native_icon_menu_action(menu,desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_copy"),"copy",[this,screen,detail,current]{if(!current())return;QGuiApplication::clipboard()->setText(detail->connection->link);show_native_toast(desktop_ui::nativePromoSourceLabel("lng_username_copied"),screen->page);});
+        auto* leave=add_native_icon_menu_action(menu,desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_leave"),"leave",[this,screen,detail,current,programId]{if(!current())return;const auto body=stars_affiliate_markup(desktop_ui::nativePromoSourceLabel("lng_star_ref_revoke_text"),{{"{bot}","<b>"+detail->program->name.toHtmlEscaped()+"</b>"}});auto* confirm=new NativeMessageDialog(this,{},body,QMessageBox::Yes|QMessageBox::No,QMessageBox::No,desktop_ui::nativePromoSourceLabel("lng_box_ok"),desktop_ui::nativePromoSourceLabel("lng_cancel"),false,desktop_ui::nativePromoSourceLabel("lng_star_ref_revoke_title"),{},true);confirm->setObjectName("starsAffiliateRevokeModal");confirm->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> guard(confirm);
+            confirm->setConfirmationHandler([this,screen,detail,programId,guard]{if(!stars_affiliate_live(screen)||!guard||!guard->isVisible()||modal_host_->activeDialog()!=guard)return;const auto fresh=desktop_ui::preview_stars_affiliate_detail(*screen->root->provider,screen->root->actor,programId,screen->root->actor);if(!fresh||!stars_affiliate_available(fresh->context)||fresh->context.account_scope!=detail->context.account_scope||fresh->context.revision!=detail->context.revision||fresh->connection!=detail->connection){guard->setProperty("starsAffiliateRevokeError","Affiliate information changed.");show_native_toast("Affiliate information changed. Reopen the confirmation.",guard);return;}const auto result=desktop_ui::preview_revoke_stars_affiliate(*screen->root->provider,fresh->context,detail->connection->id);if(!result.ack.ok){guard->setProperty("starsAffiliateRevokeError",qstr(result.ack.error_message));show_native_toast(qstr(result.ack.error_message),guard);return;}screen->dirty=true;guard->accept();show_native_toast(desktop_ui::nativePromoSourceLabel("lng_star_ref_revoked_title")+"\n"+desktop_ui::nativePromoSourceLabel("lng_star_ref_revoked_text"),screen->page);});QObject::connect(screen->page,&QDialog::finished,confirm,&QDialog::reject);present_dialog(confirm);});leave->setProperty("nativeMenuAttention",true);menu->popup(position);
+    }
+
+    QDialog* show_native_stars_statistics(const std::shared_ptr<NativeStarsEntryContext>& context) {
+        if(!context->valid() || modal_host_->activeDialog()!=context->root)return nullptr;
+        using Snapshot=desktop_ui::PreviewStarsRevenueSnapshot;using State=desktop_ui::PreviewStarsDataState;
+        auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_bot_earn_title"),"starsStatisticsModal",650);box.dialog->setFixedWidth(420);const QPointer<QDialog> page(box.dialog);auto* view=new desktop_ui::NativeStarsStatisticsView(box.dialog);box.body->addWidget(view);
+        auto* close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"),box.dialog);close->setObjectName("starsStatisticsClose");close->setFixedHeight(34);style_native_box_button(close);box.buttons->insertWidget(1,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const auto active=[this,context,page]{return context->valid() && page && page->isVisible() && modal_host_->activeDialog()==page;};
+        auto snapshot=std::make_shared<std::optional<Snapshot>>();auto apply=std::make_shared<std::function<void(std::optional<Snapshot>)>>();
+        *apply=[snapshot,view,page](std::optional<Snapshot> value){if(!page)return;*snapshot=std::move(value);if(!*snapshot){view->setState(false,"Revenue information is unavailable.");return;}const auto& data=**snapshot;
+            if(!data.capability_known || !data.statistics_enabled || data.state!=State::Ready){view->setState(data.state==State::Loading,data.error.isEmpty()?QString("Revenue information is unavailable for this account."):data.error);return;}
+            desktop_ui::NativeStarsRevenuePresentation result;const auto text=[](const desktop_ui::PreviewStarsRevenueAmount& amount){return desktop_ui::nativeStarsExactAmount(amount.whole,amount.nano);};result.available=text(data.available);result.current=text(data.current);result.total=text(data.total);result.availableUsd=data.available_usd;result.currentUsd=data.current_usd;result.totalUsd=data.total_usd;result.availableWhole=data.available.whole;result.minimum=data.withdrawal_min;result.maximum=data.withdrawal_max;result.nowSeconds=data.now_seconds;result.withdrawalEnabled=data.withdrawal_enabled;result.nextWithdrawalAt=data.next_withdrawal_at;result.buyAdsUrl=data.buy_ads_url;result.learnUrl=data.learn_url;
+            for(const auto date:data.chart_dates)result.dates.push_back(date);for(const auto& line:data.chart_series){desktop_ui::NativeStarsRevenueSeries entry;entry.id=qstr(line.id);entry.name=line.name;entry.color=QColor(line.color);entry.hidden=line.hidden;for(const auto amount:line.values)entry.values.push_back(amount);result.series.push_back(std::move(entry));}view->setPresentation(std::move(result));page->setProperty("starsRevenueRevision",QVariant::fromValue<qulonglong>(data.revision));
+        };
+        auto refresh=std::make_shared<std::function<void()>>();*refresh=[context,active,apply]{if(active())(*apply)(desktop_ui::preview_stars_revenue(*context->provider,context->actor));};
+        const auto current=[context,active,snapshot]{if(!active() || !*snapshot)return false;const auto fresh=desktop_ui::preview_stars_revenue(*context->provider,context->actor);return fresh && fresh->actor==context->actor && fresh->account_scope==(**snapshot).account_scope && fresh->revision==(**snapshot).revision && fresh->state==State::Ready && fresh->capability_known && fresh->statistics_enabled;};
+        view->withdrawRequested=[this,context,page,view,snapshot,active,current,refresh,apply](qint64 amount){
+            if(!active())return;if(!current()){(*refresh)();view->setError("Revenue information changed. Review the latest values and try again.");return;}
+            const auto result=desktop_ui::preview_check_stars_withdrawal(*context->provider,**snapshot,amount);if(!result.ack.ok){if(result.snapshot)(*apply)(result.snapshot);view->setError(qstr(result.ack.error_message));return;}
+            auto* unavailable=new NativeMessageDialog(this,{},"Withdrawal authorization is unavailable for this provider.",QMessageBox::Ok,QMessageBox::Ok);unavailable->setObjectName("starsWithdrawalUnavailableModal");unavailable->setProperty("starsWithdrawalAmount",QVariant::fromValue<qlonglong>(amount));unavailable->setProperty("starsWithdrawalCompleted",false);unavailable->setAttribute(Qt::WA_DeleteOnClose);QObject::connect(page,&QDialog::finished,unavailable,&QDialog::reject);present_dialog(unavailable);
+        };
+        const auto safe=[](const QString& text){const QUrl url(text);return url.isValid()&&url.scheme()=="https"&&!url.host().isEmpty()&&url.userInfo().isEmpty();};
+        view->buyAdsRequested=[snapshot,current,safe]{if(!current())return;const auto url=(**snapshot).buy_ads_url;if(safe(url))QDesktopServices::openUrl(QUrl(url));};
+        view->learnRequested=[snapshot,current,safe]{if(!current())return;const auto url=(**snapshot).learn_url;if(safe(url))QDesktopServices::openUrl(QUrl(url));};
+        view->copyAdsRequested=[this,snapshot,current,safe,page]{if(!current())return;const auto url=(**snapshot).buy_ads_url;if(!safe(url))return;auto* menu=new QMenu(page);menu->setObjectName("starsRevenueAdsMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);add_native_icon_menu_action(menu,desktop_ui::nativePromoSourceLabel("lng_context_copy_link"),"copy",[url,current,snapshot,revision=(**snapshot).revision]{if(current()&&*snapshot&&(**snapshot).revision==revision&&(**snapshot).buy_ads_url==url)QGuiApplication::clipboard()->setText(url);});menu->popup(QCursor::pos());};
+        view->retryRequested=[refresh]{(*refresh)();};QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,page,snapshot,active,apply]{if(!page)return;if(!context->valid()){page->reject();return;}if(!active())return;const auto latest=desktop_ui::preview_stars_revenue(*context->provider,context->actor);if(!*snapshot || !latest || latest->revision!=(**snapshot).revision || (**snapshot).state==State::Loading)(*apply)(latest);});timer->start();present_dialog(box.dialog);(*refresh)();return box.dialog;
+    }
+
+    static QString stars_subscription_status(const desktop_ui::PreviewStarsSubscription& entry,bool right=false) {
+        const char* key=right?(entry.cancelled_by_bot?"lng_credits_subscription_status_off_by_bot_right":entry.cancelled?"lng_credits_subscription_status_off_right":entry.expired?"lng_credits_subscription_status_none_right":nullptr):(entry.expired?"lng_credits_subscription_status_none":entry.cancelled?"lng_credits_subscription_status_off":"lng_credits_subscription_status_on");
+        return key?desktop_ui::nativePromoSourceLabel(key).replace("{date}",QLocale().toString(entry.until.toLocalTime().date(),QLocale::LongFormat)):QString();
+    }
+    void show_native_stars_subscription(const std::shared_ptr<NativeStarsEntryContext>& context,const std::string& id,std::function<void()> changed) {
+        if(!context->valid() || modal_host_->activeDialog()!=context->root)return;
+        using Snapshot=desktop_ui::PreviewStarsSubscriptionsSnapshot;using State=desktop_ui::PreviewStarsDataState;
+        auto snapshot=std::make_shared<std::optional<Snapshot>>(desktop_ui::preview_stars_subscription(*context->provider,context->actor,id));
+        auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_credits_box_subscription_title"),"starsSubscriptionModal",490);box.dialog->setFixedWidth(364);const QPointer<QDialog> page(box.dialog);
+        const auto active=[this,context,page]{return context->valid() && page && page->isVisible() && modal_host_->activeDialog()==page;};
+        auto* title=new QLabel();title->setObjectName("starsSubscriptionTitle");title->setTextFormat(Qt::PlainText);title->setAlignment(Qt::AlignCenter);title->setWordWrap(true);title->setContentsMargins(24,20,24,12);box.body->addWidget(title);
+        auto* amountWrap=new QWidget();auto* amountLayout=new QHBoxLayout(amountWrap);amountLayout->setContentsMargins(24,0,24,0);amountLayout->setSpacing(4);amountLayout->addStretch();auto* star=new QLabel();star->setObjectName("starsSubscriptionStar");star->setPixmap(QPixmap::fromImage(desktop_ui::nativePromoCreditStar(16,devicePixelRatioF())));amountLayout->addWidget(star);auto* amount=new QLabel();amount->setObjectName("starsSubscriptionAmount");amount->setAlignment(Qt::AlignCenter);amountLayout->addWidget(amount);amountLayout->addStretch();box.body->addWidget(amountWrap);
+        auto* peer=new NativeSettingsRow({});peer->setObjectName("starsSubscriptionPeer");peer->setTrailingChevron(false);peer->setAttribute(Qt::WA_TransparentForMouseEvents);peer->setFocusPolicy(Qt::NoFocus);box.body->addWidget(peer);
+        auto* date=new NativeSettingsRow({});date->setObjectName("starsSubscriptionDate");date->setTrailingChevron(false);date->setAttribute(Qt::WA_TransparentForMouseEvents);date->setFocusPolicy(Qt::NoFocus);box.body->addWidget(date);
+        auto* info=new QLabel();info->setObjectName("starsSubscriptionInfo");info->setTextFormat(Qt::PlainText);info->setWordWrap(true);info->setContentsMargins(24,16,24,16);box.body->addWidget(info);
+        auto* cancel=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_credits_subscription_on_button"));cancel->setObjectName("starsSubscriptionCancelRenewal");cancel->setTrailingChevron(false);box.body->addWidget(cancel);
+        auto* error=new QLabel();error->setObjectName("starsSubscriptionError");error->setTextFormat(Qt::PlainText);error->setWordWrap(true);error->setContentsMargins(24,8,24,8);box.body->addWidget(error);box.body->addStretch();
+        auto* renew=new NativeBoxButton({},box.dialog);renew->setObjectName("starsSubscriptionRenew");renew->setFixedHeight(34);style_native_box_button(renew);box.buttons->insertWidget(1,renew);
+        auto* close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_box_ok"),box.dialog);close->setObjectName("starsSubscriptionClose");close->setFixedHeight(34);style_native_box_button(close);box.buttons->insertWidget(2,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        auto render=std::make_shared<std::function<void()>>();
+        *render=[snapshot,page,title,amount,amountWrap,peer,date,info,cancel,renew]{
+            const bool ready=*snapshot && (**snapshot).state==State::Ready && (**snapshot).entries.size()==1;for(auto* widget:std::initializer_list<QWidget*>{title,amountWrap,peer,date,cancel,renew})widget->setVisible(ready);
+            if(!ready){info->show();info->setText(!*snapshot?"Subscription details are unavailable.":(**snapshot).state==State::Loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):(**snapshot).state!=State::Ready?((**snapshot).error.isEmpty()?QString("Subscription details are unavailable."):(**snapshot).error):QString("This subscription is no longer available."));return;}
+            const auto& value=**snapshot;const auto& entry=value.entries.front();title->setText(entry.title);const auto credits=desktop_ui::nativeStarsExactAmount(entry.credits,0);amount->setText((entry.period==2592000?desktop_ui::nativePromoSourceLabel("lng_credits_subscription_subtitle").replace("{emoji}","").replace("{cost}",credits):credits+" / "+QString::number(entry.period)+" seconds").trimmed());
+            peer->setText(desktop_ui::nativePromoSourceLabel(entry.is_bot?"lng_credits_subscription_row_to_bot":"lng_credits_subscription_row_to"));peer->setValue(entry.peer_name);
+            date->setText(desktop_ui::nativePromoSourceLabel(entry.expired?"lng_credits_subscription_row_next_none":entry.cancelled?"lng_credits_subscription_row_next_off":"lng_credits_subscription_row_next_on"));date->setValue(QLocale().toString(entry.until.toLocalTime(),QLocale::ShortFormat));
+            const bool toCancel=!entry.expired&&!entry.cancelled&&!entry.cancelled_by_bot;const bool rejoinApi=entry.until.toSecsSinceEpoch()>value.now_seconds;const bool toRenew=(entry.cancelled||entry.expired)&&(rejoinApi||!entry.invite_hash.empty())&&!entry.cancelled_by_bot;const bool toRejoin=(entry.cancelled||entry.expired)&&!entry.slug.empty()&&!entry.cancelled_by_bot;
+            cancel->setVisible(toCancel);cancel->setEnabled(value.can_edit && rejoinApi);renew->setVisible(toRenew||toRejoin);renew->setEnabled(value.can_edit);renew->setText(desktop_ui::nativePromoSourceLabel(toRenew?"lng_credits_subscription_off_button":"lng_credits_subscription_off_rejoin_button"));
+            const auto key=entry.cancelled_by_bot&&entry.is_bot?"lng_credits_subscription_off_by_bot_about":entry.cancelled?"lng_credits_subscription_off_about":!toCancel?"lng_credits_subscription_on_about":nullptr;
+            info->setText(key?desktop_ui::nativePromoSourceLabel(key).replace("{bot}",entry.peer_name).replace("{date}",QLocale().toString(entry.until.toLocalTime().date(),QLocale::LongFormat)):QString());info->setVisible(!info->text().isEmpty());page->setProperty("starsSubscriptionCancelled",entry.cancelled);page->setProperty("starsSubscriptionExpired",entry.expired);page->setProperty("starsSubscriptionRevoked",entry.cancelled_by_bot);
+        };
+        const auto edit=[this,context,page,snapshot,id,active,render,error,changed](bool cancelled){
+            if(!active() || !*snapshot)return;const auto fresh=desktop_ui::preview_stars_subscription(*context->provider,context->actor,id);
+            if(!fresh || fresh->state!=State::Ready || fresh->actor!=context->actor || fresh->account_scope!=(**snapshot).account_scope || fresh->revision!=(**snapshot).revision || fresh->entries!=(**snapshot).entries){*snapshot=fresh;(*render)();error->setText("Subscriptions changed. Review the latest details and try again.");return;}
+            if(fresh->entries.empty())return;const auto& entry=fresh->entries.front();if(!fresh->can_edit || entry.cancelled_by_bot)return;
+            if(!cancelled && (entry.expired || entry.until.toSecsSinceEpoch()<=fresh->now_seconds)){
+                const auto operation=entry.expired&&!entry.invite_hash.empty()?"Subscription invite rejoin":"Subscription checkout";auto* unavailable=new NativeMessageDialog(this,{},QString(operation)+" is unavailable for this provider.",QMessageBox::Ok,QMessageBox::Ok);unavailable->setObjectName("starsSubscriptionRejoinUnavailableModal");unavailable->setProperty("starsSubscriptionRejoinRoute",entry.expired&&!entry.invite_hash.empty()?"invite":"invoice");unavailable->setAttribute(Qt::WA_DeleteOnClose);QObject::connect(page,&QDialog::finished,unavailable,&QDialog::reject);present_dialog(unavailable);return;
+            }
+            const auto result=desktop_ui::preview_edit_stars_subscription(*context->provider,*fresh,id,cancelled);if(result.ack.ok){changed();page->accept();}else{if(result.snapshot)*snapshot=result.snapshot;(*render)();error->setText(qstr(result.ack.error_message));}
+        };
+        QObject::connect(cancel,&QAbstractButton::clicked,box.dialog,[edit]{edit(true);});QObject::connect(renew,&QPushButton::clicked,box.dialog,[edit]{edit(false);});QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);
+        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,page,snapshot,id,render]{if(!page)return;if(!context->valid()){page->reject();return;}if(*snapshot && (**snapshot).state==State::Loading){*snapshot=desktop_ui::preview_stars_subscription(*context->provider,context->actor,id);(*render)();}});timer->start();(*render)();present_dialog(box.dialog);
+    }
+    void attach_native_stars_subscriptions(QVBoxLayout* parent,const std::shared_ptr<NativeStarsEntryContext>& context) {
+        using State=desktop_ui::PreviewStarsDataState;using Entry=desktop_ui::PreviewStarsSubscription;
+        struct Data {bool known=false,all=false,waiting=false,expired=false,dirty=false;unsigned long long revision=0;std::string scope,cursor;QString error;std::vector<Entry> entries;};auto data=std::make_shared<Data>();
+        auto* section=new QWidget();section->setObjectName("starsSubscriptionsSection");auto* body=new QVBoxLayout(section);body->setContentsMargins(0,0,0,0);body->setSpacing(0);parent->addWidget(section);
+        auto* heading=new QLabel(desktop_ui::nativePromoSourceLabel("lng_credits_subscription_section"));heading->setObjectName("starsSubscriptionsHeading");heading->setContentsMargins(24,14,24,10);body->addWidget(heading);auto* list=new QWidget();auto* rows=new QVBoxLayout(list);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(list);
+        auto* status=new QLabel();status->setObjectName("starsSubscriptionsState");status->setTextFormat(Qt::PlainText);status->setWordWrap(true);status->setContentsMargins(24,12,24,12);body->addWidget(status);
+        auto* more=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_stories_show_more"));more->setObjectName("starsSubscriptionsMore");more->setTrailingChevron(false);body->addWidget(more);auto* retry=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_retry"));retry->setObjectName("starsSubscriptionsRetry");retry->setTrailingChevron(false);body->addWidget(retry);
+        const QPointer<QWidget> guard(section);const auto active=[this,context,guard]{return guard && context->valid() && modal_host_->activeDialog()==context->root;};
+        auto render=std::make_shared<std::function<void()>>();auto load=std::make_shared<std::function<void(bool)>>();std::weak_ptr<std::function<void()>> weakRender=render;
+        *render=[this,context,data,guard,rows,heading,status,more,retry,active]{if(!guard)return;while(auto* item=rows->takeAt(0)){delete item->widget();delete item;}
+            for(const auto& entry:data->entries){const auto right=stars_subscription_status(entry,true);auto* row=new NativeSettingsRow(entry.peer_name,right.isEmpty()?desktop_ui::nativeStarsExactAmount(entry.credits,0):right);row->setObjectName("starsSubscriptionEntry_"+qstr(entry.id));row->setProperty("nativeSettingsTextTop",8);row->setProperty("nativeSettingsValueCentered",true);row->setFixedHeight(72);row->setTrailingChevron(false);rows->addWidget(row);auto* layout=new QVBoxLayout(row);layout->setContentsMargins(24,31,24,5);layout->setSpacing(0);for(const auto& text:{entry.title,stars_subscription_status(entry)}){auto* label=new QLabel(text);label->setTextFormat(Qt::PlainText);label->setAttribute(Qt::WA_TransparentForMouseEvents);auto font=label->font();font.setPixelSize(12);label->setFont(font);label->setObjectName("starsSubscriptionEntryDetail");layout->addWidget(label);}
+                QObject::connect(row,&QAbstractButton::clicked,guard,[this,context,data,id=entry.id,active]{if(active())show_native_stars_subscription(context,id,[data]{data->dirty=true;});});}
+            heading->setVisible(!data->entries.empty());status->setText(data->error);status->setVisible(!data->error.isEmpty());more->setVisible(data->known&&!data->all&&data->error.isEmpty());retry->setVisible(!data->waiting&&!data->error.isEmpty());guard->setProperty("starsSubscriptionsKnown",data->known);guard->setProperty("starsSubscriptionsCount",int(data->entries.size()));
+        };
+        *load=[context,guard,data,active,weakRender](bool reset){if(!active())return;if(reset)*data=Data{};if(data->all)return;const auto value=desktop_ui::preview_stars_subscriptions(*context->provider,context->actor,data->cursor);data->waiting=value&&value->state==State::Loading;
+            if(!value || value->actor!=context->actor)data->error="Subscriptions are unavailable.";
+            else if(value->state!=State::Ready){data->error=value->error.isEmpty()?(value->state==State::Loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):QString("Subscriptions are unavailable.")):value->error;data->expired=value->error_code=="stars_subscriptions_cursor_expired";}
+            else if(data->known&&(value->revision!=data->revision||value->account_scope!=data->scope)){data->expired=true;data->error="Subscriptions changed. Reload to continue.";}
+            else{data->known=true;data->error.clear();data->expired=false;data->revision=value->revision;data->scope=value->account_scope;data->all=value->all_loaded;data->cursor=value->next_cursor;std::set<std::string> ids;for(const auto& entry:data->entries)ids.insert(entry.id);for(const auto& entry:value->entries)if(ids.insert(entry.id).second)data->entries.push_back(entry);}
+            if(auto fn=weakRender.lock())(*fn)();
+        };
+        QObject::connect(more,&QAbstractButton::clicked,section,[load]{(*load)(false);});QObject::connect(retry,&QAbstractButton::clicked,section,[load,data]{(*load)(data->expired);});auto* timer=new QTimer(section);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,section,[active,data,load]{if(active()&&(data->dirty||data->waiting))(*load)(data->dirty);});timer->start();QObject::connect(section,&QObject::destroyed,this,[render,load]{*render={};*load={};});QTimer::singleShot(0,section,[load]{(*load)(true);});
+    }
+
+    static QString stars_history_status(desktop_ui::PreviewStarsHistoryStatus status) {
+        using S=desktop_ui::PreviewStarsHistoryStatus;
+        const char* key=status==S::Refunded?"lng_channel_earn_history_return":status==S::Pending?"lng_channel_earn_history_pending":status==S::Failed?"lng_channel_earn_history_failed":nullptr;
+        return key?desktop_ui::nativePromoSourceLabel(key):QString();
+    }
+    static QString stars_history_origin(const desktop_ui::PreviewStarsHistoryEntry& entry) {
+        using O=desktop_ui::PreviewStarsHistoryOrigin;const char* key=nullptr;
+        switch(entry.origin){case O::Peer:return entry.peer_name;case O::AppStore:key="lng_credits_box_history_entry_app_store";break;case O::PlayMarket:key="lng_credits_box_history_entry_play_market";break;case O::Fragment:key="lng_credits_box_history_entry_fragment";break;case O::PremiumBot:key="lng_credits_box_history_entry_via_premium_bot";break;case O::Ads:key="lng_credits_box_history_entry_ads";break;case O::API:key="lng_credits_box_history_entry_api";break;default:break;}
+        return key?desktop_ui::nativePromoSourceLabel(key):entry.peer_name;
+    }
+    void show_native_stars_receipt(const std::shared_ptr<NativeStarsEntryContext>& context,const std::string& id) {
+        if(!context->valid() || modal_host_->activeDialog()!=context->root)return;
+        const auto snapshot=desktop_ui::preview_stars_receipt(*context->provider,context->actor,id);
+        auto box=business_hours_box({},"starsReceiptModal",520);box.dialog->setFixedWidth(364);const QPointer<QDialog> dialog(box.dialog);
+        auto* state=new QLabel();state->setObjectName("starsReceiptState");state->setWordWrap(true);state->setContentsMargins(24,16,24,16);box.body->addWidget(state);
+        const auto close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_close"),box.dialog);close->setFixedHeight(34);close->setObjectName("starsReceiptClose");style_native_box_button(close);box.buttons->insertWidget(1,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const auto current=[this,context,dialog,id,snapshot]{if(!context->valid() || !dialog || !dialog->isVisible() || modal_host_->activeDialog()!=dialog || !snapshot || !snapshot->entry)return false;const auto fresh=desktop_ui::preview_stars_receipt(*context->provider,context->actor,id);return fresh && fresh->state==desktop_ui::PreviewStarsDataState::Ready && fresh->actor==context->actor && fresh->account_scope==snapshot->account_scope && fresh->revision==snapshot->revision && fresh->entry==snapshot->entry;};
+        if(!snapshot || snapshot->actor!=context->actor || snapshot->state!=desktop_ui::PreviewStarsDataState::Ready){state->setText(snapshot&&!snapshot->error.isEmpty()?snapshot->error:"Transaction details are unavailable.");}
+        else if(!snapshot->entry){state->setText("This transaction is no longer available.");}
+        else {
+            state->hide();const auto& entry=*snapshot->entry;dialog->setProperty("starsReceiptEntryId",qstr(id));
+            auto* amount=new QLabel(desktop_ui::nativeStarsExactAmount(entry.whole,entry.nano,true));amount->setObjectName("starsReceiptAmount");amount->setAlignment(Qt::AlignCenter);QFont f=amount->font();f.setPixelSize(28);f.setBold(true);amount->setFont(f);box.body->addWidget(amount);
+            auto* title=new QLabel(entry.title);title->setObjectName("starsReceiptTitle");title->setTextFormat(Qt::PlainText);title->setWordWrap(true);title->setAlignment(Qt::AlignCenter);box.body->addWidget(title);
+            auto* description=new QLabel(entry.description);description->setObjectName("starsReceiptDescription");description->setTextFormat(Qt::PlainText);description->setWordWrap(true);description->setContentsMargins(24,12,24,12);box.body->addWidget(description);
+            auto field=[&](const char* name,const QString& label,const QString& value){auto* row=new NativeSettingsRow(label,value);row->setObjectName(name);row->setTrailingChevron(false);row->setFocusPolicy(Qt::NoFocus);row->setAttribute(Qt::WA_TransparentForMouseEvents);box.body->addWidget(row);return row;};
+            if(const auto status=stars_history_status(entry.status);!status.isEmpty())field("starsReceiptStatus",{},status);
+            const auto origin=stars_history_origin(entry);if(!origin.isEmpty())field("starsReceiptPeer",desktop_ui::nativePromoSourceLabel(entry.incoming?"lng_credits_box_history_entry_peer_in":"lng_credits_box_history_entry_peer"),origin);
+            if(!entry.transaction_id.isEmpty()){
+                auto* row=field("starsReceiptTransactionId",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_id"),entry.transaction_id);row->setEnabled(entry.can_copy_id);row->setAttribute(Qt::WA_TransparentForMouseEvents,!entry.can_copy_id);if(entry.can_copy_id)row->setFocusPolicy(Qt::StrongFocus);
+                QObject::connect(row,&QAbstractButton::clicked,box.dialog,[this,current,entry,dialog]{if(!current())return;auto publicId=entry.transaction_id;publicId.replace(QChar(0x2015),QChar('-'));QGuiApplication::clipboard()->setText(publicId);show_native_toast(desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_id_copied"),dialog);});
+            }
+            field("starsReceiptDate",desktop_ui::nativePromoSourceLabel("lng_gift_link_label_date"),QLocale().toString(entry.date.toLocalTime(),QLocale::ShortFormat));
+            if(entry.success_date.isValid())field("starsReceiptSuccessDate",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_date"),QLocale().toString(entry.success_date.toLocalTime(),QLocale::ShortFormat));
+            if(!entry.success_url.isEmpty()){
+                auto* row=field("starsReceiptSuccessUrl",desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_success_url"),entry.success_url);row->setAttribute(Qt::WA_TransparentForMouseEvents,false);row->setFocusPolicy(Qt::StrongFocus);
+                QObject::connect(row,&QAbstractButton::clicked,box.dialog,[current,url=entry.success_url]{const QUrl target(url);if(current() && target.isValid() && target.scheme()=="https" && !target.host().isEmpty() && target.userInfo().isEmpty())QDesktopServices::openUrl(target);});
+            }
+        }
+        box.body->addStretch();QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);
+        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,dialog]{if(dialog&&!context->valid())dialog->reject();});timer->start();present_dialog(box.dialog);
+    }
+    void attach_native_stars_history(desktop_ui::NativeStarsPage* stars,const std::shared_ptr<NativeStarsEntryContext>& context) {
+        using Filter=desktop_ui::PreviewStarsHistoryFilter;using State=desktop_ui::PreviewStarsDataState;using Entry=desktop_ui::PreviewStarsHistoryEntry;
+        struct Cache {bool loaded=false,all=false,loading=false,waiting=false;unsigned long long revision=0;std::string scope,cursor,selected;QString error;bool expired=false;std::vector<Entry> entries;int scroll=0;};
+        struct History {std::map<int,Cache> caches;int filter=0;bool incoming=false,outgoing=false;};auto data=std::make_shared<History>();
+        auto* panel=new QWidget();panel->setObjectName("starsHistoryPanel");auto* body=new QVBoxLayout(panel);body->setContentsMargins(0,0,0,0);body->setSpacing(0);
+        attach_native_stars_subscriptions(body,context);
+        auto* tabs=new QTabBar(panel);tabs->setObjectName("starsHistoryTabs");tabs->setExpanding(true);tabs->setDrawBase(false);body->addWidget(tabs);
+        auto* heading=new QLabel(desktop_ui::nativePromoSourceLabel("lng_credits_summary_history_tab_full"));heading->setObjectName("starsHistoryHeading");heading->setContentsMargins(24,8,24,8);body->addWidget(heading);
+        auto* rowsWidget=new QWidget(panel);auto* rows=new QVBoxLayout(rowsWidget);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(rowsWidget);
+        auto* status=new QLabel(panel);status->setObjectName("starsHistoryState");status->setWordWrap(true);status->setContentsMargins(24,12,24,12);body->addWidget(status);
+        auto* more=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_stories_show_more"));more->setObjectName("starsHistoryMore");more->setTrailingChevron(false);body->addWidget(more);
+        auto* retry=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_retry"));retry->setObjectName("starsHistoryRetry");retry->setTrailingChevron(false);body->addWidget(retry);
+        stars->setHistoryContent(panel);const QPointer<QWidget> guard(panel);const QPointer<desktop_ui::NativeStarsPage> page(stars);
+        const auto active=[this,context,guard]{return guard && context->valid() && modal_host_->activeDialog()==context->root;};
+        auto render=std::make_shared<std::function<void()>>();auto load=std::make_shared<std::function<void(bool)>>();std::weak_ptr<std::function<void()>> weakRender=render;std::weak_ptr<std::function<void(bool)>> weakLoad=load;
+        *render=[this,context,guard,page,data,tabs,heading,rows,status,more,retry,active,weakLoad]{
+            if(!guard || !page)return;auto& cache=data->caches[data->filter];
+            {QSignalBlocker block(tabs);while(tabs->count())tabs->removeTab(0);for(int f=0;f<3;++f){if((f==1&&!data->incoming)||(f==2&&!data->outgoing))continue;const auto key=f==0?"lng_credits_summary_history_tab_full":f==1?"lng_credits_summary_history_tab_in":"lng_credits_summary_history_tab_out";int index=tabs->addTab(desktop_ui::nativePromoSourceLabel(key));tabs->setTabData(index,f);if(f==data->filter)tabs->setCurrentIndex(index);}}
+            tabs->setVisible(data->incoming||data->outgoing);heading->setVisible(!tabs->isVisibleTo(guard) && !cache.entries.empty());
+            while(auto* item=rows->takeAt(0)){delete item->widget();delete item;}
+            for(const auto& entry:cache.entries){
+                const auto amount=desktop_ui::nativeStarsExactAmount(entry.whole,entry.nano,true);auto* row=new NativeSettingsRow(entry.title.isEmpty()?stars_history_origin(entry):entry.title,amount);row->setObjectName("starsHistoryEntry_"+qstr(entry.id));row->setProperty("starsHistoryEntryId",qstr(entry.id));row->setProperty("starsHistoryStatus",stars_history_status(entry.status));row->setTrailingChevron(false);
+                const auto detail=stars_history_status(entry.status).isEmpty()?entry.description:stars_history_status(entry.status);row->setAccessibleDescription(detail+" "+QLocale().toString(entry.date.toLocalTime(),QLocale::ShortFormat));row->setToolTip(row->accessibleDescription());
+                const auto color=entry.status==desktop_ui::PreviewStarsHistoryStatus::Pending?desktop_ui::native_theme_color("creditsStroke",QColor("#b0b0b0")):desktop_ui::native_theme_color(entry.incoming?"boxTextFgGood":"menuIconAttentionColor",entry.incoming?QColor("#4aa956"):QColor("#d45858"));row->setProperty("nativeSettingsValueInk",color);row->setProperty("nativeSettingsTextTop",10);row->setProperty("nativeSettingsValueCentered",true);row->setFixedHeight(64);rows->addWidget(row);
+                auto* detailsLayout=new QVBoxLayout(row);detailsLayout->setContentsMargins(24,34,24,6);auto* details=new QLabel(detail+" · "+QLocale().toString(entry.date.toLocalTime(),QLocale::ShortFormat),row);details->setObjectName("starsHistoryEntryDetails");details->setTextFormat(Qt::PlainText);details->setAttribute(Qt::WA_TransparentForMouseEvents);auto font=details->font();font.setPixelSize(12);details->setFont(font);details->setStyleSheet("color:"+desktop_ui::native_theme_color("windowSubTextFg",QColor("#888888")).name());detailsLayout->addWidget(details);
+                QObject::connect(row,&QAbstractButton::clicked,guard,[this,context,data,id=entry.id,active]{if(!active())return;data->caches[data->filter].selected=id;show_native_stars_receipt(context,id);});
+            }
+            guard->setProperty("starsHistoryCount",int(cache.entries.size()));guard->setProperty("starsHistoryKnown",cache.loaded);guard->setProperty("starsHistoryFilter",data->filter);guard->setProperty("starsHistoryRevision",QVariant::fromValue<qulonglong>(cache.revision));
+            status->setText(cache.loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):cache.error);status->setVisible(!status->text().isEmpty());more->setVisible(cache.loaded && !cache.all && cache.entries.size()>=100 && cache.error.isEmpty());retry->setVisible(!cache.loading && !cache.waiting && !cache.error.isEmpty());
+            if(cache.loaded && !cache.all && cache.entries.size()<100 && cache.error.isEmpty())QTimer::singleShot(0,guard,[active,weakLoad]{if(active())if(auto fn=weakLoad.lock())(*fn)(false);});
+        };
+        *load=[context,guard,data,active,weakRender](bool reset){
+            if(!active())return;auto& cache=data->caches[data->filter];if(cache.loading)return;if(reset)cache=Cache{};if(cache.all)return;
+            cache.loading=true;const auto result=desktop_ui::preview_stars_history(*context->provider,context->actor,Filter(data->filter),cache.cursor);cache.loading=false;cache.waiting=result && result->state==State::Loading;
+            if(!result || result->actor!=context->actor){cache.error="Transaction history is unavailable.";}
+            else if(result->state!=State::Ready){cache.error=result->error.isEmpty()?(result->state==State::Loading?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):QString("Transaction history is unavailable.")):result->error;cache.expired=result->error_code=="stars_history_cursor_expired";}
+            else if(cache.loaded && (cache.scope!=result->account_scope || cache.revision!=result->revision)){cache.error="Transaction history changed. Reload to continue.";cache.expired=true;}
+            else {cache.error.clear();cache.expired=false;cache.loaded=true;cache.scope=result->account_scope;cache.revision=result->revision;cache.all=result->all_loaded;cache.cursor=result->next_cursor;data->incoming=result->has_incoming;data->outgoing=result->has_outgoing;std::set<std::string> ids;for(const auto& old:cache.entries)ids.insert(old.id);for(const auto& entry:result->entries)if(ids.insert(entry.id).second)cache.entries.push_back(entry);}
+            if(auto fn=weakRender.lock())(*fn)();
+        };
+        QObject::connect(more,&QAbstractButton::clicked,panel,[load]{(*load)(false);});QObject::connect(retry,&QAbstractButton::clicked,panel,[data,load]{(*load)(data->caches[data->filter].expired);});
+        QObject::connect(tabs,&QTabBar::currentChanged,panel,[data,tabs,load,render,page](int index){if(index<0)return;const int filter=tabs->tabData(index).toInt();if(filter==data->filter)return;auto* scroll=page->findChild<QScrollArea*>("starsScroll");if(scroll)data->caches[data->filter].scroll=scroll->verticalScrollBar()->value();data->filter=filter;if(data->caches[filter].loaded)(*render)();else (*load)(true);if(scroll)scroll->verticalScrollBar()->setValue(data->caches[filter].scroll);});
+        QObject::connect(panel,&QObject::destroyed,this,[load,render]{*load={};*render={};});
+        auto* refresh=new QTimer(panel);refresh->setInterval(200);QObject::connect(refresh,&QTimer::timeout,panel,[data,load,active]{if(active() && data->caches[data->filter].waiting)(*load)(false);});refresh->start();
+        QTimer::singleShot(0,panel,[load]{(*load)(true);});
+    }
+
+
+    static QString stars_offer_text(long long credits) {
+        const auto key=credits==1?"lng_credits_summary_options_credits#one":"lng_credits_summary_options_credits#other";
+        return desktop_ui::nativePromoSourceLabel(key).replace("{count}",QLocale(QLocale::English,QLocale::UnitedStates).toString(credits));
+    }
+    static QJsonObject stars_entry_style() {
+        static const auto value=[] {QFile file(":/premium/catalog.json");return file.open(QIODevice::ReadOnly)?QJsonDocument::fromJson(file.readAll()).object().value("layout").toObject().value("credits").toObject().value("entry").toObject():QJsonObject();}();return value;
+    }
+    void show_native_stars_checkout_unavailable(const std::shared_ptr<NativeStarsEntryContext>& context,QDialog* owner,const desktop_ui::PreviewStarsPreparedIntent& intent) {
+        if(!context->valid() || !owner || !owner->isVisible())return;
+        auto* dialog=new NativeMessageDialog(this,{},intent.checkout_error,QMessageBox::Ok,QMessageBox::Ok);dialog->setObjectName("starsCheckoutUnavailableModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->setProperty("starsPreparedIntentId",qstr(intent.id));dialog->setProperty("starsPreparedRecipient",qstr(intent.recipient_id));dialog->setProperty("starsPreparedGift",intent.gift);dialog->setProperty("starsPreparedOffer",qstr(intent.offer.id));dialog->setProperty("starsPreparedCredits",QVariant::fromValue<qlonglong>(intent.offer.credits));dialog->setProperty("starsPreparedAmountMinor",QVariant::fromValue<qlonglong>(intent.offer.amount_minor));dialog->setProperty("starsPreparedCurrency",intent.offer.currency);dialog->setProperty("starsPaymentCompleted",false);
+        QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);present_dialog(dialog);
+    }
+    QDialog* show_native_stars_options(const std::shared_ptr<NativeStarsEntryContext>& context,const std::string& giftRecipient={},QDialog* giftChooser=nullptr) {
+        if(!context || !context->valid())return nullptr;
+        using Snapshot=desktop_ui::PreviewStarsCatalogSnapshot;using State=desktop_ui::PreviewStarsDataState;
+        const bool gift=!giftRecipient.empty();auto box=business_hours_box(gift?QString():desktop_ui::nativePromoSourceLabel("lng_credits_summary_options_subtitle"),gift?"starsGiftOptionsModal":"starsTopUpOptionsModal",540);box.dialog->setFixedWidth(stars_entry_style().value("box_width").toInt(364));const QPointer<QDialog> page(box.dialog),parent(giftChooser?giftChooser:context->root.data());
+        const auto valid=[context,page,parent]{return context->valid() && page && page->isVisible() && parent && parent->isVisible();};const auto active=[this,page,valid]{return valid() && modal_host_ && modal_host_->activeDialog()==page;};
+        auto snapshot=std::make_shared<std::optional<Snapshot>>();auto extended=std::make_shared<bool>(false);auto busy=std::make_shared<bool>(false);auto keys=std::make_shared<std::map<std::string,std::string>>();
+        auto* giftHeader=new QWidget();auto* headerRows=new QVBoxLayout(giftHeader);headerRows->setContentsMargins(22,24,22,16);auto* avatar=new QLabel();avatar->setObjectName("starsGiftAvatar");avatar->setAlignment(Qt::AlignCenter);headerRows->addWidget(avatar);auto* about=new QLabel();about->setObjectName("starsGiftAbout");about->setWordWrap(true);about->setAlignment(Qt::AlignHCenter);about->setTextFormat(Qt::RichText);headerRows->addWidget(about);auto* examples=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_gift_about_link").replace("{emoji}","").trimmed());examples->setObjectName("starsGiftExamples");examples->setEnabled(false);examples->setAccessibleDescription("Examples are currently unavailable.");headerRows->addWidget(examples);giftHeader->setVisible(gift);box.body->addWidget(giftHeader);
+        auto* rowsWidget=new QWidget();auto* rows=new QVBoxLayout(rowsWidget);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);box.body->addWidget(rowsWidget);auto* status=new QLabel();status->setObjectName("starsOptionsState");status->setWordWrap(true);status->setContentsMargins(24,12,24,12);box.body->addWidget(status);
+        auto* more=new NativeSettingsRow(desktop_ui::nativePromoSourceLabel("lng_credits_more_options"),{},line_icon("power_expand",24,native_settings_muted_ink()));more->setObjectName("starsOffersMore");more->setTrailingChevron(false);box.body->addWidget(more);
+        auto* terms=new QLabel();terms->setObjectName("starsOptionsTerms");terms->setWordWrap(true);terms->setTextFormat(Qt::RichText);terms->setOpenExternalLinks(false);terms->setContentsMargins(24,12,24,12);box.body->addWidget(terms);auto* error=new QLabel();error->setObjectName("starsOptionsError");error->setWordWrap(true);error->setContentsMargins(24,6,24,12);box.body->addWidget(error);box.body->addStretch();
+        auto* retry=new NativeBoxButton("Retry",box.dialog);retry->setObjectName("starsOptionsRetry");retry->setFixedHeight(34);style_native_box_button(retry);box.buttons->insertWidget(1,retry);auto* close=new NativeBoxButton(desktop_ui::nativePromoSourceLabel(gift?"lng_create_group_back":"lng_close"),box.dialog);close->setObjectName("starsOptionsClose");close->setFixedHeight(34);style_native_box_button(close);box.buttons->insertWidget(2,close);QObject::connect(close,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        auto render=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakRender=render;
+        *render=[this,context,page,active,gift,snapshot,extended,busy,keys,rows,avatar,about,status,more,terms,retry,error,weakRender] {
+            if(!page)return;while(auto* item=rows->takeAt(0)){delete item->widget();delete item;}
+            const bool ready=*snapshot && (**snapshot).state==State::Ready;page->setProperty("starsOffersKnown",ready);page->setProperty("starsOffersCount",ready?int((**snapshot).offers.size()):0);bool hasExtended=false;int shown=0;
+            if(*snapshot && gift && (**snapshot).recipient){const auto& recipient=*(**snapshot).recipient;const int photo=stars_entry_style().value("gift_photo_size").toInt(66);avatar->setPixmap(avatar_pixmap_for(recipient.id,recipient.name,photo));auto text=desktop_ui::nativePromoSourceLabel("lng_credits_box_history_entry_gift_out_about").section("\n",0,0).toHtmlEscaped();text.replace("**{user}**","<b>"+recipient.name.toHtmlEscaped()+"</b>");text.replace("{user}",recipient.name.toHtmlEscaped());about->setText(text);}else{avatar->clear();about->clear();}
+            if(ready)for(const auto& offer:(**snapshot).offers){hasExtended|=offer.extended;if(offer.extended && !*extended)continue;++shown;auto* row=new NativeSettingsRow(stars_offer_text(offer.credits),offer.display_price,QIcon(QPixmap::fromImage(desktop_ui::nativePromoCreditStar(24,page->devicePixelRatioF()))));row->setObjectName("starsOffer_"+qstr(offer.id));row->setTrailingChevron(false);row->setEnabled((**snapshot).can_prepare && !*busy);rows->addWidget(row);
+                QObject::connect(row,&QPushButton::clicked,page,[this,context,page,active,snapshot,keys,busy,error,weakRender,offerId=offer.id]{if(!active() || *busy || !*snapshot)return;*busy=true;const auto expected=**snapshot;auto& token=(*keys)[offerId];if(token.empty())token=QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();const auto requestKey=token;QTimer::singleShot(0,page,[this,context,page,active,snapshot,keys,busy,error,weakRender,expected,offerId,requestKey]{if(!active()){*busy=false;return;}const auto result=desktop_ui::preview_prepare_stars_intent(*context->provider,expected,offerId,requestKey);*busy=false;if(!active())return;if(result.snapshot){if(!*snapshot || (**snapshot).revision!=result.snapshot->revision)keys->clear();*snapshot=result.snapshot;}else if(!result.ack.ok && (result.ack.error_code=="stars_unavailable" || result.ack.error_code=="stars_context_changed")){snapshot->reset();keys->clear();}if(!result.ack.ok){error->setText(qstr(result.ack.error_message));if(auto render=weakRender.lock())(*render)();return;}error->clear();if(auto render=weakRender.lock())(*render)();if(result.intent)show_native_stars_checkout_unavailable(context,page,*result.intent);});});
+            }
+            more->setVisible(ready && hasExtended && !*extended);more->setEnabled(!*busy);page->setProperty("starsOffersShown",shown);QString state;
+            if(!*snapshot)state="Stars offers are unavailable for this account.";else if((**snapshot).state==State::Loading)state=desktop_ui::nativePromoSourceLabel("lng_contacts_loading");else if((**snapshot).state==State::Unavailable)state=(**snapshot).error.isEmpty()?QString("Stars offers are unavailable."):(**snapshot).error;else if(!(**snapshot).can_prepare && !(**snapshot).offers.empty())state=(**snapshot).error.isEmpty()?QString("Stars checkout is unavailable."):(**snapshot).error;else if((**snapshot).offers.empty())state="No packages are available.";status->setText(state);status->setVisible(!state.isEmpty());retry->setVisible((!ready || (*snapshot && !(**snapshot).can_prepare)) && (!*snapshot || (**snapshot).state!=State::Loading));retry->setEnabled(!*busy);
+            auto linkText=desktop_ui::nativePromoSourceLabel("lng_credits_summary_options_about_link").toHtmlEscaped();if(*snapshot && !(**snapshot).terms_url.isEmpty())linkText="<a href='"+(**snapshot).terms_url.toHtmlEscaped()+"'>"+linkText+"</a>";terms->setText(desktop_ui::nativePromoSourceLabel("lng_credits_summary_options_about").toHtmlEscaped().replace("{link}",linkText));terms->setProperty("starsTermsUrl",*snapshot?(**snapshot).terms_url:QString());
+        };
+        const auto refresh=[context,giftRecipient,snapshot,keys,render,error]{if(!context->valid())return;auto latest=desktop_ui::preview_stars_catalog(*context->provider,context->actor,giftRecipient);if(!*snapshot || !latest || (**snapshot).revision!=latest->revision)keys->clear();*snapshot=std::move(latest);error->clear();(*render)();};
+        QObject::connect(more,&QPushButton::clicked,box.dialog,[active,extended,render]{if(active()){*extended=true;(*render)();}});QObject::connect(retry,&QPushButton::clicked,box.dialog,[active,refresh]{if(active())refresh();});QObject::connect(terms,&QLabel::linkActivated,box.dialog,[active,snapshot](const QString& target){if(!active() || !*snapshot || target!=(**snapshot).terms_url)return;const QUrl url(target);if(url.isValid() && url.scheme()=="https" && !url.host().isEmpty() && url.userInfo().isEmpty())QDesktopServices::openUrl(url);});
+        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,page,snapshot,refresh]{if(!context->valid()){if(page)page->reject();return;}if(page->isVisible() && *snapshot && (**snapshot).state==State::Loading)refresh();});timer->start();QObject::connect(parent,&QDialog::finished,box.dialog,&QDialog::reject);QObject::connect(box.dialog,&QObject::destroyed,[render]{(void)render;});
+        box.dialog->setAccessibleDescription("Choose a Stars package. Payment is currently unavailable.");refresh();present_dialog(box.dialog);return box.dialog;
+    }
+    QDialog* show_native_stars_gift_recipients(const std::shared_ptr<NativeStarsEntryContext>& context) {
+        if(!context || !context->valid())return nullptr;using Snapshot=desktop_ui::PreviewStarsRecipientsSnapshot;using State=desktop_ui::PreviewStarsDataState;
+        auto box=business_hours_box(desktop_ui::nativePromoSourceLabel("lng_credits_gift_title"),"starsGiftRecipientsModal",590);const QPointer<QDialog> page(box.dialog);const auto active=[this,context,page]{return context->valid() && page && page->isVisible() && modal_host_ && modal_host_->activeDialog()==page;};auto snapshot=std::make_shared<std::optional<Snapshot>>();
+        auto* search=new NativeListSearchInput();search->setObjectName("starsGiftRecipientSearch");search->setPlaceholderText("Search");auto* searchWrap=new QWidget();auto* searchRow=new QHBoxLayout(searchWrap);searchRow->setContentsMargins(22,6,22,8);searchRow->addWidget(search);box.body->addWidget(searchWrap);auto* list=new NativeConversationList();list->setObjectName("starsGiftRecipientList");list->setPeerListStyle(true);list->setProperty("nativePeerListNoTopInset",true);list->setItemDelegate(new ContactsDelegate(list));list->setSelectionMode(QAbstractItemView::SingleSelection);list->setFrameShape(QFrame::NoFrame);list->setMinimumHeight(240);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);search->setResults(list);box.body->addWidget(list,1);auto* stateLabel=new QLabel();stateLabel->setObjectName("starsGiftRecipientsState");stateLabel->setWordWrap(true);stateLabel->setContentsMargins(22,8,22,8);box.body->addWidget(stateLabel);
+        auto* retry=new NativeBoxButton("Retry",box.dialog);retry->setObjectName("starsGiftRecipientsRetry");retry->setFixedHeight(34);style_native_box_button(retry);box.buttons->insertWidget(1,retry);auto* cancel=new NativeBoxButton(desktop_ui::nativePromoSourceLabel("lng_cancel"),box.dialog);cancel->setObjectName("starsGiftRecipientsCancel");cancel->setFixedHeight(34);style_native_box_button(cancel);box.buttons->insertWidget(2,cancel);QObject::connect(cancel,&QPushButton::clicked,box.dialog,&QDialog::reject);
+        const auto render=[this,context,page,snapshot,search,list,stateLabel,retry]{if(!page)return;const auto selected=list->currentItem()?list->currentItem()->data(Qt::UserRole).toString():QString();const int scroll=list->verticalScrollBar()->value();list->clear();const bool ready=*snapshot && (**snapshot).state==State::Ready && (**snapshot).can_select;search->setEnabled(ready);page->setProperty("starsRecipientsKnown",*snapshot && (**snapshot).state==State::Ready);QString state;
+            if(ready){std::vector<desktop_ui::PreviewStarsRecipient> recipients;for(const auto& recipient:(**snapshot).recipients)if(desktop_ui::preview_stars_recipient_eligible(recipient,context->actor) && (recipient.name.contains(search->text(),Qt::CaseInsensitive)||recipient.username.contains(search->text(),Qt::CaseInsensitive)))recipients.push_back(recipient);std::stable_sort(recipients.begin(),recipients.end(),[](const auto& a,const auto& b){return (a.frequent_rank<0?std::numeric_limits<int>::max():a.frequent_rank)<(b.frequent_rank<0?std::numeric_limits<int>::max():b.frequent_rank);});bool frequent=false,contacts=false;for(const auto& recipient:recipients){const bool top=recipient.frequent_rank>=0;if(top&&!frequent){auto* label=new QListWidgetItem(desktop_ui::nativePromoSourceLabel("lng_settings_top_peers_title"),list);label->setData(Qt::UserRole+43,true);label->setFlags(Qt::NoItemFlags);frequent=true;}if(!top&&!contacts){auto* label=new QListWidgetItem(desktop_ui::nativePromoSourceLabel("lng_contacts_header"),list);label->setData(Qt::UserRole+43,true);label->setFlags(Qt::NoItemFlags);contacts=true;}auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(recipient.id,recipient.name,42)),recipient.name+"\n"+recipient.username,list);item->setData(Qt::UserRole,qstr(recipient.id));item->setData(Qt::UserRole+3,true);if(qstr(recipient.id)==selected)list->setCurrentItem(item);}if(recipients.empty())state=search->text().isEmpty()?QString("No eligible recipients."):QString("No results");}else if(!*snapshot)state="Stars gifts are unavailable for this account.";else if((**snapshot).state==State::Loading)state=desktop_ui::nativePromoSourceLabel("lng_contacts_loading");else state=(**snapshot).error.isEmpty()?QString("Stars recipients are unavailable."):(**snapshot).error;
+            stateLabel->setText(state);stateLabel->setVisible(!state.isEmpty());list->verticalScrollBar()->setValue(scroll);retry->setVisible(!ready && (!*snapshot || (**snapshot).state!=State::Loading));};
+        const auto refresh=[context,snapshot,render]{if(context->valid()){*snapshot=desktop_ui::preview_stars_recipients(*context->provider,context->actor);render();}};QObject::connect(search,&QLineEdit::textChanged,box.dialog,render);QObject::connect(retry,&QPushButton::clicked,box.dialog,[active,refresh]{if(active())refresh();});
+        QObject::connect(list,&QListWidget::itemClicked,box.dialog,[this,context,page,active,stateLabel,retry](QListWidgetItem* item){if(!active() || !(item->flags()&Qt::ItemIsSelectable))return;const auto id=item->data(Qt::UserRole).toString().toStdString();const auto latest=desktop_ui::preview_stars_recipients(*context->provider,context->actor);if(!latest || latest->state!=State::Ready || !latest->can_select){stateLabel->setText(latest && !latest->error.isEmpty()?latest->error:QString("Stars recipient information is unavailable."));stateLabel->show();retry->show();return;}if(std::none_of(latest->recipients.begin(),latest->recipients.end(),[&](const auto& recipient){return recipient.id==id && desktop_ui::preview_stars_recipient_eligible(recipient,context->actor);})){stateLabel->setText("This recipient can no longer receive Stars gifts.");stateLabel->show();retry->show();return;}show_native_stars_options(context,id,page);});
+        auto* timer=new QTimer(box.dialog);timer->setInterval(200);QObject::connect(timer,&QTimer::timeout,box.dialog,[context,page,snapshot,refresh]{if(!context->valid()){if(page)page->reject();return;}if(page->isVisible() && *snapshot && (**snapshot).state==State::Loading)refresh();});timer->start();QObject::connect(context->root,&QDialog::finished,box.dialog,&QDialog::reject);box.dialog->setAccessibleDescription("Choose a recipient for a Stars gift.");refresh();present_dialog(box.dialog);if(search->isEnabled())search->setFocus();return box.dialog;
     }
 
     bool apply_native_stars_balance(QPointer<desktop_ui::NativeStarsPage> page,
@@ -26533,16 +26986,16 @@ protected:
         auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
         page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
         page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
-        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();
-        const auto valid=[this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeStarsPage>(page),owner,generation,actor]{return window&&page&&page->isVisible()&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor;};
-        const auto unavailable=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page)](const QString& service){
-            if(!valid())return;page->setProperty("starsRequestedService",service);show_native_toast(service+" aren't available for this account yet.",page);
-        };
-        page->topUpRequested=[unavailable]{unavailable("Stars top ups");};
-        page->giftRequested=[unavailable]{unavailable("Stars gifts");};
-        page->statisticsRequested=[unavailable]{unavailable("Stars statistics");};
-        page->earnRequested=[unavailable]{unavailable("Stars affiliate programs");};
-        present_dialog(dialog);
+        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();
+        const auto valid=[this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeStarsPage>(page),owner,generation,actor,scope,root=QPointer<QDialog>(dialog)]{return window&&page&&page->isVisible()&&root&&modal_host_&&modal_host_->activeDialog()==root&&scope==store_.account_scope()&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor;};
+        const auto entry=stars_entry_context(dialog);
+        page->topUpRequested=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page),entry]{if(valid()){page->setProperty("starsRequestedService","Stars top ups");show_native_stars_options(entry);}};
+        page->giftRequested=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page),entry]{if(valid()){page->setProperty("starsRequestedService","Stars gifts");show_native_stars_gift_recipients(entry);}};
+        page->statisticsRequested=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page),entry]{if(valid()){const auto data=desktop_ui::preview_stars_revenue(*entry->provider,entry->actor);if(data&&data->capability_known&&data->statistics_enabled){page->setProperty("starsRequestedService","Stars statistics");show_native_stars_statistics(entry);}}};
+        page->earnRequested=[this,valid,page=QPointer<desktop_ui::NativeStarsPage>(page),entry]{if(valid()){const auto context=desktop_ui::preview_stars_affiliate_context(*entry->provider,entry->actor);if(context&&context->capability_known&&context->allowed){page->setProperty("starsRequestedService","Stars affiliate programs");show_native_stars_affiliate(entry);}}};
+        attach_native_stars_history(page,entry);
+        const auto updateStatistics=[entry,page=QPointer<desktop_ui::NativeStarsPage>(page)]{if(!page||!entry->valid())return;const auto data=desktop_ui::preview_stars_revenue(*entry->provider,entry->actor);const auto affiliate=desktop_ui::preview_stars_affiliate_context(*entry->provider,entry->actor);page->setCapabilities(data&&data->capability_known&&data->statistics_enabled,affiliate&&affiliate->capability_known&&affiliate->allowed);};auto* capabilityTimer=new QTimer(dialog);capabilityTimer->setInterval(200);QObject::connect(capabilityTimer,&QTimer::timeout,dialog,updateStatistics);capabilityTimer->start();
+        present_dialog(dialog);updateStatistics();
         if(owner&&!actor.empty())std::thread([this,window=QPointer<DesktopWindow>(this),page=QPointer<desktop_ui::NativeStarsPage>(page),owner,generation,actor]{
             const auto result=owner->account_features_get();
             QMetaObject::invokeMethod(qApp,[this,window,page,owner,generation,actor,result]{if(window)apply_native_stars_balance(page,owner,generation,actor,result);},Qt::QueuedConnection);
@@ -26673,6 +27126,7 @@ protected:
         const auto active=[this,valid,owner=QPointer<QDialog>(page)]{return valid()&&modal_host_&&modal_host_->activeDialog()==owner;};
         configure_rich_input(field,false,valid);editor->history()->contextValid=valid;
         auto* emoji=new NativeComposerActionButton("smile",editor);emoji->setAutoDefault(false);emoji->setDefault(false);emoji->setObjectName("businessTemplateEmoji");emoji->setAccessibleName("Emoji and stickers");emoji->setToolTip("Emoji and stickers");emoji->setContextMenuPolicy(Qt::PreventContextMenu);editor->composerBar()->addWidget(emoji,0,Qt::AlignBottom);
+        auto selectionUi=std::make_shared<std::function<void()>>();
         auto selector=std::make_shared<QPointer<NativeEmojiPanel>>();
         const auto emojiEligible=[active,input=QPointer<ComposerField>(field),anchor=QPointer<NativeComposerActionButton>(emoji)]{
             return active()&&input&&anchor&&input->isVisible()&&input->isEnabled()&&anchor->isVisible()&&anchor->isEnabled();
@@ -26681,7 +27135,7 @@ protected:
             if(!emojiEligible()||!content)return;
             if(*selector&&(*selector)->isVisible()&&!(*selector)->isHiding()){if(toggle)(*selector)->hideAnimated();return;}
             if(!*selector){
-                auto* panel=new NativeEmojiPanel(content,NativeEmojiPanel::Mode::Full);*selector=panel;panel->setObjectName("businessTemplateEmojiPanel");panel->setEmbedded(true);(void)panel->setDesiredHeightValues(.75,220,640);panel->setHoverEnabled(true); // repliesComposeControls and its content parent.
+                auto* panel=new NativeEmojiPanel(content,NativeEmojiPanel::Mode::Full);panel->setKeywordSearchProvider(native_emoji_keyword_provider());*selector=panel;panel->setObjectName("businessTemplateEmojiPanel");panel->setEmbedded(true);(void)panel->setDesiredHeightValues(.75,220,640);panel->setHoverEnabled(true); // repliesComposeControls and its content parent.
                 panel->setPresentationGuard(emojiEligible);panel->setSelectionGuard(emojiEligible);
                 panel->setRecentTokensProvider([this,emojiEligible]{return emojiEligible()?recent_composer_tokens_:QStringList();});
                 connect(owner,&QDialog::finished,panel,[panel=QPointer<NativeEmojiPanel>(panel)]{if(panel){panel->hide();panel->deleteLater();}});
@@ -26699,11 +27153,12 @@ protected:
         emojiEvents->entered=[showEmoji,selector](QPoint point){showEmoji(false);if(*selector)(*selector)->hoverAnchorEntered(point);};
         emojiEvents->left=[selector](QPoint point){if(*selector)(*selector)->hoverAnchorLeft(point);};
         auto* send=new NativeComposerActionButton("send",editor);send->setAutoDefault(false);send->setDefault(false);send->setObjectName("businessTemplateSend");send->setAccessibleName("Send");editor->composerBar()->addWidget(send,0,Qt::AlignBottom);
-        const auto sync=[current,editor,field,send,preview,emoji,selector]{
+        const auto sync=[current,editor,field,send,preview,emoji,selector,selectionUi]{
             const bool editing=!current->editId.isEmpty();const bool restricted=current->snapshot&&current->snapshot->messages.size()>=static_cast<std::size_t>(current->snapshot->message_limit);
             editor->setWriteRestriction(restricted?desktop_ui::nativeBusinessCount("lng_business_limit_reached",current->snapshot->message_limit):QString());
             emoji->setEnabled(!restricted);if(restricted&&*selector)(*selector)->hide();
             preview->setVisible(editing&&!restricted);send->setNativeKey(editing?"business_save":"send");send->setAccessibleName(editing?desktop_ui::nativeBusinessLabel("lng_settings_save"):QString("Send"));send->setEnabled(!restricted&&!field->text().trimmed().isEmpty());
+            if(*selectionUi)(*selectionUi)();
         };
         const auto applySnapshot=[state,current,valid,id,editor,page=QPointer<QDialog>(page),sync](const desktop_ui::PreviewBusinessTemplateSnapshot& snapshot){
             if(!valid()||snapshot.actor!=state->actor||snapshot.account_scope!=state->scope||snapshot.id!=str(id)||!snapshot.revision||snapshot.message_limit<0||snapshot.max_text_length<0||!desktop_ui::nativeBusinessShortcutNameValid(snapshot.name))return false;
@@ -26810,13 +27265,14 @@ protected:
             if(!current->editId.isEmpty())cancelEdit();else{field->clear();state->drafts.remove(id);sync();}
         };
         connect(send,&QPushButton::clicked,page,submit);connect(field,&ComposerField::returnPressed,page,submit);
-        connect(field,&ComposerField::escapePressed,page,[active,current,cancelEdit,owner=QPointer<QDialog>(page)]{if(!active())return;if(!current->editId.isEmpty())cancelEdit();else owner->reject();});
+        const auto escapeTemplate=[active,current,cancelEdit,editor,owner=QPointer<QDialog>(page)]{if(!active())return;if(!editor->history()->selectedMessageIds().isEmpty())editor->history()->clearSelection();else if(!current->editId.isEmpty())cancelEdit();else owner->reject();};
+        connect(field,&ComposerField::escapePressed,page,escapeTemplate);auto* selectionEscape=new QShortcut(QKeySequence(Qt::Key_Escape),page);selectionEscape->setContext(Qt::WidgetWithChildrenShortcut);connect(selectionEscape,&QShortcut::activated,page,escapeTemplate);
         const auto confirm=[this,valid,parent=QPointer<QDialog>(page)](const QString& object,const QString& text,std::function<bool()> action){
             if(!valid())return;auto* dialog=new NativeMessageDialog(parent,{},text,QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel,desktop_ui::nativeBusinessLabel("lng_box_delete"),desktop_ui::nativeBusinessLabel("lng_cancel"),true);
             dialog->setObjectName(object);dialog->setAttribute(Qt::WA_DeleteOnClose);const QPointer<NativeMessageDialog> owner(dialog);
             dialog->setConfirmationHandler([this,valid,owner,action=std::move(action)]{if(!owner||!valid()||!modal_host_||modal_host_->activeDialog()!=owner)return;if(action()&&owner)owner->accept();});present_dialog(dialog);
         };
-        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync](QString messageId,QPoint point){
+        editor->history()->messageContextMenuRequested=[this,current,valid,active,page=QPointer<QDialog>(page),field,preview,mutate,confirm,sync,editor](QString messageId,QPoint point){
             if(!active()||!current->snapshot)return;const auto revision=current->snapshot->revision;
             const auto menuValid=[current,valid,revision,messageId]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&std::any_of(current->snapshot->messages.begin(),current->snapshot->messages.end(),[&](const auto& message){return qstr(message.id)==messageId;});};
             auto* menu=new QMenu(page);menu->setObjectName("businessTemplateMessageMenu");menu->setAttribute(Qt::WA_DeleteOnClose);configure_telegram_menu(menu);
@@ -26825,10 +27281,30 @@ protected:
             add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),"edit",[current,menuValid,body,messageId,field,preview,sync]{if(!menuValid())return;if(current->editId.isEmpty())current->composeBeforeEdit=field->richState();current->editId=messageId;preview->setPreview("Edit",desktop_ui::nativeBusinessLabel("lng_edit_message"),QString(body.text).replace('\n',' '));field->setRichState(body);sync();field->setFocus();});
             add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_copy_text"),"copy",[this,menuValid,body,page]{if(!menuValid())return;++clipboard_image_request_;desktop_ui::NativeRichMessageBody buffer(page);buffer.setMessageState(body,true);buffer.selectAll();buffer.copy();});
             add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_msg"),"delete",[menuValid,mutate,confirm,messageId]{if(!menuValid())return;confirm("businessTemplateDeleteMessage",desktop_ui::nativeBusinessLabel("lng_selected_delete_sure_this"),[menuValid,mutate,messageId]{if(!menuValid())return false;Mutation request;request.operation=Operation::DeleteMessage;request.message_id=str(messageId);return mutate(std::move(request));});},true);
+            if(!editor->history()->selectedMessageIds().isEmpty()){
+                menu->clear();add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_delete_selected"),"delete",[menuValid,page]{if(menuValid())if(auto* button=page->findChild<QToolButton*>("businessTemplateSelectionDelete"))button->click();},true);add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_clear_selection"),"close",[menuValid,editor]{if(menuValid())editor->history()->clearSelection();});
+            }else{
+                add_peer_menu_action(menu,desktop_ui::nativeBusinessLabel("lng_context_select_msg"),"header_checklist",[menuValid,editor,messageId]{if(menuValid())editor->history()->setMessageSelected(messageId,true);});
+            }
             menu->popup(point);
         };
         editor->history()->linkActivated=[this,valid,page=QPointer<QDialog>(page)](QString,QString target){if(!valid())return;const QUrl url(target);const auto scheme=url.scheme().toLower();if(url.isValid()&&(scheme=="https"||scheme=="http"||scheme=="mailto"))QDesktopServices::openUrl(url);else show_native_toast("This link isn't available here yet.",page);};
         auto* headerTitle=page->findChild<QLabel*>("nativeSettingsHeaderTitle");headerTitle->setMinimumWidth(0);headerTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);auto* header=headerTitle->parentWidget();auto* headerBar=qobject_cast<QHBoxLayout*>(header->layout());auto* more=new NativeTopBarButton("more",header);more->setObjectName("businessTemplateMore");more->setFixedSize(48,56);more->setAccessibleName("More");headerBar->insertWidget(headerBar->count()-1,more);
+        auto* selectionClear=new NativeTopBarButton("close",header);selectionClear->setObjectName("businessTemplateSelectionClear");selectionClear->setFixedSize(48,56);selectionClear->setProperty("nativeInfoTopBarAction",true);selectionClear->setProperty("nativeTemplateSelectionAction",true);selectionClear->setAccessibleName(desktop_ui::nativeBusinessLabel("lng_context_clear_selection"));headerBar->insertWidget(0,selectionClear);selectionClear->hide();
+        auto* selectionDelete=new NativeTopBarButton("story_select_delete",header);selectionDelete->setObjectName("businessTemplateSelectionDelete");selectionDelete->setFixedSize(45,56);selectionDelete->setProperty("nativeInfoTopBarAction",true);selectionDelete->setProperty("nativeTemplateSelectionAction",true);selectionDelete->setAccessibleName(desktop_ui::nativeBusinessLabel("lng_context_delete_selected"));headerBar->insertWidget(headerBar->count()-1,selectionDelete);selectionDelete->hide();
+        auto* headerBack=page->findChild<QToolButton*>("nativeSettingsBack");auto* headerClose=page->findChild<QToolButton*>("nativeSettingsClose");const bool hadBack=!headerBack->isHidden();const auto normalMargins=headerBar->contentsMargins();
+        *selectionUi=[current,editor,headerTitle,headerBack,headerClose,more,selectionClear,selectionDelete,headerBar,hadBack,normalMargins]{
+            const auto ids=editor->history()->selectedMessageIds();const bool selecting=!ids.isEmpty();
+            headerBack->setVisible(!selecting&&hadBack);headerClose->setVisible(!selecting);more->setVisible(!selecting);selectionClear->setVisible(selecting);selectionDelete->setVisible(selecting);
+            headerBar->setContentsMargins(selecting?QMargins(0,0,6,0):normalMargins);headerTitle->setText(selecting?desktop_ui::nativeBusinessCount("lng_forum_messages",ids.size()):desktop_ui::nativeBusinessTemplateTitle(current->name));
+        };
+        editor->history()->selectionChanged=*selectionUi;
+        connect(selectionClear,&QToolButton::clicked,page,[active,editor]{if(active())editor->history()->clearSelection();});
+        connect(selectionDelete,&QToolButton::clicked,page,[active,valid,current,editor,confirm,mutate]{
+            if(!active()||!current->snapshot)return;const auto ids=editor->history()->selectedMessageIds();if(ids.isEmpty())return;const auto revision=current->snapshot->revision;
+            const auto selectionValid=[valid,current,editor,ids,revision]{return valid()&&current->snapshot&&current->snapshot->revision==revision&&editor->history()->selectedMessageIds()==ids;};
+            confirm("businessTemplateDeleteSelected",desktop_ui::nativeBusinessCount("lng_selected_delete_sure",ids.size()),[selectionValid,ids,mutate]{if(!selectionValid())return false;Mutation request;request.operation=Operation::DeleteMessages;for(const auto& id:ids)request.message_ids.push_back(str(id));return mutate(std::move(request));});
+        });
         connect(more,&QToolButton::clicked,page,[this,current,valid,active,page=QPointer<QDialog>(page),more,mutate,confirm]{
             if(!active())return;const auto revision=current->snapshot?current->snapshot->revision:0;
             const auto menuValid=[valid,current,revision]{return valid()&&(current->snapshot?current->snapshot->revision:0)==revision;};
@@ -26977,7 +27453,7 @@ protected:
         }
         std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.name.localeAwareCompare(b.name)<0;});return result;
     }
-    QDialog* show_native_business_recipient_picker(bool include,desktop_ui::NativeBusinessChats current,std::function<void(desktop_ui::NativeBusinessChats)> apply,std::function<bool()> valid) {
+    QDialog* show_native_business_recipient_picker(bool include,desktop_ui::NativeBusinessChats current,std::function<void(desktop_ui::NativeBusinessChats)> apply,std::function<bool()> valid,bool usersOnly=false) {
         auto box=business_hours_box(desktop_ui::nativeBusinessLabel(include?"lng_filters_include_title":"lng_filters_exclude_title"),"businessRecipientsPicker",594);box.dialog->setProperty("nativeBlockBackdropDismiss",true);
         auto* heading=box.dialog->layout()->itemAt(0)->widget();auto* counter=new NativeSourceTextLabel({},"boxTitleAdditionalFg",13,false,heading);counter->setObjectName("businessRecipientsCount");counter->setAttribute(Qt::WA_TransparentForMouseEvents);QFont titleFont("Open Sans");titleFont.setPixelSize(16);titleFont.setWeight(QFont::DemiBold);QFont countFont("Open Sans");countFont.setPixelSize(13);const int countLeft=24+QFontMetrics(titleFont).horizontalAdvance(box.dialog->windowTitle())+9,countTop=13+QFontMetrics(titleFont).ascent()-QFontMetrics(countFont).ascent();
         auto* search=new NativeMemberSearch([this](QString key,QString name){for(auto type:business_chat_types())if(key=="type:"+desktop_ui::nativeBusinessChatKey(type))return desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF());return avatar_pixmap_for(key.mid(5).toStdString(),name,34);},box.dialog);
@@ -26985,11 +27461,13 @@ protected:
         auto* list=new NativeConversationList();list->setObjectName("businessRecipientsList");list->setProperty("nativePeerListNoTopInset",true);list->setPeerListStyle(true);list->setItemDelegate(new ContactsDelegate(list));list->setSelectionMode(QAbstractItemView::MultiSelection);list->setFrameShape(QFrame::NoFrame);list->setMouseTracking(true);list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);list->setStyleSheet("QListWidget {border:0;background:transparent;} QListWidget::item {padding:0;margin:0;border:0;}");
         box.body->addWidget(list,1);search->bind(list);
         auto types=std::make_shared<QHash<QString,desktop_ui::NativeBusinessChatType>>();auto users=std::make_shared<QHash<QString,QString>>();
+        if(!usersOnly) {
         auto* typesTitle=new QListWidgetItem(desktop_ui::nativeBusinessLabel("lng_filters_edit_types"),list);typesTitle->setData(Qt::UserRole+43,true);typesTitle->setFlags(Qt::NoItemFlags);
         for(auto type:business_chat_types()){
             const auto key="type:"+desktop_ui::nativeBusinessChatKey(type);types->insert(key,type);auto* item=new QListWidgetItem(QIcon(desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF())),desktop_ui::nativeBusinessChatName(type),list);item->setData(Qt::UserRole,key);item->setData(Qt::UserRole+3,true);item->setData(Qt::UserRole+42,true);item->setData(Qt::UserRole+44,type==desktop_ui::NativeBusinessChatType::NewChats);item->setSelected(current.types.contains(type));
         }
         list->item(4)->setData(Qt::UserRole+45,true);
+        }
         auto* subtitle=new QListWidgetItem(desktop_ui::nativeBusinessLabel("lng_filters_edit_chats"),list);subtitle->setData(Qt::UserRole+43,true);subtitle->setFlags(Qt::NoItemFlags);
         const auto peers=business_private_peers();
         for(int i=0;i<peers.size();++i){const auto& peer=peers[i];const auto key="user:"+peer.id;users->insert(key,peer.id);auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(peer.id.toStdString(),peer.name,42)),peer.name+"\n"+QString(),list);item->setData(Qt::UserRole,key);item->setData(Qt::UserRole+3,true);item->setData(Qt::UserRole+44,i==0);item->setSelected(current.users.contains(peer.id));}
@@ -27003,24 +27481,25 @@ protected:
         connect(save,&QPushButton::clicked,box.dialog,[page=QPointer<QDialog>(box.dialog),list,types,users,current,apply,active]{if(!active())return;desktop_ui::NativeBusinessChats value;for(const auto& id:current.users)if(!users->values().contains(id))value.users.push_back(id);for(auto* item:list->selectedItems()){const auto key=item->data(Qt::UserRole).toString();if(types->contains(key))value.types.insert(types->value(key));else if(users->contains(key))value.users.push_back(users->value(key));}if(value.users.size()>100)return;apply(std::move(value));if(page)page->accept();});
         box.body->setSizeConstraint(QLayout::SetDefaultConstraint);box.scroll->setWidgetResizable(true);list->setMinimumHeight(160);present_dialog(box.dialog);search->searchField()->setFocus();return box.dialog;
     }
-    QWidget* business_recipients_selector(QDialog* owner,const QString& title,desktop_ui::NativeBusinessRecipients* data,std::function<bool()> valid,std::function<bool()> active) {
+    QWidget* business_recipients_selector(QDialog* owner,const QString& title,desktop_ui::NativeBusinessRecipients* data,std::function<bool()> valid,std::function<bool()> active,bool includeWithExcluded=false,std::function<void()>* refreshOut=nullptr) {
         auto* container=new QWidget();container->setObjectName("businessRecipients");auto* body=new QVBoxLayout(container);body->setContentsMargins(0,0,0,0);body->setSpacing(0);business_section_title(body,title);
         auto* group=new QButtonGroup(container);auto* all=new NativeRadioButton(desktop_ui::nativeBusinessLabel("lng_chatbots_all_except"));auto* only=new NativeRadioButton(desktop_ui::nativeBusinessLabel("lng_chatbots_selected"));
         for(auto* row:{all,only}){row->setFixedHeight(36);row->setContentsMargins(22,0,22,0);row->setProperty("nativeIndicatorTop",5);row->setProperty("nativeIndicatorTextSkip",18);row->setProperty("nativeIndicatorTextTop",2);row->setStyleSheet("font-size:13px;background:transparent;");group->addButton(row);body->addWidget(row);}all->setObjectName("businessRecipientsAll");only->setObjectName("businessRecipientsSelected");body->addSpacing(4);body->addWidget(new NativeSettingsDivider());
         auto* values=new QWidget();auto* rows=new QVBoxLayout(values);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);body->addWidget(values);
         auto refresh=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weak=refresh;
         const auto update=[owner=QPointer<QDialog>(owner),weak]{if(owner)if(auto fn=weak.lock())QTimer::singleShot(0,owner,[fn]{(*fn)();});};
-        const auto choose=[this,owner=QPointer<QDialog>(owner),data,valid,update](bool include){if(!owner||!valid())return;show_native_business_recipient_picker(include,include?data->included:data->excluded,[owner,data,include,valid,update](auto value){if(!owner||!valid())return;data->setChats(include,std::move(value));if(include&&!data->included.empty())data->allExcept=false;update();},valid);};
-        *refresh=[this,container=QPointer<QWidget>(container),data,rows,all,only,valid,active,choose,update]{if(!container||!valid())return;data->normalize();{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);}while(auto* item=rows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}
-            const bool include=!data->allExcept;auto& chats=include?data->included:data->excluded;business_section_title(rows,desktop_ui::nativeBusinessLabel(include?"lng_chatbots_included_title":"lng_chatbots_excluded_title"));auto* add=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(include?"lng_chatbots_include_button":"lng_chatbots_exclude_button"),{},desktop_ui::nativeBusinessRecipientAction(include,devicePixelRatioF()));add->setObjectName("businessRecipientsAdd");add->setProperty("nativeSettingsLight",true);rows->addWidget(add);connect(add,&QPushButton::clicked,container,[active,choose,include]{if(active())choose(include);});
+        const auto choose=[this,owner=QPointer<QDialog>(owner),data,valid,update,includeWithExcluded](bool include){if(!owner||!valid())return;show_native_business_recipient_picker(include,include?data->included:data->excluded,[owner,data,include,valid,update,includeWithExcluded](auto value){if(!owner||!valid())return;if(includeWithExcluded){value.users.removeDuplicates();if(include){for(const auto& id:value.users)data->excluded.users.removeAll(id);data->included=std::move(value);if(!data->included.empty())data->excluded.types.clear();}else{if(!data->allExcept)value.types.clear();for(const auto& id:value.users)data->included.users.removeAll(id);data->excluded=std::move(value);}data->normalize();}else data->setChats(include,std::move(value));if(include&&!data->included.empty())data->allExcept=false;update();},valid,includeWithExcluded&&!include&&!data->allExcept);};
+        *refresh=[this,container=QPointer<QWidget>(container),data,rows,all,only,valid,active,choose,update,includeWithExcluded]{if(!container||!valid())return;data->normalize();{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);}while(auto* item=rows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}
+            const auto addSection=[&](bool include) {auto& chats=include?data->included:data->excluded;business_section_title(rows,desktop_ui::nativeBusinessLabel(include?"lng_chatbots_included_title":"lng_chatbots_excluded_title"));auto* add=new NativeSettingsRow(desktop_ui::nativeBusinessLabel(include?"lng_chatbots_include_button":"lng_chatbots_exclude_button"),{},desktop_ui::nativeBusinessRecipientAction(include,devicePixelRatioF()));add->setObjectName(includeWithExcluded ? (include?"businessBotRecipientsInclude":"businessBotRecipientsExclude") : "businessRecipientsAdd");add->setProperty("nativeSettingsLight",true);rows->addWidget(add);connect(add,&QPushButton::clicked,container,[active,choose,include]{if(active())choose(include);});
             const auto peers=business_private_peers();const auto addPreview=[&](QString label,QPixmap avatar,std::function<void()> remove){auto* row=new desktop_ui::NativeBusinessRecipientRow(label,avatar);row->removeRequested=[active,remove,update]{if(!active())return;remove();update();};rows->addWidget(row);};
             for(auto type:business_chat_types())if(chats.types.contains(type))addPreview(desktop_ui::nativeBusinessChatName(type),desktop_ui::nativeBusinessCategoryAvatar(type,devicePixelRatioF()),[data,include,type]{auto& chats=include?data->included:data->excluded;chats.types.remove(type);data->normalize();});
             for(const auto& id:chats.users){QString name=sender_names_.value(id,id);for(const auto& peer:peers)if(peer.id==id){name=peer.name;break;}addPreview(name,avatar_pixmap_for(id.toStdString(),name,34),[data,include,id]{auto& chats=include?data->included:data->excluded;chats.users.removeAll(id);data->normalize();});}
+            };if(includeWithExcluded){addSection(false);if(!data->allExcept)addSection(true);}else addSection(!data->allExcept);
             for(int i=0;i<rows->count();++i)if(auto* child=rows->itemAt(i)->widget())child->show();rows->invalidate();rows->activate();auto* values=rows->parentWidget();values->setFixedHeight(rows->sizeHint().height());if(auto* layout=container->layout()){layout->invalidate();layout->activate();container->setFixedHeight(layout->sizeHint().height());}container->updateGeometry();for(auto* parent=container->parentWidget();parent;parent=parent->parentWidget()){if(auto* layout=parent->layout()){layout->invalidate();layout->activate();}if(auto* wrap=dynamic_cast<NativeSlideWrap*>(parent)){wrap->refreshContentHeight();break;}}
         };
         const auto restore=[data,all,only]{QSignalBlocker a(all),b(only);all->setChecked(data->allExcept);only->setChecked(!data->allExcept);};
         connect(all,&QRadioButton::clicked,owner,[data,active,update,restore]{if(!active()){restore();return;}data->allExcept=true;update();});connect(only,&QRadioButton::clicked,owner,[data,active,choose,update,restore]{if(!active()){restore();return;}if(data->included.empty()){data->allExcept=true;update();choose(true);}else{data->allExcept=false;update();}});
-        connect(owner,&QObject::destroyed,[refresh]{(void)refresh;});(*refresh)();return container;
+        if(refreshOut)*refreshOut=[weak]{if(auto fn=weak.lock())(*fn)();};connect(owner,&QObject::destroyed,[refresh]{(void)refresh;});(*refresh)();return container;
     }
     void show_native_business_period(int current,std::function<void(int)> apply,std::function<bool()> valid) {
         const auto values=desktop_ui::nativeBusinessPeriods(current);auto box=business_hours_box({},"businessGreetingPeriodModal",254);auto* drum=new NativeBirthdayDrum();drum->setObjectName("businessGreetingPeriodDrum");QStringList labels;for(int days:values)labels.push_back(desktop_ui::nativeBusinessCount("lng_days",days));drum->setItems(labels,values.indexOf(current));box.body->addWidget(drum);
@@ -27324,30 +27803,49 @@ protected:
         return sheet.dialog;
     }
 
-    bool apply_native_business_sponsored(QPointer<QWidget> panel,
-        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
-        const std::string& actor,const std::string& scope,bool premium,std::optional<bool> value,
-        const QString& error={}) {
-        QWidget* owner=panel;while(owner&&!dynamic_cast<desktop_ui::NativePremiumPage*>(owner))owner=owner->parentWidget();
-        if(!panel||!owner||!owner->isVisible()||shutting_down_||provider!=client_
-            ||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
-        panel->setVisible(premium);panel->setProperty("businessSponsoredPremium",premium);panel->setProperty("businessSponsoredKnown",value.has_value());
-        auto* pending=panel->findChild<QLabel*>("businessSponsoredPending");auto* ready=panel->findChild<QWidget*>("businessSponsoredReady");
-        pending->setText(error.isEmpty()?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):error);pending->setVisible(!value);ready->setVisible(value.has_value());
-        auto* toggle=panel->findChild<QPushButton*>("businessSponsoredToggle");toggle->setEnabled(premium&&value.has_value());
-        if(value){const QSignalBlocker blocked(toggle);toggle->setChecked(*value);panel->setProperty("businessSponsoredValue",*value);}
-        return true;
-    }
-
-    bool apply_native_business_status(QPointer<desktop_ui::NativePremiumPage> page,
-        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
-        const std::string& actor,const std::string& scope,const backend::AccountFeaturesResult& result) {
-        if(!page||page->mode()!=desktop_ui::NativePremiumPage::Mode::Business||!page->isVisible()||shutting_down_
-            ||provider!=client_||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
-        if(!result.ok||result.user_id!=actor){page->setAccessibleDescription("Business account status unavailable.");return false;}
-        page->setSubscribed(result.premium);page->setProperty("premiumStatusKnown",true);page->setProperty("premiumSubscribed",result.premium);page->setAccessibleDescription({});
-        apply_native_business_sponsored(page->findChild<QWidget*>("businessSponsoredPanel"),provider,generation,actor,scope,result.premium,std::nullopt,"Sponsored message settings are unavailable on this server.");
-        return true;
+    QDialog* show_native_business_bots() {
+        if(!client_ || store_.current_user_id().empty())return nullptr;
+        using Snapshot=desktop_ui::PreviewBusinessBotsSnapshot;using Config=desktop_ui::PreviewBusinessBotConfiguration;using Bot=desktop_ui::PreviewBusinessBot;using Lookup=desktop_ui::PreviewBusinessBotLookup;using LookupState=desktop_ui::PreviewBusinessBotLookupState;
+        const auto provider=client_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();const auto generation=session_generation_;auto* dialog=new NativeGuardedSettingsDialog(this);auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_automation_title"),"businessBotsModal",700,dialog);dialog->setProperty("nativeBlockBackdropDismiss",true);const QPointer<NativeGuardedSettingsDialog> page(dialog);
+        const auto valid=[this,page,provider,actor,scope,generation]{return page && !shutting_down_ && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_;};const auto active=[this,page,valid]{return valid() && page->isVisible() && modal_host_ && modal_host_->activeDialog()==page;};
+        auto expected=std::make_shared<std::optional<Snapshot>>(desktop_ui::preview_business_bots(*provider,actor));auto draft=std::make_shared<Config>(*expected?(**expected).configuration:Config{});auto lookup=std::make_shared<Lookup>();lookup->state=LookupState::Empty;auto previewFlags=std::make_shared<unsigned>(draft->permissions);auto leaveConfirmed=std::make_shared<bool>(false);auto closeAll=std::make_shared<bool>(false);
+        auto recipients=std::make_shared<desktop_ui::NativeBusinessRecipients>();if(*expected){const auto& r=draft->recipients;recipients->allExcept=r.all_except;for(int i=0;i<4;++i){if(r.included_types&(1<<i))recipients->included.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(i));if(r.excluded_types&(1<<i))recipients->excluded.types.insert(static_cast<desktop_ui::NativeBusinessChatType>(i));}recipients->included.users=r.included_users;recipients->excluded.users=r.excluded_users;}
+        sheet.body->addWidget(desktop_ui::nativeBusinessCover("chat_automation",desktop_ui::nativeBusinessLabel("lng_chat_automation_about")));
+        auto* searchWrap=new QWidget();auto* searchRow=new QHBoxLayout(searchWrap);searchRow->setContentsMargins(22,12,22,12);auto* search=new QLineEdit();search->setObjectName("businessBotUsername");search->setPlaceholderText(desktop_ui::nativeBusinessLabel("lng_chatbots_placeholder"));search->setInputMethodHints(Qt::ImhLatinOnly|Qt::ImhNoAutoUppercase|Qt::ImhNoPredictiveText);searchRow->addWidget(search);sheet.body->addWidget(searchWrap);
+        auto* results=new QWidget();results->setObjectName("businessBotResults");auto* resultRows=new QVBoxLayout(results);resultRows->setContentsMargins(0,0,0,0);resultRows->setSpacing(0);sheet.body->addWidget(results);auto* lookupStatus=new QLabel();lookupStatus->setObjectName("businessBotLookupState");lookupStatus->setWordWrap(true);lookupStatus->setContentsMargins(22,8,22,8);sheet.body->addWidget(lookupStatus);native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_automation_add_about"));
+        auto refreshRecipients=std::make_shared<std::function<void()>>();auto* recipientWidget=business_recipients_selector(dialog,desktop_ui::nativeBusinessLabel("lng_chatbots_access_title"),recipients.get(),valid,active,true,refreshRecipients.get());sheet.body->addWidget(recipientWidget);native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chatbots_exclude_about"));sheet.body->itemAt(sheet.body->count()-1)->widget()->setObjectName("businessBotRecipientsAbout");
+        auto* permissions=new QWidget();permissions->setObjectName("businessBotPermissions");auto* permissionRows=new QVBoxLayout(permissions);permissionRows->setContentsMargins(0,8,0,8);permissionRows->setSpacing(0);sheet.body->addWidget(permissions);std::vector<std::pair<unsigned,NativeCheckBox*>> checks;
+        struct PermissionGroup {unsigned mask=0;NativeBusinessBotPermissionGroupRow* row=nullptr;NativeSlideWrap* wrap=nullptr;};std::vector<PermissionGroup> groups;QString previousGroup;QVBoxLayout* currentRows=permissionRows;
+        for(const auto& spec:desktop_ui::preview_business_bot_permissions()){const auto group=spec.group_key?QString::fromLatin1(spec.group_key):QString();if(!group.isEmpty() && group!=previousGroup){auto* row=new NativeBusinessBotPermissionGroupRow(desktop_ui::nativeBusinessLabel(spec.group_key));row->setObjectName("businessBotGroup_"+group);permissionRows->addWidget(row);auto* content=new QWidget();currentRows=new QVBoxLayout(content);currentRows->setContentsMargins(40,4,22,8);currentRows->setSpacing(4);auto* wrap=new NativeSlideWrap(content);wrap->setShown(false,false);permissionRows->addWidget(wrap);groups.push_back({0,row,wrap});previousGroup=group;QObject::connect(row,&QPushButton::clicked,dialog,[active,row,wrap]{if(active()){row->setExpanded(!row->expanded());wrap->setShown(row->expanded());}});}if(group.isEmpty())currentRows=permissionRows;else groups.back().mask|=spec.flag;auto* check=new NativeCheckBox(desktop_ui::nativeBusinessLabel(spec.label_key));check->setObjectName("businessBotPermission_"+QString::number(spec.flag));check->setChecked((*previewFlags&spec.flag)!=0);currentRows->addWidget(check);checks.emplace_back(spec.flag,check);}
+        const auto updateChecks=[checks,groups,previewFlags]{for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);}for(const auto& group:groups){int count=0,total=0;for(unsigned bits=group.mask;bits;bits&=bits-1)++total;for(unsigned bits=group.mask&*previewFlags;bits;bits&=bits-1)++count;group.row->setCount(count,total);QSignalBlocker block(group.row->toggle());group.row->toggle()->setChecked(count>0);}};
+        auto* remove=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chatbots_remove_bot"));remove->setObjectName("businessBotRemove");sheet.body->addWidget(remove);auto* error=new QLabel();error->setObjectName("businessBotError");error->setWordWrap(true);error->setContentsMargins(22,8,22,8);sheet.body->addWidget(error);sheet.body->addStretch();
+        const auto eligible=[](const Bot& bot){return bot.is_bot && bot.supports_business;};
+        auto candidate=std::make_shared<std::optional<Bot>>();auto render=std::make_shared<std::function<void()>>();std::weak_ptr<std::function<void()>> weakRender=render;
+        *render=[this,page,valid,active,provider,actor,expected,draft,lookup,candidate,previewFlags,checks,groups,updateChecks,searchWrap,search,recipientWidget,results,resultRows,lookupStatus,permissions,remove,error,weakRender,eligible] {
+            if(!valid())return;while(auto* item=resultRows->takeAt(0)){if(auto* widget=item->widget())delete widget;delete item;}candidate->reset();const bool selected=!draft->bot_id.empty();const bool editable=*expected && (**expected).can_edit;searchWrap->setVisible(!selected);search->setEnabled(editable);recipientWidget->setEnabled(editable);remove->setVisible(selected);remove->setEnabled(editable);
+            const auto latest=desktop_ui::preview_business_bots(*provider,actor);if(selected && latest){if(latest->current_bot && latest->current_bot->id==draft->bot_id)*candidate=*latest->current_bot;else for(const auto& bot:latest->catalog)if(bot.id==draft->bot_id){*candidate=bot;break;}if(*candidate){auto* row=new NativeSettingsRow((**candidate).name,"@"+(**candidate).username);row->setObjectName("businessBotSelected");resultRows->addWidget(row);}}else if(!selected && lookup->state==LookupState::Ready){for(const auto& bot:lookup->bots){if(!*candidate)*candidate=bot;auto* wrap=new QWidget();auto* layout=new QHBoxLayout(wrap);layout->setContentsMargins(22,4,14,4);auto* name=new QLabel(bot.name+"\n@"+bot.username);name->setTextFormat(Qt::PlainText);layout->addWidget(name,1);auto* add=new QPushButton(desktop_ui::nativeBusinessLabel("lng_chatbots_add"));add->setObjectName("businessBotAdd_"+qstr(bot.id));add->setEnabled(editable);layout->addWidget(add);resultRows->addWidget(wrap);QObject::connect(add,&QPushButton::clicked,page,[provider,actor,active,page,draft,previewFlags,weakRender,bot,error,eligible]{if(!active())return;auto now=desktop_ui::preview_business_bots(*provider,actor);if(!now || !now->can_edit || !now->catalog_available || now->catalog_loading || std::none_of(now->catalog.begin(),now->catalog.end(),[&](const auto& item){return item.id==bot.id && eligible(item);})){error->setText(desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported"));return;}draft->bot_id=bot.id;draft->permissions=*previewFlags|1u;error->clear();if(auto render=weakRender.lock())QTimer::singleShot(0,page,[render]{(*render)();});});}}
+            const bool usable=*candidate && eligible(**candidate);permissions->setVisible(usable);for(const auto& [flag,check]:checks){QSignalBlocker block(check);check->setChecked((*previewFlags&flag)!=0 || flag==1);check->setEnabled(editable && usable && flag!=1);}
+            updateChecks();for(const auto& group:groups){group.row->setEnabled(editable && usable);group.row->toggle()->setEnabled(editable && usable);}
+            QString status;if(!*expected)status="Business bots are unavailable for this account.";else if(selected && !usable)status=*candidate ? desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported") : QString("Selected bot details are unavailable.");else if(!selected){if(lookup->state==LookupState::Loading)status="Loading…";else if(lookup->state==LookupState::Unavailable)status=lookup->error;else if(lookup->state==LookupState::Unsupported)status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");else if(lookup->state==LookupState::Ready && lookup->bots.empty())status=desktop_ui::nativeBusinessLabel("lng_chatbots_not_found");}lookupStatus->setText(status);lookupStatus->setVisible(!status.isEmpty());results->setVisible(resultRows->count()>0);
+        };
+        QObject::connect(dialog,&QObject::destroyed,[render,recipients,refreshRecipients]{(void)render;(void)recipients;(void)refreshRecipients;});
+        const auto applyPermissions=[this,active,page,provider,actor,candidate,previewFlags,draft,updateChecks,eligible](unsigned next){const auto current=desktop_ui::preview_business_bots(*provider,actor);if(!active() || !current || !current->can_edit || !*candidate || !eligible(**candidate)){updateChecks();return;}const auto before=*previewFlags;*previewFlags=(next&0x7fffu)|1u;updateChecks();if(!draft->bot_id.empty())draft->permissions=*previewFlags;const auto enabled=(*previewFlags^before)&*previewFlags;const char* key=nullptr;if(enabled&(0x1000u|0x0400u))key=(enabled&0x2000u)?"lng_chatbots_warning_both_text":"lng_chatbots_warning_gifts_text";else if(enabled&0x2000u)key="lng_chatbots_warning_stars_text";else if(enabled&0x0100u)key="lng_chatbots_warning_username_text";if(!key)return;const auto pieces=desktop_ui::nativeBusinessLabel(key).split("**");QString html;for(int i=0;i<pieces.size();++i){if(i&1)html+="<b>";html+=pieces[i].toHtmlEscaped();if(i&1)html+="</b>";}html.replace("{bot}","<b>"+(**candidate).name.toHtmlEscaped()+"</b>");auto* warning=new NativeMessageDialog(this,{},html,QMessageBox::Ok,QMessageBox::Ok,{}, {},false,desktop_ui::nativeBusinessLabel("lng_chatbots_warning_title"),{},true);warning->setObjectName("businessBotPermissionWarning");warning->setAttribute(Qt::WA_DeleteOnClose);QObject::connect(page,&QDialog::finished,warning,&QDialog::reject);present_dialog(warning);};
+        for(const auto& [flag,check]:checks)QObject::connect(check,&QCheckBox::toggled,dialog,[previewFlags,flag,applyPermissions](bool on){applyPermissions(on?*previewFlags|flag:*previewFlags&~flag);});
+        for(const auto& group:groups)QObject::connect(group.row->toggle(),&QPushButton::clicked,dialog,[previewFlags,group,applyPermissions]{const auto editable=group.mask&~1u;const bool enable=(*previewFlags&editable)!=editable;applyPermissions(enable?*previewFlags|group.mask:*previewFlags&~group.mask);});
+        QObject::connect(remove,&QPushButton::clicked,dialog,[active,draft,recipients,previewFlags,search,leaveConfirmed,render,refreshRecipients]{if(!active())return;*draft={};*recipients={};*previewFlags=1;*leaveConfirmed=false;search->clear();if(*refreshRecipients)(*refreshRecipients)();(*render)();});
+        auto* debounce=new QTimer(dialog);debounce->setSingleShot(true);auto querySerial=std::make_shared<unsigned long long>(0);auto requestSerial=std::make_shared<unsigned long long>(0);
+        QObject::connect(debounce,&QTimer::timeout,dialog,[valid,page,provider,actor,search,lookup,render,querySerial,requestSerial]{if(!valid() || !page->isVisible() || *requestSerial!=*querySerial)return;*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();});
+        auto previousQuery=std::make_shared<QString>();QObject::connect(search,&QLineEdit::textChanged,dialog,[valid,page,lookup,render,debounce,querySerial,requestSerial,previousQuery,leaveConfirmed](const QString& text){if(!valid())return;++*querySerial;*requestSerial=*querySerial;page->setProperty("businessBotQuerySerial",QVariant::fromValue<qulonglong>(*querySerial));*leaveConfirmed=false;const auto delta=std::abs(text.size()-previousQuery->size());*previousQuery=text;lookup->bots.clear();lookup->state=desktop_ui::preview_business_bot_query(text).isEmpty()?LookupState::Empty:LookupState::Loading;(*render)();debounce->start(delta==1?400:0);});
+        auto* close=dialog->findChild<QToolButton*>("nativeSettingsClose");QObject::disconnect(close,nullptr,dialog,nullptr);QObject::connect(close,&QToolButton::clicked,dialog,[this,page,closeAll]{*closeAll=true;if(modal_host_ && modal_host_->activeDialog()==page)modal_host_->dismissAll();else if(page)page->reject();});
+        auto* back=dialog->findChild<QToolButton*>("nativeSettingsBack");QObject::disconnect(back,nullptr,dialog,nullptr);QObject::connect(back,&QToolButton::clicked,dialog,[page,closeAll]{*closeAll=false;if(page)page->reject();});
+        dialog->beforeLeave=[this,valid,page,provider,expected,draft,recipients,lookup,leaveConfirmed,closeAll,error,render] {
+            if(!valid())return true;
+            if(draft->bot_id.empty() && !*leaveConfirmed && !lookup->bots.empty()){auto* confirm=new NativeMessageDialog(this,{},desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_text"),QMessageBox::Yes|QMessageBox::No,QMessageBox::No,desktop_ui::nativeBusinessLabel("lng_box_leave"),desktop_ui::nativeBusinessLabel("lng_cancel"),false,desktop_ui::nativeBusinessLabel("lng_chatbots_leave_without_added_title"));confirm->setObjectName("businessBotLeaveUnaddedModal");confirm->setAttribute(Qt::WA_DeleteOnClose);confirm->setConfirmationHandler([this,valid,page,confirm,leaveConfirmed,closeAll]{if(!valid()){confirm->reject();return;}*leaveConfirmed=true;confirm->accept();if(*closeAll && modal_host_)modal_host_->dismissAll();else page->reject();});QObject::connect(page,&QDialog::finished,confirm,&QDialog::reject);present_dialog(confirm);return false;}
+            if(!*expected)return true;auto value=*draft;if(!value.bot_id.empty()){recipients->normalize();value.recipients.all_except=recipients->allExcept;value.recipients.included_users=recipients->included.users;value.recipients.excluded_users=recipients->excluded.users;value.recipients.included_types=0;value.recipients.excluded_types=0;for(auto type:recipients->included.types)value.recipients.included_types|=1<<int(type);for(auto type:recipients->excluded.types)value.recipients.excluded_types|=1<<int(type);}else value={};if(value==(**expected).configuration)return true;
+            const auto result=desktop_ui::preview_update_business_bots(*provider,**expected,value);if(!result.ack.ok){if(result.snapshot)*expected=result.snapshot;error->setText(qstr(result.ack.error_message));(*render)();return false;}*expected=result.snapshot;return true;
+        };
+        auto* ownerTimer=new QTimer(dialog);ownerTimer->setInterval(200);QObject::connect(ownerTimer,&QTimer::timeout,dialog,[valid,page,provider,actor,lookup,search,render,debounce]{if(!valid()){lookup->bots.clear();if(page)page->reject();return;}if(page->isVisible() && lookup->state==LookupState::Loading && !debounce->isActive()){*lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,search->text());(*render)();}});ownerTimer->start();
+        (*render)();dialog->setAccessibleDescription("Explicit preview business bot metadata/configuration. No real delegated messaging, gift or Stars operation. Production directory/permissions enforcement/persistence and global visual acceptance pending.");present_dialog(dialog);if(draft->bot_id.empty())search->setFocus();return dialog;
     }
 
     QDialog* show_project_business_intro() {
@@ -27454,6 +27952,36 @@ protected:
         });
         refresh();
         return sheet.dialog;
+    }
+
+    QDialog* show_native_business_intro() {
+        if (uses_project_backend()) return show_project_business_intro();
+        if(!client_ || store_.current_user_id().empty()) return nullptr;
+        using Snapshot=desktop_ui::PreviewBusinessIntroSnapshot;using Intro=desktop_ui::PreviewBusinessIntro;using Catalog=desktop_ui::PreviewBusinessIntroCatalogState;
+        const auto provider=client_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();const auto generation=session_generation_;
+        auto* dialog=new NativeGuardedSettingsDialog(this);auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_intro_title"),"businessIntroModal",650,dialog);dialog->setProperty("nativeBlockBackdropDismiss",true);
+        const QPointer<NativeGuardedSettingsDialog> page(dialog);const auto valid=[this,page,provider,actor,scope,generation] {return page && !shutting_down_ && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_;};
+        auto expected=std::make_shared<std::optional<Snapshot>>(desktop_ui::preview_business_intro(*provider,actor));auto draft=std::make_shared<Intro>(*expected ? (**expected).intro : Intro{});
+        auto* preview=new NativeBusinessIntroPreview();sheet.body->addWidget(preview);
+        const auto input=[&](const char* name,const char* placeholder,const QString& text,int limit) {auto* wrap=new QWidget();auto* row=new QHBoxLayout(wrap);row->setContentsMargins(20,15,20,8);auto* field=new NativeFloatingLineEdit();field->setObjectName(name);field->setPlaceholderText(desktop_ui::nativeBusinessLabel(placeholder));field->setMaxLength(limit+std::max(limit/2,9));field->setText(text);row->addWidget(field,1);auto* counter=new QLabel();counter->setObjectName(QString(name)+"Remaining");counter->setFixedWidth(28);counter->setAlignment(Qt::AlignRight|Qt::AlignVCenter);row->addWidget(counter);sheet.body->addWidget(wrap);QObject::connect(field,&QLineEdit::textChanged,wrap,[field,counter,limit]{const int remaining=limit-field->text().size();counter->setText(remaining<0 ? QString(QChar(0x2212))+QString::number(-remaining) : QString::number(remaining));counter->setVisible(limit-field->text().size()<std::min(limit/2,9));});counter->setText(QString::number(limit-text.size()));counter->setVisible(limit-text.size()<std::min(limit/2,9));return field;};
+        auto* title=input("businessIntroTitle","lng_chat_intro_enter_title",draft->title,*expected ? (**expected).title_limit : 32);auto* description=input("businessIntroDescription","lng_chat_intro_enter_message",draft->description,*expected ? (**expected).description_limit : 70);
+        auto* sticker=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chat_intro_choose_sticker"));sticker->setObjectName("businessIntroChooseSticker");sheet.body->addWidget(sticker);native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_intro_about"));
+        auto* reset=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chat_intro_reset"));reset->setObjectName("businessIntroReset");sheet.body->addWidget(reset);auto* error=new QLabel();error->setObjectName("businessIntroError");error->setWordWrap(true);error->setContentsMargins(22,8,22,8);sheet.body->addWidget(error);sheet.body->addStretch();
+        const auto refresh=[draft,expected,title,description,sticker,reset,preview] {const bool custom=!draft->title.isEmpty() || !draft->description.isEmpty();QImage image;QString label=desktop_ui::nativeBusinessLabel("lng_chat_intro_random_sticker");if(*expected) {const auto& snapshot=**expected;const auto id=draft->sticker_id.empty()?snapshot.random_sticker_id:draft->sticker_id;for(const auto& item:snapshot.stickers)if(item.id==id){image=item.image;if(!draft->sticker_id.empty())label=item.label;break;}}preview->setContent(custom?draft->title:desktop_ui::nativeBusinessLabel("lng_chat_intro_default_title"),custom?draft->description:desktop_ui::nativeBusinessLabel("lng_chat_intro_default_message"),image);sticker->setValue(label);reset->setVisible(custom || !draft->sticker_id.empty());const bool editable=*expected && (**expected).can_edit;title->setEnabled(editable);description->setEnabled(editable);sticker->setEnabled(editable);reset->setEnabled(editable);};refresh();
+        if(!*expected)error->setText("Chat intro is unavailable for this account.");
+        QObject::connect(title,&QLineEdit::textChanged,dialog,[valid,draft,refresh](const QString& value){if(valid()){draft->title=value;refresh();}});QObject::connect(description,&QLineEdit::textChanged,dialog,[valid,draft,refresh](const QString& value){if(valid()){draft->description=value;refresh();}});
+        QObject::connect(reset,&QPushButton::clicked,dialog,[valid,draft,title,description,refresh] {if(!valid())return;*draft={};title->clear();description->clear();refresh();title->setFocus();});
+        QObject::connect(sticker,&QPushButton::clicked,dialog,[this,valid,provider,actor,expected,draft,refresh,page] {
+            if(!valid() || !page->isVisible())return;auto latest=desktop_ui::preview_business_intro(*provider,actor);if(!latest)return; auto catalog=std::make_shared<Snapshot>(*latest);
+            auto picker=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_intro_choose_sticker"),"businessIntroStickerModal",420);const QPointer<QDialog> chooser(picker.dialog); auto* cancel=chooser->findChild<QToolButton*>("nativeSettingsClose"); QObject::disconnect(cancel,nullptr,chooser,nullptr); QObject::connect(cancel,&QToolButton::clicked,chooser,&QDialog::reject);
+            const auto current=[valid,page,chooser]{return valid() && page->isVisible() && chooser && chooser->isVisible();};auto* random=new NativeSettingsRow(desktop_ui::nativeBusinessLabel("lng_chat_intro_random_sticker"));random->setObjectName("businessIntroRandomSticker");picker.body->addWidget(random);QObject::connect(random,&QPushButton::clicked,chooser,[current,chooser,draft,refresh]{if(current()){draft->sticker_id.clear();refresh();chooser->accept();}});
+            auto* search=new QLineEdit();search->setObjectName("businessIntroStickerSearch");search->setPlaceholderText("Search");picker.body->addWidget(search);auto* list=new QListWidget();list->setObjectName("businessIntroStickerList");picker.body->addWidget(list,1);auto* status=new QLabel();status->setObjectName("businessIntroStickerState");status->setWordWrap(true);picker.body->addWidget(status);
+            const auto populate=[catalog,list,status,search] {list->clear();if(catalog->catalog_state==Catalog::Ready)for(const auto& item:catalog->stickers)if(item.label.contains(search->text().trimmed(),Qt::CaseInsensitive)){auto* row=new QListWidgetItem(item.label,list);row->setData(Qt::UserRole,qstr(item.id));if(!item.image.isNull())row->setIcon(QPixmap::fromImage(item.image));}status->setText(catalog->catalog_state==Catalog::Loading?QString("Loading stickers…"):catalog->catalog_state==Catalog::Unavailable?catalog->catalog_error:list->count()?QString():QString("No stickers found"));};populate();QObject::connect(search,&QLineEdit::textChanged,chooser,populate);
+            QObject::connect(list,&QListWidget::itemClicked,chooser,[provider,actor,current,chooser,draft,expected,refresh,error=QPointer<QLabel>(status)](QListWidgetItem* item) {if(!current())return;auto now=desktop_ui::preview_business_intro(*provider,actor);const auto id=item->data(Qt::UserRole).toString().toStdString();if(!now || now->catalog_state!=Catalog::Ready || std::none_of(now->stickers.begin(),now->stickers.end(),[&](const auto& value){return value.id==id;})){if(error)error->setText("This sticker is no longer available.");return;}if(*expected){(**expected).stickers=now->stickers;(**expected).random_sticker_id=now->random_sticker_id;(**expected).catalog_state=now->catalog_state;}draft->sticker_id=id;refresh();chooser->accept();});QObject::connect(page,&QDialog::finished,chooser,[chooser]{if(chooser)chooser->reject();});auto* catalogTimer=new QTimer(chooser);catalogTimer->setInterval(200);QObject::connect(catalogTimer,&QTimer::timeout,chooser,[provider,actor,current,chooser,catalog,populate,list]{if(!current()){list->clear();if(chooser)chooser->reject();return;}auto now=desktop_ui::preview_business_intro(*provider,actor);if(!now){list->clear();if(chooser)chooser->reject();return;}if(now->revision!=catalog->revision){*catalog=*now;populate();}});catalogTimer->start();present_dialog(picker.dialog);
+        });
+        dialog->beforeLeave=[valid,provider,expected,draft,error,refresh] {if(!valid())return true;if(!*expected || *draft==(**expected).intro)return true;auto result=desktop_ui::preview_update_business_intro(*provider,**expected,*draft);if(!result.ack.ok){if(result.snapshot)*expected=result.snapshot;error->setText(qstr(result.ack.error_message));refresh();return false;}*expected=result.snapshot;return true;};
+        auto* ownerTimer=new QTimer(dialog);ownerTimer->setInterval(100);QObject::connect(ownerTimer,&QTimer::timeout,dialog,[valid,page,preview]{if(!valid()){preview->setContent({}, {}, {});if(page)page->reject();}});ownerTimer->start();
+        dialog->setAccessibleDescription("Source Intro draft/live preview with provider-supplied sticker frames. Full shared media packs/playback, production persistence and physical/global visual acceptance pending.");present_dialog(dialog);title->setFocus();return dialog;
     }
 
     struct NativeBusinessLinksContext {
@@ -27571,15 +28099,15 @@ protected:
 
     QDialog* show_business_chat_link_editor(const std::shared_ptr<NativeBusinessLinksContext>& state,std::optional<desktop_ui::PreviewBusinessChatLink> original={}) {
         if(!state || !state->valid()) return nullptr;
-        auto sheet=native_settings_sheet(original ? QStringLiteral("Edit Chat Link") : QStringLiteral("New Chat Link"),"businessChatLinkEditorModal",460); sheet.dialog->resize(364,460); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog);
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel(original ? "lng_chat_link_edit_title" : "lng_chat_link_new_title"),"businessChatLinkEditorModal",460); sheet.dialog->resize(364,460); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog);
         auto expected=std::make_shared<std::optional<desktop_ui::PreviewBusinessChatLinksSnapshot>>(state->snapshot); const auto valid=[state,page] { return page && page->isVisible() && state->valid(); };
-        native_settings_help(sheet.body,QStringLiteral("Set the text visitors see in their message field."));
-        auto* field=new NativePollInput(QStringLiteral("Preset message"),-1,76,180); field->setObjectName("businessChatLinkMessage"); field->setMaximumLength(*expected ? (*expected)->message_limit : 4096); field->setFormattingEnabled(true); field->setPrivateMimeFormattingEnabled(true); field->setQuoteObjectsEnabled(true); if(original) field->setRichState(original->message); field->formattingContextValid=valid; auto cursor=field->textCursor(); cursor.movePosition(QTextCursor::End); field->setTextCursor(cursor);
+        native_settings_help(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_link_description"));
+        auto* field=new NativePollInput(desktop_ui::nativeBusinessLabel("lng_chat_link_placeholder"),-1,76,180); field->setObjectName("businessChatLinkMessage"); field->setMaximumLength(*expected ? (*expected)->message_limit : 4096); field->setFormattingEnabled(true); field->setPrivateMimeFormattingEnabled(true); field->setQuoteObjectsEnabled(true); if(original) field->setRichState(original->message); field->formattingContextValid=valid; auto cursor=field->textCursor(); cursor.movePosition(QTextCursor::End); field->setTextCursor(cursor);
         field->submitForModifiers=[](Qt::KeyboardModifiers modifiers) { const bool ctrl=modifiers&(Qt::ControlModifier|Qt::MetaModifier),shift=modifiers&Qt::ShiftModifier,enter=QSettings().value("chat/send_on_enter",true).toBool(); return !(modifiers&Qt::AltModifier) && ((ctrl&&shift) || (ctrl&&!enter) || (!ctrl&&!shift&&enter)); };
         auto* emoji=new NativeFieldEmojiToggle(); emoji->setObjectName("businessChatLinkEmoji"); emoji->setAccessibleName("Choose emoji"); emoji->setFixedSize(30,30); auto* messageRow=new QHBoxLayout(); messageRow->setContentsMargins(22,8,12,8); messageRow->addWidget(field,1); messageRow->addWidget(emoji,0,Qt::AlignTop); sheet.body->addLayout(messageRow); field->setEmojiButton(emoji);
-        auto* name=new NativeFloatingLineEdit(); name->setObjectName("businessChatLinkName"); name->setPlaceholderText(QStringLiteral("Link name")); name->setText(original ? original->title : QString()); auto* nameRow=new QHBoxLayout(); nameRow->setContentsMargins(22,6,22,8); nameRow->addWidget(name); sheet.body->addLayout(nameRow);
+        auto* name=new NativeFloatingLineEdit(); name->setObjectName("businessChatLinkName"); name->setPlaceholderText(desktop_ui::nativeBusinessLabel("lng_chat_link_name")); name->setText(original ? original->title : QString()); auto* nameRow=new QHBoxLayout(); nameRow->setContentsMargins(22,6,22,8); nameRow->addWidget(name); sheet.body->addLayout(nameRow);
         field->submitted=[name] { name->setFocus(); }; field->changed=[page,field,initial=original ? original->message : NativeRichTextState{}] { if(page) page->setProperty("nativeBlockBackdropDismiss",field->appliedRichState()!=initial); };
-        ensure_modal_host(); auto* selector=new NativePollEmojiSelector(sheet.dialog,modal_host_,[this,valid,page] { return valid() && modal_host_->activeDialog()==page; },[this] { QStringList result; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) result.push_back(token); return result; },[this](const QString& token) { remember_recent_composer_token(token); }); selector->bind(field,emoji);
+        ensure_modal_host(); auto* selector=new NativePollEmojiSelector(sheet.dialog,modal_host_,[this,valid,page] { return valid() && modal_host_->activeDialog()==page; },[this] { QStringList result; for(const auto& token:recent_composer_tokens_) if(!token.startsWith('[')) result.push_back(token); return result; },[this](const QString& token) { remember_recent_composer_token(token); }); selector->setKeywordSearchProvider(native_emoji_keyword_provider()); selector->bind(field,emoji);
         auto* error=new QLabel(); error->setObjectName("businessChatLinkError"); error->setWordWrap(true); error->setContentsMargins(22,6,22,6); sheet.body->addWidget(error); sheet.body->addStretch();
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(12,8,12,10); actions->addStretch(); auto* cancel=new QPushButton("Cancel"); cancel->setObjectName("businessChatLinkCancel"); auto* save=new QPushButton("Save"); save->setObjectName("businessChatLinkSave"); for(auto* button:{cancel,save}) { button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } sheet.body->addLayout(actions); save->setEnabled(expected->has_value());
         const auto submit=[this,state,page,valid,expected,original,field,name,error,save] {
@@ -27587,7 +28115,7 @@ protected:
             desktop_ui::PreviewBusinessChatLinkMutation request; request.operation=original ? desktop_ui::PreviewBusinessChatLinkOperation::Update : desktop_ui::PreviewBusinessChatLinkOperation::Create; request.id=original ? original->id : std::string(); request.title=name->text().trimmed(); request.message=field->appliedRichState();
             save->setEnabled(false); const auto result=mutate_business_link(*state,**expected,std::move(request)); if(!valid()) return;
             if(!result.ack.ok) { if(result.snapshot) *expected=result.snapshot; const bool missing=result.ack.error_code=="business_link_missing" || (original && result.snapshot && std::none_of(result.snapshot->links.begin(),result.snapshot->links.end(),[&](const auto& link) { return link.id==original->id; })); error->setText(missing ? QString("This chat link was deleted.") : qstr(result.ack.error_message)); save->setEnabled(!missing && expected->has_value()); return; }
-            state->snapshot=result.snapshot; if(state->refresh) state->refresh(); page->accept(); show_native_toast(QStringLiteral("Chat link saved."),state->page);
+            state->snapshot=result.snapshot; if(state->refresh) state->refresh(); page->accept(); show_native_toast(desktop_ui::nativeBusinessLabel("lng_chat_link_saved"),state->page);
         };
         QObject::connect(save,&QPushButton::clicked,page,submit); QObject::connect(name,&QLineEdit::returnPressed,page,submit); QObject::connect(cancel,&QPushButton::clicked,page,&QDialog::reject);
         sheet.dialog->setAccessibleDescription("Edit the preset message and title for this chat link."); present_dialog(sheet.dialog); field->setFocus(); return sheet.dialog;
@@ -27598,31 +28126,31 @@ protected:
         auto* menu=new QMenu(state->page); menu->setObjectName("businessChatLinkMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); configure_telegram_menu(menu);
         const auto stillCurrent=[this,state,id,url=link->url] { const auto current=current_business_chat_link(state,id); return current && current->url==url; };
         const auto add=[&](const QString& text,const QString& icon,std::function<void()> action) { auto* result=menu->addAction(line_icon(icon,24,native_settings_body_ink()),text); QObject::connect(result,&QAction::triggered,state->page,[state,stillCurrent,action] { if(state->valid() && stillCurrent()) action(); }); return result; };
-        add("Copy Link","copy",[this,state,link] { QApplication::clipboard()->setText(qstr(link->url)); show_native_toast(QStringLiteral("Chat link copied."),state->page); });
-        add("Share Link","share",[this,state,link,stillCurrent] { auto owner=std::make_shared<NativeInvitePageContext>(); owner->page=state->page; owner->provider=state->provider; owner->valid=state->valid; desktop_ui::PreviewInviteLink share; share.id=link->id; share.url=link->url; show_invite_share_dialog(owner,share,stillCurrent); });
-        add("QR Code","qrcode",[this,state,link,stillCurrent] { auto qr=std::make_shared<NativePeerQrState>(); qr->link=qstr(link->url); qr->title=QStringLiteral("Chat Link QR Code"); qr->about=QStringLiteral("Scan this code to open the chat link."); show_native_peer_qr_dialog(qr,[state,stillCurrent] { return state->valid() && stillCurrent(); },"businessChatLinkQrModal"); });
+        add("Copy Link","copy",[this,state,link] { QApplication::clipboard()->setText(qstr(link->url)); show_native_toast(desktop_ui::nativeBusinessLabel("lng_chat_link_copied"),state->page); });
+        add("Share Link","share",[this,state,link,stillCurrent] { auto owner=std::make_shared<NativeInvitePageContext>(); owner->page=state->page; owner->provider=state->provider; owner->valid=state->valid; desktop_ui::PreviewInviteLink share; share.id=link->id; share.url=link->url; show_invite_share_dialog(owner,share,stillCurrent,desktop_ui::nativeBusinessLabel("lng_chat_link_copied")); });
+        add("QR Code","qrcode",[this,state,link,stillCurrent] { auto qr=std::make_shared<NativePeerQrState>(); qr->link=qstr(link->url); qr->title=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_title"); qr->about=desktop_ui::nativeBusinessLabel("lng_chat_link_qr_about"); show_native_peer_qr_dialog(qr,[state,stillCurrent] { return state->valid() && stillCurrent(); },"businessChatLinkQrModal"); });
         add("Edit","edit",[this,state,id] { const auto current=current_business_chat_link(state,id); if(current) { state->snapshot=load_business_links(*state); show_business_chat_link_editor(state,current); } });
         add("Delete","delete",[this,state,id] {
             auto expected=load_business_links(*state); if(!expected) return;
-            auto* box=new NativeMessageDialog(this,{},QStringLiteral("Delete this chat link? It will stop opening for customers."),QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel",true); box->setObjectName("businessChatLinkDeleteModal"); box->setAttribute(Qt::WA_DeleteOnClose); const QPointer<NativeMessageDialog> page(box);
+            auto* box=new NativeMessageDialog(this,{},desktop_ui::nativeBusinessLabel("lng_chat_link_delete_sure"),QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel",true); box->setObjectName("businessChatLinkDeleteModal"); box->setAttribute(Qt::WA_DeleteOnClose); const QPointer<NativeMessageDialog> page(box);
             box->setConfirmationHandler([this,state,id,expected,page] { if(!page || !state->valid()) { if(page) page->reject(); return; } desktop_ui::PreviewBusinessChatLinkMutation request; request.operation=desktop_ui::PreviewBusinessChatLinkOperation::Delete; request.id=id; const auto result=mutate_business_link(*state,*expected,std::move(request)); if(!state->valid()) return; if(!result.ack.ok) { page->setErrorMessage(qstr(result.ack.error_message)); return; } state->snapshot=result.snapshot; if(state->refresh) state->refresh(); page->accept(); }); present_dialog(box);
         }); menu->popup(position);
     }
 
     QDialog* show_native_business_links() {
-        auto sheet=native_settings_sheet(QStringLiteral("Chat Links"),"businessChatLinksModal",620); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog); const auto provider=client_; const auto actor=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_chat_links_title"),"businessChatLinksModal",620); sheet.body->setSizeConstraint(QLayout::SetMinimumSize); const QPointer<QDialog> page(sheet.dialog); const auto provider=client_; const auto actor=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
         auto state=std::make_shared<NativeBusinessLinksContext>(); state->page=page; state->provider=provider; state->actor=actor; state->valid=[this,page,provider,actor,scope,generation] { return page && page->isVisible() && !shutting_down_ && provider && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_; };
-        sheet.body->addWidget(desktop_ui::nativeBusinessCover("writing",QStringLiteral("Create a link that opens a chat with a preset message.")));
-        auto* create=native_settings_row(sheet.body,QStringLiteral("Create Link"),{},"add"); create->setObjectName("businessChatLinkCreate"); create->setEnabled(false);
+        sheet.body->addWidget(desktop_ui::nativeBusinessCover("chat_link",desktop_ui::nativeBusinessLabel("lng_chat_links_about")));
+        auto* create=native_settings_row(sheet.body,desktop_ui::nativeBusinessLabel("lng_chat_links_create_link"),{},"add"); create->setObjectName("businessChatLinkCreate"); create->setEnabled(false);
         auto* list=new NativeConversationList(); list->setObjectName("businessChatLinksList"); list->setFixedHeight(0); list->setPeerListStyle(true); list->setItemDelegate(new ContactsDelegate(list)); list->setSelectionMode(QAbstractItemView::SingleSelection); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); sheet.body->addWidget(list);
         auto* footer=new QLabel(); footer->setObjectName("businessChatLinksPersonal"); footer->setWordWrap(true); footer->setContentsMargins(22,10,22,12); footer->setTextFormat(Qt::RichText); footer->setTextInteractionFlags(Qt::TextBrowserInteraction); footer->setOpenExternalLinks(false); sheet.body->addWidget(footer);
         auto* error=new QLabel(); error->setObjectName("businessChatLinksError"); error->setWordWrap(true); error->setContentsMargins(22,8,22,8); sheet.body->addWidget(error); sheet.body->addStretch(); const std::weak_ptr<NativeBusinessLinksContext> weak(state);
         state->refresh=[this,weak,list,footer,error,create] { const auto state=weak.lock(); if(!state || !state->valid()) return; state->snapshot=load_business_links(*state); state->page->setProperty("businessChatLinksKnown",state->snapshot.has_value()); const auto selected=list->currentItem() ? list->currentItem()->data(Qt::UserRole).toString() : QString(); QPointer<QScrollArea> scroll; for(auto* candidate:state->page->findChildren<QScrollArea*>()) if(candidate->widget() && candidate->widget()->isAncestorOf(list)) { scroll=candidate; break; } const int offset=scroll ? scroll->verticalScrollBar()->value() : 0; const auto restorePosition=qScopeGuard([weak,list,selected,scroll,offset] { for(int i=0;i<list->count();++i) if(list->item(i)->data(Qt::UserRole).toString()==selected) { list->setCurrentRow(i); break; } if(scroll) QTimer::singleShot(0,scroll,[weak,scroll,offset] { if(auto state=weak.lock(); state && state->valid() && scroll) scroll->verticalScrollBar()->setValue(offset); }); }); list->clear(); error->clear(); if(!state->snapshot) { list->setFixedHeight(0); footer->clear(); create->setEnabled(false); error->setText("Chat links are unavailable for this account service."); return; }
             const auto& snapshot=*state->snapshot; create->setVisible(int(snapshot.links.size())<snapshot.limit); create->setEnabled(true);
-            for(const auto& link:snapshot.links) { const auto clicks=link.clicks ? QString::number(link.clicks)+(link.clicks==1 ? " click" : " clicks") : QStringLiteral("No clicks"); const auto title=link.title.isEmpty() ? qstr(link.url) : link.title; const auto detail=link.message.text.isEmpty() ? clicks : link.message.text+QString::fromUtf8(" \xc2\xb7 ")+clicks; auto* item=new QListWidgetItem(QIcon(line_icon("link",32,native_settings_body_ink())),title+"\n"+detail,list); item->setData(Qt::UserRole,qstr(link.id)); item->setSizeHint(QSize(0,60)); }
-            list->setFixedHeight(int(snapshot.links.size())*60); QStringList anchors; for(const auto& url:snapshot.personal_links) anchors.push_back("<a href=\""+url.toHtmlEscaped()+"\">"+url.toHtmlEscaped()+"</a>"); footer->setText(anchors.isEmpty() ? QString() : QStringLiteral("Your profile link is {links}.").toHtmlEscaped().replace("{links}",anchors.join(" or "))); state->page->setProperty("businessChatLinksCount",int(snapshot.links.size())); state->page->setProperty("businessChatLinksLimit",snapshot.limit);
+            for(const auto& link:snapshot.links) { const auto clicks=link.clicks ? QString::number(link.clicks)+(link.clicks==1 ? " click" : " clicks") : desktop_ui::nativeBusinessLabel("lng_chat_links_no_clicks"); const auto title=link.title.isEmpty() ? qstr(link.url) : link.title; const auto detail=link.message.text.isEmpty() ? clicks : link.message.text+QString::fromUtf8(" \xc2\xb7 ")+clicks; auto* item=new QListWidgetItem(QIcon(line_icon("link",32,native_settings_body_ink())),title+"\n"+detail,list); item->setData(Qt::UserRole,qstr(link.id)); item->setSizeHint(QSize(0,60)); }
+            list->setFixedHeight(int(snapshot.links.size())*60); QStringList anchors; for(const auto& url:snapshot.personal_links) anchors.push_back("<a href=\""+url.toHtmlEscaped()+"\">"+url.toHtmlEscaped()+"</a>"); footer->setText(anchors.isEmpty() ? QString() : desktop_ui::nativeBusinessLabel("lng_chat_links_footer").toHtmlEscaped().replace("{links}",anchors.join(" or "))); state->page->setProperty("businessChatLinksCount",int(snapshot.links.size())); state->page->setProperty("businessChatLinksLimit",snapshot.limit);
         };
-        QObject::connect(footer,&QLabel::linkActivated,page,[this,state](const QString& url) { if(!state->valid() || !state->snapshot) return; for(const auto& value:state->snapshot->personal_links) if(QUrl(value)==QUrl(url)) { QApplication::clipboard()->setText(value); show_native_toast(QStringLiteral("Chat link copied."),state->page); return; } });
+        QObject::connect(footer,&QLabel::linkActivated,page,[this,state](const QString& url) { if(!state->valid() || !state->snapshot) return; for(const auto& value:state->snapshot->personal_links) if(QUrl(value)==QUrl(url)) { QApplication::clipboard()->setText(value); show_native_toast(desktop_ui::nativeBusinessLabel("lng_chat_link_copied"),state->page); return; } });
         QObject::connect(create,&QPushButton::clicked,page,[this,state] { if(!state->valid() || !state->snapshot) return; if(!state->snapshot->premium) { show_native_promo_feature_preview("business_links"); return; } show_business_chat_link_editor(state); });
         QObject::connect(list,&QListWidget::itemClicked,page,[this,state,list](QListWidgetItem* item) { if(item) show_business_chat_link_menu(state,str(item->data(Qt::UserRole).toString()),list->viewport()->mapToGlobal(list->visualItemRect(item).center())); });
         list->setContextMenuPolicy(Qt::CustomContextMenu); QObject::connect(list,&QListWidget::customContextMenuRequested,page,[this,state,list](QPoint at) { if(auto* item=list->itemAt(at)) show_business_chat_link_menu(state,str(item->data(Qt::UserRole).toString()),list->viewport()->mapToGlobal(at)); });
@@ -27731,6 +28259,38 @@ protected:
         return sheet.dialog;
     }
 
+    QDialog* show_native_business_location() {
+        if (uses_project_backend()) return show_project_business_location();
+        auto sheet=native_settings_sheet(desktop_ui::nativeBusinessLabel("lng_location_title"),"businessLocationModal",460); sheet.body->addWidget(desktop_ui::nativeBusinessCover("phone",desktop_ui::nativeBusinessLabel("lng_location_fallback"))); sheet.body->addStretch(); sheet.dialog->setProperty("businessMapSupported",false);
+        sheet.dialog->setAccessibleDescription("Source map-unavailable branch. No map SDK/config adapter is present. Full address/map editing and mobile location support remain unverified."); present_dialog(sheet.dialog); return sheet.dialog;
+    }
+
+    bool apply_native_business_sponsored(QPointer<QWidget> panel,
+        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
+        const std::string& actor,const std::string& scope,bool premium,std::optional<bool> value,
+        const QString& error={}) {
+        QWidget* owner=panel;while(owner&&!dynamic_cast<desktop_ui::NativePremiumPage*>(owner))owner=owner->parentWidget();
+        if(!panel||!owner||!owner->isVisible()||shutting_down_||provider!=client_
+            ||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
+        panel->setVisible(premium);panel->setProperty("businessSponsoredPremium",premium);panel->setProperty("businessSponsoredKnown",value.has_value());
+        auto* pending=panel->findChild<QLabel*>("businessSponsoredPending");auto* ready=panel->findChild<QWidget*>("businessSponsoredReady");
+        pending->setText(error.isEmpty()?desktop_ui::nativePromoSourceLabel("lng_contacts_loading"):error);pending->setVisible(!value);ready->setVisible(value.has_value());
+        auto* toggle=panel->findChild<QPushButton*>("businessSponsoredToggle");toggle->setEnabled(premium&&value.has_value());
+        if(value){const QSignalBlocker blocked(toggle);toggle->setChecked(*value);panel->setProperty("businessSponsoredValue",*value);}
+        return true;
+    }
+
+    bool apply_native_business_status(QPointer<desktop_ui::NativePremiumPage> page,
+        const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,
+        const std::string& actor,const std::string& scope,const backend::AccountFeaturesResult& result) {
+        if(!page||page->mode()!=desktop_ui::NativePremiumPage::Mode::Business||!page->isVisible()||shutting_down_
+            ||provider!=client_||generation!=session_generation_||actor!=store_.current_user_id()||scope!=store_.account_scope())return false;
+        if(!result.ok||result.user_id!=actor){page->setAccessibleDescription("Business account status unavailable.");return false;}
+        page->setSubscribed(result.premium);page->setProperty("premiumStatusKnown",true);page->setProperty("premiumSubscribed",result.premium);page->setAccessibleDescription({});
+        apply_native_business_sponsored(page->findChild<QWidget*>("businessSponsoredPanel"),provider,generation,actor,scope,result.premium,std::nullopt,"Sponsored message settings are unavailable on this server.");
+        return true;
+    }
+
     QDialog* show_native_business_page() {
         auto* dialog=new QDialog(this);dialog->setObjectName("businessModal");dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setWindowTitle(desktop_ui::nativePromoSourceLabel("lng_business_title"));dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
@@ -27745,7 +28305,7 @@ protected:
         page->featureRequested=[this,valid,page=QPointer<desktop_ui::NativePremiumPage>(page)](const QString& id){
             if(!valid())return;
             if(id=="folder_tags"||(!page->property("premiumSubscribed").toBool()&&id!="business_bots")){show_native_promo_feature_preview(id);return;}
-            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}if(id=="business_intro"){show_project_business_intro();return;}if(id=="business_location"){show_project_business_location();return;}show_native_toast("These Business settings are unavailable.",page);
+            page->setProperty("businessEditorRequested",id);if(id=="business_hours"){show_native_business_hours_page();return;}if(id=="greeting_message"||id=="away_message"){show_native_business_automation(id=="away_message");return;}if(id=="quick_replies"){show_native_business_replies(page->property("premiumSubscribed").toBool());return;}if(id=="business_links"){show_native_business_links();return;}if(id=="business_location"){show_native_business_location();return;}if(id=="business_intro"){show_native_business_intro();return;}if(id=="business_bots"){show_native_business_bots();return;}show_native_toast("These Business settings are unavailable.",page);
         };
         auto* sponsored=new QWidget();sponsored->setObjectName("businessSponsoredPanel");auto* rows=new QVBoxLayout(sponsored);rows->setContentsMargins(0,0,0,0);rows->setSpacing(0);rows->addWidget(new NativeSettingsDivider());
         auto* pending=new NativeSourceTextLabel(desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"windowSubTextFg",13,false,sponsored);pending->setObjectName("businessSponsoredPending");pending->setWordWrap(true);pending->setContentsMargins(22,8,22,8);rows->addWidget(pending);
@@ -29413,6 +29973,33 @@ protected:
             label->setToolTip(text);
             return;
         }
+        if(client_) if(const auto value=desktop_ui::preview_emoji_status(*client_,store_.current_user_id())) {
+            for(const auto& entry:value->entries) if(entry.id==value->selected_id) {
+                text=entry.glyph+" "+entry.label;
+                if(value->until_seconds) text+=" · "+QLocale().toString(QDateTime::fromSecsSinceEpoch(value->until_seconds),QLocale::ShortFormat);
+            }
+        }
+        label->setToolTip(text);
+    }
+
+    void show_emoji_status_duration(QDialog* owner,std::function<bool(int)> apply) {
+        auto* dialog=new QDialog(this); dialog->setObjectName("emojiStatusDurationModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(320);
+        auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
+        auto* heading=new NativeSettingsTitle("Set Status for..."); heading->setContentsMargins(24,0,24,0); heading->setFixedHeight(48); root->addWidget(heading);
+        const QVector<int> values={900,1800,3600,7200,10800,14400,28800,43200,86400,172800,259200,604800,1209600,2678400,5356800,8035200};
+        QStringList phrases; for(int seconds:values) phrases.push_back(native_mute_duration_label(seconds));
+        auto* drum=new NativeBirthdayDrum(); drum->setObjectName("emojiStatusDurationDrum"); drum->setAccessibleName("Set Status for"); drum->setItems(phrases,0); drum->setFixedHeight(200); root->addWidget(drum);
+        auto* footer=new QHBoxLayout(); footer->setContentsMargins(6,10,10,10); footer->addStretch();
+        auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Set Status"); save->setObjectName("emojiStatusDurationSave"); cancel->setObjectName("emojiStatusDurationCancel");
+        for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); footer->addWidget(button); } root->addLayout(footer);
+        const QPointer<QDialog> parent(owner),page(dialog);
+        QObject::connect(owner,&QDialog::finished,dialog,&QDialog::reject);
+        QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
+        QObject::connect(save,&QPushButton::clicked,dialog,[parent,page,drum,values,apply] {
+            if(!parent || !page) return;
+            if(apply(values[drum->index()])) { if(page) page->accept(); if(parent) parent->accept(); }
+        });
+        dialog->resize(320,302); present_dialog(dialog);
     }
 
     void show_project_emoji_status() {
@@ -29518,28 +30105,65 @@ protected:
 
     void update_emoji_status_from_dialog() {
         if (uses_project_backend()) { show_project_emoji_status(); return; }
-        if (!client_) {
-            statusBar()->showMessage("Emoji Status requires login", 2200);
-            return;
-        }
-        bool ok = false;
-        const QString status = get_text(
-            this, "Emoji Status", "Status", QLineEdit::Normal, QStringLiteral("✨"), &ok);
-        if (!ok || status.trimmed().isEmpty()) return;
-        auto client = client_;
-        const std::string emoji = str(status.trimmed());
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, emoji] {
-            const auto result = client->account_features_update(emoji, "", "", "", "");
-            QMetaObject::invokeMethod(qApp, [this, result, window_guard, client] {
-                if (!window_guard || client_ != client) return;
-                if (!result.ok) {
-                    statusBar()->showMessage("Emoji Status failed: "
-                        + qstr(result.error_code + " " + result.error_message), 3200);
-                    return;
-                }
-                statusBar()->showMessage("Emoji Status saved: " + qstr(result.emoji_status), 2400);
-            }, Qt::QueuedConnection);
-        }).detach();
+        const auto provider=client_; const auto actor=store_.current_user_id(),scope=store_.account_scope(); const auto generation=session_generation_;
+        auto state=std::make_shared<std::optional<desktop_ui::PreviewEmojiStatusSnapshot>>(provider ? desktop_ui::preview_emoji_status(*provider,actor) : std::nullopt);
+        if(*state && !state->value().premium && state->value().selected_id.empty()) { show_native_promo_feature_preview("emoji_status"); return; }
+        auto sheet=native_settings_sheet("Emoji Status","emojiStatusPickerModal",340);
+        const QPointer<QDialog> page(sheet.dialog);
+        const auto valid=[this,page,provider,actor,scope,generation] {
+            return page && page->isVisible() && provider==client_ && actor==store_.current_user_id() && scope==store_.account_scope() && generation==session_generation_;
+        };
+        auto* error=new QLabel(); error->setObjectName("emojiStatusError"); error->setWordWrap(true); error->setTextFormat(Qt::PlainText); error->setContentsMargins(22,10,22,10);
+        auto* search=new QLineEdit(); search->setObjectName("emojiStatusSearch"); search->setPlaceholderText("Search Emoji"); search->setClearButtonEnabled(true); sheet.body->addWidget(search);
+        auto* gridWidget=new QWidget(); auto* grid=new QGridLayout(gridWidget); grid->setContentsMargins(16,8,16,8); grid->setSpacing(0); sheet.body->addWidget(gridWidget);
+        auto* clear=new NativeSettingsRow("Remove Status"); clear->setObjectName("emojiStatusClear"); clear->setTrailingChevron(false); sheet.body->addWidget(clear); sheet.body->addWidget(error); sheet.body->addStretch();
+        auto buttons=std::make_shared<QVector<QPointer<QToolButton>>>();
+        const auto refresh=[state,buttons,clear,search] {
+            const bool available=state->has_value(); clear->setEnabled(available && !state->value().selected_id.empty()); search->setEnabled(available);
+            for(auto button:*buttons) if(button) { const QSignalBlocker blocker(button); button->setEnabled(available); button->setChecked(available && button->property("statusId").toString()==qstr(state->value().selected_id)); }
+        };
+        const auto apply=[this,page,valid,provider,actor,state,refresh,error](const std::string& id,int duration) {
+            if(!valid()) { if(page) page->reject(); return false; }
+            if(!provider || !*state) return false;
+            if(!id.empty() && !state->value().premium) { show_native_promo_feature_preview("emoji_status"); return false; }
+            const auto fresh=desktop_ui::preview_emoji_status(*provider,actor);
+            if(!fresh) { *state=std::nullopt; refresh(); error->setText("Emoji status is unavailable for this account."); return false; }
+            const auto result=desktop_ui::preview_update_emoji_status(*provider,state->value(),id,duration ? fresh->now_seconds+duration : 0);
+            *state=desktop_ui::preview_emoji_status(*provider,actor); refresh();
+            error->setText(result.ok ? QString() : qstr(result.error_message));
+            if(result.ok) {
+                refresh_drawer_emoji_status();
+                show_native_toast(id.empty() ? "Emoji status removed." : "Emoji status set.");
+            }
+            return result.ok;
+        };
+        if(*state) {
+            int index=0;
+            for(const auto& entry:state->value().entries) {
+                auto* button=new QToolButton(); button->setObjectName("emojiStatusChoice_"+qstr(entry.id)); button->setProperty("statusId",qstr(entry.id)); button->setAccessibleName(entry.label); button->setToolTip(entry.label); button->setCheckable(true); button->setAutoRaise(true); button->setFocusPolicy(Qt::StrongFocus); button->setFixedSize(40,40);
+                button->setIcon(QIcon(desktop_assets::native_emoji_pixmap(entry.glyph,28,devicePixelRatioF()))); button->setIconSize({28,28}); grid->addWidget(button,index/8,index%8); ++index; buttons->push_back(button);
+                QObject::connect(button,&QToolButton::clicked,sheet.dialog,[page,apply,id=entry.id] { if(apply(id,0) && page) page->accept(); });
+                button->setContextMenuPolicy(Qt::CustomContextMenu);
+                QObject::connect(button,&QToolButton::customContextMenuRequested,sheet.dialog,[this,page,valid,button,apply,id=entry.id](const QPoint& point) {
+                    if(!valid()) { if(page) page->reject(); return; }
+                    QMenu menu(this); menu.setObjectName("emojiStatusDurationMenu"); configure_telegram_menu(&menu);
+                    for(int seconds:{3600,28800,86400,604800}) {
+                        auto* action=menu.addAction("Set Status for "+native_mute_duration_label(seconds),[page,apply,id,seconds] { if(apply(id,seconds) && page) page->accept(); }); action->setObjectName("emojiStatusFor_"+QString::number(seconds));
+                    }
+                    auto* custom=menu.addAction("Custom",[this,page,valid,apply,id] { if(valid()) show_emoji_status_duration(page,[apply,id](int seconds) { return apply(id,seconds); }); }); custom->setObjectName("emojiStatusForCustom");
+                    menu.exec(button->mapToGlobal(point));
+                });
+            }
+        } else error->setText("Emoji status is unavailable for this account.");
+        QObject::connect(clear,&QPushButton::clicked,sheet.dialog,[page,apply] { if(apply({},0) && page) page->accept(); });
+        QObject::connect(search,&QLineEdit::textChanged,sheet.dialog,[buttons](const QString& query) { for(auto button:*buttons) if(button) button->setVisible(button->accessibleName().contains(query.trimmed(),Qt::CaseInsensitive)); });
+        auto* timer=new QTimer(sheet.dialog); timer->setInterval(1000);
+        QObject::connect(timer,&QTimer::timeout,sheet.dialog,[page,valid,provider,actor,state,refresh,error] {
+            if(!valid()) { if(page) page->reject(); return; }
+            const auto fresh=provider ? desktop_ui::preview_emoji_status(*provider,actor) : std::nullopt;
+            if(!fresh || !*state || fresh->revision!=state->value().revision) { *state=fresh; refresh(); if(!fresh) error->setText("Emoji status is unavailable for this account."); }
+        }); timer->start();
+        refresh(); present_dialog(sheet.dialog);
     }
 
     void publish_story_from_dialog(std::function<void()> refreshed = {}) {
@@ -30375,7 +30999,7 @@ protected:
         auto* fieldWrap=new QWidget(); fieldWrap->setProperty("nativeGiftBackground","transparent"); auto* fieldLayout=new QVBoxLayout(fieldWrap); fieldLayout->setContentsMargins(20,15,20,11); auto* field=new NativeGiftMessageField(fieldWrap); fieldLayout->addWidget(field); body->addWidget(fieldWrap);
         configure_rich_input(field->editor(),false,[this,context,page=QPointer<NativeGiftDialog>(dialog)] {return page && page->isVisible() && gift_context_valid(context);});
         field->editor()->setFormattingTagsSubset({"**","__","^^","~~","||"});
-        ensure_modal_host();auto* anchor=field->emojiButton();auto* emojiPanel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);emojiPanel->setObjectName("giftMessageEmojiPanel");emojiPanel->setEmbedded(true);emojiPanel->setHoverEnabled(true);emojiPanel->setFieldAnchor(anchor,NativeEmojiPanel::FieldPlacement::Above);
+        ensure_modal_host();auto* anchor=field->emojiButton();auto* emojiPanel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);emojiPanel->setKeywordSearchProvider(native_emoji_keyword_provider());emojiPanel->setObjectName("giftMessageEmojiPanel");emojiPanel->setEmbedded(true);emojiPanel->setHoverEnabled(true);emojiPanel->setFieldAnchor(anchor,NativeEmojiPanel::FieldPlacement::Above);
         const auto emojiValid=[this,context,page=QPointer<NativeGiftDialog>(dialog),editor=QPointer<NativeTaggedTextEdit>(field->editor()),button=QPointer<QToolButton>(anchor)] {return page&&page->isVisible()&&editor&&editor->isVisible()&&editor->isEnabled()&&button&&button->isVisible()&&page->isAncestorOf(editor)&&page->isAncestorOf(button)&&gift_context_valid(context)&&modal_host_&&modal_host_->activeDialog()==page;};
         emojiPanel->setSelectionGuard(emojiValid);emojiPanel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
         connect(dialog,&QDialog::finished,emojiPanel,&QWidget::hide);connect(dialog,&QObject::destroyed,emojiPanel,&QObject::deleteLater);
@@ -32678,321 +33302,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         page=show_auto_download_dialog(Source::Group);settle();auto newer=saved;newer.rule(Source::Group).setLimit(Type::Photo,Settings::Megabyte);newer.save(settings,scope);row(page,"autoDownloadSave")->click();require(active()==page&&native_auto_download_preferences().toJson()==newer.toJson(),"old form overwrote newer settings");capture(page,"auto-download-newer-settings-runtime");close();
         if(auto* current=active())current->reject();settle();
         std::cout<<"[ok] actual automatic-media-download source rows/toggles/320box/limits/Save-Cancel/hidden-types/exceptions/sourcefilter/keyboard-search/stale-session-account/newer-settings guards\n";
-    }
-
-    void check_preview_media_probes() {
-        const auto require = [](bool ok, const char* message) {
-            if (!ok) {
-                throw std::runtime_error(message);
-            }
-        };
-        const auto settle = [] {
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            qApp->processEvents();
-        };
-        VoiceCapture recorder;
-        require(recorder.start(true) && !recorder.setPreviewLevel(.5f),
-                "Ordinary recording accepted monitor fixture input");
-        const auto wave = recorder.stop(false);
-        require(wave.startsWith("RIFF") && wave.mid(8, 4) == "WAVE", "Default voice recording behavior changed");
-        require(recorder.start_level_monitor(true), "Level-only monitor failed to start");
-        for (int i = 0; i < 10000; ++i) {
-            require(recorder.setPreviewLevel(.75f), "Level-only sample rejected");
-        }
-        require(std::abs(recorder.takeLevel() - .75f) < .0001f && recorder.takeLevel() == 0.f,
-                "Shared audio parser peak/reset failed");
-        require(!recorder.setPreviewLevel(std::numeric_limits<float>::quiet_NaN()), "NaN microphone fixture accepted");
-        require(recorder.stop(false).isEmpty(), "Level-only monitor retained audio/WAV");
-        require(recorder.start(true) && recorder.start_level_monitor(true) && recorder.stop(false).isEmpty(),
-                "Monitor mode switch retained recording");
-        require(recorder.start_level_monitor(true) && recorder.failPreviewMonitor("Fixture microphone denied") &&
-                    !recorder.active() && recorder.error() == "Fixture microphone denied",
-                "Monitor error cleanup failed");
-        require(recorder.start_level_monitor(true) && recorder.error().isEmpty(), "Monitor error retry failed");
-        recorder.stop(true);
-        QPointer<VoiceCapture> destroyed_monitor = new VoiceCapture(this);
-        require(destroyed_monitor->start_level_monitor(true), "The destruction monitor could not start");
-        QObject::connect(destroyed_monitor, &VoiceCapture::activeChanged, this, [&destroyed_monitor](bool active) {
-            if (!active) {
-                delete destroyed_monitor.data();
-            }
-        });
-        require(destroyed_monitor->failPreviewMonitor("Fixture capture failure") && !destroyed_monitor,
-                "Monitor error cleanup retained a destroyed owner");
-        QPointer<VoiceCapture> destroyed_recording = new VoiceCapture(this);
-        require(destroyed_recording->start(true), "The mode-change destruction fixture could not start");
-        QObject::connect(destroyed_recording, &VoiceCapture::activeChanged, this, [&destroyed_recording](bool active) {
-            if (!active) {
-                delete destroyed_recording.data();
-            }
-        });
-        require(!destroyed_recording->start_level_monitor(true) && !destroyed_recording,
-                "Monitor mode change used a destroyed recording owner");
-        QPointer<desktop_ui::NativeCameraPreview> destroyed_camera = new desktop_ui::NativeCameraPreview(true, this);
-        require(destroyed_camera->start("preview-camera"), "The destruction camera could not start");
-        QObject::connect(destroyed_camera, &desktop_ui::NativeCameraPreview::activeChanged, this,
-                         [&destroyed_camera](bool active) {
-                             if (!active) {
-                                 delete destroyed_camera.data();
-                             }
-                         });
-        require(destroyed_camera->failPreview("Fixture camera failure") && !destroyed_camera,
-                "Camera error cleanup used a destroyed owner");
-        QPointer<desktop_ui::NativeCameraPreview> destroyed_frame = new desktop_ui::NativeCameraPreview(true, this);
-        require(destroyed_frame->start("preview-camera"), "The frame destruction fixture could not start");
-        QObject::connect(destroyed_frame, &desktop_ui::NativeCameraPreview::frameChanged, this, [&destroyed_frame] {
-            delete destroyed_frame.data();
-        });
-        QImage destruction_frame(16, 16, QImage::Format_RGB32);
-        destruction_frame.fill(Qt::blue);
-        require(!destroyed_frame->setPreviewFrame(destruction_frame) && !destroyed_frame,
-                "A delivered camera frame used a destroyed preview owner");
-        desktop_ui::NativeCameraPreview realCamera(false);
-        QImage frame(640, 480, QImage::Format_RGB32);
-        frame.fill(QColor("#2266aa"));
-        {
-            QPainter painter(&frame);
-            painter.fillRect(320, 0, 320, 480, QColor("#aa4422"));
-        }
-        require(!realCamera.setPreviewFrame(frame) && !realCamera.failPreview("Denied"),
-                "Fixture hooks accepted a real camera context");
-        const auto originalProvider = client_;
-        const auto originalGeneration = session_generation_;
-        const auto originalCall = native_call_window_;
-        auto* originalVoice = voice_capture_;
-        const QStringList keys = {"media/playback_device", "media/capture_device", "media/call_playback_device",
-                                  "media/call_capture_device", "media/camera_device"};
-        QMap<QString, QVariant> previous;
-        for (const auto& key : keys) {
-            previous[key] = QSettings().value(key);
-            QSettings().remove(key);
-        }
-        using Kind = desktop_ui::NativeMediaDeviceKind;
-        auto* model = media_device_model();
-        const auto inputs = model->devices(Kind::Capture), cameras = model->devices(Kind::Camera);
-        const auto restore = qScopeGuard([&] {
-            if (modal_host_) {
-                modal_host_->dismissAll();
-            }
-            native_call_window_ = originalCall;
-            voice_capture_ = originalVoice;
-            model->setPreviewDevices(Kind::Capture, inputs);
-            model->setPreviewDevices(Kind::Camera, cameras);
-            for (auto it = previous.begin(); it != previous.end(); ++it) {
-                if (it.value().isValid()) {
-                    QSettings().setValue(it.key(), it.value());
-                } else {
-                    QSettings().remove(it.key());
-                }
-            }
-            client_ = originalProvider;
-            session_generation_ = originalGeneration;
-        });
-        if (modal_host_) {
-            modal_host_->dismissAll();
-        }
-        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), store_.current_user_id());
-        ++session_generation_;
-        const auto page = [&] {
-            auto* active = modal_host_->activeDialog();
-            require(active && active->objectName() == "mediaPreferencesModal", "Active media sheet missing");
-            return active;
-        };
-        const auto tick = [&] {
-            auto* timer = page()->findChild<QTimer*>("mediaProbeTimer");
-            require(timer, "Media probe timer missing");
-            require(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
-                    "Media probe timer did not execute");
-        };
-        show_media_preferences_dialog();
-        settle();
-        tick();
-        auto* sheet = page();
-        auto* microphone = sheet->findChild<VoiceCapture*>("mediaMicrophoneMonitor");
-        auto* camera = sheet->findChild<desktop_ui::NativeCameraPreview*>("mediaCameraPreview");
-        auto* meter = static_cast<NativeSettingsLevelMeter*>(sheet->findChild<QWidget*>("mediaMicrophoneLevel"));
-        require(microphone && camera && microphone->active() && camera->active() && meter && meter->level() == 0,
-                "Media local probes not connected");
-        require(microphone->setPreviewLevel(.625f), "Media monitor fixture sample rejected");
-        tick();
-        require(std::abs(meter->level() - .625) < .0001 && sheet->property("mediaMicrophoneActive").toBool(),
-                "Actual meter did not consume microphone level");
-        require(camera->setPreviewFrame(frame) && camera->frame() == frame && camera->heightForWidth(320) == 240,
-                "Camera frame or source preview geometry missing");
-        const auto image = camera->grab().toImage();
-        require(!image.isNull() && image.pixelColor(image.width() * 3 / 4, image.height() / 2).red() >
-                                       image.pixelColor(image.width() / 4, image.height() / 2).red(),
-                "Actual camera widget did not paint frame");
-        settle();
-        QLabel* otherSection = nullptr;
-        for (auto* label : sheet->findChildren<QLabel*>()) {
-            if (label->text() == "Other settings") {
-                otherSection = label;
-            }
-        }
-        require(otherSection, "Media Other settings section locator missing");
-        if (auto* container = sheet->findChild<QWidget*>("mediaCameraPreviewWrap")) {
-            std::cerr << "[camera-layout] camera_y=" << camera->mapTo(sheet, QPoint()).y()
-                      << " camera_h=" << camera->height() << " camera_w=" << camera->width()
-                      << " wrap_y=" << container->mapTo(sheet, QPoint()).y() << " wrap_h=" << container->height()
-                      << " other_y=" << (otherSection ? otherSection->mapTo(sheet, QPoint()).y() : -1)
-                      << " body_h=" << container->parentWidget()->height()
-                      << " body_min=" << container->parentWidget()->minimumHeight()
-                      << " body_hint=" << container->parentWidget()->minimumSizeHint().height() << std::endl;
-        }
-        if (!args_.smoke_save_dir.empty()) {
-            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-layout-diagnostic-runtime.png"));
-        }
-        require(otherSection &&
-                    otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y(),
-                "Camera frame overlaps subsequent settings after layout settled");
-        const auto sectionY = otherSection->mapTo(sheet, QPoint()).y();
-        require(camera->setPreviewFrame(frame), "Repeated camera frame rejected");
-        settle();
-        require(otherSection->mapTo(sheet, QPoint()).y() == sectionY, "Same-size camera frame changed page geometry");
-        sheet->resize(360, sheet->height());
-        settle();
-        require(otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y() &&
-                    camera->height() == camera->heightForWidth(camera->width()),
-                "Narrow camera preview overlaps settings or has wrong source height");
-        sheet->resize(392, sheet->height());
-        settle();
-        for (auto* scroll : sheet->findChildren<QScrollArea*>()) {
-            if (scroll->widget() && scroll->widget()->isAncestorOf(camera)) {
-                scroll->ensureWidgetVisible(camera, 0, 0);
-            }
-        }
-        settle();
-        if (!args_.smoke_save_dir.empty()) {
-            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-probes-runtime.png"));
-        }
-        const auto choose = [&](const char* rowName, const QByteArray& id) {
-            page()->findChild<QPushButton*>(rowName)->click();
-            auto* picker = modal_host_->activeDialog();
-            require(picker && picker->objectName() == "mediaDevicePickerModal", "Probe device picker missing");
-            QRadioButton* choice = nullptr;
-            for (auto* radio : picker->findChildren<QRadioButton*>("mediaDeviceOption")) {
-                if (radio->property("mediaDeviceId").toByteArray() == id &&
-                    !radio->property("mediaDeviceInactive").toBool()) {
-                    choice = radio;
-                }
-            }
-            require(choice, "Probe device option missing");
-            choice->click();
-            settle();
-            tick();
-        };
-        choose("mediaCaptureDevice", "preview-usb-microphone");
-        require(QSettings().value("media/capture_device").toByteArray() == "preview-usb-microphone" &&
-                    microphone->active(),
-                "Mic device selection not consumed by monitor");
-        choose("mediaCameraDevice", "preview-usb-camera");
-        require(camera->deviceId() == "preview-usb-camera" && camera->frame().isNull() && camera->active(),
-                "Camera did not retarget and discard previous device frame");
-        require(camera->setPreviewFrame(frame), "Retargeted camera rejected fixture frame");
-        require(microphone->failPreviewMonitor("Fixture microphone denied"), "Mic failure fixture rejected");
-        tick();
-        require(!microphone->active() &&
-                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("microphone denied"),
-                "Microphone denial not visible/stopped");
-        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
-        require(microphone->active() && sheet->findChild<QLabel*>("mediaProbeStatus")->text().isEmpty(),
-                "Microphone Retry failed");
-        require(camera->failPreview("Fixture camera busy"), "Camera failure fixture rejected");
-        tick();
-        require(!camera->active() && camera->frame().isNull() &&
-                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("camera busy"),
-                "Camera error leaked old frame or not visible");
-        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
-        require(camera->active() && camera->error().isEmpty(), "Camera Retry failed");
-        model->setPreviewDevices(Kind::Capture, {{"preview-microphone", "Built-in Microphone"}});
-        tick();
-        require(microphone->active() &&
-                    page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "Default",
-                "Microphone hotplug not reflected");
-        model->setPreviewDevices(Kind::Capture, inputs);
-        tick();
-        require(page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "USB Microphone",
-                "Microphone reconnect selection lost");
-        {
-            QMainWindow occupancy;
-            native_call_window_ = &occupancy;
-            tick();
-            require(!microphone->active() && !camera->active() && camera->frame().isNull() && meter->level() == 0,
-                    "Call occupancy did not suspend previews");
-            native_call_window_ = originalCall;
-        }
-        tick();
-        require(microphone->active() && camera->active(), "Preview did not resume after call occupancy");
-#ifdef TELEGRAM_NATIVE_CALL_AUDIO
-        const auto capture_options = conference_window_options();
-        require(bool(capture_options.prepare_media_capture), "Conference capture preparation is missing");
-        capture_options.prepare_media_capture();
-        require(!microphone->active() && !camera->active() && meter->level() == 0,
-                "Conference capture preparation did not stop existing Settings probes");
-        tick();
-        require(microphone->active() && camera->active(), "Idle probes could not resume after capture preparation");
-#endif
-        {
-            QMainWindow conference;
-            conference.setObjectName("conferenceWindow");
-            conference.show();
-            tick();
-            require(!microphone->active() && !camera->active(), "Conference occupancy did not suspend Settings probes");
-        }
-        tick();
-        require(microphone->active() && camera->active(), "Settings probes did not resume after the conference closed");
-        {
-            VoiceCapture occupancy;
-            require(occupancy.start(true), "Voice occupancy fixture failed");
-            voice_capture_ = &occupancy;
-            tick();
-            require(!microphone->active() && !camera->active(), "Voice recording did not suspend probes");
-            voice_capture_ = originalVoice;
-            occupancy.stop(true);
-        }
-        tick();
-        require(microphone->active() && camera->active(), "Probe resume after voice recording failed");
-        sheet->hide();
-        tick();
-        require(!microphone->active() && !camera->active(), "Hidden sheet kept capture active");
-        sheet->show();
-        tick();
-        require(microphone->active() && camera->active(), "Visible sheet did not resume probes");
-        const QPointer<VoiceCapture> closedMicrophone(microphone);
-        const QPointer<desktop_ui::NativeCameraPreview> closedCamera(camera);
-        sheet->reject();
-        settle();
-        require((!closedMicrophone || !closedMicrophone->active()) && (!closedCamera || !closedCamera->active()),
-                "Closed media sheet leaked capture");
-        show_media_preferences_dialog();
-        settle();
-        tick();
-        sheet = page();
-        sheet->findChild<QPushButton*>("mediaCaptureDevice")->click();
-        auto* stale = modal_host_->activeDialog();
-        require(stale && stale->objectName() == "mediaDevicePickerModal", "Stale media picker missing");
-        const auto before = QSettings().value("media/capture_device");
-        ++session_generation_;
-        for (auto* radio : stale->findChildren<QRadioButton*>("mediaDeviceOption")) {
-            if (radio->property("mediaDeviceId").toByteArray() == "preview-microphone") {
-                radio->click();
-                break;
-            }
-        }
-        settle();
-        require(QSettings().value("media/capture_device") == before && !first_top_level("mediaDevicePickerModal"),
-                "Stale media picker changed new account preferences");
-        if (auto* oldPage = qobject_cast<QDialog*>(first_top_level("mediaPreferencesModal"))) {
-            auto* timer = oldPage->findChild<QTimer*>("mediaProbeTimer");
-            QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
-        }
-        settle();
-        require(!first_top_level("mediaPreferencesModal"), "Stale media page kept capture context alive");
-        std::cout << "[ok] actual local media nonretaining shared-parser "
-                     "levels/reset/no-WAV/default-recording/mode/error; camera fixture isolation/frame paint/source "
-                     "bound/retarget/error-retry; sheet device/hotplug/call-voice suspension/hide-resume/close/stale "
-                     "picker-owner cleanup; no physical hardware or RTC acceptance\n";
     }
 
     void check_preview_media_preferences() {
@@ -36087,6 +36396,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto blurred=desktop_ui::native_media_spoiler_blur(image); const QByteArray data(reinterpret_cast<const char*>(blurred.constBits()),blurred.sizeInBytes());
                 require(QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex()==value.sha && blurred.devicePixelRatio()==value.dpr,"spoiler blur differs from original kernel golden pixels/DPR");
             }
+            // This existing branch verifies retention when optional sends are unavailable.
+            require(desktop_ui::preview_set_attachment_send_options(*client_,false),"Media options unavailable fixture missing");
+            const auto restoreOptions=qScopeGuard([&]{desktop_ui::preview_set_attachment_send_options(*client_,true);});
             const auto baseline=count(); const auto photoPath=temporary.filePath("media-options-large.png"); QImage original(1600,900,QImage::Format_RGB32); original.fill(QColor(25,145,190)); { QPainter painter(&original); painter.fillRect(QRect(700,0,200,900),Qt::yellow); } require(original.save(photoPath),"media options fixture creation failed");
             auto prepared=prepare_desktop_file(photoPath); require(bool(prepared),"media options preparation failed"); prepared->as_document=false; composer_->setText("Media options caption"); show_prepared_files({*prepared}); settle(); page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal")); require(page && page->highQualityOption() && !page->highQuality(),"source original-size HD eligibility/default missing");
             const auto action=[&](QMenu* menu,const QString& text) -> QAction* { if(menu) for(auto* candidate:menu->actions()) if(candidate->text()==text) return candidate; return nullptr; };
@@ -36154,7 +36466,118 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_composer_mime();
         check_preview_video_covers();
         check_preview_folder_drop();
+        {
+            // Failed first / successful last must keep the failed file's effective caption.
+            store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));render_store();
+            PreparedDesktopFile broken;broken.name="failed-first-caption.txt";broken.path=broken.name;broken.mime="application/octet-stream";broken.source_mime=broken.mime;broken.group_files=false;broken.caption="First retry caption";
+            auto good=broken;good.name="last-good-caption.txt";good.path=good.name;good.content=client_files::PreparedFileContent::fromBytes("valid last payload");
+            ComposerSnapshot draft;draft.text="Delivered last caption";draft.rich.text=draft.text;
+            compose_stashes_.insert(qstr(peer),ComposeStash{draft,false,{broken,good}});refresh_compose_stash();
+            require(send_compose_stash(),"Reverse partial-caption fixture did not submit");
+            require(wait([&]{return attachment_uploads_==0&&compose_stashes_.contains(qstr(peer))&&!compose_stashes_.value(qstr(peer)).sending;}),"Reverse partial-caption completion missing");
+            require(compose_stashes_.value(qstr(peer)).files.size()==1&&compose_stashes_.value(qstr(peer)).draft.text=="First retry caption","Failed-first file lost effective caption after successful last file");
+            compose_stashes_.clear();refresh_compose_stash();
+        }
+        check_preview_media_stash_options();
+        check_preview_media_sheet_options();
+        check_preview_sticker_send_options();
+        check_preview_download_tasks();
+        check_preview_export_settings();
         std::cout << "[ok ] source document confirmation geometry/caption/Cancel,filename hit/CtrlO/per-file caption Cancel+Save/rename/Add/batch ACK,kept newer draft,peer/scope rejection,thumbnail/backdrop/Escape,order delete-last,file Stash/swap/restore/partial retry/request token/100limit and existing chunk route\n";
+    }
+
+    void check_preview_export_settings(){
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedPicker=export_directory_picker_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{++session_generation_;if(native_export_panel_)native_export_panel_->reject();if(modal_host_)modal_host_->dismissAll();export_directory_picker_=savedPicker;client_=savedClient;store_=savedStore;session_generation_=savedGeneration;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);});
+        client_=desktop_ui::make_preview_backend(client_->conversation_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","export-settings");++session_generation_;const auto peer=savedStore.selected_conversation_id();store_.clear();store_.set_account_scope("export-settings-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));render_store();apply_composer_snapshot({});composer_->setText("Preserve export composer");
+        const auto generation=session_generation_;const auto key=native_export_settings_key();desktop_ui::ExportSettingsSmokeActions actions;actions.output=qstr(args_.smoke_save_dir);
+        actions.advanced=[this]()->QDialog*{show_native_advanced_page();return modal_host_?modal_host_->activeDialog():nullptr;};actions.panel=[this]{return native_export_panel_.data();};actions.reactivate=[this]{show_native_export_panel();};actions.close=[this]{if(native_export_panel_)native_export_panel_->reject();if(modal_host_)modal_host_->dismissAll();};
+        actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[this,generation]{session_generation_=generation;};actions.setPicker=[this](desktop_ui::ExportSettingsSmokeActions::Picker picker){export_directory_picker_=std::move(picker);};actions.preference=[key]{return QSettings().value(key);};actions.restorePreference=[key](QVariant value){QSettings settings;if(value.isValid())settings.setValue(key,value);else settings.remove(key);settings.sync();};
+        actions.messageCount=[this]{int result=0;for(const auto& peer:client_->conversation_sync().conversations)result+=int(peer.messages.size());return result;};actions.actor=[this]{return qstr(store_.account_scope())+"/"+qstr(store_.current_user_id());};actions.composer=[this]{return composer_->text();};actions.layered=[this]{return native_export_panel_&&modal_host_&&modal_host_->containsDialog(native_export_panel_.data());};
+        desktop_ui::run_export_settings_smoke(actions);
+    }
+
+    void check_preview_download_tasks() {
+        if(!findChildren<QObject*>("attachmentDownloadRequest").isEmpty())throw std::runtime_error("Download task fixture started with live request");
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedSaveEnabled=save_attachment_->isEnabled();
+        const auto savedIndexPath=local_download_test_index_,savedSystem=download_test_system_,savedTemporary=download_test_temp_parent_;auto savedIndex=std::move(local_download_index_);
+        const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();local_download_index_.reset();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;local_download_test_index_=savedIndexPath;download_test_system_=savedSystem;download_test_temp_parent_=savedTemporary;local_download_index_=std::move(savedIndex);conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);save_attachment_->setEnabled(savedSaveEnabled);});
+        client_=desktop_ui::make_preview_backend(client_->conversation_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","download-tasks");++session_generation_;
+        const auto peer=savedStore.selected_conversation_id();store_.clear();store_.set_account_scope("download-tasks-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));apply_composer_snapshot({});
+        const auto generation=session_generation_;const auto saved=std::make_shared<int>(0);desktop_ui::DownloadTasksSmokeActions actions;actions.window=this;actions.output=qstr(args_.smoke_save_dir);actions.peer=qstr(peer);
+        actions.start=[this,peer,saved](QString attachment,QString message,QString forced){save_attachment(attachment,forced,peer,forced.isEmpty()?telegram_like::client::downloads::SaveIntent::Download:telegram_like::client::downloads::SaveIntent::SaveAs,message,[saved](QString){++*saved;});const auto active=download_tasks_.active(download_task_owner(client_,session_generation_,store_.current_user_id(),store_.account_scope()));return active.isEmpty()?QString():active.front().id;};
+        actions.open=[this]()->QDialog*{show_native_downloads_manager();return download_manager_?download_manager_->page.data():nullptr;};actions.pane=[this]()->desktop_ui::NativeDownloadsPane*{return download_manager_?download_manager_->view.data():nullptr;};
+        actions.setIndex=[this](QString path){local_download_test_index_=std::move(path);local_download_index_.reset();};actions.setLocations=[this](QString system,QString temporary){download_test_system_=std::move(system);download_test_temp_parent_=std::move(temporary);};actions.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();refresh_native_downloads_manager();};
+        actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[this,generation]{session_generation_=generation;save_attachment_->setEnabled(true);refresh_native_downloads_manager();};actions.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty();};actions.savedCount=[saved]{return *saved;};actions.historyCount=[this]{return int(telegram_like::client::downloads::history_rows(local_download_index(),download_owner_key()).size());};
+        actions.toast=[this]{return native_toast_->text();};
+        desktop_ui::run_download_tasks_smoke(client_,actions);
+    }
+
+    void check_preview_sticker_send_options() {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedUploads=attachment_uploads_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();if(native_emoji_popup_)detach_emoji_selector(true);client_=savedClient;store_=savedStore;session_generation_=savedGeneration;attachment_uploads_=savedUploads;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);});
+        client_=desktop_ui::make_preview_backend(client_->conversation_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","sticker-send-options");++session_generation_;
+        const auto peer=savedStore.selected_conversation_id();const auto anchor=client_->send_message(peer,"Sticker send reply anchor");if(!anchor.ok)throw std::runtime_error("Sticker option reply seed failed");
+        store_.clear();store_.set_account_scope("sticker-send-options-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));render_store();apply_composer_snapshot({});
+        std::optional<telegram_like::client::backend::MessageSendOptions> observed;const auto observe=[this,peer,&observed]{for(const auto& room:store_.conversation_view())if(room.conversation_id==peer)for(const auto& message:room.messages)if(message.delivery_state=="pending")observed=telegram_like::client::backend::MessageSendOptions{message.reply_to_message_id,message.silent,message.scheduled_at_ms};};
+        const auto connection=connect(messages_->model(),&QAbstractItemModel::modelReset,this,observe);const auto disconnect=qScopeGuard([&]{QObject::disconnect(connection);});
+        const auto generation=session_generation_;desktop_ui::StickerSendSmokeActions actions;actions.window=this;actions.output=qstr(args_.smoke_save_dir);actions.peer=qstr(peer);actions.reply=qstr(anchor.message_id);
+        actions.open=[this,&observed](QString caption,QString reply)->QWidget*{observed.reset();ComposerSnapshot draft;draft.text=caption;draft.rich.text=caption;draft.mode=reply.isEmpty()?QString():QStringLiteral("Reply");draft.target=reply;apply_composer_snapshot(draft);show_emoji_sticker_panel(false);return native_emoji_popup_.data();};
+        actions.dateDialog=[this]()->QDialog*{return dynamic_cast<QDialog*>(first_top_level("scheduleMediaModal"));};actions.date=[this]{auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMediaModal"));return page?page->collect():qint64(0);};actions.submitDate=[this]{if(auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleMediaModal")))page->submitButton()->click();};
+        actions.close=[this]{if(modal_host_)modal_host_->dismissAll();if(native_emoji_popup_)native_emoji_popup_->hide();};actions.invalidate=[this]{++session_generation_;};actions.restore=[this,generation]{session_generation_=generation;};
+        actions.capability=[this](bool enabled){if(!desktop_ui::preview_set_attachment_send_options(*client_,enabled))throw std::runtime_error("Sticker options isolated capability fixture refused");};actions.setComposer=[this](QString value){composer_->setText(value);};actions.composer=[this]{return composer_->text();};actions.replyTarget=[this]{return composer_reply_target_id_;};actions.pendingOptions=[&observed]{return observed;};actions.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();};
+        actions.busy=[this]{return attachment_uploads_!=0;};
+        desktop_ui::run_sticker_send_options_smoke(client_,actions);
+    }
+
+    void check_preview_media_sheet_options() {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedUploads=attachment_uploads_;
+        const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;attachment_uploads_=savedUploads;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);});
+        client_=desktop_ui::make_preview_backend(client_->conversation_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","media-sheet-options");++session_generation_;
+        const auto peer=savedStore.selected_conversation_id();const auto anchor=client_->send_message(peer,"Media sheet reply anchor");if(!anchor.ok)throw std::runtime_error("Media sheet reply seed failed");
+        store_.clear();store_.set_account_scope("media-sheet-options-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));render_store();apply_composer_snapshot({});
+        const auto generation=session_generation_;desktop_ui::MediaSheetSmokeActions actions;actions.window=this;actions.output=qstr(args_.smoke_save_dir);actions.peer=qstr(peer);actions.reply=qstr(anchor.message_id);
+        actions.sheet=[this]()->QDialog*{return dynamic_cast<QDialog*>(first_top_level("sendFilesModal"));};
+        actions.open=[this](QByteArray bytes,QString caption,QString reply)->QDialog*{ComposerSnapshot draft;draft.text=caption;draft.rich.text=caption;draft.mode=reply.isEmpty()?QString():QStringLiteral("Reply");draft.target=reply;apply_composer_snapshot(draft);PreparedDesktopFile file;file.path=file.name="sheet-options.bin";file.mime=file.source_mime="application/octet-stream";file.group_files=false;file.content=client_files::PreparedFileContent::fromBytes(std::move(bytes));return show_prepared_files({file}).data();};
+        actions.menu=[this]()->QMenu*{auto* page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));if(!page)return nullptr;show_prepared_send_menu(page,page->mapToGlobal(QPoint(40,40)));for(auto* menu:page->findChildren<QMenu*>("sendFilesSendMenu"))if(menu->isVisible())return menu;return nullptr;};
+        actions.dateDialog=[this]()->QDialog*{return dynamic_cast<QDialog*>(first_top_level("sendFilesScheduleModal"));};
+        actions.date=[this]{auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal"));return page?page->collect():qint64(0);};
+        actions.submitDate=[this]{if(auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("sendFilesScheduleModal")))page->submitButton()->click();};
+        actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};
+        actions.capability=[this](bool enabled){if(!desktop_ui::preview_set_attachment_send_options(*client_,enabled))throw std::runtime_error("Isolated sheet capability fixture refused");};
+        actions.invalidate=[this]{++session_generation_;};actions.restore=[this,generation]{session_generation_=generation;};actions.busy=[this]{return attachment_uploads_!=0;};actions.composer=[this]{return composer_->text();};actions.setComposer=[this](QString value){composer_->setText(value);};
+        actions.caption=[this]{auto* page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));return page?page->captionField()->editor()->toPlainText():QString();};
+        actions.payload=[this]{auto* page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));return page&&!page->files().empty()?page->files()[0].content.read():QByteArray();};
+        actions.pendingOptions=[this,peer]()->std::optional<telegram_like::client::backend::MessageSendOptions>{for(const auto& room:store_.conversation_view())if(room.conversation_id==peer)for(const auto& message:room.messages)if(message.delivery_state=="pending")return telegram_like::client::backend::MessageSendOptions{message.reply_to_message_id,message.silent,message.scheduled_at_ms};return {};};
+        desktop_ui::run_media_sheet_options_smoke(client_,actions);
+    }
+
+    void check_preview_media_stash_options() {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();
+        const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedUploads=attachment_uploads_;
+        const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();for(auto* menu:findChildren<QMenu*>("composeStashMenu"))menu->close();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;attachment_uploads_=savedUploads;compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(savedDraft);});
+        client_=desktop_ui::make_preview_backend(client_->conversation_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","media-stash-options");++session_generation_;
+        const auto peer=savedStore.selected_conversation_id();const auto anchor=client_->send_message(peer,"Media stash reply anchor");if(!anchor.ok)throw std::runtime_error("Media stash reply seed failed");
+        store_.clear();store_.set_account_scope("media-stash-options-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));compose_stashes_.clear();scheduled_stashes_.clear();render_store();apply_composer_snapshot({});composer_->setText("Keep live media composer");
+        const auto generation=session_generation_;desktop_ui::MediaStashSmokeActions actions;actions.window=this;actions.output=qstr(args_.smoke_save_dir);actions.peer=qstr(peer);actions.reply=qstr(anchor.message_id);
+        actions.seed=[this,peer](std::vector<desktop_ui::MediaStashFixtureFile> source,QString caption,QString reply){
+            std::vector<PreparedDesktopFile> files;for(const auto& value:source){PreparedDesktopFile file;file.path=value.name;file.name=value.name;file.mime="application/octet-stream";file.source_mime=file.mime;file.group_files=false;file.content=client_files::PreparedFileContent::fromBytes(value.bytes);file.caption=value.caption;file.silent_draft=value.silent;file.schedule_draft_ms=value.scheduled;files.push_back(std::move(file));}
+            ComposerSnapshot draft;draft.text=caption;draft.rich.text=caption;draft.mode=reply.isEmpty()?QString():QStringLiteral("Reply");draft.target=reply;compose_stashes_.insert(qstr(peer),ComposeStash{draft,false,std::move(files)});refresh_compose_stash();
+        };
+        actions.menu=[this]()->QMenu*{show_compose_stash_menu(mapToGlobal(QPoint(width()/2,height()/2)));const auto menus=findChildren<QMenu*>("composeStashMenu");for(auto i=menus.crbegin();i!=menus.crend();++i)if((*i)->isVisible())return *i;return nullptr;};
+        actions.dialog=[this]()->QDialog*{return dynamic_cast<QDialog*>(first_top_level("scheduleStashModal"));};
+        actions.date=[this]{auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleStashModal"));return page?page->collect():qint64(0);};
+        actions.submitDate=[this]{if(auto* page=dynamic_cast<NativeDateTimeDialog*>(first_top_level("scheduleStashModal")))page->submitButton()->click();};
+        actions.close=[this]{if(auto* page=dynamic_cast<QDialog*>(first_top_level("scheduleStashModal")))page->reject();for(auto* menu:findChildren<QMenu*>("composeStashMenu"))menu->close();};
+        actions.capability=[this](bool enabled){if(!desktop_ui::preview_set_attachment_send_options(*client_,enabled))throw std::runtime_error("Isolated media capability fixture refused");};
+        actions.invalidate=[this]{++session_generation_;};actions.restore=[this,generation]{session_generation_=generation;};
+        actions.repairPayload=[this,peer](QByteArray bytes){auto it=compose_stashes_.find(qstr(peer));if(it!=compose_stashes_.end()&&!it->files.empty())it->files.front().content=client_files::PreparedFileContent::fromBytes(std::move(bytes));};
+        actions.busy=[this]{return attachment_uploads_!=0;};actions.composer=[this]{return composer_->text();};actions.toast=[this]{return native_toast_->text();};
+        actions.state=[this,peer]{desktop_ui::MediaStashSmokeState state;const auto it=compose_stashes_.constFind(qstr(peer));if(it==compose_stashes_.cend())return state;state.exists=true;state.sending=it->sending;state.caption=it->draft.text;state.options.reply_to_message_id=it->draft.mode=="Reply"?str(it->draft.target):std::string();if(!it->files.empty()){const auto& file=it->files.front();state.name=file.name;state.bytes=file.content.read();state.options.silent=file.silent_draft;state.options.scheduled_at_ms=file.schedule_draft_ms;}return state;};
+        actions.pendingOptions=[this,peer]()->std::optional<telegram_like::client::backend::MessageSendOptions>{for(const auto& room:store_.conversation_view())if(room.conversation_id==peer)for(const auto& message:room.messages)if(message.delivery_state=="pending")return telegram_like::client::backend::MessageSendOptions{message.reply_to_message_id,message.silent,message.scheduled_at_ms};return {};};
+        desktop_ui::run_media_stash_options_smoke(client_,actions);
     }
 
     void check_preview_stash() {
@@ -36639,135 +37062,1265 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         std::cout << "[ok ] rich formats, source tags/weights/selection, undo-redo, quote/pre snapshots, Notes rules, kept drafts/Stash/attachment Cancel and plain transport guards\n";
     }
 
-    void check_preview_archive_placement() {
-        const auto require = [](bool condition, const char* text) {
-            if (!condition) {
-                throw std::runtime_error(text);
-            }
-        };
-        const auto room = std::find_if(store_.conversation_view().begin(), store_.conversation_view().end(),
-            [](const auto& conversation) { return conversation.conversation_id == "ref_service_telegram"; });
-        require(room != store_.conversation_view().end(), "archive placement fixture is missing");
-        const auto fixture = *room;
-        const auto original_store = store_;
-        const auto original_folder = sidebar_folder_;
-        QSettings settings;
-        const auto key = archive_preference_prefix() + "in_main_menu";
-        const auto original_setting = settings.value(key);
-        const auto restore = qScopeGuard([&] {
-            if (original_setting.isValid()) {
-                settings.setValue(key, original_setting);
-            } else {
-                settings.remove(key);
-            }
-            store_ = original_store;
-            set_sidebar_folder(original_folder);
-        });
-        settings.setValue(key, false);
-        store_.apply_conversation_flags(fixture.conversation_id, fixture.pinned, true, fixture.muted_until_ms);
-        set_sidebar_folder(SidebarFolder::All);
-        require(sidebar_archive_entry_->isVisible(), "the archive was missing from the chat list");
-        sidebar_archive_entry_->click();
-        require(sidebar_folder_ == SidebarFolder::Archived && sidebar_archive_entry_->text() == "Back to Chats",
-                "the archive entry did not open the archived chat list with a way back");
-        sidebar_archive_entry_->click();
-        require(sidebar_folder_ == SidebarFolder::All, "the archive return control did not restore the chat list");
+    void check_preview_drawer_accounts(){
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto settle=[](int ms=50){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const QString key="window/main_menu_accounts_shown";QSettings preferences;const bool existed=preferences.contains(key);const auto saved=preferences.value(key);const bool original=drawer_accounts_expanded_;
+        const auto close=[&]{if(account_drawer_layer_){auto* layer=static_cast<AccountDrawerLayer*>(account_drawer_layer_.data());layer->closeRequested();for(auto* animation:layer->findChildren<QAbstractAnimation*>("drawerSlideAnimation"))animation->setCurrentTime(animation->duration());settle();}require(!account_drawer_layer_&&!account_drawer_,"Drawer did not release owned overlay");};
+        const auto restore=qScopeGuard([&]{if(account_drawer_layer_){delete account_drawer_layer_.data();settle();}drawer_accounts_expanded_=original;if(existed)preferences.setValue(key,saved);else preferences.remove(key);preferences.sync();});
+        require(original==preferences.value(key,false).toBool(),"New window did not read saved account expansion");
+        const auto open=[&]{show_account_drawer();require(account_drawer_&&account_drawer_layer_,"Drawer missing");for(auto* animation:account_drawer_layer_->findChildren<QAbstractAnimation*>("drawerSlideAnimation"))animation->setCurrentTime(animation->duration());settle();};
+        open();auto* avatar=account_drawer_->findChild<QLabel*>("drawerAvatar");auto* action=account_drawer_->findChild<QToolButton*>("drawerAvatarButton");auto* accounts=account_drawer_->findChild<QWidget*>("drawerAccountSwitcher");auto* toggle=account_drawer_->findChild<QPushButton*>("drawerAccountSwitchRow");require(avatar&&action&&accounts&&toggle,"Drawer account controls missing");require(action->geometry()==avatar->geometry()&&!action->accessibleName().isEmpty()&&action->focusPolicy()!=Qt::NoFocus,"Avatar activation lost source bounds or accessibility");
+        const bool before=drawer_accounts_expanded_;const QPointF point=action->rect().center();QMouseEvent press(QEvent::MouseButtonPress,point,action->mapToGlobal(point.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QCoreApplication::sendEvent(action,&press);require(drawer_accounts_expanded_==before,"Avatar activated before release");QMouseEvent release(QEvent::MouseButtonRelease,point,action->mapToGlobal(point.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QCoreApplication::sendEvent(action,&release);settle();
+        require(drawer_accounts_expanded_!=before&&accounts->isVisible()==drawer_accounts_expanded_&&preferences.value(key).toBool()==drawer_accounts_expanded_,"Avatar did not toggle exactly once and persist account expansion");
+        const bool expanded=drawer_accounts_expanded_;close();open();accounts=account_drawer_->findChild<QWidget*>("drawerAccountSwitcher");action=account_drawer_->findChild<QToolButton*>("drawerAvatarButton");toggle=account_drawer_->findChild<QPushButton*>("drawerAccountSwitchRow");require(drawer_accounts_expanded_==expanded&&accounts->isVisible()==expanded,"Drawer reopen lost expansion");
+        action->setFocus();QKeyEvent down(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier),up(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier);QCoreApplication::sendEvent(action,&down);require(drawer_accounts_expanded_==expanded,"Avatar keyboard activated on press");QCoreApplication::sendEvent(action,&up);settle();require(drawer_accounts_expanded_!=expanded&&accounts->isVisible()==drawer_accounts_expanded_,"Avatar Space activation missing");
+        const bool priorArrow=drawer_accounts_expanded_;toggle->click();settle();require(drawer_accounts_expanded_!=priorArrow&&preferences.value(key).toBool()==drawer_accounts_expanded_,"Existing arrow path lost persistent toggle");
+        drawer_accounts_expanded_=true;close();open();require(account_drawer_->findChild<QWidget*>("drawerAccountSwitcher")->isVisible(),"Per-show settings reload overwrote forced fixture expansion");
+        if(!args_.smoke_save_dir.empty())account_drawer_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("drawer-functional-accounts-runtime.png"));close();
+        std::cout<<"[ok] actual drawer avatar mouse-release/Space/existing-arrow/single-toggle/persisted-boot/reopen/forced-state/restore; remaining archive gaps open\n";
+    }
 
-        const auto move_archive = [&](QPushButton* entry, const char* menu_name, const QString& label) {
-            const auto invoked = std::make_shared<bool>(false);
-            QTimer::singleShot(0, this, [this, invoked, menu_name, label] {
-                auto* menu = findChild<QMenu*>(menu_name);
-                if (!menu) {
-                    return;
-                }
-                const auto actions = menu->actions();
-                const auto move = std::find_if(actions.cbegin(), actions.cend(),
-                    [&](const auto* action) { return action->text() == label; });
-                if (move != actions.cend()) {
-                    *invoked = true;
-                    (*move)->trigger();
+    void check_preview_archive_settings() {
+        using Policy=desktop_ui::PreviewUnarchivePolicy;
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto provider=client_; const auto user=store_.current_user_id(); const auto originalGeneration=session_generation_;
+        const auto original=desktop_ui::preview_archive_settings(*provider,user);
+        require(original.has_value(),"Archive fixture missing");
+        const auto restore=qScopeGuard([&] {
+            if(modal_host_) modal_host_->dismissAll(); client_=provider; session_generation_=originalGeneration;
+            if(auto current=desktop_ui::preview_archive_settings(*provider,user)) (void)desktop_ui::preview_update_archive_settings(*provider,*current,original->policy,original->archive_and_mute);
+        });
+        require(!desktop_ui::preview_archive_settings(*provider,"different-account"),"Archive state leaked to another actor");
+        const auto reject=[&](desktop_ui::PreviewArchiveSettings expected,Policy policy) {
+            const auto before=desktop_ui::preview_archive_settings(*provider,user);
+            require(!desktop_ui::preview_update_archive_settings(*provider,expected,policy,false).ok,"Invalid archive mutation accepted");
+            require(desktop_ui::preview_archive_settings(*provider,user)==before,"Rejected archive edit partially mutated state");
+        };
+        auto invalid=*original; invalid.actor="different-account"; reject(invalid,Policy::None);
+        invalid=*original; invalid.account_scope+="-stale"; reject(invalid,Policy::None);
+        invalid=*original; ++invalid.revision; reject(invalid,Policy::None);
+        reject(*original,static_cast<Policy>(999));
+        require(desktop_ui::preview_update_archive_settings(*provider,*original,Policy::AnyUnmuted,false).ok,"Archive initial policy not set");
+        // Exercise the actual context-menu connection, not only the page helper.
+        show_account_drawer();
+        auto* archive=account_drawer_->findChild<QPushButton*>("drawerArchiveRow"); require(archive,"Archive drawer row missing");
+        bool routed=false;
+        QTimer::singleShot(0,this,[&] {
+            auto* menu=qobject_cast<QMenu*>(first_top_level("drawerArchiveContextMenu"));
+            if(!menu) return;
+            for(auto* action:menu->actions()) if(action->objectName()=="archiveOpenSettings") { routed=true; action->trigger(); break; }
+            menu->close();
+        });
+        QMetaObject::invokeMethod(archive,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(12,12)));
+        require(routed,"Archive settings context action not routed");
+        const auto page=[&] { return qobject_cast<QDialog*>(first_top_level("archiveSettingsModal")); };
+        const auto row=[&](const char* name) { auto* dialog=page(); return dialog ? dynamic_cast<NativeSettingsToggleRow*>(dialog->findChild<QWidget*>(name)) : nullptr; };
+        require(page() && !first_top_level("chatToolsModal"),"Archive settings opened wrong page");
+        auto* unmuted=row("archiveKeepUnmuted"); auto* folders=row("archiveKeepFolders"); auto* automatic=row("archiveAndMute");
+        require(unmuted && folders && automatic && !unmuted->toggleButton()->isChecked() && !folders->toggleButton()->isChecked(),"Archive AnyUnmuted state incorrect");
+        folders->click(); require(desktop_ui::preview_archive_settings(*provider,user)->policy==Policy::NotInFoldersUnmuted,"Folder archive policy not saved");
+        unmuted->click(); require(desktop_ui::preview_archive_settings(*provider,user)->policy==Policy::None && page()->findChild<QWidget*>("archiveFoldersSection")->isHidden(),"Always archive did not hide folders");
+        unmuted->click(); require(desktop_ui::preview_archive_settings(*provider,user)->policy==Policy::NotInFoldersUnmuted && !page()->findChild<QWidget*>("archiveFoldersSection")->isHidden(),"Always archive off lost folder policy");
+        folders->click(); require(desktop_ui::preview_archive_settings(*provider,user)->policy==Policy::AnyUnmuted,"Folder off policy wrong");
+        automatic->click(); require(desktop_ui::preview_archive_settings(*provider,user)->archive_and_mute,"Archive and Mute not saved");
+        page()->findChild<QPushButton*>("archiveSettingsDone")->click(); qApp->processEvents();
+        show_archive_settings_dialog(); require(row("archiveAndMute")->toggleButton()->isChecked(),"Archive page reopen lost policy");
+        auto current=desktop_ui::preview_archive_settings(*provider,user);
+        require(desktop_ui::preview_update_archive_settings(*provider,*current,Policy::None,true).ok,"External archive edit failed");
+        row("archiveKeepFolders")->click();
+        require(desktop_ui::preview_archive_settings(*provider,user)->policy==Policy::None && !page()->findChild<QLabel*>("archiveSettingsError")->text().isEmpty(),"Stale archive page overwrote newer settings");
+        const auto generation=session_generation_; ++session_generation_;
+        row("archiveKeepUnmuted")->click(); require(!page() || !page()->isVisible(),"Stale account archive page remained active"); session_generation_=generation;
+        client_=backend::make_backend();
+        require(!desktop_ui::preview_archive_settings(*client_,user),"Production fabricated archive policy");
+        require(!desktop_ui::preview_update_archive_settings(*client_,*original,Policy::None,true).ok,"Production fabricated archive ACK");
+        show_archive_settings_dialog();
+        require(page() && !row("archiveKeepUnmuted")->isEnabled() && !page()->findChild<QLabel*>("archiveSettingsError")->text().isEmpty() && page()->findChild<QWidget*>("archiveUnknownSection")->isHidden(),"Production archive unavailable state missing");
+        qApp->processEvents(); page()->layout()->activate();
+        auto* done=page()->findChild<QPushButton*>("archiveSettingsDone");
+        require(done && done->height()==34 && page()->rect().contains(QRect(done->mapTo(page(),QPoint()),done->size())),"Archive Done action clipped by layout");
+        if(!args_.smoke_save_dir.empty()) page()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("archive-settings-unavailable-runtime.png"));
+        std::cout<<"[ok] actual archive context route/three-state policy/visibility/reopen/Done/revision conflict/actor-scope-enum atomicity/stale account/production unavailable; preview settings only, server enforcement pending\n";
+    }
+
+    void check_preview_scale_recovery() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        QSettings prefs;
+        const QString modeKey="appearance/default_interface_scale",scaleKey="appearance/interface_scale";
+        const bool hadMode=prefs.contains(modeKey),hadScale=prefs.contains(scaleKey);
+        const auto oldMode=prefs.value(modeKey),oldScale=prefs.value(scaleKey);
+        const auto oldIntent=property("previewScaleRestartRequested"),oldFailure=property("previewScaleRestartFailure");
+        const bool wasQuitting=quitting_;
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto close=[&] { if(account_drawer_layer_) { delete account_drawer_layer_.data(); settle(); } };
+        const auto restore=qScopeGuard([&] {
+            close(); if(hadMode) prefs.setValue(modeKey,oldMode); else prefs.remove(modeKey);
+            if(hadScale) prefs.setValue(scaleKey,oldScale); else prefs.remove(scaleKey);
+            prefs.sync(); setProperty("previewScaleRestartRequested",oldIntent); setProperty("previewScaleRestartFailure",oldFailure); quitting_=wasQuitting;
+        });
+        close(); show_account_drawer();
+        auto* button=account_drawer_->findChild<QPushButton*>("drawerResetScaleButton");
+        require(button && !button->accessibleName().isEmpty(),"Scale recovery control missing");
+        const auto expect=[&](QSize size,bool visible) {
+            update_scale_recovery_button(button,QRect(QPoint(),size));
+            require(!button->isHidden()==visible,"Scale recovery logical boundary incorrect");
+        };
+        expect({380,480},false); expect({379,480},true); expect({380,479},true); expect({1920,1080},false);
+        auto* currentScreen=screen(); require(currentScreen && windowHandle(),"Scale recovery screen binding missing");
+        QMetaObject::invokeMethod(currentScreen,"availableGeometryChanged",Qt::DirectConnection,Q_ARG(QRect,QRect(0,0,379,480)));
+        require(!button->isHidden(),"Scale recovery did not observe screen geometry");
+        QMetaObject::invokeMethod(windowHandle(),"screenChanged",Qt::DirectConnection,Q_ARG(QScreen*,nullptr));
+        require(button->isHidden(),"Scale recovery retained missing screen");
+        QMetaObject::invokeMethod(currentScreen,"availableGeometryChanged",Qt::DirectConnection,Q_ARG(QRect,QRect(0,0,379,480)));
+        require(button->isHidden(),"Old screen observer was not disconnected");
+        QMetaObject::invokeMethod(windowHandle(),"screenChanged",Qt::DirectConnection,Q_ARG(QScreen*,currentScreen));
+        require(button->isHidden()==(currentScreen->availableGeometry().width()>=380 && currentScreen->availableGeometry().height()>=480),"New screen recovery state not initialized");
+        prefs.setValue(modeKey,false); prefs.setValue(scaleKey,175); prefs.sync();
+        setProperty("previewScaleRestartRequested",false); setProperty("previewScaleRestartFailure",true);
+        expect({379,480},true); button->click();
+        require(!prefs.value(modeKey).toBool() && prefs.value(scaleKey).toInt()==175 && !property("previewScaleRestartRequested").toBool() && !quitting_,"Failed scale restart did not preserve settings/process");
+        setProperty("previewScaleRestartFailure",false); button->click();
+        require(prefs.value(modeKey).toBool() && prefs.value(scaleKey).toInt()==100 && property("previewScaleRestartRequested").toBool() && !quitting_,"Scale reset did not save default mode or dry-run restart intent");
+        const auto parentScale=qgetenv("QT_SCALE_FACTOR"); const auto environment=scale_recovery_environment();
+        require(!environment.contains("QT_SCALE_FACTOR") && qgetenv("QT_SCALE_FACTOR")==parentScale,"Scale reset changed parent environment or retained child scale override");
+        require(!first_top_level("appearanceSettingsModal"),"Scale recovery still opens legacy Appearance");
+        std::cout<<"[ok] actual scale recovery logical380x480 boundaries/screen signal/reconnect/disconnect/default preferences/restart failure rollback/dry-run intent/child-only environment; no actual process restart or physical screen acceptance\n";
+    }
+
+    void check_preview_archive_routes() {
+        const auto require=[](bool ok,const char* text) { if(!ok) throw std::runtime_error(text); };
+        const auto settle=[](int ms=30) { QElapsedTimer timer; timer.start(); while(timer.elapsed()<ms) { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); } };
+        const auto closeDrawer=[&] { if(account_drawer_layer_) { delete account_drawer_layer_.data(); settle(); } };
+        const auto originalStore=store_; const auto originalProvider=client_; const auto originalGeneration=session_generation_;
+        const auto originalFolder=sidebar_folder_; const auto originalNativeFolder=selected_native_folder_; const auto originalFilter=chat_filter_->text();
+        closeDrawer(); if(modal_host_) modal_host_->dismissAll();
+        backend::SyncResult fixture; fixture.ok=true; fixture.full_snapshot=true;
+        for(const auto& id:std::array<const char*,3>{"archive_flow_target","archive_flow_other","archive_flow_current"}) {
+            backend::SyncedConversation chat; chat.conversation_id=id; chat.title=id; chat.peer_kind="group"; chat.participant_user_ids={"alice","blake"}; chat.full_snapshot=true; chat.archived=chat.conversation_id=="archive_flow_target";
+            if(chat.conversation_id!="archive_flow_current") for(int i=1;i<=3;++i) {
+                backend::SyncedMessage message; message.message_id=chat.conversation_id+std::to_string(i); message.sender_user_id="blake"; message.text="Archive flow fixture"; message.created_at_ms=1700000000000LL+i;
+                chat.messages.push_back(message);
+            }
+            fixture.conversations.push_back(std::move(chat));
+        }
+        client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_;
+        store_.clear(); store_.set_account_scope("archive-flow-fixture"); store_.set_current_user("alice");
+        auto local=fixture; for(auto& chat:local.conversations) chat.messages.clear(); store_.apply_sync(local); store_.set_selected_conversation("archive_flow_current"); store_.set_selected_read_active(false);
+        const QString prefix=archive_preference_prefix(); QSettings prefs;
+        const auto previousMenu=prefs.value(prefix+"in_main_menu"),previousCollapsed=prefs.value(prefix+"collapsed");
+        prefs.remove(prefix+"in_main_menu"); prefs.remove(prefix+"collapsed");
+        const auto restore=qScopeGuard([&] {
+            closeDrawer(); if(modal_host_) modal_host_->dismissAll();
+            for(const auto& value:std::array<std::pair<QString,QVariant>,2>{{{prefix+"in_main_menu",previousMenu},{prefix+"collapsed",previousCollapsed}}}) {
+                if(value.second.isValid()) prefs.setValue(value.first,value.second); else prefs.remove(value.first);
+            }
+            client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; sidebar_folder_=originalFolder; selected_native_folder_=originalNativeFolder; chat_filter_->setText(originalFilter); render_store();
+        });
+        sidebar_folder_=SidebarFolder::All; selected_native_folder_.clear(); chat_filter_->clear();
+        const auto deliver=[&](const std::string& id,int number) {
+            const QJsonObject payload{{"conversation_id",qstr(id)},{"message_id",qstr(id+std::to_string(number))},{"sender_user_id","blake"},{"text","Archive flow fixture"},{"created_at_ms",1700000000000LL+number}};
+            store_.apply_push("message_deliver",QJsonDocument(QJsonObject{{"payload",payload}}).toJson(QJsonDocument::Compact).toStdString());
+        };
+        deliver("archive_flow_target",1); deliver("archive_flow_other",1); const auto initial=store_;
+        const auto peer=[&](const std::string& id)->const desktop_ui::DesktopConversation* {
+            for(const auto& chat:store_.conversation_view()) if(chat.conversation_id==id) return &chat; return nullptr;
+        };
+        const auto action=[&](QWidget* anchor,bool fromDrawer,const char* name,bool stale=false) {
+            bool invoked=false; QString failure; QTimer watchdog; watchdog.setSingleShot(true);
+            QObject::connect(&watchdog,&QTimer::timeout,this,[&] { failure="Archive menu action timed out"; if(auto* popup=QApplication::activePopupWidget()) popup->close(); });
+            QTimer::singleShot(0,this,[&] {
+                auto* menu=qobject_cast<QMenu*>(first_top_level(fromDrawer ? "drawerArchiveContextMenu" : "archiveListContextMenu"));
+                if(!menu) { failure="Archive context menu missing"; return; }
+                for(auto* item:menu->actions()) if(item->objectName()==QString::fromUtf8(name)) {
+                    invoked=true; if(stale) store_.set_account_scope("archive-flow-stale"); item->trigger(); break;
                 }
                 menu->close();
             });
-            QMetaObject::invokeMethod(entry, "customContextMenuRequested", Qt::DirectConnection,
-                                      Q_ARG(QPoint, entry->rect().center()));
-            if (!*invoked) {
-                throw std::runtime_error("archive context command missing: " + str(label));
+            watchdog.start(2500); QMetaObject::invokeMethod(anchor,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(10,10))); watchdog.stop();
+            require(invoked && failure.isEmpty(),"Archive context action failed"); settle();
+        };
+        render_store(); settle(); require(!archive_folder_row_->isHidden() && archive_folder_row_->height()==tdstyle::kDialogsRowHeight,"Default source list archive entry missing");
+        action(archive_folder_row_,false,"archiveToggleCollapsed"); require(archive_folder_row_->height()==37 && prefs.value(prefix+"collapsed").toBool(),"Collapsed archive lost reachable37px band");
+        action(archive_folder_row_,false,"archiveToggleCollapsed"); require(archive_folder_row_->height()==tdstyle::kDialogsRowHeight,"Archive Expand did not restore row");
+        archive_folder_row_->click(); require(sidebar_folder_==SidebarFolder::Archived && archive_folder_row_->isHidden(),"Archive list click did not navigate"); set_sidebar_folder(SidebarFolder::All);
+        chat_filter_->setText("archive"); render_conversation_list(); require(archive_folder_row_->isHidden(),"Archive folder leaked into search results"); chat_filter_->clear(); render_store();
+        action(archive_folder_row_,false,"archiveMoveLocation"); require(archive_in_main_menu() && archive_folder_row_->isHidden(),"Archive move-to-menu lost placement");
+        show_account_drawer(); settle(); auto* drawerArchive=account_drawer_->findChild<QPushButton*>("drawerArchiveRow"); require(drawerArchive && !drawerArchive->isHidden(),"Archive menu entry not reachable");
+        action(drawerArchive,true,"archiveMoveLocation"); closeDrawer(); require(!archive_in_main_menu() && !archive_folder_row_->isHidden(),"Archive move-to-list lost entry");
+        action(archive_folder_row_,false,"archiveOpenHint"); auto* hint=qobject_cast<QDialog*>(first_top_level("archiveHintModal")); require(hint,"Archive hint route missing");
+        auto* link=hint->findChild<QLabel*>("archiveHintSettingsLink"); require(link,"Archive hint settings link missing"); QMetaObject::invokeMethod(link,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("settings")));
+        auto* settings=qobject_cast<QDialog*>(first_top_level("archiveSettingsModal")); require(settings,"Archive hint did not open settings"); settings->findChild<QPushButton*>("archiveSettingsDone")->click(); settle();
+        require(hint->isVisible(),"Archive settings Done lost parent hint"); hint->findChild<QPushButton*>("archiveHintDone")->click(); settle(); require(!first_top_level("archiveHintModal"),"Got it did not close archive hint");
+        const auto waitRead=[&](int before) { QElapsedTimer timer; timer.start(); while(property("archiveReadFinished").toInt()==before && timer.elapsed()<4000) settle(); require(property("archiveReadFinished").toInt()>before,"Archive read ACK timed out"); };
+        int finished=property("archiveReadFinished").toInt(); action(archive_folder_row_,false,"archiveMarkRead"); waitRead(finished);
+        require(peer("archive_flow_target")->unread_count==0 && peer("archive_flow_other")->unread_count==1,"Archive read changed ordinary chats or lost ACK");
+        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); deliver("archive_flow_target",2); waitRead(finished);
+        require(peer("archive_flow_target")->unread_count==2,"Late archive ACK erased new incoming unread");
+        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); backend::SyncResult removal; removal.ok=true; removal.removed_conversation_ids={"archive_flow_target"}; store_.apply_incremental_sync(removal); waitRead(finished); require(!peer("archive_flow_target"),"Archive read ACK recreated removed chat");
+        store_=initial; finished=property("archiveReadFinished").toInt(); mark_archive_read(); ++session_generation_; waitRead(finished); require(peer("archive_flow_target")->unread_count==1,"Old account archive ACK changed current store"); --session_generation_;
+        store_=initial; deliver("archive_flow_target",99); finished=property("archiveReadFinished").toInt(); mark_archive_read(); waitRead(finished); require(peer("archive_flow_target")->unread_count==2 && native_toast_ && !native_toast_->isHidden() && native_toast_->text().contains("could not"),"Failed archive read lost persistent native error or changed unread");
+        store_=initial; for(int i=2;i<=1001;++i) deliver("archive_flow_target",i);
+        QTimer::singleShot(0,this,[this] { if(auto* box=qobject_cast<QDialog*>(first_top_level("nativeMessageModal"))) box->reject(); }); finished=property("archiveReadFinished").toInt(); mark_archive_read();
+        require(peer("archive_flow_target")->unread_count==1001 && property("archiveReadFinished").toInt()==finished,"Dismissing large archive confirmation still sent read request");
+        store_=initial; action(archive_folder_row_,false,"archiveMoveLocation",true); require(!prefs.value(prefix+"in_main_menu",false).toBool(),"Stale archive menu wrote prior account preferences");
+        store_=initial; store_.apply_conversation_flags("archive_flow_target",false,false,0); render_store(); require(archive_folder_row_->isHidden(),"Empty archive still displayed list entry");
+        store_=initial; render_store(); settle(); if(!args_.smoke_save_dir.empty()) archive_folder_row_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("archive-folder-functional-runtime.png"));
+        std::cout<<"[ok] actual archive list/default placement/37px collapse/expand/search/route/shared menus/move both ways/hint-settings-GotIt/read ACK/new unread/removed/stale/error/large-confirm dismissal/scoped prefs/empty; separate-window architecture still open\n";
+    }
+
+    void check_preview_emoji_keywords(){
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+        const auto settle=[](int ms=25){QElapsedTimer timer;timer.start();do{QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}while(timer.elapsed()<ms);};
+        const auto capture=[this](QWidget* widget,const char* name){if(widget&&!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(QString::fromLatin1(name)+".png"));};
+        const auto oldStore=store_;const auto oldProvider=client_;const auto oldGeneration=session_generation_;const auto oldRecent=recent_composer_tokens_;const auto oldDraft=composer_snapshot();const auto oldDrafts=composer_drafts_;const auto oldDraftPeer=composer_draft_peer_;const auto oldBefore=composer_before_edit_;const auto oldVariants=QSettings().value("emoji/variants");
+        if(modal_host_)modal_host_->dismissAll();emoji_dock_enabled_=false;detach_emoji_selector(true);if(native_emoji_popup_)native_emoji_popup_->hide();
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();if(native_emoji_popup_){native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;}native_emoji_actor_valid_={};client_=oldProvider;store_=oldStore;session_generation_=oldGeneration;recent_composer_tokens_=oldRecent;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(oldDraft);composer_drafts_=oldDrafts;composer_draft_peer_=oldDraftPeer;composer_before_edit_=oldBefore;if(oldVariants.isValid())QSettings().setValue("emoji/variants",oldVariants);else QSettings().remove("emoji/variants");});
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");++session_generation_;const auto provider=client_;store_.clear();store_.set_account_scope("keyword-fixture");store_.set_current_user("alice");store_.apply_sync(provider->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();settle();recent_composer_tokens_.clear();composer_->setPlainText("search draft ");composer_->moveCursor(QTextCursor::End);
+        const auto beforeChats=business_template_chat_fingerprint(provider->conversation_sync());
+        show_emoji_sticker_panel(false);settle(260);QPointer<NativeEmojiPanel> panel=native_emoji_popup_;require(panel&&panel->isVisible(),"Keyword composer panel absent");
+        auto* search=dynamic_cast<NativeTaggedTextEdit*>(panel->findChild<QWidget*>("emojiPanelSearch"));require(search,"Keyword actual search input absent");
+        const auto cells=[&]{QList<QPushButton*> result;for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSearchResult").toBool())result.push_back(cell);return result;};
+        const auto snapshot=[&]{auto value=desktop_ui::preview_emoji_keywords(*provider,"alice");require(value.has_value(),"Keyword fixture snapshot absent");return *value;};
+        search->setPlainText("fixture");settle();require(cells().isEmpty()&&panel->findChild<QLabel*>("emojiPanelEmpty")->text().contains("unavailable"),"Unknown dictionary was reported as ready empty");
+        QStringList glyphs;for(int category=0;category<7&&glyphs.size()<40;++category)for(const auto& token:desktop_assets::native_emoji_category(category)){const auto variants=desktop_assets::native_emoji_variants(token);if(!variants.isEmpty()&&variants.front()!=token)continue;if(!glyphs.contains(token)&&desktop_assets::native_emoji_length(token)==token.size())glyphs.push_back(token);if(glyphs.size()==40)break;}
+        require(glyphs.size()==40,"Insufficient original glyph fixture");
+        telegram_like::client::emoji::KeywordPackUpdate pack{"en",0,1,{{" Fixture ",glyphs,false},{"smile",{QString::fromUtf8("😀")},false},{"thumb",{QString::fromUtf8("👍")},false}}};
+        const QVector<telegram_like::client::emoji::KeywordPackUpdate> packs{pack,{"zh",0,1,{{QString::fromUtf8("微笑"),{QString::fromUtf8("😀")},false}}}};
+        recent_composer_tokens_={glyphs[20]};require(desktop_ui::preview_seed_emoji_keywords(*provider,"alice",packs),"Keyword pack seed failed");settle(300);
+        auto found=cells();require(found.size()==32&&found.front()->property("token").toString()==glyphs[20],"Keyword32 cap or recent priority failed");
+        QSet<QString> unique;for(auto* cell:found)unique.insert(cell->property("token").toString());require(unique.size()==32,"Keyword result glyph duplicated");
+        auto* scroll=panel->findChild<QScrollArea*>("emojiPanelScroll");require(scroll&&found.back()->y()>found.front()->y()&&found[1]->x()>found[0]->x(),"Keyword results overlapped instead of forming a grid");
+        const auto originalSize=panel->size();panel->resize(230,180);settle();require(scroll->verticalScrollBar()->maximum()>0&&found.back()->y()>found.front()->y(),"Narrow keyword grid cannot scroll");capture(panel,"emoji-keyword-grid-narrow-runtime");panel->resize(originalSize);settle();
+        const auto beforeInsert=composer_->text();const auto selected=found.front()->property("token").toString();QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier),enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier);QApplication::sendEvent(search,&down);QApplication::sendEvent(search,&enter);settle();require(composer_->text()==beforeInsert+selected&&recent_composer_tokens_.front()==selected,"Keyboard result did not reach actual composer and recents");capture(panel,"emoji-keyword-grid-runtime");
+        const auto immutable=snapshot();const auto oldIndex=immutable.index;QPointer<QPushButton> stale=cells().front();const auto kept=composer_->text();const auto keptRecent=recent_composer_tokens_;
+        auto delta=telegram_like::client::emoji::KeywordPackUpdate{"en",1,2,{{"fixture",{glyphs.front()},true}}};require(desktop_ui::preview_apply_emoji_keyword_pack(*provider,immutable,delta),"Keyword delta failed");if(stale)stale->click();settle();require(composer_->text()==kept&&recent_composer_tokens_==keptRecent&&snapshot().index->version("en")==2&&oldIndex->version("en")==1,"Stale keyword revision inserted text or mutated immutable snapshot");
+        const auto current=snapshot();auto invalid=current;invalid.actor="other";require(!desktop_ui::preview_apply_emoji_keyword_pack(*provider,invalid,{"en",2,3,{}})&&!desktop_ui::preview_emoji_keywords(*provider,"other"),"Keyword actor boundary failed");auto foreign=desktop_ui::make_preview_backend({},"alice");require(!desktop_ui::preview_apply_emoji_keyword_pack(*foreign,current,{"en",2,3,{}}),"Keyword provider scope boundary failed");require(!desktop_ui::preview_apply_emoji_keyword_pack(*provider,current,{"en",0,3,{}})&&snapshot().revision==current.revision,"Invalid keyword version changed provider revision");
+        search->setPlainText(QString::fromUtf8("微"));settle();require(cells().size()==1&&cells().front()->property("token").toString()==QString::fromUtf8("😀"),"Non-Latin keyword search failed");
+        const auto thumbs=desktop_assets::native_emoji_variants(QString::fromUtf8("👍"));require(thumbs.size()>1,"Original thumb variants absent");auto preferences=QSettings().value("emoji/variants").toMap();preferences[thumbs.front()]=thumbs.back();QSettings().setValue("emoji/variants",preferences);search->setPlainText("thumb");settle();require(cells().size()==1&&cells().front()->property("token").toString()==thumbs.back(),"Keyword search ignored preferred skin variant");
+        search->setPlainText(thumbs.front());settle();require(cells().size()==1&&cells().front()->property("token").toString()==thumbs.front(),"Literal glyph search changed explicit variant");
+        search->setPlainText("fixture");require(desktop_ui::preview_set_emoji_keyword_state(*provider,snapshot(),desktop_ui::PreviewEmojiKeywordState::Loading),"Keyword loading seed failed");settle(300);require(cells().isEmpty()&&search->toPlainText()=="fixture"&&panel->findChild<QLabel*>("emojiPanelEmpty")->text()==desktop_ui::nativePromoSourceLabel("lng_contacts_loading"),"Loading keyword state fabricated results or lost query");capture(panel,"emoji-keyword-loading-runtime");
+        require(desktop_ui::preview_seed_emoji_keywords(*provider,"alice",{}),"Empty keyword pack seed failed");settle(300);require(cells().isEmpty()&&panel->findChild<QLabel*>("emojiPanelEmpty")->text()==desktop_ui::nativePromoSourceLabel("lng_emoji_nothing_found"),"Known empty keyword search is not source empty state");capture(panel,"emoji-keyword-empty-runtime");
+        require(desktop_ui::preview_set_emoji_keyword_state(*provider,snapshot(),desktop_ui::PreviewEmojiKeywordState::Unavailable,"Fixture dictionary outage"),"Keyword outage seed failed");settle(300);require(cells().isEmpty()&&panel->findChild<QLabel*>("emojiPanelEmpty")->text()=="Fixture dictionary outage","Keyword outage was hidden as empty");
+        search->setPlainText(QString::fromUtf8("😀"));settle();require(cells().size()==1,"Dictionary outage blocked local Unicode search");
+        require(desktop_ui::preview_seed_emoji_keywords(*provider,"alice",packs),"Keyword recovery seed failed");search->setPlainText("smile");settle();require(cells().size()==1,"Keyword recovery failed");QPointer<QPushButton> hidden=cells().front();panel->hide();const auto beforeHide=composer_->text();if(hidden)hidden->click();require(composer_->text()==beforeHide,"Hidden keyword result wrote composer");
+        show_emoji_sticker_panel(false);settle(260);search=dynamic_cast<NativeTaggedTextEdit*>(panel->findChild<QWidget*>("emojiPanelSearch"));require(search->toPlainText()=="smile"&&cells().size()==1,"Reopen lost keyword query/results");
+        QPointer<QPushButton> covered=cells().front();QDialog cover(this);modal_host_->present(&cover,QSize(320,180));settle();const auto beforeCover=composer_->text();if(covered)covered->click();require(composer_->text()==beforeCover,"Covered keyword result wrote composer");cover.reject();settle();
+        // Exercise the actual shared selector class used by poll/checklist and
+        // Business fields, including native input insertion and owner closure.
+        QPointer<QDialog> page=new QDialog(this);page->setObjectName("keywordInputOwner");auto* layout=new QVBoxLayout(page);auto* input=new NativePollInput("Question",255,36,120,page);auto* anchor=new NativeFieldEmojiToggle(page);layout->addWidget(input);layout->addWidget(anchor);input->setEmojiButton(anchor);QStringList fieldRecents;
+        auto* selector=new NativePollEmojiSelector(page,modal_host_,[this,page]{return page&&page->isVisible()&&modal_host_->activeDialog()==page;},[&]{return fieldRecents;},[&](const QString& token){fieldRecents.removeAll(token);fieldRecents.prepend(token);});selector->setKeywordSearchProvider(native_emoji_keyword_provider());selector->bind(input,anchor);modal_host_->present(page,QSize(392,240));settle();input->setPlainText("field ");input->moveCursor(QTextCursor::End);anchor->click();settle(260);
+        QPointer<NativeEmojiPanel> fieldPanel=modal_host_->findChild<NativeEmojiPanel*>("keywordInputOwnerEmojiPanel");require(fieldPanel&&fieldPanel->isVisible(),"Reusable keyword field selector absent");auto* fieldSearch=dynamic_cast<NativeTaggedTextEdit*>(fieldPanel->findChild<QWidget*>("emojiPanelSearch"));require(fieldSearch,"Reusable keyword search absent");fieldSearch->setPlainText("smile");settle();QPointer<QPushButton> fieldCell;for(auto* cell:fieldPanel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSearchResult").toBool()){fieldCell=cell;break;}require(fieldCell,"Reusable keyword result absent");fieldCell->click();settle();require(input->toPlainText()==QString::fromUtf8("field 😀")&&fieldRecents==QStringList{QString::fromUtf8("😀")}&&composer_->text()==beforeCover,"Reusable field search wrote wrong recipient or recents");capture(page,"emoji-keyword-field-runtime");page->reject();if(page)page->deleteLater();settle();
+        const auto staleCallback=native_emoji_keyword_provider();++session_generation_;require(staleCallback("smile").state==desktop_ui::NativeEmojiKeywordResults::State::Unavailable,"Old account keyword callback exposed results");
+        require(business_template_chat_fingerprint(provider->conversation_sync())==beforeChats,"Keyword search changed backend conversations");
+        std::cout<<"[ok] actual shared emoji keyword index/provider scope-version atomicity/immutable updates; native composer and reusable fields32/recent/Unicode/prefix/variants/literal/multi-row-scroll/keyboard; current revision selection/closed-hidden-covered-stale guards/empty-loading-outage/recovery/reopen/no chat writes; fixture dictionaries only, full legacy groups/custom emoji/sticker-GIF/remote service/global visuals pending\n";
+    }
+
+    void check_preview_emoji_status() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto actor=store_.current_user_id();
+        if(modal_host_) modal_host_->dismissAll();
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); ++session_generation_; const auto provider=client_;
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); client_=originalProvider; session_generation_=originalGeneration; });
+        require(desktop_ui::preview_configure_emoji_status(*provider,true,true,1000000),"Status fixture clock configuration failed");
+        const auto snapshot=[&] { return desktop_ui::preview_emoji_status(*provider,actor); };
+        const auto initial=snapshot(); require(initial && initial->entries.size()==8 && initial->selected_id.empty(),"Status fixture catalog invalid");
+        const auto id=initial->entries.front().id;
+        require(id.rfind("fixture-status-",0)==0 && !desktop_ui::preview_emoji_status(*provider,"other-account"),"Status catalog leaked actor or invented official ID");
+        const auto reject=[&](desktop_ui::PreviewEmojiStatusSnapshot expected,std::string chosen,long long until) {
+            const auto before=snapshot(); const auto result=desktop_ui::preview_update_emoji_status(*provider,expected,chosen,until); const auto after=snapshot();
+            require(!result.ok && after->selected_id==before->selected_id && after->until_seconds==before->until_seconds && after->revision==before->revision,"Rejected status request partially changed state");
+        };
+        auto wrong=*initial; wrong.actor="other-account"; reject(wrong,id,0); wrong=*initial; wrong.account_scope+="-other"; reject(wrong,id,0); wrong=*initial; ++wrong.revision; reject(wrong,id,0);
+        reject(*initial,"unknown-document",0); reject(*initial,id,999999); reject(*initial,id,1000000+8035201); reject(*initial,{},1000001);
+        const auto page=[&] { return qobject_cast<QDialog*>(first_top_level("emojiStatusPickerModal")); };
+        const auto choice=[&] { return page() ? page()->findChild<QToolButton*>("emojiStatusChoice_"+qstr(id)) : nullptr; };
+        update_emoji_status_from_dialog(); require(page() && choice() && !qobject_cast<QInputDialog*>(page()),"Status action retained generic text input");
+        auto* search=page()->findChild<QLineEdit*>("emojiStatusSearch"); search->setText("Sun");
+        int shown=0; for(auto* button:page()->findChildren<QToolButton*>()) if(button->property("statusId").isValid()) { require(!button->icon().isNull(),"Status fixture glyph did not render"); if(!button->isHidden()) ++shown; }
+        require(shown==1,"Status catalog search did not filter choices"); search->clear();
+        if(!args_.smoke_save_dir.empty()) page()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("emoji-status-picker-runtime.png"));
+        page()->reject(); settle(); require(snapshot()->selected_id.empty(),"Cancel changed emoji status");
+        update_emoji_status_from_dialog(); choice()->click(); settle(); require(snapshot()->selected_id==id && snapshot()->until_seconds==0 && !page(),"Permanent status choice failed");
+        update_emoji_status_from_dialog(); require(choice()->isChecked(),"Reopened status picker lost current selection"); page()->findChild<QPushButton*>("emojiStatusClear")->click(); settle(); require(snapshot()->selected_id.empty() && provider->account_features_get().emoji_status.empty(),"Remove Status failed to clear metadata/features");
+        const auto duration=[&](const char* name) {
+            bool invoked=false; QTimer timeout; timeout.setSingleShot(true); QObject::connect(&timeout,&QTimer::timeout,this,[] { if(auto* menu=QApplication::activePopupWidget()) menu->close(); });
+            QTimer::singleShot(0,this,[&] { if(auto* menu=qobject_cast<QMenu*>(first_top_level("emojiStatusDurationMenu"))) { for(auto* item:menu->actions()) if(item->objectName()==name) { invoked=true; item->trigger(); break; } menu->close(); } });
+            timeout.start(2000); QMetaObject::invokeMethod(choice(),"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(10,10))); timeout.stop(); settle(); require(invoked,"Status duration context action missing");
+        };
+        update_emoji_status_from_dialog(); duration("emojiStatusFor_3600"); require(snapshot()->until_seconds==1003600 && !page(),"Source one-hour status duration not saved");
+        update_emoji_status_from_dialog(); duration("emojiStatusForCustom"); auto* time=qobject_cast<QDialog*>(first_top_level("emojiStatusDurationModal")); require(time,"Custom status duration dialog missing");
+        auto* drum=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("emojiStatusDurationDrum")); require(drum && drum->count()==16,"Custom status duration is not source16-value relative picker"); drum->selectIndex(3);
+        time->findChild<QPushButton*>("emojiStatusDurationCancel")->click(); settle(); require(snapshot()->until_seconds==1003600 && page(),"Cancel custom status changed saved expiry");
+        duration("emojiStatusForCustom"); time=qobject_cast<QDialog*>(first_top_level("emojiStatusDurationModal")); drum=dynamic_cast<NativeBirthdayDrum*>(time->findChild<QWidget*>("emojiStatusDurationDrum")); drum->selectIndex(3); time->findChild<QPushButton*>("emojiStatusDurationSave")->click(); settle(); require(snapshot()->until_seconds==1007200 && !page(),"Custom status drum save failed");
+        require(desktop_ui::preview_configure_emoji_status(*provider,true,true,1007201),"Status clock advance failed"); require(snapshot()->selected_id.empty() && snapshot()->until_seconds==0 && provider->account_features_get().emoji_status.empty(),"Expired status was not cleared");
+        update_emoji_status_from_dialog(); require(desktop_ui::preview_plan_emoji_status_error(*provider,"Status fixture save failed"),"Status error setup failed"); choice()->click();
+        require(page() && snapshot()->selected_id.empty() && page()->findChild<QLabel*>("emojiStatusError")->text()=="Status fixture save failed","Status save error lost choice page or fabricated success"); choice()->click(); settle(); require(!page() && snapshot()->selected_id==id,"Status retry failed");
+        update_emoji_status_from_dialog(); const auto fresh=*snapshot(); require(desktop_ui::preview_update_emoji_status(*provider,fresh,{},0).ok,"External status update setup failed"); choice()->click(); require(page() && snapshot()->selected_id.empty() && !page()->findChild<QLabel*>("emojiStatusError")->text().isEmpty(),"Stale status page overwrote newer revision");
+        ++session_generation_; choice()->click(); settle(); require(!page() && snapshot()->selected_id.empty(),"Old account status choice remained active"); --session_generation_;
+        require(desktop_ui::preview_configure_emoji_status(*provider,true,false,1007201),"Status nonpremium setup failed"); update_emoji_status_from_dialog(); require(first_top_level("premiumFeatureModal") && !page(),"Nonpremium status did not route to Premium feature"); modal_host_->dismissAll();
+        reject(*snapshot(),id,0);
+        require(desktop_ui::preview_configure_emoji_status(*provider,false,true,1007201),"Unavailable status fixture setup failed"); update_emoji_status_from_dialog(); require(page() && !page()->findChild<QPushButton*>("emojiStatusClear")->isEnabled() && !page()->findChild<QLabel*>("emojiStatusError")->text().isEmpty(),"Unavailable status enabled write or omitted explanation"); modal_host_->dismissAll();
+        client_=backend::make_backend(); require(!desktop_ui::preview_emoji_status(*client_,actor) && !desktop_ui::preview_update_emoji_status(*client_,*initial,id,0).ok,"Production status fabricated fixture state or ACK"); update_emoji_status_from_dialog(); require(page() && !page()->findChild<QLineEdit*>("emojiStatusSearch")->isEnabled(),"Production status picker did not preserve unavailable state");
+        std::cout<<"[ok] actual typed emoji status picker/search/cancel/permanent/clear/source durations/custom16drum/reopen/error-retry/conflict/stale account/Premium/unavailable/expiry/actor-scope-revision-id-time atomicity; fixture catalog, full source selector and production integration pending\n";
+    }
+
+    void check_preview_creation_metadata() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[](int ms=30) { QElapsedTimer timer; timer.start(); while(timer.elapsed()<ms) { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); } };
+        const auto wait=[&](const std::function<bool()>& done) { QElapsedTimer timer; timer.start(); while(!done() && timer.elapsed()<5000) settle(); require(done(),"Creation callback timed out"); };
+        const auto originalProvider=client_; const auto originalStore=store_; const auto originalGeneration=session_generation_; const auto originalConversation=conversation_->text(); const auto originalComposer=composer_snapshot();
+        const auto originalFolder=sidebar_folder_; const auto originalNativeFolder=selected_native_folder_;
+        if(modal_host_) modal_host_->dismissAll(); const auto actor=store_.current_user_id(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); ++session_generation_; const auto provider=client_;
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; conversation_->setText(originalConversation); sidebar_folder_=originalFolder; selected_native_folder_=originalNativeFolder; render_store(); apply_composer_snapshot(originalComposer); });
+        QImage photo(48,48,QImage::Format_ARGB32_Premultiplied); photo.fill(QColor("#2b75bf"));
+        const auto button=[](QWidget* page,const QString& label)->QPushButton* { for(auto* value:page->findChildren<QPushButton*>()) if(value->text()==label) return value; return nullptr; };
+        const auto form=[&](bool channel,const QString& title) {
+            show_conversation_create_dialog(channel); auto* page=qobject_cast<QDialog*>(first_top_level(channel ? "newChannelModal" : "newGroupModal")); require(page,"Creation form missing");
+            auto* name=page->findChild<NativeTaggedTextEdit*>("telegramCreateInput"); require(name,"Creation name field missing"); name->setPlainText(title);
+            auto* avatar=page->findChild<QLabel*>("createAvatarCircle"); require(avatar,"Creation avatar missing"); avatar->setProperty("selectedAvatarImage",photo); avatar->setProperty("selectedAvatarPath","local-preview"); return page;
+        };
+        const auto verifyPhoto=[&](const std::string& id) {
+            require(desktop_ui::preview_peer_photo(*provider,actor,id)==photo && desktop_ui::preview_peer_photo(*provider,"other-account",id).isNull(),"Photo missing or leaked to another actor");
+            const auto image=avatar_pixmap_for(id,"Created",46).toImage(); require(image.pixelColor(image.width()/2,image.height()/2)==photo.pixelColor(24,24),"Native avatar helper ignored created photo");
+            bool found=false; for(int i=0;i<conversations_->count();++i) if(conversations_->item(i)->data(Qt::UserRole).toString()==qstr(id)) { found=true; require(conversations_->item(i)->data(ChatAvatarImageRole).value<QImage>()==photo,"Native chat list ignored created photo"); }
+            require(found,"Created chat missing from list");
+        };
+        auto* group=form(false,"Photo group fixture"); group->findChild<QPushButton*>("groupCreateAction")->click(); auto* members=group->findChild<QListWidget*>("groupMemberSelection");
+        wait([&] { return members->count()>0 && !members->property("loadingContacts").toBool(); }); members->item(0)->setSelected(true); group->findChild<QPushButton*>("groupCreateAction")->click(); wait([&] { return !first_top_level("newGroupModal"); });
+        const auto groupId=store_.selected_conversation_id(); require(store_.selected_conversation()->title=="Photo group fixture","Group result not selected"); verifyPhoto(groupId);
+        auto* channel=form(true,"Photo public channel fixture"); channel->findChild<NativeTaggedTextEdit*>("telegramCreateDescription")->setPlainText("Creation photo and identity fixture");
+        auto* picker=channel->findChild<QToolButton*>("createPhotoPicker"); bool removed=false;
+        QTimer::singleShot(0,this,[&] { if(auto* menu=qobject_cast<QMenu*>(first_top_level("createPhotoContextMenu"))) { for(auto* item:menu->actions()) if(item->text()=="Remove Photo") { removed=true; item->trigger(); break; } menu->close(); } });
+        QMetaObject::invokeMethod(picker,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(10,10))); require(removed && channel->findChild<QLabel*>("createAvatarCircle")->property("selectedAvatarImage").value<QImage>().isNull(),"Remove Photo did not clear draft");
+        channel->findChild<QLabel*>("createAvatarCircle")->setProperty("selectedAvatarImage",photo); channel->findChild<QPushButton*>("channelCreateAction")->click(); auto* type=qobject_cast<QDialog*>(first_top_level("channelTypeModal")); require(type,"Channel setup missing");
+        type->findChild<QLineEdit*>("channelPublicLink")->setText("photo_public_fixture"); type->findChild<NativeRadioButton*>("channelPrivateType")->click(); button(type,"Back")->click(); settle();
+        require(first_top_level("newChannelModal") && channel->findChild<QLabel*>("createAvatarCircle")->property("selectedAvatarImage").value<QImage>()==photo,"Channel Back lost photo");
+        channel->findChild<QPushButton*>("channelCreateAction")->click(); type=qobject_cast<QDialog*>(first_top_level("channelTypeModal")); require(type && type->findChild<NativeRadioButton*>("channelPrivateType")->isChecked() && type->findChild<QLineEdit*>("channelPublicLink")->text()=="photo_public_fixture","Channel Back lost privacy/username");
+        type->findChild<NativeRadioButton*>("channelPublicType")->click(); button(type,"Create")->click(); settle(); const auto publicId=store_.selected_conversation_id(); auto details=desktop_ui::preview_peer_details(*provider,publicId);
+        require(details.is_public==true && details.username=="photo_public_fixture" && details.public_link=="https://preview.invalid/photo_public_fixture" && details.bio=="Creation photo and identity fixture","Public channel identity not saved"); verifyPhoto(publicId);
+        require(channel_profile_link_text(*store_.selected_conversation(),{}).contains("https://preview.invalid/photo_public_fixture"),"Preview channel invented official URL");
+        const auto before=provider->conversation_sync().conversations.size(); desktop_ui::PreviewChannelCreationRequest duplicate; duplicate.actor=actor; duplicate.title="Duplicate channel"; duplicate.username="PHOTO_PUBLIC_FIXTURE"; duplicate.photo=photo;
+        require(!desktop_ui::preview_create_channel(*provider,duplicate).ok && provider->conversation_sync().conversations.size()==before,"Conflict created orphan channel"); duplicate.actor="other-account"; duplicate.username="another_public_fixture";
+        require(!desktop_ui::preview_create_channel(*provider,duplicate).ok && provider->conversation_sync().conversations.size()==before,"Foreign actor created channel"); require(!desktop_ui::preview_create_group(*provider,"other-account",{"blake"},"Foreign group",photo).ok,"Foreign actor created photo group");
+        channel=form(true,"Private channel fixture"); channel->findChild<QPushButton*>("channelCreateAction")->click(); type=qobject_cast<QDialog*>(first_top_level("channelTypeModal")); type->findChild<QLineEdit*>("channelPublicLink")->setText("photo_public_fixture"); button(type,"Create")->click();
+        require(type->isVisible() && provider->conversation_sync().conversations.size()==before && !type->findChild<QLabel*>("channelLinkStatus")->text().isEmpty(),"Conflict lost form or created peer");
+        type->findChild<NativeRadioButton*>("channelPrivateType")->click(); button(type,"Create")->click(); settle(); const auto privateId=store_.selected_conversation_id(); details=desktop_ui::preview_peer_details(*provider,privateId);
+        require(details.is_public==false && details.username.empty() && details.public_link.empty() && channel_profile_link_text(*store_.selected_conversation(),{}).isEmpty(),"Private channel leaked public identity"); verifyPhoto(privateId);
+        const auto stableCount=provider->conversation_sync().conversations.size(); channel=form(true,"Cancel channel fixture"); button(channel,"Cancel")->click(); settle(); require(provider->conversation_sync().conversations.size()==stableCount,"Cancel created peer");
+        channel=form(true,"Old account channel fixture"); channel->findChild<QPushButton*>("channelCreateAction")->click(); type=qobject_cast<QDialog*>(first_top_level("channelTypeModal")); type->findChild<QLineEdit*>("channelPublicLink")->setText("old_account_fixture"); ++session_generation_; button(type,"Create")->click(); settle(); --session_generation_;
+        require(provider->conversation_sync().conversations.size()==stableCount,"Stale channel form created peer"); modal_host_->dismissAll();
+        group=form(false,"Late group fixture"); group->findChild<QPushButton*>("groupCreateAction")->click(); members=group->findChild<QListWidget*>("groupMemberSelection"); wait([&] { return members->count()>0; }); members->item(0)->setSelected(true); const auto selected=store_.selected_conversation_id(); group->findChild<QPushButton*>("groupCreateAction")->click(); ++session_generation_;
+        wait([&] { return provider->conversation_sync().conversations.size()>stableCount; }); settle(150); require(store_.selected_conversation_id()==selected,"Late group ACK selected former account peer"); --session_generation_; modal_host_->dismissAll();
+        client_=backend::make_backend(); group=form(false,"Unsupported photo fixture"); group->findChild<QPushButton*>("groupCreateAction")->click(); members=group->findChild<QListWidget*>("groupMemberSelection"); auto* item=new QListWidgetItem("Fixture member",members); item->setData(Qt::UserRole,"blake"); item->setSelected(true); group->findChild<QPushButton*>("groupCreateAction")->click();
+        auto* createStatus=group->findChild<QLabel*>("pageSubtitle");
+        require(createStatus, "The failed creation fixture has no status label");
+        wait([&] { return createStatus->text().contains("Create failed"); });
+        require(group->isVisible()
+            && !group->findChild<QLabel*>("createAvatarCircle")->property("selectedAvatarImage").value<QImage>().isNull(),
+            "A failed connection discarded the selected group photo");
+        require(desktop_ui::preview_peer_photo(*client_,actor,publicId).isNull() && !desktop_ui::preview_create_channel(*client_,duplicate).ok,"Production exposed fixture photo/create ACK");
+        std::cout<<"[ok] actual creation photo group/channel/provider/native-avatar/list/public-private/description/previewURL/back-drafts/remove-photo/conflict-atomicity/retry/cancel/stale-account/late-ACK/failed-upload draft\n";
+    }
+
+    void check_preview_stars_affiliate(){
+        const auto require=[](bool value,const char* message){if(!value)throw std::runtime_error(message);};const auto settle=[](int ms=30){QElapsedTimer timer;timer.start();do{qApp->processEvents();QThread::msleep(2);}while(timer.elapsed()<ms);};const auto wait=[&](const std::function<bool()>& check){QElapsedTimer timer;timer.start();while(!check()&&timer.elapsed()<2500)settle(5);require(check(),"Affiliate async condition failed");};
+        const auto previous=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto cleanup=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();client_=previous;session_generation_=generation;store_.set_selected_conversation(selected);conversation_->setText(qstr(selected));render_store();});
+        using Seed=desktop_ui::PreviewStarsAffiliateSeed;using Kind=desktop_ui::PreviewStarsAffiliateRecipientKind;using State=desktop_ui::PreviewStarsDataState;using List=desktop_ui::PreviewStarsAffiliateList;using Sort=desktop_ui::PreviewStarsAffiliateSort;
+        Seed base;base.state=State::Ready;base.recipient_state=State::Ready;base.capability_known=true;base.allowed=true;base.recipients={{actor,"Zulu Self",Kind::Self,false,false},{"owned-bot","Alpha Owner",Kind::Bot,true,false},{"owned-channel","Beta News",Kind::Broadcast,false,true},{"app-1","Excluded Program Bot",Kind::Bot,true,false},{"not-owned","Ineligible Bot",Kind::Bot,false,false},{"group","Ineligible Group",Kind::Other,false,false}};
+        for(int i=0;i<55;++i){desktop_ui::PreviewStarsAffiliateProgram program;program.id="fixture-program-"+std::to_string(i);program.bot_id=i==0?"blake":"app-"+std::to_string(i);program.conversation_id=i==0?"ref_user_hello_blake":"";program.name=i==0?"Fixture <App & 0>":"Fixture App "+QString::number(i);program.description="Fixture program description";program.commission=i==1?25:100;program.duration_months=i==0?0:i==1?18:6;program.profitability_rank=i;program.revenue_rank=54-i;program.date_rank=(i+7)%55;program.revenue_text="Fixture 12 Stars";base.programs.push_back(program);for(const auto& recipient:base.recipients)if(desktop_ui::preview_stars_affiliate_recipient_eligible(recipient,actor))base.join_targets.push_back({program.id,recipient.id,"https://preview.invalid/ref/"+QString::number(i)+"/"+qstr(recipient.id)});}
+        desktop_ui::PreviewStarsAffiliateConnection initial;initial.id="fixture-connected-0";initial.program_id=base.programs[0].id;initial.recipient_id=actor;initial.link="https://preview.invalid/existing";initial.users=2;initial.date=QDateTime::fromSecsSinceEpoch(1700000000,Qt::UTC);base.connections.push_back(initial);
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto seed=[&](Seed value){return desktop_ui::preview_seed_stars_affiliate(*provider,actor,std::move(value));};const auto context=[&]{auto value=desktop_ui::preview_stars_affiliate_context(*provider,actor);require(bool(value),"Affiliate context missing");return *value;};const auto detail=[&](int index,const std::string& recipient){auto value=desktop_ui::preview_stars_affiliate_detail(*provider,actor,base.programs[index].id,recipient);require(bool(value),"Affiliate detail missing");return *value;};require(seed(base),"Affiliate fixture seed failed");const auto balance=provider->account_features_get().stars_balance;auto expected=context();auto invalid=base;invalid.programs[1].id=invalid.programs[0].id;require(!seed(invalid),"Duplicate affiliate program accepted");invalid=base;invalid.recipients[0].id="another actor";require(!seed(invalid),"Forged self recipient accepted");invalid=base;invalid.join_targets[0].link="javascript:alert(1)";require(!seed(invalid),"Unsafe referral URL accepted");require(context().revision==expected.revision,"Rejected affiliate seed mutated revision");
+        auto wrong=expected;wrong.actor="another actor";auto result=desktop_ui::preview_join_stars_affiliate(*provider,wrong,base.programs[1].id,actor);require(!result.ack.ok&&!result.context&&!desktop_ui::preview_stars_affiliate_context(*provider,"another actor"),"Affiliate actor leaked");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_join_stars_affiliate(*other,expected,base.programs[1].id,actor).ack.ok,"Cross-provider affiliate join accepted");require(!desktop_ui::preview_join_stars_affiliate(*provider,expected,base.programs[1].id,"app-1").ack.ok&&!desktop_ui::preview_join_stars_affiliate(*provider,expected,base.programs[1].id,"not-owned").ack.ok&&!desktop_ui::preview_join_stars_affiliate(*provider,expected,base.programs[1].id,"group").ack.ok,"Program itself/unowned bot/group accepted recipient");
+        require(stars_affiliate_commission(25)=="2.5%"&&stars_affiliate_commission(1000)=="100%"&&stars_affiliate_duration(0)==desktop_ui::nativePromoSourceLabel("lng_star_ref_duration_forever")&&stars_affiliate_duration(18)==desktop_ui::nativePromoSourceLabel("lng_years#one").replace("{count}","1"),"Source exact commission/duration mapping wrong");
+        require(desktop_ui::preview_seed_stars_affiliate(*other,actor,base),"Other affiliate provider ready seed failed");
+        auto first=desktop_ui::preview_stars_affiliate_page(*provider,actor,List::Suggested,Sort::Profitability);require(first&&first->programs.size()==50&&!first->all_loaded&&first->programs.front().id==base.programs[1].id,"Affiliate source50 page/order wrong");require(desktop_ui::preview_stars_affiliate_page(*provider,actor,List::Suggested,Sort::Revenue)->programs.front().id==base.programs[54].id&&desktop_ui::preview_stars_affiliate_page(*provider,actor,List::Suggested,Sort::Date)->programs.front().id==base.programs[48].id,"Affiliate provider rank sort inferred instead of supplied");require(desktop_ui::preview_stars_affiliate_page(*other,actor,List::Suggested,Sort::Profitability,first->next_cursor)->context.state==State::Unavailable&&desktop_ui::preview_stars_affiliate_page(*provider,actor,List::Suggested,Sort::Revenue,first->next_cursor)->context.state==State::Unavailable,"Foreign/sort cursor accepted");require(seed(base)&&desktop_ui::preview_stars_affiliate_page(*provider,actor,List::Suggested,Sort::Profitability,first->next_cursor)->error_code=="stars_affiliate_cursor_expired","Expired affiliate cursor accepted");
+        require(desktop_ui::preview_plan_stars_affiliate_error(*provider,"Fixture join rejected"),"Affiliate error seed failed");expected=context();result=desktop_ui::preview_join_stars_affiliate(*provider,expected,base.programs[1].id,actor);require(!result.ack.ok&&!detail(1,actor).connection&&context().revision==expected.revision,"Failed affiliate join mutated connection/revision");result=desktop_ui::preview_join_stars_affiliate(*provider,expected,base.programs[1].id,"owned-bot");require(result.ack.ok&&result.connection&&result.connection->recipient_id=="owned-bot"&&!detail(1,actor).connection,"Other recipient join appeared as self connection");const auto joinedId=result.connection->id;result=desktop_ui::preview_join_stars_affiliate(*provider,context(),base.programs[1].id,"owned-bot");require(result.ack.ok&&result.connection->id==joinedId,"Duplicate affiliate join created second connection");require(!desktop_ui::preview_revoke_stars_affiliate(*provider,expected,joinedId).ack.ok,"Stale affiliate revoke accepted");result=desktop_ui::preview_revoke_stars_affiliate(*provider,context(),joinedId);require(result.ack.ok&&!detail(1,"owned-bot").connection,"Affiliate revoke did not remove live link");require(seed(base),"Affiliate reset before UI failed");
+        ++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;auto* owner=show_native_stars_page();settle(60);auto* earn=owner->findChild<QAbstractButton*>("starsAction_earn");require(earn&&earn->isVisibleTo(owner),"Allowed affiliate entry hidden");const auto active=[&](const char* name){auto* page=modal_host_->activeDialog();require(page&&page->objectName()==name,"Actual affiliate modal missing");return page;};earn->click();settle();auto* page=active("starsAffiliateModal");auto* view=dynamic_cast<desktop_ui::NativeStarsAffiliateView*>(page->findChild<QWidget*>("starsAffiliateView"));require(view&&view->section(true)->property("starsAffiliateCount").toInt()==1&&view->section(false)->property("starsAffiliateCount").toInt()==50,"Affiliate actual source sections/pages wrong");for(int i=0;i<3;++i)require(!view->findChild<QLabel*>(QString("starsAffiliateInfoIcon%1").arg(i))->pixmap().isNull(),"Original affiliate info icon missing");
+        const auto press=[&](const char* modal,const QString& name){auto* button=active(modal)->findChild<QAbstractButton*>(name);require(button,"Affiliate actual action missing");button->click();settle();};const auto popup=[&](const char* name){QPointer<QMenu> result;for(auto* widget:QApplication::topLevelWidgets())if(widget->objectName()==name&&widget->isVisible())result=qobject_cast<QMenu*>(widget);require(bool(result),"Affiliate actual popup missing");return result;};
+        press("starsAffiliateModal","starsAffiliateSort");auto menu=popup("starsAffiliateSortMenu");require(menu->actions().size()==3&&menu->actions()[0]->isChecked(),"Source sort menu/check missing");menu->actions()[1]->trigger();if(menu)menu->close();settle();require(view->findChild<QPushButton*>("starsAffiliateSort")->property("starsAffiliateSort").toInt()==1&&view->section(false)->findChildren<QAbstractButton*>(QRegularExpression("starsAffiliateSuggested_.*")).front()->property("starsAffiliateProgramId").toString()==qstr(base.programs[54].id),"Actual revenue sort not applied");press("starsAffiliateModal","starsAffiliateSort");menu=popup("starsAffiliateSortMenu");menu->actions()[0]->trigger();if(menu)menu->close();settle();
+        auto* scroll=page->findChild<QScrollArea*>();require(scroll,"Affiliate native scroll missing");require(desktop_ui::preview_plan_stars_affiliate_error(*provider,"Fixture affiliate append failed",true),"Affiliate read error seed failed");scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());settle();require(view->section(false)->property("starsAffiliateCount").toInt()==50&&view->findChild<QLabel*>("starsAffiliateSuggestedState")->text()=="Fixture affiliate append failed","Affiliate append failure discarded rows/error");press("starsAffiliateModal","starsAffiliateSuggestedRetry");require(view->section(false)->property("starsAffiliateCount").toInt()==54,"Affiliate append Retry lost/duplicated rows");
+        scroll->verticalScrollBar()->setValue(0);settle(100);if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-affiliate-list-runtime.png"));
+        const auto openProgram=[&](int index,bool joined=false){press("starsAffiliateModal",QString(joined?"starsAffiliateMy_":"starsAffiliateSuggested_")+qstr(base.programs[index].id));};openProgram(1);auto* join=active("starsAffiliateJoinModal");require(join->findChild<QLabel*>("starsAffiliateJoinAbout")->text().contains("2.5%")&&join->findChild<QLabel*>("starsAffiliateJoinAbout")->text().contains("1 year")&&join->property("starsAffiliateSelectedRecipient").toString()==qstr(actor),"Source join commission/duration/initial receiver wrong");press("starsAffiliateJoinModal","starsAffiliateJoinRecipient");auto* picker=active("starsAffiliateRecipientsModal");auto* search=picker->findChild<QLineEdit*>("starsAffiliateRecipientSearch");auto* recipients=picker->findChild<QListWidget*>("starsAffiliateRecipientList");QStringList ids;for(int i=0;i<recipients->count();++i)ids.push_back(recipients->item(i)->data(Qt::UserRole).toString());require(ids==QStringList{"owned-bot","owned-channel",qstr(actor)},"Recipient sort/roles/program-bot exclusion wrong");search->setText("no match");require(recipients->count()==0&&!picker->findChild<QLabel*>("starsAffiliateRecipientState")->text().isEmpty(),"Affiliate recipient search empty state missing");search->setText("Alpha");auto* item=recipients->item(0);require(item&&item->data(Qt::UserRole).toString()=="owned-bot","Eligible recipient not searchable");QMetaObject::invokeMethod(recipients,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,item));settle();require(active("starsAffiliateJoinModal")->property("starsAffiliateSelectedRecipient").toString()=="owned-bot","Selected receiver not returned to join");if(!args_.smoke_save_dir.empty())join->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-affiliate-join-runtime.png"));
+        require(desktop_ui::preview_plan_stars_affiliate_error(*provider,"Fixture UI join rejected"),"UI join error seed failed");press("starsAffiliateJoinModal","starsAffiliateJoin");require(active("starsAffiliateJoinModal")->findChild<QLabel*>("starsAffiliateJoinError")->text()=="Fixture UI join rejected"&&join->property("starsAffiliateSelectedRecipient").toString()=="owned-bot"&&!detail(1,"owned-bot").connection,"Failed UI join lost receiver or created link");auto* joinButton=join->findChild<QAbstractButton*>("starsAffiliateJoin");joinButton->click();joinButton->click();settle();wait([&]{return modal_host_->activeDialog()->objectName()=="starsAffiliateLinkModal";});auto* link=active("starsAffiliateLinkModal");require(link->property("starsAffiliateRecipientId").toString()=="owned-bot"&&detail(1,"owned-bot").connection&&!detail(1,actor).connection,"Join opened link for wrong recipient or self");const auto publicLink=detail(1,"owned-bot").connection->link;QGuiApplication::clipboard()->setText("link sentinel");press("starsAffiliateLinkModal","starsAffiliateLinkPreview");require(active("starsAffiliateLinkModal")==link&&QGuiApplication::clipboard()->text()==publicLink,"Preview copy closed link or copied wrong URL");if(!args_.smoke_save_dir.empty())link->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-affiliate-link-runtime.png"));press("starsAffiliateLinkModal","starsAffiliateLinkCopy");wait([&]{return modal_host_->activeDialog()==page&&view->section(true)->property("starsAffiliateCount").toInt()==1;});require(view->section(false)->findChild<QAbstractButton*>("starsAffiliateSuggested_"+qstr(base.programs[1].id)),"Joining for other recipient removed self suggestion");
+        openProgram(1);join=active("starsAffiliateJoinModal");press("starsAffiliateJoinModal","starsAffiliateJoin");wait([&]{return modal_host_->activeDialog()->objectName()=="starsAffiliateLinkModal";});link=active("starsAffiliateLinkModal");require(link->property("starsAffiliateRecipientId").toString()==qstr(actor)&&detail(1,actor).connection,"Self program join did not create self link");press("starsAffiliateLinkModal","starsAffiliateLinkClose");wait([&]{return view->section(true)->property("starsAffiliateCount").toInt()==2;});
+        const auto contextMenu=[&](int index){auto* row=view->section(true)->findChild<QWidget*>("starsAffiliateMy_"+qstr(base.programs[index].id));require(row,"Joined context row absent");require(QMetaObject::invokeMethod(row,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(10,10))),"Context menu signal failed");settle();return popup("starsAffiliateContextMenu");};menu=contextMenu(0);QStringList labels;for(auto* action:menu->actions())labels.push_back(action->text());require(labels==QStringList{desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_open"),desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_copy"),desktop_ui::nativePromoSourceLabel("lng_star_ref_list_my_leave")},"Joined source context menu entries/order wrong");QGuiApplication::clipboard()->setText("menu sentinel");menu->actions()[1]->trigger();if(menu)menu->close();settle();require(QGuiApplication::clipboard()->text()==initial.link,"Joined context copied wrong link");
+        menu=contextMenu(0);auto changed=base;changed.connections[0].link="https://preview.invalid/changed";require(seed(changed),"Changed affiliate link seed failed");QGuiApplication::clipboard()->setText("stale menu sentinel");menu->actions()[1]->trigger();if(menu)menu->close();settle();require(QGuiApplication::clipboard()->text()=="stale menu sentinel","Old affiliate menu copied changed URL");require(seed(base),"Affiliate baseline restore failed");openProgram(0,true);link=active("starsAffiliateLinkModal");require(seed(changed),"Changed open link seed failed");QGuiApplication::clipboard()->setText("stale dialog sentinel");press("starsAffiliateLinkModal","starsAffiliateLinkCopy");require(active("starsAffiliateLinkModal")->property("starsAffiliateCopyRejected").toBool()&&QGuiApplication::clipboard()->text()=="stale dialog sentinel","Changed link dialog copied stale link");press("starsAffiliateLinkModal","starsAffiliateLinkClose");require(seed(base),"Affiliate revoke baseline seed failed");
+        menu=contextMenu(0);menu->actions()[2]->trigger();if(menu)menu->close();settle();auto* confirm=dynamic_cast<NativeMessageDialog*>(active("starsAffiliateRevokeModal"));require(confirm&&confirm->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().contains(base.programs[0].name)&&confirm->findChild<QLabel*>("nativeMessageHeaderTitle")->text()==desktop_ui::nativePromoSourceLabel("lng_star_ref_revoke_title"),"Source revoke title/escaped bot confirmation missing");confirm->standardButton(QMessageBox::No)->click();settle();require(bool(detail(0,actor).connection),"Cancel revoked affiliate link");menu=contextMenu(0);menu->actions()[2]->trigger();if(menu)menu->close();settle();confirm=dynamic_cast<NativeMessageDialog*>(active("starsAffiliateRevokeModal"));require(desktop_ui::preview_plan_stars_affiliate_error(*provider,"Fixture revoke rejected"),"Revoke failure seed failed");confirm->standardButton(QMessageBox::Yes)->click();settle();require(active("starsAffiliateRevokeModal")->property("starsAffiliateRevokeError").toString()=="Fixture revoke rejected"&&detail(0,actor).connection,"Revoke error closed confirmation or mutated link");confirm->standardButton(QMessageBox::Yes)->click();settle();wait([&]{return modal_host_->activeDialog()==page&&!detail(0,actor).connection&&view->section(true)->property("starsAffiliateCount").toInt()==0;});require(!view->section(true)->isVisibleTo(page)&&view->section(false)->findChild<QAbstractButton*>("starsAffiliateSuggested_"+qstr(base.programs[0].id)),"Revoke did not hide empty My or restore self suggestion");
+        require(seed(base),"Affiliate receiver conflict baseline seed failed");openProgram(1);join=active("starsAffiliateJoinModal");press("starsAffiliateJoinModal","starsAffiliateJoinRecipient");picker=active("starsAffiliateRecipientsModal");recipients=picker->findChild<QListWidget*>("starsAffiliateRecipientList");item=nullptr;for(int i=0;i<recipients->count();++i)if(recipients->item(i)->data(Qt::UserRole).toString()=="owned-bot")item=recipients->item(i);require(item,"Owned recipient missing before revocation");QMetaObject::invokeMethod(recipients,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,item));settle();press("starsAffiliateJoinModal","starsAffiliateJoinRecipient");picker=active("starsAffiliateRecipientsModal");recipients=picker->findChild<QListWidget*>("starsAffiliateRecipientList");item=nullptr;for(int i=0;i<recipients->count();++i)if(recipients->item(i)->data(Qt::UserRole).toString()=="owned-bot")item=recipients->item(i);auto revoked=base;revoked.recipients[1].can_edit=false;require(seed(revoked),"Recipient revocation seed failed");QMetaObject::invokeMethod(recipients,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,item));settle();require(active("starsAffiliateRecipientsModal")->findChild<QLabel*>("starsAffiliateRecipientState")->text().contains("no longer eligible"),"Revoked picker recipient accepted");press("starsAffiliateRecipientsModal","starsAffiliateRecipientCancel");press("starsAffiliateJoinModal","starsAffiliateJoin");require(active("starsAffiliateJoinModal")->property("starsAffiliateSelectedRecipient").toString()=="owned-bot"&&!join->findChild<QAbstractButton*>("starsAffiliateJoin")->isEnabled()&&!detail(1,actor).connection,"Revoked receiver silently fell back to self or joined");press("starsAffiliateJoinModal","starsAffiliateJoinCancel");
+        require(seed(base),"Affiliate closed join baseline failed");openProgram(2);join=active("starsAffiliateJoinModal");join->findChild<QAbstractButton*>("starsAffiliateJoin")->click();join->reject();settle();require(!detail(2,actor).connection&&active("starsAffiliateModal")==page,"Closed queued join created referral link");
+        press("starsAffiliateModal","starsAffiliateClose");earn->click();settle();page=active("starsAffiliateModal");view=dynamic_cast<desktop_ui::NativeStarsAffiliateView*>(page->findChild<QWidget*>("starsAffiliateView"));auto missingApp=base;missingApp.programs[0].conversation_id="missing-conversation";require(seed(missingApp),"Missing app identity seed failed");menu=contextMenu(0);menu->actions()[0]->trigger();if(menu)menu->close();settle();require(active("starsAffiliateModal")==page&&store_.selected_conversation_id()==selected,"Missing Open App fell back to current chat or closed page");require(seed(base),"Matching app identity restore failed");
+        menu=contextMenu(0);store_.set_selected_conversation("ref_group_three");conversation_->setText("ref_group_three");menu->actions()[0]->trigger();if(menu)menu->close();settle();require(store_.selected_conversation_id()=="ref_user_hello_blake"&&!modal_host_->activeDialog(),"Explicit Open App did not navigate matching loaded bot identity");store_.set_selected_conversation(selected);conversation_->setText(qstr(selected));render_store();
+        const auto reopen=[&]{modal_host_->dismissAll();owner=show_native_stars_page();settle(40);earn=owner->findChild<QAbstractButton*>("starsAction_earn");earn->click();settle();page=active("starsAffiliateModal");view=dynamic_cast<desktop_ui::NativeStarsAffiliateView*>(page->findChild<QWidget*>("starsAffiliateView"));};auto many=base;many.connections.clear();for(int i=0;i<55;++i){auto value=initial;value.id="fixture-many-"+std::to_string(i);value.program_id=base.programs[i].id;value.link="https://preview.invalid/many/"+QString::number(i);value.date=QDateTime::fromSecsSinceEpoch(1700000000+i,Qt::UTC);many.connections.push_back(value);}require(seed(many),"Joined50 fixture seed failed");reopen();require(view->section(true)->property("starsAffiliateCount").toInt()==50&&view->section(false)->property("starsAffiliateCount").toInt()==0,"Joined list did not use independent first50 page");auto* joinedScroll=page->findChild<QScrollArea*>();joinedScroll->verticalScrollBar()->setValue(joinedScroll->verticalScrollBar()->maximum());wait([&]{return view->section(true)->property("starsAffiliateCount").toInt()==55;});auto empty=base;empty.programs.clear();empty.connections.clear();empty.join_targets.clear();require(seed(empty),"Empty affiliate seed failed");reopen();require(view->section(false)->property("starsAffiliateKnown").toBool()&&view->section(false)->property("starsAffiliateCount").toInt()==0&&!view->section(true)->isVisibleTo(page),"Ready empty affiliate catalog fabricated programs");auto loading=base;loading.state=State::Loading;require(seed(loading),"Loading affiliate seed failed");reopen();require(!view->section(false)->property("starsAffiliateKnown").toBool()&&view->findChild<QLabel*>("starsAffiliateSuggestedState")->text().contains("Loading"),"Loading affiliate became known empty");require(seed(base),"Affiliate loading completion seed failed");wait([&]{return view->section(false)->property("starsAffiliateCount").toInt()==50;});auto outage=base;outage.state=State::Unavailable;outage.error="Fixture affiliate outage";require(seed(outage),"Affiliate outage seed failed");reopen();require(!view->section(false)->property("starsAffiliateKnown").toBool()&&view->findChild<QLabel*>("starsAffiliateSuggestedState")->text()==outage.error,"Affiliate outage became empty success");require(seed(base),"Affiliate retry restore seed failed");press("starsAffiliateModal","starsAffiliateSuggestedRetry");require(view->section(false)->property("starsAffiliateCount").toInt()==50,"Affiliate Retry did not load catalog");
+        openProgram(1);join=active("starsAffiliateJoinModal");++session_generation_;join->findChild<QAbstractButton*>("starsAffiliateJoin")->click();settle();require(!detail(1,actor).connection,"Stale account joined affiliate program");const QPointer<QDialog> staleJoin(join);wait([&]{return !staleJoin||!staleJoin->isVisible();});++session_generation_;auto denied=base;denied.allowed=false;require(seed(denied),"Affiliate entry revoke seed failed");modal_host_->dismissAll();owner=show_native_stars_page();settle();earn=owner->findChild<QAbstractButton*>("starsAction_earn");require(!earn->isVisibleTo(owner),"Denied affiliate entry visible");const int depth=modal_host_->depth();auto* stars=dynamic_cast<desktop_ui::NativeStarsPage*>(owner->findChild<QWidget*>("starsPage"));stars->earnRequested();require(modal_host_->depth()==depth,"Denied capability callback opened affiliate");
+        require(provider->account_features_get().stars_balance==balance&&store_.selected_conversation_id()==selected,"Affiliate workflow mutated balance or unrelated chat");auto production=backend::make_backend();require(!desktop_ui::preview_stars_affiliate_context(*production,actor)&&!desktop_ui::preview_join_stars_affiliate(*production,expected,base.programs[1].id,actor).ack.ok,"Production exposed fixture affiliate join");
+        std::cout<<"[ok] actual Stars affiliate conditional entry/source info-icons/my-suggested/sorts50/near-end/retry; exact commission-duration/explicit receiver roles/program bot exclusion/no fallback/other-recipient separation; scoped actor-provider-revision/atomic invalid URL-identity/cursor/double join/error; native join/link preview-copy versus Copy-close/menu/current-link guards/leave confirm cancel-failure-retry/self-list rebuild/Open App identity/closed-stale-empty-loading-outage; fixture-only, real referral service/remote Existing-unresolved/media/global visuals pending"<<std::endl;
+    }
+
+    void check_preview_stars_statistics() {
+        const auto require=[](bool condition,const char* message){if(!condition)throw std::runtime_error(message);};const auto settle=[](int ms=30){QElapsedTimer timer;timer.start();do{qApp->processEvents();QThread::msleep(2);}while(timer.elapsed()<ms);};const auto wait=[&](const std::function<bool()>& check){QElapsedTimer timer;timer.start();while(!check()&&timer.elapsed()<2600)settle(5);require(check(),"Revenue async condition failed");};
+        const auto previous=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto cleanup=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();client_=previous;session_generation_=generation;});
+        using Snapshot=desktop_ui::PreviewStarsRevenueSnapshot;using State=desktop_ui::PreviewStarsDataState;Snapshot fixture;fixture.state=State::Ready;fixture.capability_known=true;fixture.statistics_enabled=true;fixture.withdrawal_enabled=true;fixture.now_seconds=1700000000;fixture.available={9007199254740993LL,123456789};fixture.current={9007199254741993LL,0};fixture.total={9007199254742993LL,999999999};fixture.available_usd="Fixture USD A";fixture.current_usd="Fixture USD B";fixture.total_usd="Fixture USD C";fixture.withdrawal_min=1000;fixture.withdrawal_max=9007199254740993LL;fixture.buy_ads_url="https://preview.invalid/ads";fixture.learn_url="https://preview.invalid/help";for(int i=0;i<8;++i)fixture.chart_dates.push_back(fixture.now_seconds+i*86400);fixture.chart_series={{"first","Fixture earned","#3390ec",{9007199254740993LL,20,30,40,50,60,70,80},false},{"second","Fixture other","#50aa70",{10,20,30,40,50,60,70,80},false}};
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto get=[&]{auto result=desktop_ui::preview_stars_revenue(*provider,actor);require(bool(result),"Revenue snapshot absent");return *result;};const auto seed=[&](Snapshot value){return desktop_ui::preview_seed_stars_revenue(*provider,actor,std::move(value));};require(seed(fixture),"Revenue fixture seed failed");const auto balance=provider->account_features_get().stars_balance;auto snapshot=get();auto wrong=snapshot;wrong.actor="another actor";auto result=desktop_ui::preview_check_stars_withdrawal(*provider,wrong,1000);require(!result.ack.ok&&!result.snapshot&&!desktop_ui::preview_stars_revenue(*provider,"another actor"),"Revenue actor leaked");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_check_stars_withdrawal(*other,snapshot,1000).ack.ok,"Cross-provider withdrawal preflight accepted");
+        auto invalid=fixture;invalid.available.nano=-1;require(!seed(invalid),"Invalid revenue nano accepted");invalid=fixture;invalid.chart_series[0].values.pop_back();require(!seed(invalid),"Mismatched revenue graph accepted");invalid=fixture;invalid.chart_dates[1]=invalid.chart_dates[0];require(!seed(invalid),"Nonmonotonic graph date accepted");invalid=fixture;invalid.buy_ads_url="javascript:alert(1)";require(!seed(invalid),"Unsafe revenue URL accepted");require(get().revision==snapshot.revision,"Rejected revenue seed changed snapshot");require(!desktop_ui::preview_check_stars_withdrawal(*provider,snapshot,999).ack.ok && !desktop_ui::preview_check_stars_withdrawal(*provider,snapshot,std::numeric_limits<long long>::max()).ack.ok,"Out of limits withdrawal preflight accepted");require(desktop_ui::preview_plan_stars_withdrawal_error(*provider,"Fixture preflight failed"),"Withdrawal error seed failed");require(!desktop_ui::preview_check_stars_withdrawal(*provider,snapshot,1000).ack.ok && desktop_ui::preview_check_stars_withdrawal(*provider,snapshot,1000).ack.ok && get().revision==snapshot.revision,"Withdrawal preflight error retry mutated revenue");require(seed(fixture)&&!desktop_ui::preview_check_stars_withdrawal(*provider,snapshot,1000).ack.ok,"Stale revenue preflight accepted");
+        ++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;auto* owner=show_native_stars_page();settle(80);auto* root=dynamic_cast<desktop_ui::NativeStarsPage*>(owner->findChild<QWidget*>("starsPage"));require(root,"Actual Stars root missing");auto* stats=owner->findChild<QAbstractButton*>("starsAction_stats");require(stats&&stats->isVisibleTo(owner),"Authoritative enabled revenue did not show stats entry");const auto active=[&](const char* name){auto* page=modal_host_->activeDialog();require(page&&page->objectName()==name,"Actual statistics modal missing");return page;};const auto open=[&]{stats->click();settle();return active("starsStatisticsModal");};auto* page=open();auto* view=dynamic_cast<desktop_ui::NativeStarsStatisticsView*>(page->findChild<QWidget*>("starsStatisticsView"));require(view&&view->property("starsRevenueKnown").toBool()&&view->findChild<QLabel*>("starsRevenueAvailable")->text()=="9,007,199,254,740,993.123456789"&&view->findChild<QLabel*>("starsRevenueTotal")->text()=="9,007,199,254,742,993.999999999","Revenue overview rounded, invented or absent");require(!page->findChild<QWidget*>("starsHistoryPanel"),"Self revenue page invented duplicate earnings history");
+        auto* chart=page->findChild<QWidget*>("starsRevenueChart");require(chart&&chart->property("starsChartPointCount").toInt()==8,"Revenue supplied chart missing");const auto mouse=[&](QWidget* widget,QEvent::Type type,QPoint point,Qt::MouseButton button,Qt::MouseButtons buttons){const QPoint global=widget->mapToGlobal(point);QMouseEvent event(type,QPointF(point),QPointF(global),button,buttons,Qt::NoModifier);QApplication::sendEvent(widget,&event);settle();};mouse(chart,QEvent::MouseMove,QPoint(25,60),Qt::NoButton,Qt::NoButton);require(chart->findChild<QLabel*>("starsRevenuePointDetails")->text().contains("9,007,199,254,740,993"),"Chart exact point details converted money via floating point");auto* legend=page->findChild<QCheckBox*>("starsRevenueSeries_first");legend->click();require(!chart->findChild<QLabel*>("starsRevenuePointDetails")->text().contains("Fixture earned"),"Chart legend did not affect point detail");legend->click();mouse(chart,QEvent::MouseButtonPress,QPoint(chart->width()-24,chart->height()-25),Qt::LeftButton,Qt::LeftButton);mouse(chart,QEvent::MouseMove,QPoint(chart->width()/2,chart->height()-25),Qt::NoButton,Qt::LeftButton);mouse(chart,QEvent::MouseButtonRelease,QPoint(chart->width()/2,chart->height()-25),Qt::LeftButton,Qt::NoButton);const int rangeLast=chart->property("starsChartLast").toInt();require(rangeLast<7&&rangeLast>=0,"Chart footer range drag not bounded/interactive");QKeyEvent arrow(QEvent::KeyPress,Qt::Key_Right,Qt::NoModifier);QApplication::sendEvent(chart,&arrow);require(chart->property("starsChartSelected").toInt()>=0,"Chart keyboard point access missing");
+        settle(100);auto* revenueScroll=page->findChild<QScrollArea*>();require(revenueScroll&&view->width()<=revenueScroll->viewport()->width()&&chart->width()<=revenueScroll->viewport()->width(),"Large exact revenue text widened native scroll content and clipped controls");
+        for(const auto* name:{"starsRevenueAvailable","starsRevenueCurrent","starsRevenueTotal","starsRevenueBalance"}){auto* label=view->findChild<QLabel*>(name);const int needed=QFontMetrics(label->font()).boundingRect(QRect(0,0,label->width(),10000),Qt::AlignLeft|Qt::AlignTop|Qt::TextWrapAnywhere,label->text()).height();require(label->height()+1>=needed,"Exact revenue amount text was vertically clipped after viewport containment");}
+        if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-statistics-runtime.png"));
+        std::cerr<<"[statistics-stage] 1"<<std::endl;
+        auto* input=page->findChild<QLineEdit*>("starsRevenueAmount");auto* withdraw=page->findChild<QAbstractButton*>("starsRevenueWithdraw");require(input&&withdraw&&input->text()=="9007199254740993"&&withdraw->text()==desktop_ui::nativePromoSourceLabel("lng_bot_earn_balance_button_all"),"Withdrawal initial exact maximum/ALL label wrong");input->setText("0");require(!withdraw->isEnabled(),"Zero withdrawal enabled");input->setText("99999999999999999999");require(!withdraw->isEnabled(),"Overflow withdrawal input enabled");input->setText("999");withdraw->click();settle();require(active("starsStatisticsModal")&&page->findChild<QAbstractButton*>("starsRevenueUseMinimum")->isVisibleTo(page)&&!page->findChild<QLabel*>("starsRevenueError")->text().isEmpty(),"Under-minimum withdrawal lost source recovery");page->findChild<QAbstractButton*>("starsRevenueUseMinimum")->click();require(input->text()=="1000","Withdrawal minimum recovery did not set input");
+        if(!args_.smoke_save_dir.empty()){if(auto* scroll=page->findChild<QScrollArea*>())scroll->ensureWidgetVisible(input);settle(100);page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-statistics-withdrawal-runtime.png"));}
+        require(desktop_ui::preview_plan_stars_withdrawal_error(*provider,"Fixture UI preflight failed"),"UI withdrawal error seed failed");withdraw->click();settle();require(page->findChild<QLabel*>("starsRevenueError")->text()=="Fixture UI preflight failed"&&input->text()=="1000","Withdrawal failed preflight lost draft/error");withdraw->click();settle();auto* unavailable=active("starsWithdrawalUnavailableModal");require(unavailable->property("starsWithdrawalAmount").toLongLong()==1000&&!unavailable->property("starsWithdrawalCompleted").toBool(),"Preflight was represented as completed cash transfer");unavailable->reject();settle();
+        std::cerr<<"[statistics-stage] 2"<<std::endl;
+        auto changed=fixture;changed.available_usd="Fixture updated caption";require(seed(changed),"Revenue update seed failed");wait([&]{return page->property("starsRevenueRevision").toULongLong()==get().revision;});require(chart->property("starsChartLast").toInt()==rangeLast&&input->text()=="1000","Revenue update reset chart range or input draft");
+        std::cerr<<"[statistics-stage] 3"<<std::endl;
+        view->copyAdsRequested();settle();QPointer<QMenu> menu;for(auto* widget:QApplication::topLevelWidgets())if(widget->objectName()=="starsRevenueAdsMenu"&&widget->isVisible())menu=qobject_cast<QMenu*>(widget);require(menu&&!menu->actions().isEmpty(),"Ads context menu missing");QGuiApplication::clipboard()->setText("fixture copy sentinel");menu->actions()[0]->trigger();settle();require(QGuiApplication::clipboard()->text()==fixture.buy_ads_url,"Ads context Copy Link failed");if(menu)menu->close();settle();
+        view->copyAdsRequested();settle();menu=nullptr;for(auto* widget:QApplication::topLevelWidgets())if(widget->objectName()=="starsRevenueAdsMenu"&&widget->isVisible())menu=qobject_cast<QMenu*>(widget);require(menu,"Second Ads context menu missing");changed.buy_ads_url="https://preview.invalid/new-ads";require(seed(changed),"Changed Ads URL seed failed");wait([&]{return page->property("starsRevenueRevision").toULongLong()==get().revision;});QGuiApplication::clipboard()->setText("stale link sentinel");menu->actions()[0]->trigger();settle();require(QGuiApplication::clipboard()->text()=="stale link sentinel","Old menu copied stale ads URL after snapshot update");if(menu)menu->close();settle();
+        std::cerr<<"[statistics-stage] 4"<<std::endl;
+        auto locked=fixture;locked.next_withdrawal_at=QDateTime::fromSecsSinceEpoch(fixture.now_seconds+2,Qt::UTC);require(seed(locked),"Locked revenue seed failed");wait([&]{return !withdraw->isEnabled();});settle(2100);require(!withdraw->isEnabled()&&withdraw->text().contains("00:00:00"),"Countdown zero self-authorized withdrawal");require(!desktop_ui::preview_check_stars_withdrawal(*provider,get(),1000).ack.ok,"Locked provider preflight accepted");
+        std::cerr<<"[statistics-stage] 5"<<std::endl;
+        auto zero=fixture;zero.available={0,0};zero.current={0,0};zero.total={0,0};zero.available_usd.clear();zero.current_usd.clear();zero.total_usd.clear();zero.chart_dates.clear();zero.chart_series.clear();zero.buy_ads_url.clear();require(seed(zero),"Known zero revenue seed failed");wait([&]{return view->findChild<QLabel*>("starsRevenueAvailable")->text()=="0";});require(view->property("starsRevenueKnown").toBool()&&!chart->isVisibleTo(page)&&!withdraw->isEnabled(),"Known zero revenue became unknown or invented graph/withdrawal");
+        std::cerr<<"[statistics-stage] 6"<<std::endl;
+        auto loading=fixture;loading.state=State::Loading;require(seed(loading),"Loading revenue seed failed");wait([&]{return !view->property("starsRevenueKnown").toBool()&&view->findChild<QLabel*>("starsRevenueState")->text().contains("Loading");});require(seed(fixture),"Revenue loading completion failed");wait([&]{return view->property("starsRevenueKnown").toBool();});auto outage=fixture;outage.state=State::Unavailable;outage.error="Fixture revenue outage";require(seed(outage),"Revenue outage seed failed");wait([&]{return view->findChild<QLabel*>("starsRevenueState")->text()==outage.error;});require(!view->property("starsRevenueKnown").toBool()&&view->findChild<QPushButton*>("starsRevenueRetry")->isVisibleTo(page),"Revenue outage became zero success");require(seed(fixture),"Revenue Retry seed failed");view->findChild<QPushButton*>("starsRevenueRetry")->click();settle();require(view->property("starsRevenueKnown").toBool(),"Revenue Retry failed");
+        std::cerr<<"[statistics-stage] 7"<<std::endl;
+        const auto oldAction=view->withdrawRequested;page->findChild<QAbstractButton*>("starsStatisticsClose")->click();settle();oldAction(1000);require(active("starsModal")==owner,"Closed revenue callback opened withdrawal");auto revoked=fixture;revoked.statistics_enabled=false;require(seed(revoked),"Revenue capability revoke failed");wait([&]{return !stats->isVisibleTo(owner);});const int depth=modal_host_->depth();root->statisticsRequested();require(modal_host_->depth()==depth,"Removed revenue capability opened page");require(seed(fixture),"Revenue final restore failed");wait([&]{return stats->isVisibleTo(owner);});page=open();view=dynamic_cast<desktop_ui::NativeStarsStatisticsView*>(page->findChild<QWidget*>("starsStatisticsView"));const auto staleAction=view->withdrawRequested;++session_generation_;staleAction(1000);require(active("starsStatisticsModal")==page,"Stale account opened withdrawal");const QPointer<QDialog> stalePage(page);wait([&]{return !stalePage||!stalePage->isVisible();});
+        std::cerr<<"[statistics-stage] 8"<<std::endl;
+        require(provider->account_features_get().stars_balance==balance&&store_.selected_conversation_id()==selected,"Revenue UI preflight changed balance or current chat");auto production=backend::make_backend();require(!desktop_ui::preview_stars_revenue(*production,actor)&&!desktop_ui::preview_check_stars_withdrawal(*production,snapshot,1000).ack.ok,"Production exposed fixture revenue/preflight");
+        std::cout<<"[ok] actual Stars statistics conditional capability/native overview/precise nano and USD captions/no self history; supplied stacked chart/point exact values/legend/range-keyboard/state retention; withdrawal integer min-max-balance/ALL/recovery/error-retry/non-authorizing countdown/preflight not cash; scoped actor-provider-revision/atomic invalid graph-amount-URL/stale menu-closed-account/revocation/zero-loading-outage/Retry/no balance-chat writes; fixture-only, SRP-signed URL/affiliate/full source chart and global visuals pending"<<std::endl;
+    }
+
+    void check_preview_stars_subscriptions() {
+        const auto require=[](bool condition,const char* message){if(!condition)throw std::runtime_error(message);};const auto settle=[](int ms=30){QElapsedTimer timer;timer.start();do{qApp->processEvents();QThread::msleep(2);}while(timer.elapsed()<ms);};const auto wait=[&](const std::function<bool()>& check){QElapsedTimer timer;timer.start();while(!check()&&timer.elapsed()<2500)settle(5);require(check(),"Subscription async condition failed");};
+        const auto previous=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto cleanup=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();client_=previous;session_generation_=generation;});
+        using Entry=desktop_ui::PreviewStarsSubscription;using State=desktop_ui::PreviewStarsDataState;const long long now=1700000000;std::vector<Entry> entries;
+        for(int i=0;i<25;++i){Entry entry;entry.id="fixture-subscription-"+std::to_string(i);entry.peer_id="fixture-peer-"+std::to_string(i);entry.peer_name="Fixture peer "+QString::number(i);entry.title="Fixture subscription "+QString::number(i);entry.credits=i==0?9007199254740993LL:100;entry.period=i==6?60:2592000;entry.until=QDateTime::fromSecsSinceEpoch(now+86400,Qt::UTC);entry.cancelled=i==1||i==3||i==4;entry.cancelled_by_bot=i==2;entry.is_bot=i==2;entry.expired=i==3||i==4;if(entry.expired)entry.until=QDateTime::fromSecsSinceEpoch(now-86400,Qt::UTC);if(i==3)entry.invite_hash="fixture-invite";if(i==4)entry.slug="fixture-invoice";entries.push_back(entry);}
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto seed=[&](const std::vector<Entry>& values,bool canEdit=true){return desktop_ui::preview_seed_stars_subscriptions(*provider,actor,State::Ready,values,now,canEdit);};require(seed(entries),"Subscriptions seed failed");const auto get=[&](const std::string& id){auto snapshot=desktop_ui::preview_stars_subscription(*provider,actor,id);require(bool(snapshot),"Subscription snapshot absent");return *snapshot;};const auto balance=provider->account_features_get().stars_balance;
+        auto snapshot=get(entries[0].id);auto invalid=entries;invalid[0].period=0;require(!seed(invalid),"Zero subscription period accepted");invalid=entries;invalid[1].id=invalid[0].id;require(!seed(invalid),"Duplicate subscription identity accepted");require(get(entries[0].id).revision==snapshot.revision,"Rejected seed changed subscriptions revision");
+        require(!desktop_ui::preview_stars_subscriptions(*provider,"another actor") && !desktop_ui::preview_stars_subscription(*provider,"another actor",entries[0].id),"Subscription actor leaked");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_edit_stars_subscription(*other,snapshot,entries[0].id,true).ack.ok,"Cross-provider subscription edit accepted");auto wrong=snapshot;wrong.actor="another actor";auto rejected=desktop_ui::preview_edit_stars_subscription(*provider,wrong,entries[0].id,true);require(!rejected.ack.ok && !rejected.snapshot,"Wrong actor got private subscription data");
+        require(desktop_ui::preview_plan_stars_subscription_error(*provider,"Fixture edit rejected"),"Subscription error seed failed");auto result=desktop_ui::preview_edit_stars_subscription(*provider,snapshot,entries[0].id,true);require(!result.ack.ok && !get(entries[0].id).entries[0].cancelled && get(entries[0].id).revision==snapshot.revision,"Failed subscription edit mutated state");result=desktop_ui::preview_edit_stars_subscription(*provider,snapshot,entries[0].id,true);require(result.ack.ok && get(entries[0].id).entries[0].cancelled,"Subscription cancel retry failed");require(!desktop_ui::preview_edit_stars_subscription(*provider,snapshot,entries[0].id,false).ack.ok,"Old revision resumed renewal");result=desktop_ui::preview_edit_stars_subscription(*provider,get(entries[0].id),entries[0].id,false);require(result.ack.ok&&!get(entries[0].id).entries[0].cancelled,"Current-period resume failed");require(!desktop_ui::preview_edit_stars_subscription(*provider,get(entries[2].id),entries[2].id,false).ack.ok && !desktop_ui::preview_edit_stars_subscription(*provider,get(entries[3].id),entries[3].id,false).ack.ok,"Bot-revoked or expired subscription silently resumed");
+        require(seed(entries,false),"Readonly subscriptions seed failed");require(!desktop_ui::preview_edit_stars_subscription(*provider,get(entries[0].id),entries[0].id,true).ack.ok,"Missing edit capability accepted");require(seed(entries),"Subscription restore failed");const auto first=desktop_ui::preview_stars_subscriptions(*provider,actor);require(first && first->entries.size()==20&&!first->all_loaded&&!first->next_cursor.empty(),"Subscription first page missing");require(desktop_ui::preview_stars_subscriptions(*other,actor,first->next_cursor)->state!=State::Ready,"Cross-provider subscriptions cursor accepted");
+        ++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;
+        const auto active=[&](const char* name){auto* dialog=modal_host_->activeDialog();require(dialog&&dialog->objectName()==name,"Subscription actual modal missing");return dialog;};auto* owner=show_native_stars_page();settle(260);auto section=[&]{auto* widget=owner->findChild<QWidget*>("starsSubscriptionsSection");require(widget,"Native subscriptions section missing");return widget;};
+        const auto press=[&](const char* name,const char* button){auto* control=active(name)->findChild<QAbstractButton*>(button);require(control,"Subscription actual button missing");control->click();settle();};const auto open=[&](int index){auto* row=section()->findChild<QAbstractButton*>("starsSubscriptionEntry_"+qstr(entries[index].id));require(row,"Subscription actual row missing");row->click();settle();return active("starsSubscriptionModal");};
+        require(section()->property("starsSubscriptionsCount").toInt()==20 && section()->findChild<QAbstractButton*>("starsSubscriptionsMore")->isVisibleTo(section()),"Subscriptions copied ledger automatic100 behavior");settle(260);require(section()->property("starsSubscriptionsCount").toInt()==20,"Subscriptions auto-loaded despite source manual paging");require(desktop_ui::preview_plan_stars_subscription_error(*provider,"Fixture subscription append failed",true),"Subscription append error seed failed");section()->findChild<QAbstractButton*>("starsSubscriptionsMore")->click();settle();require(section()->property("starsSubscriptionsCount").toInt()==20&&section()->findChild<QLabel*>("starsSubscriptionsState")->text()=="Fixture subscription append failed","Subscription append error lost rows/status");section()->findChild<QAbstractButton*>("starsSubscriptionsRetry")->click();settle();require(section()->property("starsSubscriptionsCount").toInt()==25&&!section()->findChild<QAbstractButton*>("starsSubscriptionsMore")->isVisibleTo(section()),"Subscription More Retry duplicate or incomplete final page");
+        auto* detail=open(0);require(detail->findChild<QLabel*>("starsSubscriptionAmount")->text().contains("9,007,199,254,740,993") && detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->isVisibleTo(detail) && !detail->findChild<QAbstractButton*>("starsSubscriptionRenew")->isVisibleTo(detail),"Active subscription exact price/cancel/renew state wrong");if(!args_.smoke_save_dir.empty())detail->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-subscription-active-runtime.png"));
+        require(detail->findChild<QLabel*>("starsSubscriptionStar") && !detail->findChild<QLabel*>("starsSubscriptionStar")->pixmap().isNull(),"Subscription used missing font glyph instead of original Stars image");
+        require(desktop_ui::preview_plan_stars_subscription_error(*provider,"Fixture UI cancel rejected"),"Subscription UI error seed failed");press("starsSubscriptionModal","starsSubscriptionCancelRenewal");require(active("starsSubscriptionModal")->findChild<QLabel*>("starsSubscriptionError")->text()=="Fixture UI cancel rejected"&&!get(entries[0].id).entries[0].cancelled,"Cancel failure closed or mutated subscription");press("starsSubscriptionModal","starsSubscriptionCancelRenewal");wait([&]{return modal_host_->activeDialog()==owner && get(entries[0].id).entries[0].cancelled;});wait([&]{auto* row=dynamic_cast<NativeSettingsRow*>(section()->findChild<QWidget*>("starsSubscriptionEntry_"+qstr(entries[0].id)));return row&&row->value()==desktop_ui::nativePromoSourceLabel("lng_credits_subscription_status_off_right");});
+        detail=open(0);require(detail->findChild<QAbstractButton*>("starsSubscriptionRenew")->isVisibleTo(detail)&&!detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->isVisibleTo(detail),"Cancelled subscription renewal control missing");press("starsSubscriptionModal","starsSubscriptionRenew");wait([&]{return modal_host_->activeDialog()==owner&&!get(entries[0].id).entries[0].cancelled;});settle(240);
+        detail=open(2);require(detail->property("starsSubscriptionRevoked").toBool()&&!detail->findChild<QAbstractButton*>("starsSubscriptionRenew")->isVisibleTo(detail)&&!detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->isVisibleTo(detail)&&detail->findChild<QLabel*>("starsSubscriptionInfo")->text().contains(entries[2].peer_name),"Bot revoked subscription offered resume/cancel or lost actor");press("starsSubscriptionModal","starsSubscriptionClose");
+        for(int index:{3,4}){detail=open(index);require(detail->property("starsSubscriptionExpired").toBool(),"Expired subscription state missing");press("starsSubscriptionModal","starsSubscriptionRenew");auto* unavailable=active("starsSubscriptionRejoinUnavailableModal");require(unavailable->property("starsSubscriptionRejoinRoute").toString()==(index==3?"invite":"invoice") && get(entries[index].id).entries[0].expired,"Expired subscription fake renewed or wrong rejoin route");unavailable->reject();settle();press("starsSubscriptionModal","starsSubscriptionClose");}
+        detail=open(6);require(detail->findChild<QLabel*>("starsSubscriptionAmount")->text().contains("60 seconds")&&!detail->findChild<QLabel*>("starsSubscriptionAmount")->text().contains("month"),"Nonmonthly subscription invented month period");press("starsSubscriptionModal","starsSubscriptionClose");
+        detail=open(1);require(seed(entries),"Conflict subscription seed failed");press("starsSubscriptionModal","starsSubscriptionRenew");require(active("starsSubscriptionModal")->findChild<QLabel*>("starsSubscriptionError")->text().contains("changed")&&get(entries[1].id).entries[0].cancelled,"Changed subscription renewed without review");press("starsSubscriptionModal","starsSubscriptionRenew");wait([&]{return modal_host_->activeDialog()==owner&&!get(entries[1].id).entries[0].cancelled;});settle(240);
+        detail=open(0);auto revoked=entries;revoked[0].cancelled_by_bot=true;require(seed(revoked),"Subscription revocation fixture failed");press("starsSubscriptionModal","starsSubscriptionCancelRenewal");require(active("starsSubscriptionModal")->property("starsSubscriptionRevoked").toBool()&&!get(entries[0].id).entries[0].cancelled,"Late bot revocation allowed cancel");press("starsSubscriptionModal","starsSubscriptionClose");
+        require(seed(entries),"Subscription restore before cursor test failed");section()->findChild<QAbstractButton*>("starsSubscriptionsMore")->click();settle();require(section()->property("starsSubscriptionsCount").toInt()==20&&section()->findChild<QAbstractButton*>("starsSubscriptionsRetry")->isVisibleTo(section()),"Expired subscription cursor silently replaced old rows");section()->findChild<QAbstractButton*>("starsSubscriptionsRetry")->click();settle();require(section()->property("starsSubscriptionsCount").toInt()==20,"Subscription expired cursor explicit reload failed");
+        detail=open(0);++session_generation_;detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->click();require(!get(entries[0].id).entries[0].cancelled,"Stale account canceled subscription");const QPointer<QDialog> stale(detail);wait([&]{return !stale||!stale->isVisible();});++session_generation_;
+        const auto reopen=[&]{modal_host_->dismissAll();owner=show_native_stars_page();settle(60);};require(seed({}),"Empty subscription seed failed");reopen();require(section()->property("starsSubscriptionsKnown").toBool()&&section()->property("starsSubscriptionsCount").toInt()==0&&!section()->findChild<QLabel*>("starsSubscriptionsHeading")->isVisibleTo(section()),"Empty subscriptions created fake section");
+        require(desktop_ui::preview_seed_stars_subscriptions(*provider,actor,State::Loading,{},now),"Loading subscriptions seed failed");reopen();require(!section()->property("starsSubscriptionsKnown").toBool()&&section()->findChild<QLabel*>("starsSubscriptionsState")->text().contains("Loading"),"Loading subscriptions became known empty");require(seed({entries[0]}),"Subscription loading completion seed failed");wait([&]{return section()->property("starsSubscriptionsCount").toInt()==1;});
+        require(desktop_ui::preview_seed_stars_subscriptions(*provider,actor,State::Unavailable,{},now,false,"Fixture subscription outage"),"Unavailable subscription seed failed");reopen();require(!section()->property("starsSubscriptionsKnown").toBool()&&section()->findChild<QLabel*>("starsSubscriptionsState")->text()=="Fixture subscription outage","Subscription outage became empty success");require(seed({entries[0]},false),"Subscription readonly recovery seed failed");section()->findChild<QAbstractButton*>("starsSubscriptionsRetry")->click();settle();detail=open(0);require(!detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->isEnabled(),"Readonly subscription UI editable");press("starsSubscriptionModal","starsSubscriptionClose");
+        detail=open(0);require(seed({}),"Deleted subscription seed failed");detail->findChild<QAbstractButton*>("starsSubscriptionCancelRenewal")->setEnabled(true);press("starsSubscriptionModal","starsSubscriptionCancelRenewal");require(active("starsSubscriptionModal")->findChild<QLabel*>("starsSubscriptionInfo")->text().contains("no longer available"),"Deleted subscription details retained stale action");
+        require(provider->account_features_get().stars_balance==balance&&store_.selected_conversation_id()==selected,"Subscription edit charged balance or changed chat");auto production=backend::make_backend();require(!desktop_ui::preview_stars_subscriptions(*production,actor)&&!desktop_ui::preview_edit_stars_subscription(*production,snapshot,entries[0].id,true).ack.ok,"Production exposed fixture subscription ACK");
+        std::cout<<"[ok] actual Stars subscriptions source manual More/no auto100/conditional section/row-state; typed exact amount-period/opaque cursor/actor-provider-revision/atomic error-capability-expiry-revocation; native details cancel-resume-current-period/error-retry/conflict/parent rebuild/bot-revoked/invite-invoice unavailable/empty-loading-outage/deleted-stale guard/no balance-chat writes; fixture-only, real subscription join-checkout/service/global visuals pending"<<std::endl;
+    }
+
+    void check_preview_stars_history() {
+        const auto require=[](bool value,const char* message){if(!value)throw std::runtime_error(message);};
+        const auto settle=[](int ms=30){QElapsedTimer timer;timer.start();do{qApp->processEvents();QThread::msleep(2);}while(timer.elapsed()<ms);};
+        const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer timer;timer.start();while(!condition()&&timer.elapsed()<2500)settle(5);require(condition(),"Stars history async condition failed");};
+        const auto original=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto cleanup=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();client_=original;session_generation_=generation;});
+        using E=desktop_ui::PreviewStarsHistoryEntry;using F=desktop_ui::PreviewStarsHistoryFilter;using S=desktop_ui::PreviewStarsDataState;using Status=desktop_ui::PreviewStarsHistoryStatus;
+        require(desktop_ui::nativeStarsExactAmount(-1,999999999)==QString::fromUtf8("\xe2\x88\x92")+"0.000000001" && desktop_ui::nativeStarsExactAmount(-2,500000000)==QString::fromUtf8("\xe2\x88\x92")+"1.5","Floor-negative nano formatted as signed whole plus nano magnitude");
+        require(desktop_ui::nativeStarsExactAmount(std::numeric_limits<qint64>::min(),0)==QString::fromUtf8("\xe2\x88\x92")+"9,223,372,036,854,775,808" && desktop_ui::nativeStarsExactAmount(9007199254740993LL,123456789)=="9,007,199,254,740,993.123456789" && desktop_ui::nativeStarsExactAmount(0,0,true)=="0","Stars integer magnitude overflow/float precision/zero sign");
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);std::vector<E> entries;for(int i=0;i<120;++i){E entry;entry.id="fixture-ledger-"+std::to_string(i);entry.transaction_id="public-"+QString::number(i)+QChar(0x2015)+"suffix";entry.title="Fixture transaction "+QString::number(i);entry.description="Fixture purchase";entry.peer_id="blake";entry.peer_name="Blake";entry.origin=desktop_ui::PreviewStarsHistoryOrigin::Peer;entry.incoming=i%2==0;entry.whole=entry.incoming?10:-1;entry.nano=entry.incoming?0:999999999;entry.date=QDateTime::fromSecsSinceEpoch(1700000000+i,Qt::UTC);entry.status=i==1?Status::Pending:i==2?Status::Refunded:i==3?Status::Failed:Status::Complete;entries.push_back(entry);}
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,entries),"Stars ledger seed failed");const auto balance=provider->account_features_get().stars_balance;
+        const auto first=desktop_ui::preview_stars_history(*provider,actor,F::All);require(first && first->entries.size()==20 && !first->next_cursor.empty() && first->has_incoming && first->has_outgoing,"Ledger source20 page/filter metadata missing");
+        require(!desktop_ui::preview_stars_history(*provider,"wrong actor",F::All) && !desktop_ui::preview_stars_receipt(*provider,"wrong actor",entries[0].id),"Ledger actor leaked");
+        auto invalid=entries;invalid[0].nano=-1;require(!desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,invalid),"Invalid ledger nano accepted");invalid=entries;invalid[1].incoming=true;require(!desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,invalid),"Negative ledger marked incoming accepted");invalid=entries;invalid[1].id=invalid[0].id;require(!desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,invalid),"Duplicate ledger ID accepted");
+        auto foreign=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(desktop_ui::preview_seed_stars_history(*foreign,actor,S::Ready,entries),"Other ledger seed failed");require(desktop_ui::preview_stars_history(*foreign,actor,F::All,first->next_cursor)->state==S::Unavailable && desktop_ui::preview_stars_history(*provider,actor,F::Outgoing,first->next_cursor)->state==S::Unavailable,"Cross-provider/filter opaque cursor accepted");
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,entries),"Ledger revision update failed");require(desktop_ui::preview_stars_history(*provider,actor,F::All,first->next_cursor)->error_code=="stars_history_cursor_expired","Expired ledger cursor not rejected");
+        ++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;
+        const auto active=[&](const char* name){auto* dialog=modal_host_->activeDialog();require(dialog && dialog->objectName()==name,"Actual Stars history modal missing");return dialog;};
+        const auto root=[&]{modal_host_->dismissAll();auto* dialog=show_native_stars_page();settle();return dialog;};
+        auto* owner=root();auto panel=[&]{auto* result=owner->findChild<QWidget*>("starsHistoryPanel");require(result,"Stars history panel missing");return result;};
+        wait([&]{return panel()->property("starsHistoryCount").toInt()==100;});require(panel()->property("starsHistoryKnown").toBool() && panel()->findChild<QAbstractButton*>("starsHistoryMore")->isVisibleTo(panel()),"Source100 auto threshold/More missing");
+        auto* tabs=panel()->findChild<QTabBar*>("starsHistoryTabs");require(tabs->count()==3,"Directional history tabs missing");
+        auto* pending=panel()->findChild<QAbstractButton*>("starsHistoryEntry_fixture-ledger-1");require(pending && pending->findChild<QLabel*>("starsHistoryEntryDetails")->text().contains(desktop_ui::nativePromoSourceLabel("lng_channel_earn_history_pending")) && pending->property("nativeSettingsValueInk").value<QColor>().isValid(),"Pending status/date/amount color not rendered");
+        if(!args_.smoke_save_dir.empty()){owner->findChild<QScrollArea*>("starsScroll")->verticalScrollBar()->setValue(430);settle(100);owner->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-history-runtime.png"));}
+        require(desktop_ui::preview_plan_stars_history_error(*provider,"Fixture append unavailable"),"Ledger append error seed failed");panel()->findChild<QAbstractButton*>("starsHistoryMore")->click();settle();require(panel()->property("starsHistoryCount").toInt()==100 && panel()->findChild<QLabel*>("starsHistoryState")->text()=="Fixture append unavailable","Append failure discarded rows or lost error");panel()->findChild<QAbstractButton*>("starsHistoryRetry")->click();settle();require(panel()->property("starsHistoryCount").toInt()==120 && !panel()->findChild<QAbstractButton*>("starsHistoryMore")->isVisibleTo(panel()),"Append Retry duplicate/lost final rows");
+        tabs->setCurrentIndex(1);wait([&]{return panel()->property("starsHistoryCount").toInt()==60;});require(panel()->property("starsHistoryFilter").toInt()==1 && !panel()->findChild<QAbstractButton*>("starsHistoryEntry_fixture-ledger-1"),"Incoming filter included outgoing");tabs->setCurrentIndex(0);settle();require(panel()->property("starsHistoryCount").toInt()==120,"Tab switch discarded cached pagination");
+        panel()->findChild<QAbstractButton*>("starsHistoryEntry_fixture-ledger-1")->click();settle();auto* receipt=active("starsReceiptModal");require(receipt->findChild<QLabel*>("starsReceiptAmount")->text()==QString::fromUtf8("\xe2\x88\x92")+"0.000000001" && receipt->findChild<QLabel*>("starsReceiptTitle")->text()==entries[1].title && receipt->findChild<QAbstractButton*>("starsReceiptPeer") && receipt->findChild<QAbstractButton*>("starsReceiptDate"),"Actual standard receipt fields/precision missing");
+        QGuiApplication::clipboard()->setText("fixture sentinel");receipt->findChild<QAbstractButton*>("starsReceiptTransactionId")->click();settle();require(QGuiApplication::clipboard()->text()=="public-1-suffix","Source public transaction ID normalization/copy failed");
+        if(!args_.smoke_save_dir.empty())receipt->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-receipt-runtime.png"));
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,entries),"Receipt revision fixture failed");QGuiApplication::clipboard()->setText("stale copy sentinel");receipt->findChild<QAbstractButton*>("starsReceiptTransactionId")->click();require(QGuiApplication::clipboard()->text()=="stale copy sentinel","Changed receipt copied stale transaction ID");receipt->findChild<QAbstractButton*>("starsReceiptClose")->click();settle();require(active("starsModal")==owner,"Receipt Close lost history root");
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,{}),"Empty ledger seed failed");panel()->findChild<QAbstractButton*>("starsHistoryEntry_fixture-ledger-1")->click();settle();require(active("starsReceiptModal")->findChild<QLabel*>("starsReceiptState")->text().contains("no longer available"),"Deleted transaction opened stale receipt");active("starsReceiptModal")->reject();settle();owner=root();require(panel()->property("starsHistoryKnown").toBool() && panel()->property("starsHistoryCount").toInt()==0 && !panel()->findChild<QTabBar*>("starsHistoryTabs")->isVisibleTo(panel()),"Known empty ledger showed fabricated rows/tabs");
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Loading,{}),"Loading history fixture failed");owner=root();require(!panel()->property("starsHistoryKnown").toBool() && panel()->findChild<QLabel*>("starsHistoryState")->text().contains("Loading"),"Loading history became ready empty");require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,{entries[0]}),"Loading history completion failed");wait([&]{return panel()->property("starsHistoryCount").toInt()==1;});require(panel()->findChild<QTabBar*>("starsHistoryTabs")->count()==2,"Single direction added nonexistent outgoing tab");
+        require(desktop_ui::preview_configure_stars_history(*provider,true,false),"Unfiltered ledger configuration failed");owner=root();require(!panel()->findChild<QTabBar*>("starsHistoryTabs")->isVisibleTo(panel()) && panel()->findChild<QLabel*>("starsHistoryHeading")->isVisibleTo(panel()),"Unfiltered source history subsection hidden");
+        require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Unavailable,{},"Fixture history unavailable"),"Unavailable ledger fixture failed");owner=root();require(!panel()->property("starsHistoryKnown").toBool() && panel()->findChild<QLabel*>("starsHistoryState")->text()=="Fixture history unavailable" && panel()->findChild<QAbstractButton*>("starsHistoryRetry")->isVisibleTo(panel()),"Unavailable history represented as successful empty");
+        require(desktop_ui::preview_configure_stars_history(*provider,true,true) && desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,entries),"History recovery seed failed");panel()->findChild<QAbstractButton*>("starsHistoryRetry")->click();wait([&]{return panel()->property("starsHistoryCount").toInt()==100;});require(desktop_ui::preview_seed_stars_history(*provider,actor,S::Ready,{entries[0]}),"Cursor expiry UI fixture failed");panel()->findChild<QAbstractButton*>("starsHistoryMore")->click();settle();require(panel()->property("starsHistoryCount").toInt()==100 && panel()->findChild<QAbstractButton*>("starsHistoryRetry")->isVisibleTo(panel()),"Expired cursor discarded old ledger before explicit reload");panel()->findChild<QAbstractButton*>("starsHistoryRetry")->click();settle();require(panel()->property("starsHistoryCount").toInt()==1,"Expired history Retry failed explicit reset");
+        panel()->findChild<QAbstractButton*>("starsHistoryEntry_fixture-ledger-0")->click();settle();receipt=active("starsReceiptModal");++session_generation_;QGuiApplication::clipboard()->setText("wrong account sentinel");receipt->findChild<QAbstractButton*>("starsReceiptTransactionId")->click();require(QGuiApplication::clipboard()->text()=="wrong account sentinel","Wrong-account receipt copy executed");const QPointer<QDialog> staleReceipt(receipt);wait([&]{return !staleReceipt || !staleReceipt->isVisible();});
+        require(provider->account_features_get().stars_balance==balance && store_.selected_conversation_id()==selected,"Ledger derived balance or changed current chat");
+        require(!desktop_ui::preview_stars_history(*backend::make_backend(),actor,F::All),"Production provider exposed fixture ledger");
+        std::cout<<"[ok] actual Stars history source conditional tabs/20-page/100-auto/More/filter cache/date-status-color; exact floor nano/int64/no-float; scoped opaque cursor/expiry/append retry/atomic validation; native standard receipt/fresh lookup/public ID copy/changed-deleted-stale guards; empty-loading-unavailable/recovery/no balance-chat mutation; fixture-only, specialized receipts/subscriptions/checkout/production/global visual pending"<<std::endl;
+    }
+
+    void check_preview_stars_entries() {
+        const auto require=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        const auto originalProvider=client_;const auto originalGeneration=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();client_=originalProvider;session_generation_=originalGeneration;});
+        using State=desktop_ui::PreviewStarsDataState;using Offer=desktop_ui::PreviewStarsOffer;using Recipient=desktop_ui::PreviewStarsRecipient;
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto get=[&](const std::string& recipient=std::string()){auto value=desktop_ui::preview_stars_catalog(*provider,actor,recipient);require(bool(value),"Stars catalog missing");return *value;};const auto count=[&]{auto value=desktop_ui::preview_stars_prepared_count(*provider,actor);require(bool(value),"Stars intent count unavailable");return *value;};
+        const std::vector<Recipient> recipients={{actor,"Self","self",false,false,false,false,true,-1},{"blake","Blake","blake",false,false,false,false,true,0},{"charlie","Charlie","charlie",false,false,false,false,true,-1},{"fixture-bot","Bot","bot",false,true,false,false,true,-1},{"fixture-service","Service","service",false,false,true,false,true,-1},{"fixture-inaccessible","Unavailable","none",false,false,false,true,true,-1},{"fixture-disabled","Cannot receive","disabled",false,false,false,false,false,-1}};
+        const long long largeMinor=9007199254741115ll;const std::vector<Offer> offers={{"fixture-small","fixture-self-small",100,199,"USD","$1.99",false},{"fixture-large","fixture-self-large",500,largeMinor,"USD","USD 90071992547411.15",true}};const std::vector<Offer> giftOffers={{"fixture-small","fixture-gift-jpy",25,100,"JPY","JPY 100",false}};
+        const auto balance=provider->account_features_get().stars_balance;require(get().state==State::Unavailable && get().offers.empty() && count()==0,"Missing Stars data fabricated a ready catalog");require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,{}),"Empty Stars fixture failed");require(get().state==State::Ready && get().offers.empty(),"Known empty Stars catalog confused with unavailable");require(desktop_ui::preview_seed_stars_recipients(*provider,actor,State::Ready,recipients) && desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,offers,true,"https://preview.invalid/terms"),"Stars offer/recipient fixture failed");
+        auto snapshot=get();auto wrong=snapshot;wrong.actor="another actor";require(!desktop_ui::preview_prepare_stars_intent(*provider,wrong,"fixture-small","wrong-actor").ack.ok && !desktop_ui::preview_stars_catalog(*provider,"another actor") && !desktop_ui::preview_stars_prepared_count(*provider,"another actor"),"Stars actor data leaked");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_prepare_stars_intent(*other,snapshot,"fixture-small","wrong-provider").ack.ok,"Stars cross-provider scope accepted");wrong=snapshot;wrong.recipient_id="charlie";require(!desktop_ui::preview_prepare_stars_intent(*provider,wrong,"fixture-small","forged-self-target").ack.ok,"Self quote accepted another target");
+        const auto revision=snapshot.revision;auto invalid=offers;invalid[0].credits=-1;require(!desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,invalid) && get().revision==revision,"Invalid Stars offers changed catalog");invalid=offers;invalid[1].id=invalid[0].id;require(!desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,invalid),"Duplicate Stars IDs accepted");require(!desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,offers,true,"http://preview.invalid/terms"),"Insecure terms fixture accepted");
+        require(desktop_ui::preview_plan_stars_prepare_error(*provider,"Fixture prepare failed"),"Stars error fixture failed");require(!desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"missing","missing").ack.ok && count()==0,"Missing offer created intent");auto result=desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-small","retry-small");require(!result.ack.ok && result.ack.error_message=="Fixture prepare failed" && count()==0,"Failed intent changed data or missing offer consumed planned error");result=desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-small","retry-small");require(result.ack.ok && result.intent && result.intent->recipient_id==actor && !result.intent->gift && result.intent->offer==offers[0] && count()==1,"Prepared self intent lost provider quote");const auto firstIntent=*result.intent;result=desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-small","retry-small");require(result.ack.ok && result.intent->id==firstIntent.id && count()==1,"Idempotent Stars retry duplicated intent");require(!desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-large","retry-small").ack.ok && count()==1,"Idempotency key reused for different offer");result=desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-large","large-exact");require(result.ack.ok && result.intent->offer.amount_minor==largeMinor && result.intent->offer.display_price==offers[1].display_price,"Stars money lost integer precision");
+        auto changed=offers;changed[0].amount_minor=299;changed[0].display_price="$2.99";require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,changed) && !desktop_ui::preview_prepare_stars_intent(*provider,snapshot,"fixture-small","retry-small").ack.ok && firstIntent.offer.amount_minor==199,"Changed offer reused stale intent or mutated old quote");
+        require(desktop_ui::preview_seed_stars_offers(*provider,actor,"charlie",State::Ready,giftOffers),"Gift-specific catalog failed");auto gift=get("charlie");result=desktop_ui::preview_prepare_stars_intent(*provider,gift,"fixture-small","gift-charlie");require(result.ack.ok && result.intent->gift && result.intent->recipient_id=="charlie" && result.intent->offer==giftOffers[0],"Gift reused self offer or current chat target");auto revoked=recipients;revoked[2].can_receive=false;require(desktop_ui::preview_seed_stars_recipients(*provider,actor,State::Ready,revoked) && !desktop_ui::preview_prepare_stars_intent(*provider,gift,"fixture-small","gift-charlie-again").ack.ok && get("charlie").state==State::Unavailable,"Revoked gift recipient authorized");require(provider->account_features_get().stars_balance==balance,"Preparing a quote credited funds");auto production=backend::make_backend();require(!desktop_ui::preview_stars_catalog(*production,actor) && !desktop_ui::preview_prepare_stars_intent(*production,get(),"fixture-small","production").ack.ok,"Production simulated offers or checkout");
+        std::cerr<<"[stars-entry] provider quote boundaries checked"<<std::endl;
+        if(modal_host_)modal_host_->dismissAll();provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);client_=provider;++session_generation_;require(desktop_ui::preview_seed_stars_recipients(*provider,actor,State::Ready,recipients) && desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,offers,true,"https://preview.invalid/terms") && desktop_ui::preview_seed_stars_offers(*provider,actor,"charlie",State::Ready,giftOffers,true,"https://preview.invalid/gift-terms"),"UI Stars fixtures failed");const auto uiBalance=provider->account_features_get().stars_balance;
+        const auto active=[&](const char* name){auto* page=modal_host_->activeDialog();require(page && page->objectName()==name,"Active Stars entry page missing");return page;};const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer timer;timer.start();while(!condition() && timer.elapsed()<2000){qApp->processEvents();QThread::msleep(5);}require(condition(),"Stars entry async wait failed");};const auto press=[&](const char* name,const char* button){auto* control=active(name)->findChild<QAbstractButton*>(button);require(control,"Actual Stars entry action missing");control->click();settle();};const auto ok=[&]{for(auto* button:active("starsCheckoutUnavailableModal")->findChildren<QPushButton*>())if(button->text()=="OK"){button->click();settle();return;}throw std::runtime_error("Stars unavailable OK missing");};
+        const auto root=[&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();show_native_stars_page();settle();return active("starsModal");};auto* owner=root();press("starsModal","starsTopUp");auto* options=active("starsTopUpOptionsModal");require(options->width()==364 && options->property("starsOffersKnown").toBool() && options->property("starsOffersShown").toInt()==1 && options->findChild<QAbstractButton*>("starsOffersMore")->isVisibleTo(options),"Source Stars option width/extended hiding/More wrong");require(!options->findChild<QAbstractButton*>("starsOffer_fixture-large"),"Extended offer initially exposed");const int depth=modal_host_->depth();owner->findChild<QAbstractButton*>("starsAction_gift")->click();require(modal_host_->depth()==depth && active("starsTopUpOptionsModal"),"Covered Stars root opened another entry");press("starsTopUpOptionsModal","starsOffersMore");require(options->property("starsOffersShown").toInt()==2 && !options->findChild<QAbstractButton*>("starsOffersMore")->isVisibleTo(options),"Source More did not reveal extended rows");auto* price=dynamic_cast<NativeSettingsRow*>(options->findChild<QWidget*>("starsOffer_fixture-large"));require(price && price->value()==offers[1].display_price,"Stars row recomputed provider display price");require(options->findChild<QLabel*>("starsOptionsTerms")->property("starsTermsUrl").toString()=="https://preview.invalid/terms","Terms lost supplied URL");if(!args_.smoke_save_dir.empty())options->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-topup-options-runtime.png"));
+        auto* buy=options->findChild<QAbstractButton*>("starsOffer_fixture-small");buy->click();buy->click();wait([&]{return modal_host_->activeDialog() && modal_host_->activeDialog()->objectName()=="starsCheckoutUnavailableModal";});auto* checkout=active("starsCheckoutUnavailableModal");require(count()==1 && checkout->property("starsPreparedRecipient").toString()==qstr(actor) && !checkout->property("starsPreparedGift").toBool() && checkout->property("starsPreparedAmountMinor").toLongLong()==199 && !checkout->property("starsPaymentCompleted").toBool(),"Direct row/double-click prepared wrong or duplicate quote");require(checkout->findChild<QTextBrowser*>("nativeMessageText")->toPlainText().contains("Payments are unavailable"),"Checkout absence presented as payment success");const auto uiIntent=checkout->property("starsPreparedIntentId");ok();press("starsTopUpOptionsModal","starsOffer_fixture-small");wait([&]{return modal_host_->activeDialog()->objectName()=="starsCheckoutUnavailableModal";});require(active("starsCheckoutUnavailableModal")->property("starsPreparedIntentId")==uiIntent && count()==1,"UI repeated option broke idempotent quote");ok();
+        require(desktop_ui::preview_plan_stars_prepare_error(*provider,"Fixture UI prepare rejected"),"UI quote failure seed failed");press("starsTopUpOptionsModal","starsOffer_fixture-large");wait([&]{return options->findChild<QLabel*>("starsOptionsError")->text()=="Fixture UI prepare rejected";});require(active("starsTopUpOptionsModal") && count()==1 && options->property("starsOffersShown").toInt()==2,"Prepare failure lost offers/draft or created intent");press("starsTopUpOptionsModal","starsOffer_fixture-large");wait([&]{return modal_host_->activeDialog()->objectName()=="starsCheckoutUnavailableModal";});require(active("starsCheckoutUnavailableModal")->property("starsPreparedAmountMinor").toLongLong()==largeMinor && count()==2,"UI quote lost minor-unit precision/retry");ok();
+        require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,changed,true,"https://preview.invalid/terms"),"UI changed price fixture failed");press("starsTopUpOptionsModal","starsOffer_fixture-small");wait([&]{return options->findChild<QLabel*>("starsOptionsError")->text().contains("changed");});require(count()==2 && dynamic_cast<NativeSettingsRow*>(options->findChild<QWidget*>("starsOffer_fixture-small"))->value()=="$2.99","Stale UI price created quote or failed refresh");press("starsTopUpOptionsModal","starsOffer_fixture-small");wait([&]{return modal_host_->activeDialog()->objectName()=="starsCheckoutUnavailableModal";});require(active("starsCheckoutUnavailableModal")->property("starsPreparedAmountMinor").toLongLong()==299 && count()==3,"Refreshed offer reused old quote token");ok();press("starsTopUpOptionsModal","starsOptionsClose");require(active("starsModal"),"Topup Close removed root");
+        std::cerr<<"[stars-entry] native offer and immutable quote UI checked"<<std::endl;
+        press("starsModal","starsAction_gift");auto* chooser=active("starsGiftRecipientsModal");auto* search=chooser->findChild<QLineEdit*>("starsGiftRecipientSearch");auto* list=chooser->findChild<QListWidget*>("starsGiftRecipientList");QStringList ids;for(int i=0;i<list->count();++i)if(list->item(i)->flags()&Qt::ItemIsSelectable)ids.push_back(list->item(i)->data(Qt::UserRole).toString());require(ids==QStringList{"blake","charlie"},"Gift recipient eligibility/frequent order inferred or source exclusion lost");search->setText("no match");require(list->count()==0 && !chooser->findChild<QLabel*>("starsGiftRecipientsState")->text().isEmpty(),"Gift search empty state missing");search->setText("charlie");QListWidgetItem* target=nullptr;for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="charlie")target=list->item(i);require(target,"Eligible gift target not searchable");list->setCurrentItem(target);require(QMetaObject::invokeMethod(list,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,target)),"Actual gift recipient activation failed");settle();auto* giftOptions=active("starsGiftOptionsModal");require(giftOptions->findChild<QLabel*>("starsGiftAbout")->text().contains("<b>Charlie</b>") && dynamic_cast<NativeSettingsRow*>(giftOptions->findChild<QWidget*>("starsOffer_fixture-small"))->value()=="JPY 100" && store_.selected_conversation_id()==selected,"Gift header/recipient-specific price changed current chat");require(!giftOptions->findChild<QAbstractButton*>("starsGiftExamples")->isEnabled(),"Unimplemented examples presented as working content");if(!args_.smoke_save_dir.empty())giftOptions->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("stars-gift-options-runtime.png"));press("starsGiftOptionsModal","starsOffer_fixture-small");wait([&]{return modal_host_->activeDialog()->objectName()=="starsCheckoutUnavailableModal";});checkout=active("starsCheckoutUnavailableModal");require(checkout->property("starsPreparedGift").toBool() && checkout->property("starsPreparedRecipient").toString()=="charlie" && checkout->property("starsPreparedCurrency").toString()=="JPY" && checkout->property("starsPreparedCredits").toLongLong()==25,"Gift quote used current chat/self metadata");ok();press("starsGiftOptionsModal","starsOptionsClose");require(active("starsGiftRecipientsModal") && search->text()=="charlie" && list->currentItem() && list->currentItem()->data(Qt::UserRole).toString()=="charlie","Gift Back lost chooser/search/selection");
+        const auto beforeRevoked=count();require(desktop_ui::preview_seed_stars_recipients(*provider,actor,State::Ready,revoked),"UI gift revoke fixture failed");target=list->currentItem();QMetaObject::invokeMethod(list,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,target));settle();require(active("starsGiftRecipientsModal") && count()==beforeRevoked && chooser->findChild<QAbstractButton*>("starsGiftRecipientsRetry")->isVisibleTo(chooser),"Revoked gift target opened options or hid recovery");require(desktop_ui::preview_seed_stars_recipients(*provider,actor,State::Ready,recipients),"Gift recipient restore failed");press("starsGiftRecipientsModal","starsGiftRecipientsRetry");require(search->text()=="charlie" && list->count()>0,"Gift Retry lost query or fresh data");press("starsGiftRecipientsModal","starsGiftRecipientsCancel");require(active("starsModal"),"Gift Cancel closed root");
+        require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,{}),"UI empty offer fixture failed");press("starsModal","starsTopUp");options=active("starsTopUpOptionsModal");require(options->property("starsOffersKnown").toBool() && options->property("starsOffersCount").toInt()==0 && options->property("starsOffersShown").toInt()==0 && !options->findChild<QLabel*>("starsOptionsState")->text().isEmpty(),"Known empty offers fabricated defaults or unknown success");press("starsTopUpOptionsModal","starsOptionsClose");require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Loading,{}),"UI loading fixture failed");press("starsModal","starsTopUp");options=active("starsTopUpOptionsModal");require(!options->property("starsOffersKnown").toBool() && options->findChild<QLabel*>("starsOptionsState")->text().contains("Loading"),"Stars loading became known empty");require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,offers),"Stars loading completion fixture failed");wait([&]{return options->property("starsOffersKnown").toBool();});press("starsTopUpOptionsModal","starsOptionsClose");
+        require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Unavailable,{},false,{},"Fixture offers unavailable"),"UI unavailable fixture failed");press("starsModal","starsTopUp");options=active("starsTopUpOptionsModal");require(options->findChild<QLabel*>("starsOptionsState")->text()=="Fixture offers unavailable" && options->findChild<QAbstractButton*>("starsOptionsRetry")->isVisibleTo(options),"Stars unavailable lost error/Retry");require(desktop_ui::preview_seed_stars_offers(*provider,actor,"",State::Ready,offers),"UI offer recovery fixture failed");press("starsTopUpOptionsModal","starsOptionsRetry");require(options->property("starsOffersKnown").toBool(),"Stars Retry did not reload ready offers");const auto beforeCancel=count();options->findChild<QAbstractButton*>("starsOffer_fixture-small")->click();options->reject();settle();require(count()==beforeCancel && active("starsModal"),"Closed owner prepared queued quote");
+        press("starsModal","starsTopUp");options=active("starsTopUpOptionsModal");const auto late=dynamic_cast<desktop_ui::NativeStarsPage*>(owner->findChild<QWidget*>("starsPage"))->topUpRequested;++session_generation_;options->findChild<QAbstractButton*>("starsOffer_fixture-small")->click();late();settle();require(count()==beforeCancel,"Stale account Stars callback prepared intent");wait([&]{return !modal_host_->activeDialog() || modal_host_->activeDialog()->objectName()=="starsModal";});
+        ++session_generation_;modal_host_->dismissAll();client_=production;++session_generation_;auto* productionOwner=new QDialog(this);productionOwner->setObjectName("starsProductionOwner");productionOwner->setAttribute(Qt::WA_DeleteOnClose);productionOwner->resize(364,250);present_dialog(productionOwner);auto productionContext=stars_entry_context(productionOwner);show_native_stars_options(productionContext);require(!active("starsTopUpOptionsModal")->property("starsOffersKnown").toBool() && !active("starsTopUpOptionsModal")->findChild<QLabel*>("starsOptionsState")->text().isEmpty(),"Production offer UI invented ready data");
+        require(provider->account_features_get().stars_balance==uiBalance && store_.selected_conversation_id()==selected,"Stars entry mutated balance or selected chat");std::cout<<"[ok] actual Stars source direct-offer/More/gift eligibility-frequent-search/recipient-price/Back-Cancel; typed scope-revision/immutable minor-unit quote/idempotent-error-retry/changed-offer/revocation; native root-covered guard/empty-loading-unavailable/Retry/closed-stale owner/no balance-chat mutation; checkout/examples/full directory/history/receipt/stats/earn/visual pending"<<std::endl;
+    }
+
+    void check_preview_business_bots() {
+        std::cerr<<"[bots-stage] 1"<<std::endl;
+        const auto require=[](bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);};const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        std::cerr<<"[bots-stage] 2"<<std::endl;
+        const auto originalProvider=client_;const auto originalGeneration=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();client_=originalProvider;session_generation_=originalGeneration;});
+        std::cerr<<"[bots-stage] 3"<<std::endl;
+        using Bot=desktop_ui::PreviewBusinessBot;using Config=desktop_ui::PreviewBusinessBotConfiguration;using LookupState=desktop_ui::PreviewBusinessBotLookupState;
+        std::cerr<<"[bots-stage] 4"<<std::endl;
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto get=[&]{auto value=desktop_ui::preview_business_bots(*provider,actor);require(bool(value),"Business bots snapshot missing");return *value;};
+        std::cerr<<"[bots-stage] 5"<<std::endl;
+        const std::vector<Bot> catalog={{"fixture-a","studiohelper","Studio exact",true,true,false},{"fixture-my","studiomy","Studiohelper own",true,true,true},{"fixture-g","studioglobal","Studiohelper global",true,true,false},{"fixture-extra","studioextra","Studiohelper extra",true,true,false},{"fixture-legacy","legacybot","Old bot",true,false,false},{"fixture-human","not_bot","Looks like bot",false,false,false}};
+        std::cerr<<"[bots-stage] 6"<<std::endl;
+        require(desktop_ui::preview_business_bot_query(" @studiohelper ")=="studiohelper" && desktop_ui::preview_business_bot_query("https://t.me/studiohelper")=="studiohelper" && desktop_ui::preview_business_bot_query("@bad/path").isEmpty(),"Business bot source query parsing differs");require(desktop_ui::preview_business_bot_permissions().size()==15 && get().configuration.permissions==1,"Business bot source default15 flags wrong");
+        std::cerr<<"[bots-stage] 7"<<std::endl;
+        require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"Bot catalog seed failed");auto lookup=desktop_ui::preview_lookup_business_bots(*provider,actor,"studiohelper");require(lookup.state==LookupState::Ready && lookup.bots.size()==3 && lookup.bots[0].id=="fixture-a" && lookup.bots[1].id=="fixture-my","Source exact/my/global three-result order wrong");require(desktop_ui::preview_lookup_business_bots(*provider,actor,"legacybot").state==LookupState::Unsupported && desktop_ui::preview_lookup_business_bots(*provider,actor,"not_bot").bots.empty(),"Bot capability inferred from name or ignored");
+        std::cerr<<"[bots-stage] 8"<<std::endl;
+        auto snapshot=get();auto wrong=snapshot;wrong.actor="different actor";require(!desktop_ui::preview_update_business_bots(*provider,wrong,{}).ack.ok && !desktop_ui::preview_business_bots(*provider,"different actor"),"Bots cross-actor data accepted");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_update_business_bots(*other,snapshot,{}).ack.ok,"Bots cross-provider scope accepted");
+        std::cerr<<"[bots-stage] 9"<<std::endl;
+        Config config;config.bot_id="fixture-human";require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Human registered as business bot");config.bot_id="fixture-legacy";require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Unsupported bot accepted");config.bot_id="fixture-a";config.permissions=0;require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Mandatory ViewMessages removed");config.permissions=0x8001;require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Unknown bot flag accepted");config.permissions=0x7fff;config.recipients.all_except=false;config.recipients.included_types=4;config.recipients.excluded_users={"blake"};config.recipients.excluded_types=1;require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Selected Bots accepted category exclusions");config.recipients.excluded_types=0;config.recipients.included_users={"blake"};require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok,"Overlapping Bot recipients accepted");config.recipients.included_users.clear();require(desktop_ui::preview_plan_business_bot_error(*provider,"Fixture bot update failed"),"Bot planned error failed");require(!desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok && get().configuration==Config{},"Failed Bot ACK changed data");require(desktop_ui::preview_update_business_bots(*provider,snapshot,config).ack.ok && get().configuration==config,"Bot configuration rich flags/recipients not preserved");require(!desktop_ui::preview_update_business_bots(*provider,snapshot,{}).ack.ok,"Bots stale revision accepted");require(get().current_bot && get().current_bot->id=="fixture-a","Bound bot identity missing");require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,{},false,false,"Fixture lookup offline") && get().current_bot && desktop_ui::preview_lookup_business_bots(*provider,actor,"studiohelper").state==LookupState::Unavailable && desktop_ui::preview_update_business_bots(*provider,get(),config).ack.ok && get().configuration==config,"Lookup outage erased or misclassified bound bot");auto revoked=catalog;revoked[0].supports_business=false;require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,revoked) && !desktop_ui::preview_update_business_bots(*provider,get(),config).ack.ok && get().configuration==config,"Revoked business capability silently authorized");require(desktop_ui::preview_update_business_bots(*provider,get(),{}).ack.ok,"Revoked bot could not be removed");require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"Bot fixtures restore failed");
+        std::cerr<<"[bots-stage] 10"<<std::endl;
+        if(modal_host_)modal_host_->dismissAll();client_=provider;++session_generation_;
+        std::cerr<<"[bots-stage] 11"<<std::endl;
+        const auto wait=[&](const std::function<bool()>& condition){QElapsedTimer timer;timer.start();while(!condition() && timer.elapsed()<2000){qApp->processEvents();QThread::msleep(5);}require(condition(),"Business bots async UI wait failed");};
+        std::cerr<<"[bots-stage] 12"<<std::endl;
+        const auto active=[&](const char* name){auto* page=modal_host_->activeDialog();require(page && page->objectName()==name,"Active business bots page missing");return page;};
+        std::cerr<<"[bots-stage] 13"<<std::endl;
+        const auto press=[&](const char* modal,const char* name){auto* button=active(modal)->findChild<QAbstractButton*>(name);require(button,"Business bots actual action missing");std::cerr<<"[bots-action] "<<modal<<" "<<name<<" click"<<std::endl;button->click();std::cerr<<"[bots-action] settle"<<std::endl;settle();std::cerr<<"[bots-action] done"<<std::endl;};
+        std::cerr<<"[bots-stage] 14"<<std::endl;
+        const auto action=[&](const char* modal,const QString& text){for(auto* button:active(modal)->findChildren<QPushButton*>())if(button->text()==text){button->click();settle();return;}throw std::runtime_error("Bot confirmation caption missing");};
+        std::cerr<<"[bots-stage] 15"<<std::endl;
+        const auto open=[&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();std::cerr<<"[bots-open] show"<<std::endl;show_native_business_bots();std::cerr<<"[bots-open] settle"<<std::endl;settle();std::cerr<<"[bots-open] ready"<<std::endl;return active("businessBotsModal");};
+        std::cerr<<"[bots-stage] 16"<<std::endl;
+        auto* page=open();auto* username=page->findChild<QLineEdit*>("businessBotUsername");require(username && page->property("nativeBlockBackdropDismiss").toBool(),"Bots input or outside-dismiss source behavior missing");username->setText("https://t.me/studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});int flags=0;for(const auto& spec:desktop_ui::preview_business_bot_permissions())if(page->findChild<QCheckBox*>("businessBotPermission_"+QString::number(spec.flag)))++flags;require(flags==15 && !page->findChild<QCheckBox*>("businessBotPermission_1")->isEnabled() && page->findChild<QCheckBox*>("businessBotPermission_1")->isChecked(),"Native15 permissions or mandatory View absent");
+        std::cerr<<"[bots-stage] 17"<<std::endl;
+        press("businessBotsModal","nativeSettingsClose");require(active("businessBotLeaveUnaddedModal") && get().configuration.bot_id.empty(),"Unadded bot silently committed or source leave confirmation absent");action("businessBotLeaveUnaddedModal",desktop_ui::nativeBusinessLabel("lng_cancel"));require(active("businessBotsModal"),"Unadded cancel left page");press("businessBotsModal","nativeSettingsClose");action("businessBotLeaveUnaddedModal",desktop_ui::nativeBusinessLabel("lng_box_leave"));require(get().configuration==Config{},"Unadded Leave registered first search result");
+        std::cerr<<"[bots-stage] 18"<<std::endl;
+        page=open();username=page->findChild<QLineEdit*>("businessBotUsername");username->setText("s");username->setText("legacybot");wait([&]{return page->findChild<QLabel*>("businessBotLookupState")->text()==desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported");});require(!page->findChild<QAbstractButton*>("businessBotAdd_fixture-a"),"Old debounced query published stale bot row");username->setText("studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,revoked),"UI capability revoke fixture failed");press("businessBotsModal","businessBotAdd_fixture-a");require(get().configuration.bot_id.empty() && !page->findChild<QLabel*>("businessBotError")->text().isEmpty() && page->findChild<QLineEdit*>("businessBotUsername")->isVisibleTo(page),"Stale Add ignored revoked capability");require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"UI capability restore failed");
+        std::cerr<<"[bots-stage] 19"<<std::endl;
+        page=open();username=page->findChild<QLineEdit*>("businessBotUsername");username->setText("studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});press("businessBotsModal","businessBotAdd_fixture-a");require(!username->isVisibleTo(page) && page->findChild<QWidget*>("businessBotSelected") && get().configuration.bot_id.empty(),"Add did not create a local selected-bot draft");
+        std::cerr<<"[bots-stage] 20"<<std::endl;
+        auto* gifts=dynamic_cast<NativeBusinessBotPermissionGroupRow*>(page->findChild<QWidget*>("businessBotGroup_lng_chatbots_manage_gifts"));require(gifts && !gifts->expanded(),"Source permission group default collapsed missing");gifts->click();settle();require(gifts->expanded(),"Permission group did not expand");gifts->toggle()->click();settle();auto* warning=active("businessBotPermissionWarning");require(warning->findChild<QLabel*>("nativeMessageHeaderTitle")->text()==desktop_ui::nativeBusinessLabel("lng_chatbots_warning_title"),"Source bulk bot warning title missing");auto* warningBody=warning->findChild<QTextBrowser*>("nativeMessageText");const auto expectedWarning=desktop_ui::nativeBusinessLabel("lng_chatbots_warning_both_text").replace("**","").replace("{bot}","Studio exact");require(warningBody && warningBody->toPlainText()==expectedWarning,"Grouped gift permission did not show combined source warning");bool boldWarning=false;for(auto block=warningBody->document()->begin();block.isValid();block=block.next())for(auto fragment=block.begin();!fragment.atEnd();++fragment)boldWarning|=fragment.fragment().text().contains("gifts and stars") && fragment.fragment().charFormat().fontWeight()>=QFont::Bold;require(boldWarning,"Source warning lost bold permission scope");if(!args_.smoke_save_dir.empty())warning->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-bot-bulk-warning-runtime.png"));action("businessBotPermissionWarning","OK");for(const auto& spec:desktop_ui::preview_business_bot_permissions())if(spec.flag&0x3e00)require(page->findChild<QCheckBox*>("businessBotPermission_"+QString::number(spec.flag))->isChecked(),"Bulk permission missed a flag");
+        std::cerr<<"[bots-stage] 21"<<std::endl;
+        auto* messages=dynamic_cast<NativeBusinessBotPermissionGroupRow*>(page->findChild<QWidget*>("businessBotGroup_lng_chatbots_manage_messages"));require(messages,"Message permission group missing");messages->toggle()->click();settle();require(page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked(),"Bulk message on missed Reply");messages->toggle()->click();settle();require(page->findChild<QCheckBox*>("businessBotPermission_1")->isChecked() && !page->findChild<QCheckBox*>("businessBotPermission_2")->isChecked(),"Bulk message off removed mandatory View or kept editable Reply");
+        std::cerr<<"[bots-stage] 22"<<std::endl;
+        auto* profile=dynamic_cast<NativeBusinessBotPermissionGroupRow*>(page->findChild<QWidget*>("businessBotGroup_lng_chatbots_manage_profile"));require(profile,"Profile group missing");profile->toggle()->click();settle();active("businessBotPermissionWarning");action("businessBotPermissionWarning","OK");
+        std::cerr<<"[bots-stage] 23"<<std::endl;
+        press("businessBotsModal","businessRecipientsSelected");auto* picker=active("businessRecipientsPicker");auto* list=picker->findChild<QListWidget*>("businessRecipientsList");QListWidgetItem* contactType=nullptr;for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="type:contacts")contactType=list->item(i);require(contactType,"Bots include Contacts category missing");contactType->setSelected(true);press("businessRecipientsPicker","businessRecipientsSave");wait([&]{return page->findChild<QAbstractButton*>("businessBotRecipientsInclude")!=nullptr;});press("businessBotsModal","businessBotRecipientsExclude");picker=active("businessRecipientsPicker");list=picker->findChild<QListWidget*>("businessRecipientsList");QListWidgetItem* user=nullptr;for(int i=0;i<list->count();++i){const auto id=list->item(i)->data(Qt::UserRole).toString();require(!id.startsWith("type:"),"Selected Bots exclusion picker exposed category flags");if(id=="user:blake")user=list->item(i);}require(user,"Bot exclusion loaded user fixture missing");user->setSelected(true);press("businessRecipientsPicker","businessRecipientsSave");wait([&]{return page->findChild<QAbstractButton*>("businessBotRecipientsInclude")!=nullptr;});require(page->findChild<QRadioButton*>("businessRecipientsSelected")->isChecked() && page->findChild<QAbstractButton*>("businessBotRecipientsExclude"),"Adding excluded user widened selected Bots to all chats");
+        std::cerr<<"[bots-stage] 24"<<std::endl;
+        QElapsedTimer layoutWait;layoutWait.start();while(layoutWait.elapsed()<200){qApp->processEvents();QThread::msleep(5);}auto* recipientAbout=page->findChild<QWidget*>("businessBotRecipientsAbout");require(recipientAbout,"Bot recipient footer missing");const int aboutTop=recipientAbout->mapTo(page,QPoint()).y();for(auto* child:page->findChildren<QWidget*>())if(auto* row=dynamic_cast<desktop_ui::NativeBusinessRecipientRow*>(child))if(row->isVisibleTo(page)){const int bottom=row->mapTo(page,QPoint()).y()+row->height();std::cerr<<"[bots-recipient-layout] bottom="<<bottom<<" footer="<<aboutTop<<std::endl;require(bottom<=aboutTop,"Settled Bot recipient row overlaps footer");}if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-bots-draft-runtime.png"));require(desktop_ui::preview_plan_business_bot_error(*provider,"Fixture bot leave rejected"),"Bot leave error fixture failed");press("businessBotsModal","nativeSettingsClose");require(active("businessBotsModal")->findChild<QLabel*>("businessBotError")->text()=="Fixture bot leave rejected" && get().configuration.bot_id.empty(),"Bot leave failure dropped draft or changed provider");press("businessBotsModal","nativeSettingsClose");require(get().configuration.bot_id=="fixture-a" && !get().configuration.recipients.all_except && get().configuration.recipients.included_types==4 && get().configuration.recipients.excluded_users.contains("blake") && (get().configuration.permissions&0x3e00)==0x3e00,"Saved bot lost flags or selected-plus-excluded recipient rules");
+        std::cerr<<"[bots-stage] 25"<<std::endl;
+        require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,{},false,false,"Fixture bound lookup offline"),"Bound lookup outage fixture failed");page=open();require(page->findChild<QWidget*>("businessBotSelected") && page->findChild<QLabel*>("businessBotLookupState")->text()!=desktop_ui::nativeBusinessLabel("lng_chatbots_not_supported"),"Bound bot identity inferred unsupported from lookup outage");require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"Bound lookup restore failed");
+        page=open();require(page->findChild<QWidget*>("businessBotSelected") && page->findChild<QRadioButton*>("businessRecipientsSelected")->isChecked(),"Reopened Bots lost configuration");press("businessBotsModal","businessBotRemove");require(get().configuration.bot_id=="fixture-a" && page->findChild<QLineEdit*>("businessBotUsername")->isVisibleTo(page) && page->findChild<QRadioButton*>("businessRecipientsAll")->isChecked(),"Remove saved immediately or did not reset draft");press("businessBotsModal","nativeSettingsClose");require(get().configuration==Config{},"Confirmed leave did not remove bot");
+        std::cerr<<"[bots-stage] 26"<<std::endl;
+        page=open();username=page->findChild<QLineEdit*>("businessBotUsername");username->setText("studiohelper");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});press("businessBotsModal","businessBotAdd_fixture-a");require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"Bot conflict fixture failed");press("businessBotsModal","nativeSettingsClose");require(active("businessBotsModal")->findChild<QLabel*>("businessBotError")->text().contains("changed") && get().configuration.bot_id.empty(),"Bot conflict overwrote provider or closed draft");press("businessBotsModal","nativeSettingsClose");require(get().configuration.bot_id=="fixture-a","Bot conflict explicit retry failed");
+        std::cerr<<"[bots-stage] 27"<<std::endl;
+        page=open();press("businessBotsModal","businessBotRemove");++session_generation_;press("businessBotsModal","nativeSettingsClose");require(get().configuration.bot_id=="fixture-a","Stale account bot removal persisted");
+        std::cerr<<"[bots-stage] 28"<<std::endl;
+        require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog,true,true),"Bot loading fixture failed");require(desktop_ui::preview_update_business_bots(*provider,get(),{}).ack.ok,"Loading fixture reset bot failed");page=open();username=page->findChild<QLineEdit*>("businessBotUsername");username->setText("studiohelper");wait([&]{return page->findChild<QLabel*>("businessBotLookupState")->text().contains("Loading");});require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,catalog),"Bot lookup ready fixture failed");wait([&]{return page->findChild<QAbstractButton*>("businessBotAdd_fixture-a")!=nullptr;});++session_generation_;wait([&]{return !modal_host_->activeDialog();});
+        std::cerr<<"[bots-stage] 29"<<std::endl;
+        require(desktop_ui::preview_seed_business_bot_catalog(*provider,actor,{},false,false,"Fixture directory unavailable"),"Bot unavailable lookup fixture failed");page=open();username=page->findChild<QLineEdit*>("businessBotUsername");username->setText("studiohelper");wait([&]{return page->findChild<QLabel*>("businessBotLookupState")->text()=="Fixture directory unavailable";});require(!page->findChild<QAbstractButton*>("businessBotAdd_fixture-a"),"Unavailable bot directory presented selectable success");
+        std::cerr<<"[bots-stage] 30"<<std::endl;
+        require(desktop_ui::preview_configure_business_bots(*provider,true,false),"Readonly Bots fixture failed");page=open();require(!page->findChild<QLineEdit*>("businessBotUsername")->isEnabled(),"Readonly bot page editable");require(desktop_ui::preview_configure_business_bots(*provider,false),"Unavailable Bots fixture failed");page=open();require(!page->findChild<QLineEdit*>("businessBotUsername")->isEnabled() && !page->findChild<QLabel*>("businessBotLookupState")->text().isEmpty(),"Unavailable Bots config disguised as editable empty success");++session_generation_;modal_host_->dismissAll();client_=backend::make_backend();++session_generation_;show_native_business_bots();require(!active("businessBotsModal")->findChild<QLineEdit*>("businessBotUsername")->isEnabled(),"Production Bots simulated available");++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;require(desktop_ui::preview_configure_business_bots(*provider,true),"Bots root fixture restore failed");show_native_business_page();page=active("businessModal");wait([&]{auto* business=page->findChild<QWidget*>("businessPage");return business && business->property("premiumStatusKnown").toBool();});auto* route=page->findChild<QAbstractButton*>("premiumFeature_business_bots");require(route,"Source Bots root entry missing");route->click();settle();active("businessBotsModal");
+        // Preserve the original non-Bots selector behavior as a real widget path.
+        std::cerr<<"[bots-stage] 32"<<std::endl;
+        ++session_generation_;modal_host_->dismissAll();auto legacy=std::make_shared<desktop_ui::NativeBusinessRecipients>();auto legacySheet=native_settings_sheet("Legacy recipients","businessLegacyRecipientsModal",500);const QPointer<QDialog> legacyPage(legacySheet.dialog);QObject::connect(legacySheet.dialog,&QObject::destroyed,[legacy]{(void)legacy;});const auto legacyValid=[legacyPage]{return bool(legacyPage);};legacySheet.body->addWidget(business_recipients_selector(legacySheet.dialog,"Recipients",legacy.get(),legacyValid,legacyValid));present_dialog(legacySheet.dialog);press("businessLegacyRecipientsModal","businessRecipientsSelected");picker=active("businessRecipientsPicker");list=picker->findChild<QListWidget*>("businessRecipientsList");for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="type:contacts")list->item(i)->setSelected(true);press("businessRecipientsPicker","businessRecipientsSave");wait([&]{return !legacy->allExcept;});require(legacy->included.types.contains(desktop_ui::NativeBusinessChatType::Contacts),"Legacy recipient include changed");press("businessLegacyRecipientsModal","businessRecipientsAll");wait([&]{return legacyPage->findChild<QAbstractButton*>("businessRecipientsAdd")!=nullptr;});press("businessLegacyRecipientsModal","businessRecipientsAdd");picker=active("businessRecipientsPicker");list=picker->findChild<QListWidget*>("businessRecipientsList");for(int i=0;i<list->count();++i)if(list->item(i)->data(Qt::UserRole).toString()=="user:blake")list->item(i)->setSelected(true);press("businessRecipientsPicker","businessRecipientsSave");require(legacy->included.empty() && legacy->excluded.users.contains("blake"),"Opt-in Bots changed old automation exclusion semantics");require(store_.selected_conversation_id()==selected,"Bot settings navigated current chat");
+        std::cerr<<"[bots-stage] 33"<<std::endl;
+        std::cout<<"[ok] actual Business bots source parser/exact-my-global3/capability/15 flags/mandatory View/groups-expand-count-bulk/warnings; typed scope-revision/atomic failure/recipients/revocation/bound-identity-outage; native search/Add-remove/unadded confirm/leave-save/conflict/stale/loading/unavailable/root; selected-plus-excluded users and old automation mode preserved; real bot engine/server/remote directory/global visual pending"<<std::endl;
+    }
+
+    void check_preview_business_intro() {
+        const auto require=[](bool ok,const char* reason){if(!ok)throw std::runtime_error(reason);};const auto settle=[] {QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();};
+        const auto originalProvider=client_;const auto originalGeneration=session_generation_;const auto actor=store_.current_user_id();const auto selected=store_.selected_conversation_id();const auto restore=qScopeGuard([&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();client_=originalProvider;session_generation_=originalGeneration;});
+        using Intro=desktop_ui::PreviewBusinessIntro;using Catalog=desktop_ui::PreviewBusinessIntroCatalogState;using Sticker=desktop_ui::PreviewBusinessIntroSticker;
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);const auto get=[&]{auto result=desktop_ui::preview_business_intro(*provider,actor);require(bool(result),"Intro snapshot missing");return *result;};
+        auto snapshot=get();require(snapshot.title_limit==32 && snapshot.description_limit==70 && snapshot.intro==Intro{} && snapshot.catalog_state==Catalog::Unavailable,"Intro source defaults or explicit catalog unavailable wrong");
+        auto wrong=snapshot;wrong.actor="another actor";require(!desktop_ui::preview_update_business_intro(*provider,wrong,{}).ack.ok && !desktop_ui::preview_business_intro(*provider,"another actor"),"Intro cross-actor access accepted");auto other=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor);require(!desktop_ui::preview_update_business_intro(*other,snapshot,{}).ack.ok,"Intro cross-provider snapshot accepted");
+        QImage red(64,64,QImage::Format_ARGB32_Premultiplied);red.fill(QColor("#dd4422"));QImage blue(64,64,QImage::Format_ARGB32_Premultiplied);blue.fill(QColor("#2255dd"));const std::vector<Sticker> fixtures={{"fixture-red","Fixture red",red},{"fixture-blue","Fixture blue",blue}};
+        require(desktop_ui::preview_seed_business_intro_catalog(*provider,actor,Catalog::Ready,fixtures,"fixture-red"),"Intro fixture catalog failed");snapshot=get();Intro draft;draft.title="Hello";draft.sticker_id="not-in-catalog";require(!desktop_ui::preview_update_business_intro(*provider,snapshot,draft).ack.ok,"Unknown Intro sticker accepted");draft.sticker_id.clear();draft.title=QString(QChar(0xd800));require(!desktop_ui::preview_update_business_intro(*provider,snapshot,draft).ack.ok,"Invalid UTF16 Intro accepted");draft.title=QString(33,'a');require(!desktop_ui::preview_update_business_intro(*provider,snapshot,draft).ack.ok,"Overlimit Intro accepted");draft.title="Hello";require(desktop_ui::preview_plan_business_intro_error(*provider,"Fixture intro save failed"),"Intro planned error failed");require(!desktop_ui::preview_update_business_intro(*provider,snapshot,draft).ack.ok && get().intro==Intro{},"Failed Intro ACK changed state");require(desktop_ui::preview_update_business_intro(*provider,snapshot,draft).ack.ok,"Intro retry failed");require(!desktop_ui::preview_update_business_intro(*provider,snapshot,{}).ack.ok,"Intro stale revision accepted");require(desktop_ui::preview_update_business_intro(*provider,get(),{}).ack.ok,"Intro reset fixture failed");
+        if(modal_host_)modal_host_->dismissAll();client_=provider;++session_generation_;
+        const auto active=[&](const char* name){auto* page=modal_host_->activeDialog();require(page && page->objectName()==name,"Active Intro page missing");return page;};
+        const auto open=[&]{++session_generation_;if(modal_host_)modal_host_->dismissAll();show_native_business_intro();settle();return active("businessIntroModal");};
+        const auto press=[&](const char* page,const char* name){auto* button=active(page)->findChild<QAbstractButton*>(name);require(button,"Intro actual button missing");button->click();settle();};
+        const auto imageIs=[&](NativeBusinessIntroPreview* preview,QColor color){require(preview && !preview->sticker().isNull() && preview->sticker().pixelColor(0,0)==color,"Intro provider image did not reach preview");};
+        auto* page=open();auto* preview=dynamic_cast<NativeBusinessIntroPreview*>(page->findChild<QWidget*>("businessIntroPreview"));auto* title=page->findChild<QLineEdit*>("businessIntroTitle");auto* description=page->findChild<QLineEdit*>("businessIntroDescription");require(title && description && title->maxLength()==48 && description->maxLength()==105,"Intro source AddLengthLimitLabel overflow allowance lost");require(preview->title()==desktop_ui::nativeBusinessLabel("lng_chat_intro_default_title") && preview->description()==desktop_ui::nativeBusinessLabel("lng_chat_intro_default_message") && !page->findChild<QAbstractButton*>("businessIntroReset")->isVisibleTo(page),"Intro defaults or reset visibility wrong");imageIs(preview,QColor("#dd4422"));require(page->property("nativeBlockBackdropDismiss").toBool(),"Intro outside-click close enabled");
+        title->setText("Custom title");require(preview->title()=="Custom title" && preview->description().isEmpty() && get().intro==Intro{},"Title-only Intro substituted default description or saved per keystroke");title->clear();description->setText("Only description");require(preview->title().isEmpty() && preview->description()=="Only description","Description-only Intro substituted default title");
+        press("businessIntroModal","businessIntroChooseSticker");auto* chooser=active("businessIntroStickerModal");auto* search=chooser->findChild<QLineEdit*>("businessIntroStickerSearch");auto* list=chooser->findChild<QListWidget*>("businessIntroStickerList");require(list && list->count()==2,"Intro typed sticker rows missing");search->setText("not found");require(list->count()==0 && !chooser->findChild<QLabel*>("businessIntroStickerState")->text().isEmpty(),"Intro sticker empty search missing");search->setText("blue");require(list->count()==1,"Intro sticker search failed");press("businessIntroStickerModal","nativeSettingsClose");require(active("businessIntroModal") && get().intro==Intro{},"Sticker Cancel saved Intro or closed parent");
+        press("businessIntroModal","businessIntroChooseSticker");chooser=active("businessIntroStickerModal");list=chooser->findChild<QListWidget*>("businessIntroStickerList");require(QMetaObject::invokeMethod(list,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,list->item(1))),"Intro actual sticker click failed");settle();require(active("businessIntroModal"),"Intro selector did not return parent");imageIs(preview,QColor("#2255dd"));require(get().intro.sticker_id.empty(),"Sticker selection persisted before leave");
+        if(!args_.smoke_save_dir.empty())page->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-intro-draft-runtime.png"));
+        require(desktop_ui::preview_plan_business_intro_error(*provider,"Fixture leave rejected"),"Intro leave error fixture failed");press("businessIntroModal","nativeSettingsClose");require(active("businessIntroModal")->findChild<QLabel*>("businessIntroError")->text()=="Fixture leave rejected" && get().intro==Intro{} && description->text()=="Only description","Failed Intro leave discarded draft or changed provider");press("businessIntroModal","nativeSettingsClose");require(get().intro.description=="Only description" && get().intro.title.isEmpty() && get().intro.sticker_id=="fixture-blue","Intro leave did not persist exact draft");
+        page=open();preview=dynamic_cast<NativeBusinessIntroPreview*>(page->findChild<QWidget*>("businessIntroPreview"));imageIs(preview,QColor("#2255dd"));press("businessIntroModal","businessIntroChooseSticker");press("businessIntroStickerModal","businessIntroRandomSticker");imageIs(preview,QColor("#dd4422"));press("businessIntroModal","businessIntroReset");title=page->findChild<QLineEdit*>("businessIntroTitle");description=page->findChild<QLineEdit*>("businessIntroDescription");require(title->text().isEmpty() && description->text().isEmpty() && title->hasFocus() && get().intro.sticker_id=="fixture-blue","Intro Reset lost focus or saved immediately");press("businessIntroModal","nativeSettingsClose");require(get().intro==Intro{},"Random reset stored preview ID as selected sticker");
+        page=open();title=page->findChild<QLineEdit*>("businessIntroTitle");title->setText("Kept through conflict");require(desktop_ui::preview_update_business_intro(*provider,get(),{"External","",{}}).ack.ok,"Intro concurrent fixture failed");press("businessIntroModal","nativeSettingsClose");require(active("businessIntroModal")->findChild<QLabel*>("businessIntroError")->text().contains("changed") && title->text()=="Kept through conflict" && get().intro.title=="External","Intro conflict overwrote state or draft");press("businessIntroModal","nativeSettingsClose");require(get().intro.title=="Kept through conflict","Intro explicit conflict retry failed");
+        page=open();title=page->findChild<QLineEdit*>("businessIntroTitle");title->setText(QString(33,'x'));require(page->findChild<QLabel*>("businessIntroTitleRemaining")->isVisibleTo(page),"Source Intro overlimit counter missing");press("businessIntroModal","nativeSettingsClose");require(active("businessIntroModal") && get().intro.title=="Kept through conflict","Overlimit leave mutated Intro");title->setText("Before stale");++session_generation_;press("businessIntroModal","nativeSettingsClose");require(get().intro.title=="Kept through conflict","Stale Intro page saved draft");
+        require(desktop_ui::preview_seed_business_intro_catalog(*provider,actor,Catalog::Loading,{},{}),"Intro loading fixture failed");page=open();preview=dynamic_cast<NativeBusinessIntroPreview*>(page->findChild<QWidget*>("businessIntroPreview"));require(preview->sticker().isNull(),"Loading Intro retained old sticker image");press("businessIntroModal","businessIntroChooseSticker");chooser=active("businessIntroStickerModal");require(chooser->findChild<QListWidget*>("businessIntroStickerList")->count()==0 && chooser->findChild<QLabel*>("businessIntroStickerState")->text().contains("Loading"),"Intro loading confused with known-empty catalog");require(desktop_ui::preview_seed_business_intro_catalog(*provider,actor,Catalog::Ready,fixtures,"fixture-red"),"Intro loaded fixture failed");QElapsedTimer wait;wait.start();while(wait.elapsed()<1500 && chooser->findChild<QListWidget*>("businessIntroStickerList")->count()!=2){qApp->processEvents();QThread::msleep(5);}require(chooser->findChild<QListWidget*>("businessIntroStickerList")->count()==2,"Intro catalog did not update loading selector");++session_generation_;wait.restart();while(wait.elapsed()<1000 && modal_host_->activeDialog()){qApp->processEvents();QThread::msleep(5);}require(!modal_host_->activeDialog(),"Stale Intro selector retained private page");
+        require(desktop_ui::preview_configure_business_intro(*provider,false),"Intro unavailable fixture failed");page=open();require(!page->findChild<QLineEdit*>("businessIntroTitle")->isEnabled() && !page->findChild<QLabel*>("businessIntroError")->text().isEmpty(),"Unavailable Intro editable or disguised as success");++session_generation_;modal_host_->dismissAll();client_=backend::make_backend();++session_generation_;show_native_business_intro();require(!active("businessIntroModal")->findChild<QLineEdit*>("businessIntroTitle")->isEnabled(),"Production Intro simulated available");++session_generation_;modal_host_->dismissAll();client_=provider;++session_generation_;require(desktop_ui::preview_configure_business_intro(*provider,true),"Intro route fixture restore failed");show_native_business_page();page=active("businessModal");wait.restart();while(wait.elapsed()<3000){qApp->processEvents();auto* business=page->findChild<QWidget*>("businessPage");if(business && business->property("premiumStatusKnown").toBool())break;QThread::msleep(1);}auto* route=page->findChild<QAbstractButton*>("premiumFeature_business_intro");require(route,"Business Intro root row missing");route->click();settle();require(active("businessIntroModal") && store_.selected_conversation_id()==selected,"Intro root route changed chat or missing");
+        std::cout<<"[ok] actual Business Intro typed scope/revision/limits/Unicode/catalog atomicity; native live preview/source phrase defaults/overflow counter/sticker search-Cancel-random/reset/leave-save/error-retry/conflict/stale/loading/unavailable/root route; fixture raster only, full packs/playback/production/global visual pending"<<std::endl;
+    }
+
+    void check_preview_business_links() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto actor=store_.current_user_id(); const auto selectedChat=store_.selected_conversation_id(); const auto clipboard=QApplication::clipboard()->text(); const auto recent=recent_composer_tokens_; const auto submitPreference=QSettings().value("chat/send_on_enter"); QSettings().setValue("chat/send_on_enter",true);
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); QApplication::clipboard()->setText(clipboard); if(submitPreference.isValid()) QSettings().setValue("chat/send_on_enter",submitPreference); else QSettings().remove("chat/send_on_enter"); recent_composer_tokens_=recent; client_=originalProvider; session_generation_=originalGeneration; });
+        auto provider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); using Op=desktop_ui::PreviewBusinessChatLinkOperation; using Request=desktop_ui::PreviewBusinessChatLinkMutation;
+        const auto get=[&] { const auto value=desktop_ui::preview_business_chat_links(*provider,actor); require(value.has_value(),"Business link provider missing"); return *value; };
+        auto snapshot=get(); require(snapshot.links.empty() && snapshot.limit==100 && snapshot.premium,"Business links source default fixture wrong"); Request request;
+        auto result=desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request); require(result.ack.ok && result.snapshot->links.size()==1 && result.snapshot->links.front().message.text.isEmpty() && result.snapshot->links.front().title.isEmpty(),"Source-empty chat link was rejected"); const auto first=result.changed_id;
+        snapshot=get(); auto wrong=snapshot; wrong.actor="other actor"; require(!desktop_ui::preview_mutate_business_chat_link(*provider,wrong,request).ack.ok && !desktop_ui::preview_business_chat_links(*provider,"other actor"),"Cross-actor link access accepted"); auto another=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); require(!desktop_ui::preview_mutate_business_chat_link(*another,snapshot,request).ack.ok,"Cross-provider link snapshot accepted");
+        request.operation=Op::Update; request.id=first; request.title=QString(64,'x'); request.message.text="Hello rich world"; request.message.spans={{0,5,"**"}}; result=desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request); require(result.ack.ok && result.snapshot->links.front().title.size()==64 && result.snapshot->links.front().message==request.message,"Optional title invented32limit or rich body lost"); const auto rich=request.message;
+        const auto revision=get().revision; require(!desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request).ack.ok && get().revision==revision,"Old link revision mutated data"); snapshot=get(); require(desktop_ui::preview_plan_business_chat_link_error(*provider,"Fixture link save failed"),"Link error fixture unavailable"); auto invalid=request; invalid.message.text=QString::fromUtf8("A\xf0\x9f\x98\x80" "B"); invalid.message.rawText=invalid.message.text; invalid.message.spans={{2,1,"**"}}; require(!desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,invalid).ack.ok && get().revision==revision,"Invalid UTF16 body mutated links"); result=desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request); require(!result.ack.ok && result.ack.error_message=="Fixture link save failed" && get().revision==revision,"Failed ACK changed links or invalid input consumed planned error"); require(desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request).ack.ok,"Link save did not retry");
+        require(desktop_ui::preview_configure_business_chat_links(*provider,true,false,2),"Link Premium fixture configuration failed"); request={}; require(!desktop_ui::preview_mutate_business_chat_link(*provider,get(),request).ack.ok,"Nonpremium provider created link"); require(desktop_ui::preview_configure_business_chat_links(*provider,true,true,2),"Link limit fixture failed"); require(desktop_ui::preview_mutate_business_chat_link(*provider,get(),request).ack.ok && get().links.size()==2,"Second link failed"); require(!desktop_ui::preview_mutate_business_chat_link(*provider,get(),request).ack.ok && get().links.size()==2,"Link limit did not preserve existing data");
+        snapshot=get(); request.operation=Op::Delete; request.id=first; require(desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request).ack.ok,"Link delete failed"); request.operation=Op::Update; require(!desktop_ui::preview_mutate_business_chat_link(*provider,get(),request).ack.ok,"Deleted link resurrected"); require(desktop_ui::preview_configure_business_chat_links(*provider,false),"Unavailable link fixture failed"); require(!desktop_ui::preview_business_chat_links(*provider,actor) && !desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,request).ack.ok,"Unavailable links reported success");
+        if(modal_host_) modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); ++session_generation_; provider=client_;
+        const auto active=[&](const char* name) { auto* page=modal_host_->activeDialog(); require(page && page->objectName()==name,"Active Business links page missing"); return page; };
+        const auto click=[&](const char* page,const char* button) { auto* control=active(page)->findChild<QPushButton*>(button); require(control,"Business link action missing"); control->click(); settle(); };
+        const auto action=[&](const char* page,const QString& caption) { for(auto* button:active(page)->findChildren<QPushButton*>()) if(button->text()==caption) { button->click(); settle(); return; } throw std::runtime_error("Business confirmation action missing"); };
+        const auto list=[&] { return active("businessChatLinksModal")->findChild<QListWidget*>("businessChatLinksList"); };
+        const auto open=[&] { if(modal_host_) modal_host_->dismissAll(); show_native_business_links(); settle(); return active("businessChatLinksModal"); };
+        const auto menu=[&](const QString& caption) { auto* widget=list(); require(widget && widget->count()>0,"Business menu link missing"); auto* item=widget->item(0); require(QMetaObject::invokeMethod(widget,"itemClicked",Qt::DirectConnection,Q_ARG(QListWidgetItem*,item)),"Actual list click signal failed"); auto* popup=qobject_cast<QMenu*>(first_top_level("businessChatLinkMenu")); require(popup && popup->actions().size()==5,"Source business link menu missing"); const QStringList labels={"Copy Link","Share Link","QR Code","Edit","Delete"}; for(int i=0;i<5;++i) require(popup->actions()[i]->text()==labels[i],"Business menu source order wrong"); QPointer<QMenu> guard(popup); QAction* selected=nullptr; for(auto* candidate:popup->actions()) if(candidate->text()==caption) selected=candidate; require(selected,"Business menu action absent"); selected->trigger(); if(guard) guard->close(); settle(); };
+        auto* root=open(); require(root->property("businessChatLinksKnown").toBool() && list()->count()==0 && root->findChild<QPushButton*>("businessChatLinkCreate")->isEnabled(),"Known empty business links confused with unavailable");
+        click("businessChatLinksModal","businessChatLinkCreate"); auto* editor=active("businessChatLinkEditorModal"); auto* cancelField=editor->findChild<NativeTaggedTextEdit*>("businessChatLinkMessage"); cancelField->setPlainText("Cancel draft"); editor->findChild<QAbstractButton*>("businessChatLinkEmoji")->click(); settle(); auto* emojiPanel=qobject_cast<NativeEmojiPanel*>(first_top_level("businessChatLinkEditorModalEmojiPanel")); require(emojiPanel,"Business native emoji selector missing"); const auto emoji=QString::fromUtf8("\xf0\x9f\x99\x82"); require(QMetaObject::invokeMethod(emojiPanel,"tokenSelected",Qt::DirectConnection,Q_ARG(QString,emoji)),"Business emoji selection signal failed"); require(cancelField->toPlainText().contains(emoji),"Business emoji did not reach actual input"); click("businessChatLinkEditorModal","businessChatLinkCancel"); require(get().links.empty(),"Link Cancel created a link");
+        click("businessChatLinksModal","businessChatLinkCreate"); editor=active("businessChatLinkEditorModal"); auto* field=editor->findChild<NativeTaggedTextEdit*>("businessChatLinkMessage"); field->setRichState(rich); require(field->richState()==rich && field->appliedRichState()==rich,"Business rich fixture did not round-trip through actual editor"); auto* title=editor->findChild<QLineEdit*>("businessChatLinkName"); title->setText("  Booking link  "); require(editor->property("nativeBlockBackdropDismiss").toBool(),"Changed rich link body allows outside dismissal"); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QCoreApplication::sendEvent(field,&enter); require(title->hasFocus() && get().links.empty(),"Message Enter saved link instead of focusing title");
+        QSettings().setValue("chat/send_on_enter",false); field->setFocus(); const auto beforeEnter=field->toPlainText(); QCoreApplication::sendEvent(field,&enter); require(field->hasFocus() && field->toPlainText().size()>beforeEnter.size(),"Ctrl+Enter mode plain Enter did not insert newline"); field->setRichState(rich); QKeyEvent ctrlEnter(QEvent::KeyPress,Qt::Key_Return,Qt::ControlModifier); QCoreApplication::sendEvent(field,&ctrlEnter); require(title->hasFocus() && get().links.empty(),"Ctrl+Enter mode failed to focus optional name"); QSettings().setValue("chat/send_on_enter",true);
+
+        require(desktop_ui::preview_plan_business_chat_link_error(*provider,"Fixture save rejected"),"UI link error fixture failed"); click("businessChatLinkEditorModal","businessChatLinkSave"); require(active("businessChatLinkEditorModal")->findChild<QLabel*>("businessChatLinkError")->text()=="Fixture save rejected" && field->richState().text==rich.text && get().links.empty(),"Failed Save discarded draft or created a link"); click("businessChatLinkEditorModal","businessChatLinkSave"); require(list()->count()==1 && get().links.front().title=="Booking link" && get().links.front().message==rich,"Actual link rich editor save lost data");
+        if(!args_.smoke_save_dir.empty()) active("businessChatLinksModal")->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-links-populated-runtime.png")); const auto link=get().links.front(); require(QUrl(qstr(link.url)).host()=="preview.invalid" && !link.id.empty(),"UI created an inferred official link"); menu("Copy Link"); require(QApplication::clipboard()->text()==qstr(link.url),"Copy Link did not use provider URL"); auto* footer=active("businessChatLinksModal")->findChild<QLabel*>("businessChatLinksPersonal"); require(footer && footer->text().contains("href="),"Source personal link footer not interactive"); const auto personal=get().personal_links.front(); QMetaObject::invokeMethod(footer,"linkActivated",Qt::DirectConnection,Q_ARG(QString,personal)); require(QApplication::clipboard()->text()==personal,"Source personal link footer did not copy URL");
+        menu("Share Link"); require(active("inviteShareModal")->findChild<QPushButton*>("inviteShareSend"),"Business Share did not reuse native share sheet"); click("inviteShareModal","inviteShareCancel"); require(store_.selected_conversation_id()==selectedChat,"Business Share changed selected chat"); menu("QR Code"); auto* qr=active("businessChatLinkQrModal"); auto* qrSurface=dynamic_cast<desktop_ui::NativePeerQrSurface*>(qr->findChild<QWidget*>("inviteQrPreview")); require(qrSurface && qrSurface->property("qrPayload").toString()==qstr(link.url),"Business QR did not use native surface and provided URL"); QApplication::clipboard()->setText("awaiting business QR export"); qr->findChild<QPushButton*>("inviteQrCopy")->click(); QElapsedTimer qrWait; qrWait.start(); while(qr->property("peerQrRendering").toBool() && qrWait.elapsed()<5000) { QEventLoop pending; QTimer::singleShot(10,&pending,&QEventLoop::quit); pending.exec(); } const auto qrImage=QApplication::clipboard()->image(); require(!qr->property("peerQrRendering").toBool() && !qrImage.isNull() && qrImage.width()==1560,"Business QR export did not complete as an actual image"); if(!args_.smoke_save_dir.empty()) { qr->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-link-qr-runtime.png")); qrImage.save(QDir(qstr(args_.smoke_save_dir)).filePath("business-link-qr-export-runtime.png")); } qr->reject(); settle();
+        menu("Edit"); editor=active("businessChatLinkEditorModal"); field=editor->findChild<NativeTaggedTextEdit*>("businessChatLinkMessage"); require(field->richState()==rich && editor->findChild<QLineEdit*>("businessChatLinkName")->text()=="Booking link","Reopened business link lost rich draft"); require(field->textCursor().atEnd(),"Edited preset message cursor was not restored to source end position"); if(!args_.smoke_save_dir.empty()) editor->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-link-rich-editor-runtime.png")); editor->findChild<QLineEdit*>("businessChatLinkName")->setText("Retry after conflict"); snapshot=get(); Request external; external.operation=Op::Create; require(desktop_ui::preview_mutate_business_chat_link(*provider,snapshot,external).ack.ok,"Concurrent link fixture failed"); click("businessChatLinkEditorModal","businessChatLinkSave"); require(active("businessChatLinkEditorModal")->findChild<QLabel*>("businessChatLinkError")->text().contains("changed"),"Concurrent edit was overwritten"); click("businessChatLinkEditorModal","businessChatLinkSave"); require(get().links.size()==2,"Conflict retry created or dropped link");
+        menu("Delete"); action("businessChatLinkDeleteModal","Cancel"); require(get().links.size()==2,"Delete Cancel removed a link"); menu("Delete"); require(desktop_ui::preview_plan_business_chat_link_error(*provider,"Fixture delete rejected"),"Delete fixture failed"); action("businessChatLinkDeleteModal","Delete"); require(active("businessChatLinkDeleteModal") && get().links.size()==2,"Delete failure removed data or closed confirmation"); action("businessChatLinkDeleteModal","Delete"); require(list()->count()==1 && get().links.size()==1,"Confirmed Delete retry failed");
+        menu("Edit"); editor=active("businessChatLinkEditorModal"); const auto editingId=get().links.front().id; Request remove; remove.operation=Op::Delete; remove.id=editingId; require(desktop_ui::preview_mutate_business_chat_link(*provider,get(),remove).ack.ok,"Delete-during-edit fixture failed"); click("businessChatLinkEditorModal","businessChatLinkSave"); require(active("businessChatLinkEditorModal")->findChild<QLabel*>("businessChatLinkError")->text().contains("deleted") && !editor->findChild<QPushButton*>("businessChatLinkSave")->isEnabled() && get().links.empty(),"Deleted edit resurrected a link");
+        root=open(); click("businessChatLinksModal","businessChatLinkCreate"); editor=active("businessChatLinkEditorModal"); editor->findChild<QLineEdit*>("businessChatLinkName")->setText("Stale actor draft"); ++session_generation_; editor->findChild<QPushButton*>("businessChatLinkSave")->click(); settle(); require(get().links.empty(),"Stale link editor created data");
+        require(desktop_ui::preview_configure_business_chat_links(*provider,true,false,100),"Nonpremium UI fixture failed"); root=open(); click("businessChatLinksModal","businessChatLinkCreate"); require(first_top_level("premiumFeatureModal") || first_top_level("premiumFeaturePreview"),"Nonpremium create did not enter Premium preview"); require(get().links.empty(),"Premium preview created link");
+        require(desktop_ui::preview_configure_business_chat_links(*provider,true,true,0),"Zero-limit UI fixture failed"); root=open(); require(!root->findChild<QPushButton*>("businessChatLinkCreate")->isVisibleTo(root),"Provider link count limit not reflected");
+        require(desktop_ui::preview_configure_business_chat_links(*provider,false),"Unavailable UI fixture failed"); root=open(); require(!root->property("businessChatLinksKnown").toBool() && !root->findChild<QPushButton*>("businessChatLinkCreate")->isEnabled() && !root->findChild<QLabel*>("businessChatLinksError")->text().isEmpty(),"Unavailable catalog presented known empty success");
+        if(modal_host_) modal_host_->dismissAll(); client_=backend::make_backend(); ++session_generation_; show_native_business_links(); require(!active("businessChatLinksModal")->findChild<QPushButton*>("businessChatLinkCreate")->isEnabled() && !desktop_ui::preview_business_chat_links(*client_,actor),"Production chat links simulated available");
+        modal_host_->dismissAll(); client_=provider; ++session_generation_; require(desktop_ui::preview_configure_business_chat_links(*provider,true,true,100),"Business route fixture restore failed"); show_native_business_page(); auto* business=active("businessModal"); QElapsedTimer wait; wait.start(); while(wait.elapsed()<3000) { qApp->processEvents(); auto* page=dynamic_cast<desktop_ui::NativePremiumPage*>(business->findChild<QWidget*>("businessPage")); if(page && page->property("premiumStatusKnown").toBool()) break; QThread::msleep(1); }
+        auto* linksRoute=business->findChild<QAbstractButton*>("premiumFeature_business_links"); require(linksRoute,"Business root links row missing"); linksRoute->click(); settle(); require(active("businessChatLinksModal"),"Business root did not route links"); modal_host_->dismissAll(); show_native_business_location(); auto* location=active("businessLocationModal"); require(!location->property("businessMapSupported").toBool() && location->findChild<QWidget*>("businessIllustration_phone") && !location->findChild<QLineEdit*>(),"Source map-unavailable Location branch fabricated coordinate form");
+        if(auto* art=location->findChild<QWidget*>("businessIllustration_phone")) art->setProperty("nativeBusinessFrameOverride",138); if(!args_.smoke_save_dir.empty()) location->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-location-unavailable-runtime.png")); root=open(); if(auto* art=root->findChild<QWidget*>("businessIllustration_chat_link")) art->setProperty("nativeBusinessFrameOverride",124); if(!args_.smoke_save_dir.empty()) root->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("business-links-empty-runtime.png")); require(store_.selected_conversation_id()==selectedChat,"Business workflows navigated current chat");
+        std::cout<<"[ok] actual Business links typed provider/actor-scope-revision/empty-rich-title/UTF16/atomic-error-retry/limit/Premium/deleted; native list/editor/Cancel/Enter/reopen/menu/copy/personal footer/share Cancel/QR/conflict/delete/stale/unavailable/root route; source Location fallback and original covers; full maps/Intro/bots/custom emoji/production pending\n";
+    }
+
+    void check_preview_media_probes() {
+        const auto require = [](bool ok, const char* message) {
+            if (!ok) {
+                throw std::runtime_error(message);
             }
         };
-        const auto collapse_key = archive_preference_prefix() + "collapsed";
-        const auto original_collapsed = settings.value(collapse_key);
-        const auto restore_collapsed = qScopeGuard([&] {
-            if (original_collapsed.isValid()) {
-                settings.setValue(collapse_key, original_collapsed);
-            } else {
-                settings.remove(collapse_key);
+        const auto settle = [] {
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            qApp->processEvents();
+        };
+        VoiceCapture recorder;
+        require(recorder.start(true) && !recorder.setPreviewLevel(.5f),
+                "Ordinary recording accepted monitor fixture input");
+        const auto wave = recorder.stop(false);
+        require(wave.startsWith("RIFF") && wave.mid(8, 4) == "WAVE", "Default voice recording behavior changed");
+        require(recorder.start_level_monitor(true), "Level-only monitor failed to start");
+        for (int i = 0; i < 10000; ++i) {
+            require(recorder.setPreviewLevel(.75f), "Level-only sample rejected");
+        }
+        require(std::abs(recorder.takeLevel() - .75f) < .0001f && recorder.takeLevel() == 0.f,
+                "Shared audio parser peak/reset failed");
+        require(!recorder.setPreviewLevel(std::numeric_limits<float>::quiet_NaN()), "NaN microphone fixture accepted");
+        require(recorder.stop(false).isEmpty(), "Level-only monitor retained audio/WAV");
+        require(recorder.start(true) && recorder.start_level_monitor(true) && recorder.stop(false).isEmpty(),
+                "Monitor mode switch retained recording");
+        require(recorder.start_level_monitor(true) && recorder.failPreviewMonitor("Fixture microphone denied") &&
+                    !recorder.active() && recorder.error() == "Fixture microphone denied",
+                "Monitor error cleanup failed");
+        require(recorder.start_level_monitor(true) && recorder.error().isEmpty(), "Monitor error retry failed");
+        recorder.stop(true);
+        QPointer<VoiceCapture> destroyed_monitor = new VoiceCapture(this);
+        require(destroyed_monitor->start_level_monitor(true), "The destruction monitor could not start");
+        QObject::connect(destroyed_monitor, &VoiceCapture::activeChanged, this, [&destroyed_monitor](bool active) {
+            if (!active) {
+                delete destroyed_monitor.data();
             }
         });
-        settings.setValue(collapse_key, false);
-        refresh_sidebar_folder_tabs();
-        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Collapse");
-        require(sidebar_archive_entry_->height() == 37 && settings.value(collapse_key).toBool(),
-                "the archive did not collapse and persist its preference");
-        set_sidebar_folder(SidebarFolder::All);
-        require(sidebar_archive_entry_->height() == 37, "refresh lost the collapsed archive state");
-        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Expand");
-        require(sidebar_archive_entry_->height() == tdstyle::kDialogsRowHeight
-                    && !settings.value(collapse_key).toBool(),
-                "the archive did not restore its expanded height");
-        std::cout << "[ok ] archive collapse and expand persisted the account preference\n";
-        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Move to main menu");
-        require(archive_in_main_menu() && !sidebar_archive_entry_->isVisible(),
-                "moving the archive did not hide its chat list entry");
-        show_account_drawer();
-        auto* drawer_entry = account_drawer_ ? account_drawer_->findChild<QPushButton*>("drawerArchiveRow") : nullptr;
-        require(drawer_entry && drawer_entry->isVisible(), "moving the archive did not add its main menu entry");
-        move_archive(drawer_entry, "drawerArchiveContextMenu", "Move to chat list");
-        require(!archive_in_main_menu() && sidebar_archive_entry_->isVisible(),
-                "returning the archive did not restore its chat list entry");
-        auto unread_snapshot = client_->conversation_sync();
-        const auto unread_room = std::find_if(unread_snapshot.conversations.begin(), unread_snapshot.conversations.end(),
-            [&](const auto& item) { return item.conversation_id == fixture.conversation_id; });
-        require(unread_snapshot.ok && unread_room != unread_snapshot.conversations.end() && !unread_room->messages.empty(),
-                "the mark-read fixture could not load the existing archive conversation");
-        unread_room->archived = true;
-        const auto actor = store_.current_user_id();
-        const auto scope = store_.account_scope();
-        const auto incoming = unread_room->messages.back();
-        unread_room->messages.pop_back();
-        store_.clear();
-        store_.set_account_scope(scope);
-        store_.set_current_user(actor);
-        store_.apply_sync(unread_snapshot);
-        store_.set_selected_conversation("ref_group_three");
-        store_.set_selected_read_active(false);
-        const QJsonObject delivered{
-            {"conversation_id", qstr(fixture.conversation_id)},
-            {"message_id", qstr(incoming.message_id)},
-            {"sender_user_id", qstr(incoming.sender_user_id)},
-            {"text", qstr(incoming.text)},
-            {"created_at_ms", incoming.created_at_ms},
-        };
-        store_.apply_push("message_deliver",
-            QJsonDocument(QJsonObject{{"payload", delivered}}).toJson(QJsonDocument::Compact).toStdString());
-        move_archive(sidebar_archive_entry_, "archiveListContextMenu", "Mark as read");
-        const auto marked_read = [&] {
-            const auto& chats = store_.conversation_view();
-            const auto chat = std::find_if(chats.begin(), chats.end(), [&](const auto& item) {
-                return item.conversation_id == fixture.conversation_id;
-            });
-            return chat != chats.end() && chat->archived && chat->unread_count == 0;
-        };
-        QElapsedTimer timer;
-        timer.start();
-        while (!marked_read() && timer.elapsed() < 5000) {
-            QEventLoop loop;
-            QTimer::singleShot(20, &loop, &QEventLoop::quit);
-            loop.exec();
+        require(destroyed_monitor->failPreviewMonitor("Fixture capture failure") && !destroyed_monitor,
+                "Monitor error cleanup retained a destroyed owner");
+        QPointer<VoiceCapture> destroyed_recording = new VoiceCapture(this);
+        require(destroyed_recording->start(true), "The mode-change destruction fixture could not start");
+        QObject::connect(destroyed_recording, &VoiceCapture::activeChanged, this, [&destroyed_recording](bool active) {
+            if (!active) {
+                delete destroyed_recording.data();
+            }
+        });
+        require(!destroyed_recording->start_level_monitor(true) && !destroyed_recording,
+                "Monitor mode change used a destroyed recording owner");
+        QPointer<desktop_ui::NativeCameraPreview> destroyed_camera = new desktop_ui::NativeCameraPreview(true, this);
+        require(destroyed_camera->start("preview-camera"), "The destruction camera could not start");
+        QObject::connect(destroyed_camera, &desktop_ui::NativeCameraPreview::activeChanged, this,
+                         [&destroyed_camera](bool active) {
+                             if (!active) {
+                                 delete destroyed_camera.data();
+                             }
+                         });
+        require(destroyed_camera->failPreview("Fixture camera failure") && !destroyed_camera,
+                "Camera error cleanup used a destroyed owner");
+        QPointer<desktop_ui::NativeCameraPreview> destroyed_frame = new desktop_ui::NativeCameraPreview(true, this);
+        require(destroyed_frame->start("preview-camera"), "The frame destruction fixture could not start");
+        QObject::connect(destroyed_frame, &desktop_ui::NativeCameraPreview::frameChanged, this, [&destroyed_frame] {
+            delete destroyed_frame.data();
+        });
+        QImage destruction_frame(16, 16, QImage::Format_RGB32);
+        destruction_frame.fill(Qt::blue);
+        require(!destroyed_frame->setPreviewFrame(destruction_frame) && !destroyed_frame,
+                "A delivered camera frame used a destroyed preview owner");
+        desktop_ui::NativeCameraPreview realCamera(false);
+        QImage frame(640, 480, QImage::Format_RGB32);
+        frame.fill(QColor("#2266aa"));
+        {
+            QPainter painter(&frame);
+            painter.fillRect(320, 0, 320, 480, QColor("#aa4422"));
         }
-        require(marked_read(), "the archive read action did not wait for the provider acknowledgement");
-        std::cout << "[ok ] archive opened from the chat list and moved between both account-scoped locations\n";
-        std::cout << "[ok ] archive mark-read applied after the existing provider acknowledged it\n";
+        require(!realCamera.setPreviewFrame(frame) && !realCamera.failPreview("Denied"),
+                "Fixture hooks accepted a real camera context");
+        const auto originalProvider = client_;
+        const auto originalGeneration = session_generation_;
+        const auto originalCall = native_call_window_;
+        auto* originalVoice = voice_capture_;
+        const QStringList keys = {"media/playback_device", "media/capture_device", "media/call_playback_device",
+                                  "media/call_capture_device", "media/camera_device"};
+        QMap<QString, QVariant> previous;
+        for (const auto& key : keys) {
+            previous[key] = QSettings().value(key);
+            QSettings().remove(key);
+        }
+        using Kind = desktop_ui::NativeMediaDeviceKind;
+        auto* model = media_device_model();
+        const auto inputs = model->devices(Kind::Capture), cameras = model->devices(Kind::Camera);
+        const auto restore = qScopeGuard([&] {
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+            native_call_window_ = originalCall;
+            voice_capture_ = originalVoice;
+            model->setPreviewDevices(Kind::Capture, inputs);
+            model->setPreviewDevices(Kind::Camera, cameras);
+            for (auto it = previous.begin(); it != previous.end(); ++it) {
+                if (it.value().isValid()) {
+                    QSettings().setValue(it.key(), it.value());
+                } else {
+                    QSettings().remove(it.key());
+                }
+            }
+            client_ = originalProvider;
+            session_generation_ = originalGeneration;
+        });
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
+        client_ = desktop_ui::make_preview_backend(gui_smoke_reference_sync(), store_.current_user_id());
+        ++session_generation_;
+        const auto page = [&] {
+            auto* active = modal_host_->activeDialog();
+            require(active && active->objectName() == "mediaPreferencesModal", "Active media sheet missing");
+            return active;
+        };
+        const auto tick = [&] {
+            auto* timer = page()->findChild<QTimer*>("mediaProbeTimer");
+            require(timer, "Media probe timer missing");
+            require(QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection),
+                    "Media probe timer did not execute");
+        };
+        show_media_preferences_dialog();
+        settle();
+        tick();
+        auto* sheet = page();
+        auto* microphone = sheet->findChild<VoiceCapture*>("mediaMicrophoneMonitor");
+        auto* camera = sheet->findChild<desktop_ui::NativeCameraPreview*>("mediaCameraPreview");
+        auto* meter = static_cast<NativeSettingsLevelMeter*>(sheet->findChild<QWidget*>("mediaMicrophoneLevel"));
+        require(microphone && camera && microphone->active() && camera->active() && meter && meter->level() == 0,
+                "Media local probes not connected");
+        require(microphone->setPreviewLevel(.625f), "Media monitor fixture sample rejected");
+        tick();
+        require(std::abs(meter->level() - .625) < .0001 && sheet->property("mediaMicrophoneActive").toBool(),
+                "Actual meter did not consume microphone level");
+        require(camera->setPreviewFrame(frame) && camera->frame() == frame && camera->heightForWidth(320) == 240,
+                "Camera frame or source preview geometry missing");
+        const auto image = camera->grab().toImage();
+        require(!image.isNull() && image.pixelColor(image.width() * 3 / 4, image.height() / 2).red() >
+                                       image.pixelColor(image.width() / 4, image.height() / 2).red(),
+                "Actual camera widget did not paint frame");
+        settle();
+        QLabel* otherSection = nullptr;
+        for (auto* label : sheet->findChildren<QLabel*>()) {
+            if (label->text() == "Other settings") {
+                otherSection = label;
+            }
+        }
+        require(otherSection, "Media Other settings section locator missing");
+        if (auto* container = sheet->findChild<QWidget*>("mediaCameraPreviewWrap")) {
+            std::cerr << "[camera-layout] camera_y=" << camera->mapTo(sheet, QPoint()).y()
+                      << " camera_h=" << camera->height() << " camera_w=" << camera->width()
+                      << " wrap_y=" << container->mapTo(sheet, QPoint()).y() << " wrap_h=" << container->height()
+                      << " other_y=" << (otherSection ? otherSection->mapTo(sheet, QPoint()).y() : -1)
+                      << " body_h=" << container->parentWidget()->height()
+                      << " body_min=" << container->parentWidget()->minimumHeight()
+                      << " body_hint=" << container->parentWidget()->minimumSizeHint().height() << std::endl;
+        }
+        if (!args_.smoke_save_dir.empty()) {
+            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-layout-diagnostic-runtime.png"));
+        }
+        require(otherSection &&
+                    otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y(),
+                "Camera frame overlaps subsequent settings after layout settled");
+        const auto sectionY = otherSection->mapTo(sheet, QPoint()).y();
+        require(camera->setPreviewFrame(frame), "Repeated camera frame rejected");
+        settle();
+        require(otherSection->mapTo(sheet, QPoint()).y() == sectionY, "Same-size camera frame changed page geometry");
+        sheet->resize(360, sheet->height());
+        settle();
+        require(otherSection->mapTo(sheet, QPoint()).y() >= camera->mapTo(sheet, QPoint(0, camera->height())).y() &&
+                    camera->height() == camera->heightForWidth(camera->width()),
+                "Narrow camera preview overlaps settings or has wrong source height");
+        sheet->resize(392, sheet->height());
+        settle();
+        for (auto* scroll : sheet->findChildren<QScrollArea*>()) {
+            if (scroll->widget() && scroll->widget()->isAncestorOf(camera)) {
+                scroll->ensureWidgetVisible(camera, 0, 0);
+            }
+        }
+        settle();
+        if (!args_.smoke_save_dir.empty()) {
+            sheet->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("media-probes-runtime.png"));
+        }
+        const auto choose = [&](const char* rowName, const QByteArray& id) {
+            page()->findChild<QPushButton*>(rowName)->click();
+            auto* picker = modal_host_->activeDialog();
+            require(picker && picker->objectName() == "mediaDevicePickerModal", "Probe device picker missing");
+            QRadioButton* choice = nullptr;
+            for (auto* radio : picker->findChildren<QRadioButton*>("mediaDeviceOption")) {
+                if (radio->property("mediaDeviceId").toByteArray() == id &&
+                    !radio->property("mediaDeviceInactive").toBool()) {
+                    choice = radio;
+                }
+            }
+            require(choice, "Probe device option missing");
+            choice->click();
+            settle();
+            tick();
+        };
+        choose("mediaCaptureDevice", "preview-usb-microphone");
+        require(QSettings().value("media/capture_device").toByteArray() == "preview-usb-microphone" &&
+                    microphone->active(),
+                "Mic device selection not consumed by monitor");
+        choose("mediaCameraDevice", "preview-usb-camera");
+        require(camera->deviceId() == "preview-usb-camera" && camera->frame().isNull() && camera->active(),
+                "Camera did not retarget and discard previous device frame");
+        require(camera->setPreviewFrame(frame), "Retargeted camera rejected fixture frame");
+        require(microphone->failPreviewMonitor("Fixture microphone denied"), "Mic failure fixture rejected");
+        tick();
+        require(!microphone->active() &&
+                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("microphone denied"),
+                "Microphone denial not visible/stopped");
+        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
+        require(microphone->active() && sheet->findChild<QLabel*>("mediaProbeStatus")->text().isEmpty(),
+                "Microphone Retry failed");
+        require(camera->failPreview("Fixture camera busy"), "Camera failure fixture rejected");
+        tick();
+        require(!camera->active() && camera->frame().isNull() &&
+                    sheet->findChild<QLabel*>("mediaProbeStatus")->text().contains("camera busy"),
+                "Camera error leaked old frame or not visible");
+        sheet->findChild<QPushButton*>("mediaProbeRetry")->click();
+        require(camera->active() && camera->error().isEmpty(), "Camera Retry failed");
+        model->setPreviewDevices(Kind::Capture, {{"preview-microphone", "Built-in Microphone"}});
+        tick();
+        require(microphone->active() &&
+                    page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "Default",
+                "Microphone hotplug not reflected");
+        model->setPreviewDevices(Kind::Capture, inputs);
+        tick();
+        require(page()->findChild<NativeSettingsRow*>("mediaCaptureDevice")->value() == "USB Microphone",
+                "Microphone reconnect selection lost");
+        {
+            QMainWindow occupancy;
+            native_call_window_ = &occupancy;
+            tick();
+            require(!microphone->active() && !camera->active() && camera->frame().isNull() && meter->level() == 0,
+                    "Call occupancy did not suspend previews");
+            native_call_window_ = originalCall;
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Preview did not resume after call occupancy");
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        const auto capture_options = conference_window_options();
+        require(bool(capture_options.prepare_media_capture), "Conference capture preparation is missing");
+        capture_options.prepare_media_capture();
+        require(!microphone->active() && !camera->active() && meter->level() == 0,
+                "Conference capture preparation did not stop existing Settings probes");
+        tick();
+        require(microphone->active() && camera->active(), "Idle probes could not resume after capture preparation");
+#endif
+        {
+            QMainWindow conference;
+            conference.setObjectName("conferenceWindow");
+            conference.show();
+            tick();
+            require(!microphone->active() && !camera->active(), "Conference occupancy did not suspend Settings probes");
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Settings probes did not resume after the conference closed");
+        {
+            VoiceCapture occupancy;
+            require(occupancy.start(true), "Voice occupancy fixture failed");
+            voice_capture_ = &occupancy;
+            tick();
+            require(!microphone->active() && !camera->active(), "Voice recording did not suspend probes");
+            voice_capture_ = originalVoice;
+            occupancy.stop(true);
+        }
+        tick();
+        require(microphone->active() && camera->active(), "Probe resume after voice recording failed");
+        sheet->hide();
+        tick();
+        require(!microphone->active() && !camera->active(), "Hidden sheet kept capture active");
+        sheet->show();
+        tick();
+        require(microphone->active() && camera->active(), "Visible sheet did not resume probes");
+        const QPointer<VoiceCapture> closedMicrophone(microphone);
+        const QPointer<desktop_ui::NativeCameraPreview> closedCamera(camera);
+        sheet->reject();
+        settle();
+        require((!closedMicrophone || !closedMicrophone->active()) && (!closedCamera || !closedCamera->active()),
+                "Closed media sheet leaked capture");
+        show_media_preferences_dialog();
+        settle();
+        tick();
+        sheet = page();
+        sheet->findChild<QPushButton*>("mediaCaptureDevice")->click();
+        auto* stale = modal_host_->activeDialog();
+        require(stale && stale->objectName() == "mediaDevicePickerModal", "Stale media picker missing");
+        const auto before = QSettings().value("media/capture_device");
+        ++session_generation_;
+        for (auto* radio : stale->findChildren<QRadioButton*>("mediaDeviceOption")) {
+            if (radio->property("mediaDeviceId").toByteArray() == "preview-microphone") {
+                radio->click();
+                break;
+            }
+        }
+        settle();
+        require(QSettings().value("media/capture_device") == before && !first_top_level("mediaDevicePickerModal"),
+                "Stale media picker changed new account preferences");
+        if (auto* oldPage = qobject_cast<QDialog*>(first_top_level("mediaPreferencesModal"))) {
+            auto* timer = oldPage->findChild<QTimer*>("mediaProbeTimer");
+            QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+        }
+        settle();
+        require(!first_top_level("mediaPreferencesModal"), "Stale media page kept capture context alive");
+        std::cout << "[ok] actual local media nonretaining shared-parser "
+                     "levels/reset/no-WAV/default-recording/mode/error; camera fixture isolation/frame paint/source "
+                     "bound/retarget/error-retry; sheet device/hotplug/call-voice suspension/hide-resume/close/stale "
+                     "picker-owner cleanup; no physical hardware or RTC acceptance\n";
+    }
+
+    void check_preview_advanced_window() {
+        desktop_ui::DownloadPathSmokeActions downloadActions;
+        downloadActions.window=this;downloadActions.output=qstr(args_.smoke_save_dir);
+        downloadActions.openAdvanced=[this]{show_native_advanced_page();};downloadActions.openChooser=[this]{show_native_download_path_dialog();};
+        downloadActions.openSearch=[this]{show_settings_search_dialog();};
+        downloadActions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+        downloadActions.close = [this] {
+            if (modal_host_) {
+                modal_host_->dismissAll();
+            }
+        };
+        downloadActions.setPicker=[this](auto picker){download_path_picker_=std::move(picker);};
+        downloadActions.invalidate=[this]{++session_generation_;};
+        desktop_ui::run_download_path_smoke(downloadActions);
+        {const auto generation=session_generation_;desktop_ui::FileOpenConfirmationsSmokeActions actions;actions.output=qstr(args_.smoke_save_dir);
+        actions.privacy=[this]{show_native_privacy_page();};actions.search=[this]{show_settings_search_dialog();};actions.settings=[this]{show_file_open_confirmations();};actions.close=[this]{modal_host_->dismissAll();};actions.active=[this]{return modal_host_->activeDialog();};
+        actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[this,generation]{session_generation_=generation;};
+        actions.request=[this](QString path,bool verified,auto operation){request_file_open_confirmation(path,verified,std::move(operation));};
+        desktop_ui::run_file_open_confirmations_smoke(actions);}
+
+        {
+        const auto historySavedClient=client_;const auto historySavedStore=store_;const auto historySavedGeneration=session_generation_;const auto historySavedDraft=composer_snapshot();const auto historySavedPhoto=own_photo_preview_;
+        auto historySavedIndex=std::move(local_download_index_);const auto historySavedPath=local_download_test_index_;const auto historySavedPicker=download_save_picker_;const auto historySavedOpen=download_open_operation_;const auto historySavedFolder=download_folder_operation_;const auto historySavedSystem=download_test_system_,historySavedTemp=download_test_temp_parent_;const auto historyGeometry=QSettings().value("media_viewer/window_geometry");
+        const auto historyThumbs=thumbnail_cache_;const auto historyDurations=video_preview_durations_;const auto historyInfos=gif_preview_infos_;const auto historyAssets=gif_assets_;const auto historyBytes=gif_asset_bytes_;
+        const auto restoreHistoryFixture=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))widget->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);download_manager_.reset();local_download_index_=std::move(historySavedIndex);local_download_test_index_=historySavedPath;download_save_picker_=historySavedPicker;download_open_operation_=historySavedOpen;download_folder_operation_=historySavedFolder;download_test_system_=historySavedSystem;download_test_temp_parent_=historySavedTemp;inline_gifs_.clear();manual_gif_pending_.clear();thumbnail_inflight_.clear();thumbnail_cache_=historyThumbs;video_preview_durations_=historyDurations;gif_preview_infos_=historyInfos;gif_assets_=historyAssets;gif_asset_bytes_=historyBytes;client_=historySavedClient;store_=historySavedStore;session_generation_=historySavedGeneration;own_photo_preview_=historySavedPhoto;if(historyGeometry.isValid())QSettings().setValue("media_viewer/window_geometry",historyGeometry);else QSettings().remove("media_viewer/window_geometry");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(historySavedDraft);});
+        inline_gifs_.clear();manual_gif_pending_.clear();thumbnail_inflight_.clear();thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","download-history");++session_generation_;store_.clear();store_.set_account_scope("download-history-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();const auto historyGeneration=session_generation_;
+        desktop_ui::DownloadHistorySmokeActions history;history.output=qstr(args_.smoke_save_dir);history.advanced=[this]{show_native_advanced_page();};history.manager=[this]{show_native_downloads_manager();};history.search=[this]{show_settings_search_dialog();};history.close=[this]{modal_host_->dismissAll();};history.active=[this]{return modal_host_->activeDialog();};history.pane=[this]{return download_manager_?download_manager_->view.data():nullptr;};
+        history.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();refresh_native_downloads_manager();};history.invalidate=[this]{++session_generation_;};history.restoreOwner=[this,historyGeneration]{session_generation_=historyGeneration;save_attachment_->setEnabled(true);};history.reload=[this]{local_download_index_.reset();};history.setIndex=[this](QString path){local_download_test_index_=std::move(path);local_download_index_.reset();};history.setLocations=[this](QString system,QString temporary){download_test_system_=std::move(system);download_test_temp_parent_=std::move(temporary);};history.setPicker=[this](auto picker){download_save_picker_=std::move(picker);};history.setOpen=[this](auto operation){download_open_operation_=std::move(operation);};history.setFolder=[this](auto operation){download_folder_operation_=std::move(operation);};
+        history.ordinary=[this](QString message){messages_->attachmentDownloadRequested(message);};history.saveAs=[this](QString attachment,QString message){save_attachment(attachment,{},{},telegram_like::client::downloads::SaveIntent::SaveAs,message);};history.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty()||!findChildren<QObject*>("downloadHistoryDeleteJob").isEmpty();};history.toast=[this]{return native_toast_->text();};
+        history.profile=[this](QImage image)->QWidget*{const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto current=[this,provider,generation,actor,scope]{return provider==client_&&generation==session_generation_&&actor==store_.current_user_id()&&scope==store_.account_scope();};own_photo_preview_={image,client_,session_generation_,actor,scope};open_own_photo(current);for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))if(widget->isVisible())return widget;return nullptr;};
+        history.generated=[this](QString path,QString object){namespace policy=telegram_like::client::downloads;record_saved_download(path,qstr(store_.current_user_id()),object,{},QFileInfo(path).fileName(),"application/octet-stream",QDateTime::currentMSecsSinceEpoch(),policy::LocalDownloadOrigin::GeneratedFile);return local_download_index().find({download_owner_key(),qstr(store_.current_user_id()),object,policy::LocalDownloadOrigin::GeneratedFile}).has_value();};
+        history.foreign=[this](QString path){return local_download_index().record({"fixture-other-account","self","other-origin",telegram_like::client::downloads::LocalDownloadOrigin::GeneratedFile},path,{{},"foreign.bin","application/octet-stream",QDateTime::currentMSecsSinceEpoch()});};
+        desktop_ui::run_download_history_smoke(client_,store_,history);
+        }
+
+        {
+        const auto localSavedClient=client_;const auto localSavedStore=store_;const auto localSavedGeneration=session_generation_;const auto localSavedDraft=composer_snapshot();
+        auto localSavedIndex=std::move(local_download_index_);const auto localSavedPath=local_download_test_index_;const auto localSavedPicker=download_save_picker_;const auto localSavedOperation=download_open_operation_;const auto localSavedSystem=download_test_system_,localSavedTemporary=download_test_temp_parent_;
+        const auto restoreLocalFixture=qScopeGuard([&]{++session_generation_;modal_host_->dismissAll();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);local_download_index_=std::move(localSavedIndex);local_download_test_index_=localSavedPath;download_save_picker_=localSavedPicker;download_open_operation_=localSavedOperation;download_test_system_=localSavedSystem;download_test_temp_parent_=localSavedTemporary;client_=localSavedClient;store_=localSavedStore;session_generation_=localSavedGeneration;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(localSavedDraft);});
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","local-download");++session_generation_;
+        store_.clear();store_.set_account_scope("local-download-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();const auto localGeneration=session_generation_;
+        desktop_ui::LocalDownloadSmokeActions localActions;localActions.output=qstr(args_.smoke_save_dir);localActions.view=messages_;
+        localActions.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();};
+        localActions.reload=[this]{local_download_index_.reset();refresh_document_availability();};localActions.setIndex=[this](QString path){local_download_test_index_=std::move(path);local_download_index_.reset();};
+        localActions.click=[this](QString id){messages_->attachmentDownloadRequested(id);};localActions.saveAs=[this](QString id){save_attachment(id);};
+        localActions.setLocations=[this](QString system,QString temporary){download_test_system_=std::move(system);download_test_temp_parent_=std::move(temporary);};
+        localActions.setPicker=[this](auto picker){download_save_picker_=std::move(picker);};localActions.setOpen=[this](auto operation){download_open_operation_=std::move(operation);};
+        localActions.lookup=[this](QString id){return local_download_index().find({download_owner_key(),qstr(store_.selected_conversation_id()),id});};
+        localActions.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty();};localActions.toast=[this]{return native_toast_->text();};
+        localActions.invalidate=[this]{++session_generation_;};localActions.restoreOwner=[this,localGeneration]{session_generation_=localGeneration;save_attachment_->setEnabled(true);};
+        localActions.active=[this]{return modal_host_->activeDialog();};localActions.close=[this]{modal_host_->dismissAll();};
+        desktop_ui::run_local_download_smoke(client_,store_,localActions);
+        }
+
+        {
+        const auto downloadSavedClient=client_;const auto downloadSavedStore=store_;const auto downloadSavedGeneration=session_generation_;const auto downloadSavedDraft=composer_snapshot();
+        const auto restoreDownloadFixture=qScopeGuard([&]{client_=downloadSavedClient;store_=downloadSavedStore;session_generation_=downloadSavedGeneration;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(downloadSavedDraft);});
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","download-storage");++session_generation_;
+        store_.clear();store_.set_account_scope("download-storage-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();
+        const auto downloadGeneration=session_generation_;
+        desktop_ui::DownloadStorageSmokeActions storageActions;storageActions.output=qstr(args_.smoke_save_dir);
+        storageActions.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();};
+        storageActions.forgetLocal=[this]{local_download_index().forget_account(download_owner_key());};
+        storageActions.ordinary=[this](QString id){messages_->attachmentDownloadRequested(id);};
+        storageActions.saveAs=[this](QString id){save_attachment(id);};
+        storageActions.setLocations=[this](QString system,QString temporary){download_test_system_=std::move(system);download_test_temp_parent_=std::move(temporary);};
+        storageActions.setPicker=[this](auto picker){download_save_picker_=std::move(picker);};
+        storageActions.owner=[this]{return download_owner_key();};
+        storageActions.progress=transfer_progress_;
+        storageActions.status=[this]{return transfer_status_->text();};storageActions.temporary=[this]{return temporary_download_directory();};
+        storageActions.invalidate=[this]{++session_generation_;};storageActions.restoreOwner=[this,downloadGeneration]{session_generation_=downloadGeneration;save_attachment_->setEnabled(true);};
+        storageActions.retireTemporary=[this]{download_storage_.retire(download_owner_key());};
+        storageActions.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty();};
+        desktop_ui::run_download_storage_smoke(client_,store_,storageActions);
+        }
+
+
+        {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedPhoto=own_photo_preview_;
+        const auto savedThumbs=thumbnail_cache_;const auto savedDurations=video_preview_durations_;const auto savedInfos=gif_preview_infos_;const auto savedAssets=gif_assets_;const auto savedBytes=gif_asset_bytes_;
+        const auto restoreViewerFixture=qScopeGuard([&]{if(photo_viewer_)photo_viewer_->close();for(auto* w:findChildren<QWidget*>("ownProfilePhotoViewer"))w->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);download_storage_.retire(download_owner_key());download_save_picker_={};download_test_system_.clear();download_test_temp_parent_.clear();inline_gifs_.clear();manual_gif_pending_.clear();thumbnail_inflight_.clear();thumbnail_cache_=savedThumbs;video_preview_durations_=savedDurations;gif_preview_infos_=savedInfos;gif_assets_=savedAssets;gif_asset_bytes_=savedBytes;client_=savedClient;store_=savedStore;session_generation_=savedGeneration;own_photo_preview_=savedPhoto;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(savedDraft);});
+        inline_gifs_.clear();manual_gif_pending_.clear();thumbnail_inflight_.clear();thumbnail_cache_.clear();video_preview_durations_.clear();gif_preview_infos_.clear();gif_assets_.clear();gif_asset_bytes_=0;
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","viewer-download");++session_generation_;
+        store_.clear();store_.set_account_scope("viewer-download-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText("ref_user_hello_blake");render_store();
+        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
+        const auto current=[this,owner,generation,actor,scope]{return !shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        desktop_ui::ViewerDownloadSmokeActions actions;actions.output=qstr(args_.smoke_save_dir);
+        actions.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();};
+        actions.openAttachment=[this](QString id)->QWidget*{return open_photo_viewer(id)?photo_viewer_.data():nullptr;};
+        actions.openProfile=[this,current](bool history,QImage image)->QWidget*{
+            if(history){const auto metadata=desktop_ui::preview_own_photos_metadata(*client_,store_.current_user_id(),store_.account_scope());if(!metadata)return nullptr;open_own_photo_gallery(*metadata,current);}
+            else{own_photo_preview_={image,client_,session_generation_,store_.current_user_id(),store_.account_scope()};open_own_photo(current);}
+            for(auto* widget:findChildren<QWidget*>("ownProfilePhotoViewer"))if(widget->isVisible())return widget;return nullptr;
+        };
+        actions.itemId=[](QWidget* widget){const auto* viewer=dynamic_cast<NativePhotoViewer*>(widget);return viewer&&viewer->currentItem()?viewer->currentItem()->id:QString();};
+        actions.command=[](QWidget* widget,bool saveAs)->std::function<void()>{const auto* viewer=dynamic_cast<NativePhotoViewer*>(widget);if(!viewer)return {};const auto callback=saveAs?viewer->saveRequested:viewer->downloadRequested;const auto index=viewer->currentIndex();return [callback,index]{if(callback)callback(index);};};
+        actions.image=[](QWidget* widget){const auto* viewer=dynamic_cast<NativePhotoViewer*>(widget);return viewer?viewer->currentImage():QImage();};
+        actions.replaceImage=[](QWidget* widget,QImage image){if(auto* viewer=dynamic_cast<NativePhotoViewer*>(widget);viewer&&viewer->currentItem())viewer->setImage(viewer->currentItem()->id,std::move(image));};
+        actions.streaming=[](QWidget* widget){const auto* viewer=dynamic_cast<NativePhotoViewer*>(widget);return viewer&&viewer->streamingMode();};
+        actions.setLocations=[this](QString system,QString temporary){download_test_system_=std::move(system);download_test_temp_parent_=std::move(temporary);};
+        actions.setPicker=[this](auto picker){download_save_picker_=std::move(picker);};
+        const auto priorFolderOperation=download_folder_operation_;const auto restoreFolderOperation=qScopeGuard([this,priorFolderOperation]{download_folder_operation_=priorFolderOperation;});
+        actions.setFolder=[this](auto operation){download_folder_operation_=std::move(operation);};
+        actions.temporary=[this]{return temporary_download_directory();};actions.retireTemporary=[this]{download_storage_.retire(download_owner_key());};
+        actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[this,generation]{session_generation_=generation;save_attachment_->setEnabled(true);};
+        actions.pending=[this]{return !findChildren<QObject*>("attachmentDownloadRequest").isEmpty();};
+        desktop_ui::run_viewer_download_smoke(client_,store_,actions);
+        {bool generated=false,video=false;for(const auto& file:local_download_index().records())if(file.key.account==download_owner_key()){generated|=file.key.origin==telegram_like::client::downloads::LocalDownloadOrigin::GeneratedFile&&file.details.message_id.isEmpty()&&file.details.mime_type.startsWith("image/");video|=file.key.origin==telegram_like::client::downloads::LocalDownloadOrigin::Attachment&&!file.details.message_id.isEmpty()&&file.details.mime_type.startsWith("video/");}if(!generated||!video)throw std::runtime_error("Actual profile/cached-video save owners did not record provenance");}
+
+        }
+
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto originalStore=store_;
+        const QStringList keys={"appearance/title_chat_name","appearance/title_total_unread","appearance/system_window_frame","appearance/show_tray_icon","appearance/show_taskbar_icon","appearance/monochrome_icon","appearance/close_to_taskbar"}; QMap<QString,QVariant> previous; for(const auto& key:keys) { previous[key]=QSettings().value(key); QSettings().remove(key); }
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); for(auto it=previous.begin();it!=previous.end();++it) { if(it.value().isValid()) QSettings().setValue(it.key(),it.value()); else QSettings().remove(it.key()); } client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; render_store(); });
+        if(modal_host_) modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),store_.current_user_id()); ++session_generation_;
+        const auto page=[&] { auto* active=modal_host_->activeDialog(); require(active && active->objectName()=="nativeAdvancedModal","Active Advanced missing"); return active; };
+        const auto check=[&](const QString& key) { for(auto* widget:page()->findChildren<QWidget*>("advancedPreference")) if(widget->property("preferenceKey")==key) { auto* value=dynamic_cast<NativeCheckBox*>(widget); require(value,"Advanced control not native checkbox"); return value; } throw std::runtime_error("Advanced preference missing"); };
+        show_native_advanced_page(); settle(); require(check("appearance/title_chat_name")->isChecked() && check("appearance/title_total_unread")->isChecked(),"Source title defaults wrong");
+        check("appearance/show_tray_icon")->setChecked(false); require(check("appearance/show_taskbar_icon")->isChecked() && !check("appearance/show_taskbar_icon")->isEnabled() && !check("appearance/monochrome_icon")->isVisibleTo(page()),"Tray-off work mode/conditional monochrome wrong"); require(check("appearance/close_to_taskbar")->isVisibleTo(page()),"No-tray close-to-taskbar missing");
+        check("appearance/show_tray_icon")->setChecked(true); check("appearance/show_taskbar_icon")->setChecked(false); require(check("appearance/show_tray_icon")->isChecked() && !QSettings().value("appearance/show_taskbar_icon").toBool(),"Tray-only mode failed"); check("appearance/show_tray_icon")->setChecked(false); require(check("appearance/show_taskbar_icon")->isChecked() && QSettings().value("appearance/show_taskbar_icon").toBool(),"Both tray and taskbar disabled");
+        check("appearance/system_window_frame")->setChecked(true); check("appearance/close_to_taskbar")->setChecked(true); check("appearance/title_chat_name")->setChecked(false); check("appearance/title_total_unread")->setChecked(false); require(windowTitle()=="Telegram-like Desktop","Title settings did not affect actual QWidget title");
+        modal_host_->dismissAll(); show_native_advanced_page(); settle(); require(check("appearance/system_window_frame")->isChecked() && check("appearance/close_to_taskbar")->isChecked() && !check("appearance/title_chat_name")->isChecked(),"Advanced preferences lost on reopen");
+        if(!args_.smoke_save_dir.empty()) { for(auto* scroll:page()->findChildren<QScrollArea*>()) if(scroll->widget() && scroll->widget()->isAncestorOf(check("appearance/title_chat_name"))) scroll->ensureWidgetVisible(check("appearance/title_chat_name")); page()->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("advanced-window-system-runtime.png")); }
+        page()->findChild<QPushButton*>("advancedPower")->click(); settle(); require(modal_host_->activeDialog() && modal_host_->activeDialog()->objectName()=="powerUsageModal","Advanced performance route failed"); modal_host_->activeDialog()->reject(); settle(); require(page(),"Power Back lost Advanced");
+        QSettings().setValue("appearance/title_chat_name",true); QSettings().setValue("appearance/title_total_unread",true); store_.set_selected_conversation("ref_user_hello_blake"); refresh_native_window_title(); require(windowTitle().contains("Hello Blake"),"Selected chat title not rendered");
+        const auto* selected=store_.selected_conversation(); require(selected,"Title selected fixture missing"); const auto total=tray_unread_state().count; const auto expected=(selected->unread_count ? QString("(%1) ").arg(qulonglong(selected->unread_count)) : QString())+peer_display_title(*selected)+(total ? QString::fromUtf8(" \xe2\x80\x93")+QString(" (%1)").arg(total) : QString()); require(windowTitle()==expected,"Source selected/total unread title format wrong");
+        QSettings().setValue("appearance/title_chat_name",false); render_store(); require(windowTitle().startsWith("Telegram-like Desktop") && !windowTitle().contains("Hello Blake"),"Render did not refresh hidden chat title"); QSettings().setValue("appearance/title_chat_name",true); const auto actor=store_.current_user_id(); store_.set_current_user({}); refresh_native_window_title(); require(windowTitle()=="Telegram-like Desktop","No-actor title leaked selected chat"); store_.set_current_user(actor);
+        for(bool quitting:{false,true}) for(bool tray:{false,true}) for(bool minimize:{false,true}) require(native_close_disposition(quitting,tray,minimize)==(quitting ? 0 : tray ? 1 : minimize ? 2 : 0),"Close policy precedence wrong");
+        modal_host_->dismissAll(); QSettings().setValue("appearance/show_tray_icon",false); QSettings().setValue("appearance/show_taskbar_icon",false); show_native_advanced_page(); require(check("appearance/show_taskbar_icon")->isChecked() && QSettings().value("appearance/show_taskbar_icon").toBool(),"Invalid saved work mode not repaired");
+        modal_host_->dismissAll(); show_settings_search_dialog(); auto* searchPage=modal_host_->activeDialog(); require(searchPage && searchPage->objectName()=="settingsSearchModal","Advanced search missing"); auto* input=searchPage->findChild<QLineEdit*>("settingsSearchInput"); input->setText("system window frame"); auto* results=searchPage->findChild<QListWidget*>("settingsSearchResults"); QListWidgetItem* match=nullptr; for(int i=0;i<results->count();++i) if(results->item(i)->data(Qt::UserRole)=="advanced/native-frame") match=results->item(i); require(match,"Advanced frame search entry missing"); results->setCurrentItem(match); const auto frameBefore=QSettings().value("appearance/system_window_frame"); QKeyEvent enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier); QCoreApplication::sendEvent(input,&enter); settle(); require(check("appearance/system_window_frame")->property("settingsSearchHighlighted").toBool() && QSettings().value("appearance/system_window_frame")==frameBefore,"Advanced search toggled preference or failed to locate checkbox");
+        const auto before=QSettings().value("appearance/title_chat_name"); ++session_generation_; check("appearance/title_chat_name")->setChecked(!before.toBool()); settle(); require(QSettings().value("appearance/title_chat_name")==before,"Stale Advanced changed preference");
+        std::cout<<"[ok] actual Advanced native window-system preferences/source conditions/work-mode repair/reopen/real title/chat-unread/no actor/render/performance route/search locate-not-toggle/stale owner/safe close decision; physical OS/full Advanced pending\n";
+    }
+
+    void check_preview_folder_rules() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto originalStore=store_; const auto originalSelected=selected_native_folder_; const auto originalSidebar=sidebar_folder_;
+        backend::SyncResult fixture; fixture.ok=true;
+        for(const auto& spec:QVector<QPair<QString,QString>>{{"folder_contact","user"},{"folder_noncontact","user"},{"folder_group","group"},{"folder_channel","channel"},{"folder_bot","bot"},{"folder_unknown","service"}}) {
+            backend::SyncedConversation peer; peer.conversation_id=str(spec.first); peer.title=str(spec.first); peer.peer_kind=str(spec.second); peer.participant_user_ids={"alice",spec.first=="folder_contact" ? "blake" : "folder_noncontact_user"}; peer.full_snapshot=true; fixture.conversations.push_back(peer);
+        }
+        client_=desktop_ui::make_preview_backend(fixture,"alice"); ++session_generation_; store_.clear(); store_.set_account_scope("folder-functional-fixture"); store_.set_current_user("alice"); store_.apply_sync(fixture); selected_native_folder_.clear(); const auto key=native_folder_settings_key(); const auto previous=QSettings().value(key); QSettings().remove(key);
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); if(previous.isValid()) QSettings().setValue(key,previous); else QSettings().remove(key); client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; selected_native_folder_=originalSelected; sidebar_folder_=originalSidebar; refresh_custom_folder_tabs(); render_store(); });
+        if(modal_host_) modal_host_->dismissAll();
+        const auto active=[&](const char* name) { auto* page=modal_host_->activeDialog(); require(page && page->objectName()==name,"Active folder page missing"); return page; };
+        const auto click=[&](const char* name,const char* action) { auto* button=active(name)->findChild<QPushButton*>(action); require(button,"Folder action missing"); button->click(); settle(); };
+        const auto category=[&](const QString& type,bool checked) { auto* page=active("folderChatPickerModal"); bool found=false; for(auto* widget:page->findChildren<QWidget*>("folderTypeOption")) if(widget->property("folderType")==type) { auto* check=dynamic_cast<NativeCheckBox*>(widget); require(check,"Folder category is not a checkbox"); check->setChecked(checked); found=true; } require(found,"Folder category missing"); };
+        const auto peer=[&](const QString& id,bool checked) { auto* page=active("folderChatPickerModal"); bool found=false; for(auto* widget:page->findChildren<QWidget*>("folderPeerOption")) if(widget->property("conversationId")==id) { auto* check=dynamic_cast<NativeCheckBox*>(widget); require(check,"Folder peer is not selectable"); check->setChecked(checked); found=true; } require(found,"Folder peer missing"); };
+        const auto edit=[&](const QVariantMap& value) { modal_host_->dismissAll(); show_native_folders_page(); auto* root=active("nativeFoldersModal"); show_native_folder_editor(value,root); settle(); return active("nativeFolderEditorModal"); };
+        auto* editor=edit({}); editor->findChild<QLineEdit*>("folderNameInput")->setText("Contacts"); click("nativeFolderEditorModal","folderEditorSave"); require(active("nativeFolderEditorModal")->findChild<QLabel*>("folderEditorError")->text().contains("Include"),"Empty folder was accepted");
+        click("nativeFolderEditorModal","folderIncludeChats"); category("contacts",true); click("folderChatPickerModal","folderPickerCancel"); click("nativeFolderEditorModal","folderEditorSave"); require(native_chat_folders().empty(),"Picker Cancel mutated folder draft");
+        click("nativeFolderEditorModal","folderIncludeChats"); category("contacts",true); auto* picker=active("folderChatPickerModal"); auto* search=picker->findChild<QLineEdit*>("folderPeerSearch"); search->setText("no-folder-peer-match-12345"); require(picker->findChild<QLabel*>("folderSearchEmpty")->isVisibleTo(picker),"Folder search empty state absent"); search->setText("folder_contact"); require(!picker->findChild<QLabel*>("folderSearchEmpty")->isVisibleTo(picker),"Folder peer search failed"); search->clear(); click("folderChatPickerModal","folderPickerSave"); click("nativeFolderEditorModal","folderEditorSave"); require(native_chat_folders().size()==1,"Category-only folder not persisted");
+        auto folder=native_chat_folders().first().toMap(); require(folder.value("categories").toStringList()==QStringList{"contacts"},"Folder category not saved"); select_native_folder(folder.value("id").toString()); require(conversations_->count()==1 && conversations_->item(0)->data(Qt::UserRole)=="folder_contact","Contact category did not filter actual list");
+        auto copyPeer=[&](const std::string& id) { for(const auto& value:store_.conversations()) if(value.conversation_id==id) return value; throw std::runtime_error("Folder fixture missing"); };
+        require(native_folder_peer_category(copyPeer("folder_noncontact"))=="non_contacts" && native_folder_peer_category(copyPeer("folder_group"))=="groups" && native_folder_peer_category(copyPeer("folder_channel"))=="channels" && native_folder_peer_category(copyPeer("folder_bot"))=="bots" && native_folder_peer_category(copyPeer("folder_unknown")).isEmpty(),"Folder classification guessed or missing");
+        auto group=copyPeer("folder_group"); group.archived=true; group.muted_until_ms=-1; group.unread_count=0; QVariantMap rules{{"categories",QStringList{"groups"}},{"exclude_archived",true},{"exclude_muted",true},{"unread",true}};
+        require(!native_folder_contains(rules,group),"Category exclusion ignored"); rules["included"]=QStringList{"folder_group"}; require(native_folder_contains(rules,group),"Explicit include did not override category exclusions"); rules["excluded"]=QStringList{"folder_group"}; require(!native_folder_contains(rules,group),"Never exclusion did not win"); rules.remove("included"); rules.remove("excluded"); group.archived=false; group.muted_until_ms=0; group.unread_count=1; require(native_folder_contains(rules,group),"Matching unread group rejected"); group.muted_until_ms=QDateTime::currentMSecsSinceEpoch()+100000; require(!native_folder_contains(rules,group),"Future mute not excluded"); group.muted_until_ms=QDateTime::currentMSecsSinceEpoch()-1000; require(native_folder_contains(rules,group),"Expired mute still excluded");
+        QVariantMap legacy{{"all",true},{"exclude_archived",false}}; require(native_folder_contains(legacy,group),"Legacy All folder lost"); const auto previewProvider=client_; client_.reset(); require(native_folder_peer_category(copyPeer("folder_noncontact")).isEmpty(),"Production unknown user became noncontact"); client_=previewProvider;
+        editor=edit(folder); click("nativeFolderEditorModal","folderIncludeChats"); peer("folder_group",true); click("folderChatPickerModal","folderPickerSave"); click("nativeFolderEditorModal","folderExcludeChats"); category("muted",true); category("read",true); peer("folder_group",true); click("folderChatPickerModal","folderPickerSave"); click("nativeFolderEditorModal","folderEditorSave"); folder=native_chat_folders().first().toMap(); require(!folder.value("included").toStringList().contains("folder_group") && folder.value("excluded").toStringList().contains("folder_group") && folder.value("exclude_muted").toBool() && folder.value("unread").toBool(),"Folder include/exclude exclusivity or flags lost");
+        editor=edit(folder); click("nativeFolderEditorModal","folderIncludeChats"); peer("folder_group",true); click("folderChatPickerModal","folderPickerSave"); click("nativeFolderEditorModal","folderEditorSave"); folder=native_chat_folders().first().toMap(); require(folder.value("included").toStringList().contains("folder_group") && !folder.value("excluded").toStringList().contains("folder_group"),"Folder Include did not clear Never entry"); select_native_folder(folder.value("id").toString()); require(conversations_->count()==1 && conversations_->item(0)->data(Qt::UserRole)=="folder_group","Explicit include did not affect actual list despite read exclusion");
+        editor=edit({}); editor->findChild<QLineEdit*>("folderNameInput")->setText("Same"); click("nativeFolderEditorModal","folderIncludeChats"); for(const auto& type:{"contacts","non_contacts","groups","channels","bots"}) category(type,true); click("folderChatPickerModal","folderPickerSave"); click("nativeFolderEditorModal","folderEditorSave"); require(active("nativeFolderEditorModal")->findChild<QLabel*>("folderEditorError")->text().contains("same as All"),"Source default duplicate folder accepted"); click("nativeFolderEditorModal","folderEditorCancel");
+        editor=edit(folder); auto changed=folder; changed["name"]="Concurrent"; QSettings().setValue(key,QVariantList{changed}); click("nativeFolderEditorModal","folderEditorSave"); require(active("nativeFolderEditorModal")->findChild<QLabel*>("folderEditorError")->text().contains("changed") && native_chat_folders().first().toMap()==changed,"Old editor overwrote concurrent folder");
+        editor=edit(changed); QSettings().setValue(key,QVariantList{}); click("nativeFolderEditorModal","folderEditorSave"); require(native_chat_folders().empty() && active("nativeFolderEditorModal")->findChild<QLabel*>("folderEditorError")->text().contains("deleted"),"Old editor resurrected deleted folder");
+        editor=edit({}); editor->findChild<QLineEdit*>("folderNameInput")->setText("Stale"); click("nativeFolderEditorModal","folderIncludeChats"); category("groups",true); ++session_generation_; click("folderChatPickerModal","folderPickerSave"); require(!first_top_level("folderChatPickerModal") && native_chat_folders().empty(),"Stale folder picker applied old data"); auto* staleEditor=modal_host_->activeDialog(); require(staleEditor && staleEditor->objectName()=="nativeFolderEditorModal","Stale folder parent missing"); staleEditor->findChild<QPushButton*>("folderEditorSave")->click(); settle(); require(native_chat_folders().empty(),"Stale folder editor saved");
+        std::cout<<"[ok] actual Folder categories/typed classification/search/empty/Cancel/save/reopen/exclusive peers/source never-always priority/mute expiry/read/archive/legacy all/actual chat list/default rejection/conflict/deleted/stale owner; sharing/badges/community/production sync pending\n";
+    }
+
+    void check_preview_profile_privacy() {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedPremium=header_premium_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_premium_=savedPremium;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        if(modal_host_)modal_host_->dismissAll();const auto fixtureSync=gui_smoke_reference_sync();const auto fixture=desktop_ui::make_preview_backend(fixtureSync,"alice");fixture->connect("preview",0);fixture->login("alice","preview","profile-privacy");quint64 fixtureGeneration=session_generation_;
+        const auto scope=[&](bool alternate){client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(alternate ? "profile-privacy-fixture-b" : "profile-privacy-fixture-a");store_.set_current_user("alice");store_.apply_sync(fixtureSync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve profile privacy composer");};scope(false);
+        desktop_ui::ProfilePrivacySmokeActions actions;actions.output=qstr(args_.smoke_save_dir);actions.person=store_.selected_conversation() ? peer_user_id_for(*store_.selected_conversation()) : QString();actions.privacy=[this]()->QDialog*{show_native_privacy_page();return modal_host_?modal_host_->activeDialog():nullptr;};actions.active=[this]{return modal_host_?modal_host_->activeDialog():nullptr;};actions.search=[this]{show_settings_search_dialog();};actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[&]{client_=fixture;session_generation_=fixtureGeneration;};actions.setScope=scope;actions.setAvailable=[&](bool available){client_=available ? fixture : backend::make_backend();++session_generation_;fixtureGeneration=session_generation_;};
+        actions.preference=[this](QString id){return QSettings().value(id=="@recent" ? settings_search_recent_key() : privacy_rule_key(id));};actions.restorePreference=[this](QString id,QVariant value){QSettings settings;const auto key=id=="@recent" ? settings_search_recent_key() : privacy_rule_key(id);if(value.isValid())settings.setValue(key,value);else settings.remove(key);settings.sync();};actions.messageCount=[fixture]{int total=0;for(const auto& peer:fixture->conversation_sync().conversations)total+=int(peer.messages.size());return total;};actions.actor=[this]{return qstr(store_.account_scope())+"/"+qstr(store_.current_user_id());};actions.composer=[this]{return composer_->text();};
+        desktop_ui::run_profile_privacy_smoke(actions);
+        actions.setPremium=[this](bool premium){request_header_account_features();header_premium_=premium;};desktop_ui::run_voice_privacy_smoke(actions);
+        check_preview_account_inactivity();
+    }
+
+    void check_preview_account_inactivity() {
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedPremium=header_premium_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_premium_=savedPremium;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        const auto sync=gui_smoke_reference_sync();const auto first=desktop_ui::make_preview_backend(sync,"alice"),second=desktop_ui::make_preview_backend(sync,"alice");auto fixture=first;quint64 fixtureGeneration=session_generation_;
+        const auto useOther=[&](bool other){fixture=other?second:first;client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(other?"inactivity-fixture-b":"inactivity-fixture-a");store_.set_current_user("alice");store_.apply_sync(sync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve inactivity composer");};
+        if(modal_host_)modal_host_->dismissAll();useOther(false);const auto recent=QSettings().value(settings_search_recent_key());const auto restoreRecent=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=first;store_.set_account_scope("inactivity-fixture-a");store_.set_current_user("alice");if(recent.isValid())QSettings().setValue(settings_search_recent_key(),recent);else QSettings().remove(settings_search_recent_key());});
+        desktop_ui::AccountInactivitySmokeActions a;a.output=qstr(args_.smoke_save_dir);a.privacy=[this]()->QDialog*{show_native_privacy_page();return modal_host_->activeDialog();};a.active=[this]{return modal_host_->activeDialog();};a.close=[this]{modal_host_->dismissAll();};a.search=[this]{show_settings_search_dialog();};a.invalidate=[this]{++session_generation_;};a.restoreOwner=[&]{client_=fixture;session_generation_=fixtureGeneration;};a.useOther=useOther;a.setAvailable=[&](bool available){if(!desktop_ui::preview_set_account_inactivity_available(*fixture,available))throw std::runtime_error("Inactivity fixture unavailable");};a.read=[&]{return fixture->account_inactivity_get();};a.write=[&](const privacy::AccountInactivitySnapshot& snapshot,int days){return fixture->account_inactivity_update(snapshot,days);};a.actor=[this]{return qstr(store_.account_scope())+"/"+qstr(store_.current_user_id());};a.composer=[this]{return composer_->text();};a.messageCount=[&]{int count=0;for(const auto& provider:{first,second})for(const auto& room:provider->conversation_sync().conversations)count+=int(room.messages.size());return count;};
+        desktop_ui::run_account_inactivity_smoke(a);
+    }
+
+    void check_preview_privacy_rules() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto originalStore=store_;
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),store_.current_user_id()); ++session_generation_;
+        const QStringList ids={"phone","last_seen","photo","forwards","calls","groups","p2p"}; QMap<QString,QVariant> previous;
+        for(const auto& id:ids) { const auto key=privacy_rule_key(id); previous[key]=QSettings().value(key); QSettings().remove(key); }
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); for(auto it=previous.begin();it!=previous.end();++it) { if(it.value().isValid()) QSettings().setValue(it.key(),it.value()); else QSettings().remove(it.key()); } client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; render_store(); });
+        if(modal_host_) modal_host_->dismissAll();
+        const auto page=[&] { auto* active=modal_host_ ? modal_host_->activeDialog() : nullptr; require(active && active->objectName()=="privacyRuleModal","Active privacy rule editor missing"); return active; };
+        const auto select=[&](const QString& option) { bool found=false; for(auto* radio:page()->findChildren<QRadioButton*>("privacyRuleOption")) if(radio->property("privacyOption")==option) { radio->setChecked(true); found=true; } require(found,"Privacy rule option missing"); settle(); };
+        const auto shown=[&](const char* name) { auto* widget=page()->findChild<QWidget*>(name); require(widget,"Privacy conditional wrap missing"); return widget->isVisibleTo(page()); };
+        const auto save=[&] { page()->findChild<QPushButton*>("privacyRuleSave")->click(); settle(); };
+        const auto cancel=[&] { page()->findChild<QPushButton*>("privacyRuleCancel")->click(); settle(); };
+        const auto chooseException=[&](const char* rowName,bool premium=false) {
+            page()->findChild<QPushButton*>(rowName)->click(); settle(); auto* picker=qobject_cast<QDialog*>(first_top_level("privacyExceptionsModal")); require(picker,"Privacy exception picker missing"); auto* list=picker->findChild<QListWidget*>("birthdayExceptionPeers"); require(list && list->count()>0,"Privacy directory empty"); list->clearSelection(); list->item(0)->setSelected(true); const auto id=list->item(0)->data(Qt::UserRole).toString();
+            auto* search=picker->findChild<QLineEdit*>("birthdayExceptionSearch"); search->setText("no-privacy-peer-will-match-0123"); require(list->item(0)->isHidden(),"Privacy exception search failed"); search->clear(); if(premium) { auto* flag=picker->findChild<QCheckBox*>("privacyExceptionPremium"); require(flag,"Groups Premium exception absent"); flag->setChecked(true); }
+            for(auto* action:picker->findChildren<QPushButton*>()) if(action->text()=="Save") { action->click(); break; } settle(); return id;
+        };
+        show_native_privacy_page(); auto* root=qobject_cast<QDialog*>(first_top_level("privacySettingsModal")); require(root,"Privacy root missing"); QPushButton* phone=nullptr;
+        for(auto* row:root->findChildren<QPushButton*>()) if(row->property("privacyRuleId")=="phone") phone=row; require(phone,"Privacy phone route absent"); phone->click(); settle();
+        require(page() && page()->property("privacyRuleId")=="phone","Privacy phone opened generic picker"); require(!shown("privacyDiscoveryWrap") && shown("privacyRuleAlwaysWrap") && shown("privacyRuleNeverWrap"),"Privacy Contacts condition wrong");
+        select("nobody"); require(shown("privacyDiscoveryWrap") && shown("privacyRuleAlwaysWrap") && !shown("privacyRuleNeverWrap"),"Phone Nobody condition wrong");
+        for(auto* radio:page()->findChildren<QRadioButton*>("privacyDiscoveryOption")) if(radio->property("privacyOption")=="contacts") radio->setChecked(true);
+        cancel(); require(!QSettings().contains(privacy_rule_key("phone")),"Privacy Cancel saved draft"); phone->click(); select("nobody");
+        for(auto* radio:page()->findChildren<QRadioButton*>("privacyDiscoveryOption")) if(radio->property("privacyOption")=="contacts") radio->setChecked(true);
+        const auto peer=chooseException("privacyRuleAlways"); save(); auto rule=privacy_rule_draft("phone"); require(rule.value("option")=="nobody" && rule.value("discovery")=="contacts" && rule.value("always").toArray().contains(peer),"Phone rule/discovery/exception save failed");
+        phone->click(); require(page()->findChild<QRadioButton*>("privacyDiscoveryOption"),"Phone discovery reopen absent"); select("contacts"); const auto neverPeer=chooseException("privacyRuleNever"); require(peer==neverPeer,"Privacy fixture peer changed"); save(); rule=privacy_rule_draft("phone"); require(rule.value("always").toArray().isEmpty() && rule.value("never").toArray().contains(peer),"Opposite privacy exception remained");
+        show_privacy_rule_editor("groups","Groups & Channels"); select("nobody"); chooseException("privacyRuleAlways",true); save(); require(privacy_rule_draft("groups").value("always_premium").toBool(),"Premium exception draft missing");
+        show_privacy_rule_editor("last_seen","Last Seen & Online"); select("everyone"); require(!shown("privacyReadTimeWrap"),"Read time shown for unrestricted Last Seen"); select("contacts"); require(shown("privacyReadTimeWrap"),"Read time missing for restricted Last Seen"); page()->findChild<QCheckBox*>("privacyHideReadTime")->setChecked(true); save(); require(privacy_rule_draft("last_seen").value("hide_read_time").toBool(),"Read time draft not saved");
+        show_privacy_rule_editor("calls","Calls"); select("nobody"); const QPointer<QDialog> calls(page()); page()->findChild<QPushButton*>("privacyP2p")->click(); settle(); require(page()!=calls && page()->property("privacyRuleId")=="p2p","Calls P2P is not an independent rule"); select("everyone"); save(); require(page()==calls && privacy_rule_draft("p2p").value("option")=="everyone","P2P Save did not return to Calls"); save(); require(privacy_rule_draft("calls").value("option")=="nobody","Calls draft lost across P2P");
+        for(const auto& id:{QString("photo"),QString("forwards")}) { show_privacy_rule_editor(id,id); select("everyone"); require(!shown("privacyRuleAlwaysWrap") && shown("privacyRuleNeverWrap"),"Everybody exceptions wrong"); save(); require(privacy_rule_draft(id).value("option")=="everyone","Rule-specific key save failed"); }
+        show_privacy_rule_editor("phone","Phone Number"); select("everyone"); const auto before=QSettings().value(privacy_rule_key("phone")); ++session_generation_; save(); require(QSettings().value(privacy_rule_key("phone"))==before,"Stale privacy editor wrote state");
+        show_privacy_rule_editor("groups","Groups & Channels"); page()->findChild<QPushButton*>("privacyRuleAlways")->click(); settle(); auto* stale=qobject_cast<QDialog*>(first_top_level("privacyExceptionsModal")); require(stale,"Stale exception picker missing"); const auto groupBefore=QSettings().value(privacy_rule_key("groups")); ++session_generation_; for(auto* button:stale->findChildren<QPushButton*>()) if(button->text()=="Save") { button->click(); break; } settle(); require(!first_top_level("privacyExceptionsModal") && QSettings().value(privacy_rule_key("groups"))==groupBefore,"Stale exception picker applied state");
+        modal_host_->dismissAll(); const auto provider=client_; client_.reset(); show_privacy_rule_editor("phone","Phone Number"); require(!page()->findChild<QPushButton*>("privacyRuleSave")->isEnabled(),"Unavailable privacy can save"); modal_host_->dismissAll(); client_=provider;
+        std::cout<<"[ok] actual Privacy native rules/source options/scoped drafts/Cancel/reopen/exceptions/search/exclusive lists/phone discovery/Calls P2P/LastSeen readtime/Groups Premium/stale owner/unavailable; fixture only, full page and enforcement pending\n";
+    }
+
+    void check_preview_settings_search_and_gift() {
+        const auto require=[](bool ok,const char* message) { if(!ok) throw std::runtime_error(message); };
+        const auto settle=[] { QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete); qApp->processEvents(); };
+        const auto originalProvider=client_; const auto originalGeneration=session_generation_; const auto originalStore=store_;
+        const auto actor=store_.current_user_id(); if(modal_host_) modal_host_->dismissAll(); client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),actor); ++session_generation_; const auto provider=client_;
+        const auto key=settings_search_recent_key(); const auto previousRecent=QSettings().value(key); QSettings().remove(key);
+        const auto restore=qScopeGuard([&] { if(modal_host_) modal_host_->dismissAll(); if(previousRecent.isValid()) QSettings().setValue(key,previousRecent); else QSettings().remove(key); client_=originalProvider; session_generation_=originalGeneration; store_=originalStore; render_store(); });
+        const auto search=[&] { return qobject_cast<QDialog*>(first_top_level("settingsSearchModal")); };
+        const auto list=[&] { return search() ? search()->findChild<QListWidget*>("settingsSearchResults") : nullptr; };
+        const auto input=[&] { return search() ? search()->findChild<QLineEdit*>("settingsSearchInput") : nullptr; };
+        const auto query=[&](const QString& text) { input()->setText(text); settle(); };
+        const auto result=[&](const QString& id)->QListWidgetItem* { for(int i=0;i<list()->count();++i) if(list()->item(i)->data(Qt::UserRole).toString()==id) return list()->item(i); return nullptr; };
+        show_settings_hub(); auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); require(hub,"Settings root missing"); auto* gift=hub->findChild<NativeSettingsRow*>("settingsHubGiftRow"); require(gift && gift->label()=="Premium Gifting" && !gift->icon().isNull(),"Source-capable gift row/caption/icon missing");
+        hub->findChild<QToolButton*>("settingsSearch")->click(); require(search() && !hub->findChild<QLineEdit*>("settingsHubSearch"),"Settings retained root-only filter flow");
+        query("privacy phone"); require(result("privacy/phone") && list()->count()==1,"Cross-page multiple-term search failed");
+        QKeyEvent down(QEvent::KeyPress,Qt::Key_Down,Qt::NoModifier),enter(QEvent::KeyPress,Qt::Key_Return,Qt::NoModifier),escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);
+        QCoreApplication::sendEvent(input(),&down); require(list()->currentItem() && input()->hasFocus(),"Settings search keyboard selection lost field focus"); QCoreApplication::sendEvent(input(),&enter); settle();
+        auto* privacy=first_top_level("privacySettingsModal"); require(privacy,"Settings search did not navigate to privacy section"); NativeSettingsRow* phone=nullptr; for(auto* row:privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone=row;
+        require(phone && phone->property("settingsSearchHighlighted").toBool() && !first_top_level("settingsChoiceModal"),"Search did not locate control or unexpectedly changed its value"); privacy->findChild<QToolButton*>("nativeSettingsBack")->click(); settle(); require(search() && input()->text()=="privacy phone","Search Back lost query page");
+        query("connection proxy"); require(result("connection/proxy"),"Settings breadcrumb/alias search failed"); query("hotkeys"); require(result("chat/shortcuts") && result("help/keys"),"Settings aliases/Help entries missing");
+        query("no-such-setting-fixture"); require(list()->count()==0 && list()->property("settingsSearchEmpty").toBool(),"Settings search empty state missing"); QCoreApplication::sendEvent(input(),&escape); require(input()->text().isEmpty() && search(),"Search Escape closed page instead of clearing query");
+        require(result("privacy/phone"),"Settings recent entry not recorded");
+        bool removed=false; QTimer::singleShot(0,this,[&] { if(auto* menu=qobject_cast<QMenu*>(first_top_level("settingsSearchRecentMenu"))) { for(auto* action:menu->actions()) if(action->text()=="Remove from Recent") { removed=true; action->trigger(); break; } menu->close(); } });
+        const auto point=list()->visualItemRect(result("privacy/phone")).center(); QMetaObject::invokeMethod(list(),"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,point)); require(removed && !QSettings().value(key).toStringList().contains("privacy/phone"),"Remove recent settings action failed");
+        QStringList many; for(int i=0;i<40;++i) many.push_back("obsolete-"+QString::number(i)); QSettings().setValue(key,many); query("clear local"); auto* clear=result("storage/clear"); require(clear,"Storage search target missing"); list()->itemClicked(clear); settle(); auto* storage=first_top_level("storageUsageModal"); require(storage && !first_top_level("nativeMessageModal"),"Search auto-triggered destructive cache action"); storage->findChild<QToolButton*>("nativeSettingsBack")->click(); settle();
+        require(QSettings().value(key).toStringList().size()==32 && QSettings().value(key).toStringList().first()=="storage/clear","Recent settings IDs were not bounded32");
+        query("privacy phone"); const auto oldRecent=QSettings().value(key); ++session_generation_; QCoreApplication::sendEvent(input(),&enter); settle(); require(!search() && QSettings().value(key)==oldRecent,"Old settings search navigated or wrote prior account recent"); --session_generation_;
+        if(modal_host_) modal_host_->dismissAll(); show_settings_hub(); hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); const auto selected=store_.selected_conversation_id();
+        hub->findChild<NativeSettingsRow*>("settingsHubGiftRow")->click(); auto* recipients=qobject_cast<QDialog*>(first_top_level("settingsGiftRecipientsModal")); require(recipients,"Gift recipient entry did not open directory");
+        auto* people=recipients->findChild<QListWidget*>("settingsGiftRecipients"); auto* find=recipients->findChild<QLineEdit*>("settingsGiftRecipientSearch"); require(people && people->count()>1 && people->item(0)->data(Qt::UserRole).toString()==qstr(actor),"Source self/contact directory missing");
+        find->setText("no-such-person-fixture"); int visible=0; for(int i=0;i<people->count();++i) visible+=!people->item(i)->isHidden(); require(visible==0,"Gift recipient empty filter failed"); find->setText("blake"); QCoreApplication::sendEvent(find,&enter); settle();
+        auto* catalog=first_top_level("giftCatalogModal"); require(catalog && catalog->property("giftRecipient").toString()=="blake" && store_.selected_conversation_id()==selected,"Gift recipient selection changed current chat or selected wrong recipient"); catalog->findChild<QPushButton*>("giftCatalogBack")->click(); settle();
+        require(recipients->isVisible(),"Gift catalog Back lost recipient picker"); find->clear(); people->itemClicked(people->item(0)); settle(); catalog=first_top_level("giftCatalogModal"); require(catalog && catalog->property("giftRecipient").toString()==qstr(actor) && store_.selected_conversation_id()==selected,"Self gift route missing or changed chat"); catalog->findChild<QPushButton*>("giftCatalogBack")->click(); settle(); recipients->findChild<QPushButton*>("settingsGiftRecipientsCancel")->click(); settle(); require(store_.selected_conversation_id()==selected,"Cancel recipient picker changed chat");
+        require(!desktop_ui::preview_gift_entry_capabilities(*provider,"another-account") && !desktop_ui::preview_gift_recipients(*provider,"another-account"),"Gift directory leaked across actors");
+        for(const auto capabilities:{desktop_ui::PreviewGiftEntryCapabilities{false,true},desktop_ui::PreviewGiftEntryCapabilities{true,false}}) {
+            modal_host_->dismissAll(); require(desktop_ui::preview_configure_gift_entry(*provider,capabilities),"Gift capability setup failed"); show_settings_hub(); hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); require(!hub->findChild<QWidget*>("settingsHubGiftRow"),"Unsupported source gift capability still showed entry");
+        }
+        modal_host_->dismissAll(); require(desktop_ui::preview_configure_gift_entry(*provider,{true,true},false),"Gift unavailable directory setup failed"); show_settings_gift_recipients(); recipients=qobject_cast<QDialog*>(first_top_level("settingsGiftRecipientsModal")); require(recipients && !recipients->findChild<QLineEdit*>("settingsGiftRecipientSearch")->isEnabled(),"Gift unavailable directory enabled fake data");
+        modal_host_->dismissAll(); client_=backend::make_backend(); show_settings_hub(); hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); require(!hub->findChild<QWidget*>("settingsHubGiftRow") && !desktop_ui::preview_gift_entry_capabilities(*client_,actor),"Production fabricated gift capability");
+        modal_host_->dismissAll(); client_=provider; require(desktop_ui::preview_configure_gift_entry(*provider,{true,true},true),"Gift directory restore failed"); show_settings_hub(); hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); hub->findChild<NativeSettingsRow*>("settingsHubGiftRow")->click(); recipients=qobject_cast<QDialog*>(first_top_level("settingsGiftRecipientsModal")); people=recipients->findChild<QListWidget*>("settingsGiftRecipients"); ++session_generation_; people->itemClicked(people->item(0)); settle(); require(!first_top_level("giftCatalogModal"),"Old-account gift recipient opened catalog"); --session_generation_;
+        std::cout<<"[ok] actual Settings cross-page search/terms/breadcrumbs/aliases/keyboard/locate-not-toggle/Back/empty/Escape/recent32/remove/stale-owner; source gift capability/caption/self/contact/search/catalog/Back/cancel/no-chat-change/unavailable; full registry/deeplinks/FAQ and recipient data branches pending\n";
     }
 
     void run_preview_focused_frontend_smoke() {
@@ -36775,10 +38328,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         try {
             QElapsedTimer timer; timer.start(); while((!logged_in_ || !client_) && timer.elapsed()<5000) { QEventLoop loop; QTimer::singleShot(20,&loop,&QEventLoop::quit); loop.exec(); }
             if(!client_ || !desktop_ui::is_preview_backend(*client_) || !active_cache_file_.empty()) throw std::runtime_error("focused checks require isolated preview backend");
-            if (args_.preview_menus) {
-                check_preview_archive_placement();
+            if ((args_.preview_stickers || args_.preview_downloads) && !store_.selected_conversation()) {
+                store_.set_selected_conversation("ref_user_hello_blake");
+                conversation_->setText("ref_user_hello_blake");
+                render_store();
             }
-            if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) check_preview_security(); else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) { check_preview_media_preferences(); check_preview_media_probes(); } else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
+            if (args_.preview_downloads) {
+                check_preview_advanced_window();
+                check_preview_download_tasks();
+                modal_host_->dismissAll();
+                std::cout << "desktop preview downloads frontend smoke ok\n";
+                qApp->exit(0);
+                return;
+            }
+            if(args_.preview_drawer) { check_preview_drawer_accounts(); check_preview_archive_settings(); check_preview_scale_recovery(); check_preview_archive_routes(); check_preview_emoji_status(); check_preview_creation_metadata(); check_preview_settings_search_and_gift(); check_preview_privacy_rules(); check_preview_profile_privacy(); check_preview_folder_rules(); check_preview_advanced_window(); check_preview_media_probes(); check_preview_business_links(); check_preview_business_intro(); check_preview_business_bots(); check_preview_stars_entries(); check_preview_stars_history(); check_preview_stars_subscriptions(); check_preview_stars_statistics(); check_preview_stars_affiliate(); check_preview_emoji_keywords(); check_preview_inline_gif(); check_preview_gif_catalog(); } else if(args_.preview_quotes) check_preview_collapsed_quotes(); else if(args_.preview_polls) {check_preview_poll();check_preview_poll_media();} else if(args_.preview_gifts) check_preview_gift(); else if(args_.preview_format) check_preview_rich_formatting(); else if(args_.preview_mime) check_preview_composer_mime(); else if(args_.preview_covers) check_preview_video_covers(); else if(args_.preview_security) { check_preview_security(); check_preview_profile_privacy(); } else if(args_.preview_files) check_preview_files(); else if(args_.preview_stash) check_preview_stash(); else if(args_.preview_timeline) check_preview_timeline_navigation(); else if(args_.preview_shortcuts) check_preview_shortcuts(); else if(args_.preview_tray) check_preview_tray_badge(); else if(args_.preview_boost) check_preview_boost(); else if(args_.preview_checklist) check_preview_checklist(); else if(args_.preview_manage) check_preview_management(); else if(args_.preview_sharing) check_preview_sharing(); else if(args_.preview_stickers) desktop_ui::run_native_sticker_catalog_smoke(client_,store_,messages_,[this]{show_emoji_sticker_panel(false);return native_emoji_popup_.data();},[this]{store_.apply_sync(client_->conversation_sync());render_store();}); else if(args_.preview_selector) exercise_docked_emoji_preview(); else if(args_.preview_notifications) check_preview_notifications(); else if(args_.preview_menus) check_preview_header_peer_menus(true); else if(args_.preview_calls) check_preview_calls(); else if(args_.preview_colors) check_preview_peer_colors(); else if(args_.preview_proxy) check_preview_proxy(); else if(args_.preview_premium) check_preview_premium(); else if(args_.preview_photo) check_preview_photo_editor(); else if(args_.preview_language) check_preview_language(); else if(args_.preview_channel) check_preview_channel_description(); else if(args_.preview_group) check_preview_group_options(); else if(args_.preview_birthday) check_preview_birthday(); else if(args_.preview_media) { check_preview_media_preferences(); check_preview_media_probes(); } else if(args_.preview_power) check_preview_power_usage(); else if(args_.preview_typing) check_preview_typing(); else check_preview_contact_note_limit(); if(modal_host_) modal_host_->dismissAll(); std::cout << (args_.preview_drawer ? "desktop preview drawer frontend smoke ok\n" : args_.preview_quotes ? "desktop preview quotes frontend smoke ok\n" : args_.preview_polls ? "desktop preview polls frontend smoke ok\n" : args_.preview_gifts ? "desktop preview gifts frontend smoke ok\n" : args_.preview_format ? "desktop preview format frontend smoke ok\n" : args_.preview_mime ? "desktop preview mime frontend smoke ok\n" : args_.preview_covers ? "desktop preview covers frontend smoke ok\n" : args_.preview_security ? "desktop preview security frontend smoke ok\n" : args_.preview_files ? "desktop preview files frontend smoke ok\n" : args_.preview_stash ? "desktop preview stash frontend smoke ok\n" : args_.preview_timeline ? "desktop preview timeline frontend smoke ok\n" : args_.preview_shortcuts ? "desktop preview shortcuts frontend smoke ok\n" : args_.preview_tray ? "desktop preview tray frontend smoke ok\n" : args_.preview_boost ? "desktop preview boost frontend smoke ok\n" : args_.preview_checklist ? "desktop preview checklist frontend smoke ok\n" : args_.preview_manage ? "desktop preview management frontend smoke ok\n" : args_.preview_sharing ? "desktop preview sharing frontend smoke ok\n" : args_.preview_stickers ? "desktop preview stickers frontend smoke ok\n" : args_.preview_selector ? "desktop preview selector frontend smoke ok\n" : args_.preview_notifications ? "desktop preview notifications frontend smoke ok\n" : args_.preview_menus ? "desktop preview menus frontend smoke ok\n" : args_.preview_calls ? "desktop preview calls frontend smoke ok\n" : args_.preview_colors ? "desktop preview colors frontend smoke ok\n" : args_.preview_proxy ? "desktop preview proxy frontend smoke ok\n" : args_.preview_premium ? "desktop preview premium frontend smoke ok\n" : args_.preview_photo ? "desktop preview photo frontend smoke ok\n" : args_.preview_language ? "desktop preview language frontend smoke ok\n" : args_.preview_channel ? "desktop preview channel frontend smoke ok\n" : args_.preview_group ? "desktop preview group frontend smoke ok\n" : args_.preview_birthday ? "desktop preview birthday frontend smoke ok\n" : args_.preview_media ? "desktop preview media frontend smoke ok\n" : args_.preview_power ? "desktop preview power frontend smoke ok\n" : args_.preview_typing ? "desktop preview typing frontend smoke ok\n" : "desktop preview contacts frontend smoke ok\n"); qApp->exit(0);
         } catch(const std::exception& error) { std::cerr << "desktop preview focused frontend smoke failed: " << error.what() << "\n"; qApp->exit(1); }
     }
 
@@ -37175,6 +38738,84 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!args_.smoke_save_dir.empty()) details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("info-service-cover.png"));
     }
 
+    void check_preview_gif_catalog() {
+        desktop_ui::run_native_sticker_playback_smoke();
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto wait=[](const std::function<bool()>& condition){QElapsedTimer clock;clock.start();while(!condition()&&clock.elapsed()<8000){QEventLoop loop;QTimer::singleShot(15,&loop,&QEventLoop::quit);loop.exec();}return condition();};
+        const auto oldClient=client_;const auto oldStore=store_;const auto oldDraft=composer_snapshot();const auto oldSize=size();
+        const auto discard=[&]{if(native_emoji_popup_){detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);}};
+        discard();
+        const auto cleanup=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();discard();++session_generation_;inline_gifs_.clear();client_=oldClient;store_=oldStore;resize(oldSize);conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot(oldDraft);});
+        client_=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");client_->connect("preview",0);client_->login("alice","preview","gif-catalog");++session_generation_;
+        const auto mp4=QByteArray::fromBase64(desktop_ui::test_fixtures::animation_mp4_base64);
+        const std::string peer="ref_user_hello_blake",bytes(mp4.constData(),std::size_t(mp4.size()));
+        const client_media::DocumentMedia attrs{client_media::DocumentMediaKind::Animation,64,48,1000};
+        std::vector<client_media::GifItem> items;
+        for(int i=0;i<8;++i){const auto file="cats-"+std::to_string(i)+".mp4";const auto result=client_->send_attachment_with_document_media(peer,"",file,"video/mp4",bytes,attrs);require(result.ok,"Catalogue fixture upload failed");items.push_back({"gif-"+std::to_string(i),result.attachment_id,file,"video/mp4",attrs,i==0});}
+        require(desktop_ui::preview_seed_gif_catalog(*client_,"alice",items),"Catalogue seed failed");
+        auto invalid=items;invalid[1].id=invalid[0].id;require(!desktop_ui::preview_seed_gif_catalog(*client_,"alice",invalid),"Invalid catalogue seed accepted");
+        const auto saved=client_->gif_catalog_query({"alice","","",1});require(saved.state==client_media::GifState::Ready&&saved.items.size()==1&&saved.next_offset.empty(),"Saved list invented paging or lost items");
+        require(client_->gif_catalog_query({"bob","","",1}).state==client_media::GifState::Unavailable&&!client_->gif_catalog_set_saved("alice","wrong",saved.revision,items[0],false),"Catalogue actor/scope guard failed");
+        auto otherProvider=desktop_ui::make_preview_backend(gui_smoke_reference_sync(),"alice");otherProvider->connect("preview",0);otherProvider->login("alice","preview","other-gifs");require(!otherProvider->gif_catalog_item("alice",saved.scope,saved.revision,items[0].id),"Catalogue provider scope leaked");
+        store_.clear();store_.set_account_scope("gif-catalog-fixture");store_.set_current_user("alice");store_.apply_sync(client_->conversation_sync());store_.set_selected_conversation(peer);conversation_->setText(qstr(peer));resize(1100,760);render_store();composer_->setText("Existing composer draft");
+        show_emoji_sticker_panel(false);auto* panel=native_emoji_popup_.data();require(panel,"Actual composer selector missing");panel->setHoverEnabled(false); // Programmatic menu actions have no real pointer position; hover policy has its own unchanged regression.
+        panel->resize(345,260);auto* tabs=panel->findChild<QTabBar*>("emojiPanelTabs");require(tabs,"GIF tabs missing");tabs->setCurrentIndex(2);
+        auto* gif=dynamic_cast<desktop_ui::NativeGifPanel*>(panel->findChild<QWidget*>("nativeGifCatalog"));auto* search=panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");require(gif&&search,"Actual GIF panel/native search field missing");auto* state=gif->findChild<QLabel*>("gifCatalogState");require(state,"Actual GIF state label missing");
+        const auto cells=[&]{return gif->findChildren<QPushButton*>("gifCatalogItem");};
+        require(wait([&]{return cells().size()==1;}),"Saved GIF was not displayed");
+        auto* cell=cells().first();require(wait([&]{return cell->property("gifFrameNumber").toInt()>=2;}),"GIF cell unavailable");
+        QImage first=cell->grab().toImage();require(wait([&]{return cell->grab().toImage()!=first;}),"Selector GIF did not actually animate");
+        if(!args_.smoke_save_dir.empty())panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("gif-catalog-saved-runtime.png"));
+        require(!panel->findChild<QWidget*>("emojiPanelCategories")->isVisible(),"Opening animation restored Emoji footer over GIF tab");
+        std::cout<<"[gif-catalog-stage] saved-moving"<<std::endl;
+        QElapsedTimer debounce;debounce.start();search->setPlainText("cats");require(cells().empty(),"Old results survived new query");require(wait([&]{return cells().size()==6;}),"GIF source near-end automatic fill failed");require(debounce.elapsed()>=350,"GIF source400ms debounce skipped");require(!gif->findChild<QPushButton*>("gifCatalogMore"),"Invented manual More control remained");
+        auto* gifScroll=gif->findChild<QScrollArea*>("gifCatalogScroll");require(gifScroll&&gifScroll->verticalScrollBar()->maximum()>0,"Short GIF viewport did not overflow");gifScroll->verticalScrollBar()->setValue(gifScroll->verticalScrollBar()->maximum());require(wait([&]{return cells().size()==8;}),"GIF actual scroll did not load next opaque page");gifScroll->verticalScrollBar()->setValue(0);
+        if(!args_.smoke_save_dir.empty())panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("gif-catalog-search-runtime.png"));
+        std::cout<<"[gif-catalog-stage] search-near-end"<<std::endl;
+        const auto menuFor=[&](QPushButton* target){QMetaObject::invokeMethod(target,"customContextMenuRequested",Qt::DirectConnection,Q_ARG(QPoint,QPoint(4,4)));return target->findChild<QMenu*>("gifCatalogMenu");};
+        auto* menu=menuFor(cells()[1]);require(menu,"GIF context menu missing");QPointer<QMenu> guarded(menu);auto* save=menu->findChild<QAction*>("gifCatalogSave");require(save&&save->text()=="Add to GIFs","Add GIF source action missing");save->trigger();if(guarded)guarded->close();
+        require(wait([&]{const auto p=client_->gif_catalog_query({"alice","","",1});return p.items.size()==2&&cells().size()>=2;}),"Add to GIFs did not persist in fixture/reload");
+        search->clear();require(wait([&]{return cells().size()==2;}),"Saved list reopen failed");
+        menu=menuFor(cells()[1]);guarded=menu;save=menu->findChild<QAction*>("gifCatalogSave");require(save&&save->text()=="Delete","Delete saved GIF action missing");save->trigger();if(guarded)guarded->close();require(wait([&]{return cells().size()==1&&client_->gif_catalog_query({"alice","","",1}).items.size()==1;}),"Delete GIF failed");
+        std::cout<<"[gif-catalog-stage] save-delete"<<std::endl;
+        const auto count=[&]{for(const auto& room:client_->conversation_sync().conversations)if(room.conversation_id==peer)return room.messages.size();return std::size_t(0);};
+        panel->setDocked(true);QDialog covered(this);covered.setObjectName("gifCatalogCoveredFixture");modal_host_->present(&covered,QSize(320,180));QEventLoop coveredLoop;QTimer::singleShot(300,&coveredLoop,&QEventLoop::quit);coveredLoop.exec();require(panel->isVisible()&&cells().empty(),"Covered docked GIF panel was not paused/cleared");covered.reject();require(wait([&]{return cells().size()==1;}),"GIF modal context recovery remained stuck loading");panel->setDocked(false);
+
+        auto before=count();cells().first()->click();require(wait([&]{return attachment_uploads_==0&&count()==before+1;}),"Actual composer GIF direct upload failed");require(composer_->text()=="Existing composer draft","Direct GIF send consumed composer draft");
+        std::cout<<"[gif-catalog-stage] direct-send"<<std::endl;
+        show_emoji_sticker_panel(false);panel=native_emoji_popup_.data();tabs=panel->findChild<QTabBar*>("emojiPanelTabs");tabs->setCurrentIndex(2);gif=dynamic_cast<desktop_ui::NativeGifPanel*>(panel->findChild<QWidget*>("nativeGifCatalog"));state=gif->findChild<QLabel*>("gifCatalogState");require(wait([&]{return cells().size()==1;}),"Reopened GIF list missing");
+        menu=menuFor(cells().first());guarded=menu;auto* caption=menu->findChild<QAction*>("gifCatalogCaption");require(caption&&caption->text()=="Send GIF with caption","Source caption action missing");caption->trigger();if(guarded)guarded->close();
+        require(wait([&]{return modal_host_->activeDialog()&&modal_host_->activeDialog()->objectName()=="sendFilesModal";}),"Actual GIF caption dialog missing");auto* captionPage=dynamic_cast<NativeSendFilesDialog*>(modal_host_->activeDialog());require(captionPage&&captionPage->files().size()==1&&captionPage->files()[0].video_gifv&&captionPage->captionField()->editor()->toPlainText()=="Existing composer draft","Caption lost typed GIF metadata/draft");captionPage->reject();require(composer_->text()=="Existing composer draft"&&count()==before+1,"Caption Cancel changed draft/messages");
+        std::cout<<"[gif-catalog-stage] caption-cancel"<<std::endl;
+        show_emoji_sticker_panel(false);require(wait([&]{return cells().size()==1;}),"GIF selector did not reopen after caption");search=panel->findChild<NativeTaggedTextEdit*>("gifPanelSearch");search->setPlainText("nothing-found");require(wait([&]{return cells().empty()&&state->text()=="No results.";}),"Search empty state differs");
+        search->clear();require(wait([&]{return cells().size()==1;}),"Saved result recovery failed");
+        require(desktop_ui::preview_seed_gif_catalog(*client_,"alice",{},false),"Catalogue outage seed failed");gif->reload();require(wait([&]{return cells().empty()&&state->text().contains("unavailable");}),"Unavailable conflated with empty");
+        require(desktop_ui::preview_seed_gif_catalog(*client_,"alice",{}),"Empty saved seed failed");gif->reload();require(wait([&]{return state->text()=="You have no saved GIFs yet.";}),"Saved empty source label missing");
+        if(!args_.smoke_save_dir.empty())panel->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("gif-catalog-empty-runtime.png"));
+        require(desktop_ui::preview_seed_gif_catalog(*client_,"alice",items),"Catalogue recovery seed failed");gif->reload();require(wait([&]{return cells().size()==1;}),"Catalogue recovery failed");
+        menu=menuFor(cells().first());guarded=menu;caption=menu->findChild<QAction*>("gifCatalogCaption");before=count();QPointer<QAction> staleCaption(caption);search->setPlainText("changed");if(staleCaption)staleCaption->trigger();if(guarded)guarded->close();require(!modal_host_->activeDialog()&&count()==before,"Stale query context action sent/opened caption");
+        search->setPlainText({});require(wait([&]{return cells().size()==1;}),"GIF stale-account setup missing");before=count();cells().first()->click();const auto staleGeneration=session_generation_;++session_generation_;QEventLoop staleLoop;QTimer::singleShot(300,&staleLoop,&QEventLoop::quit);staleLoop.exec();require(count()==before&&!modal_host_->activeDialog()&&!panel->isVisible(),"Stale actor GIF fetch sent/opened a page");session_generation_=staleGeneration;
+        desktop_ui::run_native_sticker_catalog_smoke(client_,store_,messages_,[this]{show_emoji_sticker_panel(false);return native_emoji_popup_.data();},[this]{store_.apply_sync(client_->conversation_sync());render_store();});
+        require(composer_->text()=="Existing composer draft","Sticker send lost unrelated composer draft");
+        {
+            const auto beforeSummary=composer_snapshot();const auto restoreSummary=qScopeGuard([this,beforeSummary]{apply_composer_snapshot(beforeSummary);});composer_->clear();
+            desktop_ui::MediaSummarySmokeActions summary;summary.window=this;summary.refresh=[this]{store_.apply_sync(client_->conversation_sync());render_store();};
+            summary.clearCompose=[this]{hide_composer_reply_bar();};
+            summary.notification=[this](const auto& message)->QWidget*{return make_native_message_notification(*store_.selected_conversation(),message);};
+            summary.messagePreview=[this](const auto& id){return message_preview_for(qstr(id));};
+            summary.chatPreview=[this](const auto& peer){render_conversation_list();for(int row=0;row<conversations_->count();++row){auto* item=conversations_->item(row);if(item->data(Qt::UserRole).toString()==qstr(peer))return item->data(ChatSnippetRole).toString();}return QString();};
+            summary.composerPreview=[this](const auto& id,desktop_ui::SummaryPreviewKind kind){
+                if(kind==desktop_ui::SummaryPreviewKind::Reply)show_composer_reply_bar(qstr(id),"Reply");
+                else{composer_forward_source_=qstr(store_.selected_conversation_id());composer_forward_targets_={qstr(id)};composer_forward_options_=kind==desktop_ui::SummaryPreviewKind::ForwardWithoutCaption?2:0;show_composer_reply_bar(qstr(id),"Forward");}
+                return composer_reply_preview_->accessibleDescription();
+            };
+            desktop_ui::run_media_summary_smoke(client_,store_,summary);
+        }
+        require(composer_->text()=="Existing composer draft","Media summary checks changed composer draft");
+
+        std::cout<<"[ok] actual shared document GIF catalogue saved/search400ms/opaque near-end/atomic seed/actor-scope-revision/native moving cells/context save-delete/direct typed upload/draft/caption Cancel/empty-unavailable-recovery/stale query-account; fixture-only, inline photos-bots/sections/send modes/stickers/custom emoji/global visual/Python/mobile pending\n";
+    }
+
     static QByteArray workflow_silent_video_bytes() {
         return QByteArray::fromBase64("AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAMxbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+gAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAlx0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+gAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAEAAAAAgAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAAAPoAAAAAAABAAAAAAHUbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAAAQABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAABf21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAT9zdGJsAAAAt3N0c2QAAAAAAAAAAQAAAKdhdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAEAAIABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDAgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAALWF2Y0MBQsAK/+EAFmdCwAraEWwEQAAAAwBAAAADAgPEiagBAARozg/IAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAO8AAADvAAAAAGHN0dHMAAAAAAAAAAQAAAAQAABAAAAAAFHN0c3MAAAAAAAAAAQAAAAEAAAAcc3RzYwAAAAAAAAABAAAAAQAAAAQAAAABAAAAJHN0c3oAAAAAAAAAAAAAAAQAAAVJAAAAkQAAAMsAAADTAAAAFHN0Y28AAAAAAAAAAQAAA2EAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2ZjYxLjcuMTAwAAAACGZyZWUAAAeAbWRhdAAAAlMGBf//T9xF6b3m2Ui3lizYINkj7u94MjY0IC0gY29yZSAxNjQgcjMxOTIgYzI0ZTA2YyAtIEguMjY0L01QRUctNCBBVkMgY29kZWMgLSBDb3B5bGVmdCAyMDAzLTIwMjQgLSBodHRwOi8vd3d3LnZpZGVvbGFuLm9yZy94MjY0Lmh0bWwgLSBvcHRpb25zOiBjYWJhYz0wIHJlZj0xIGRlYmxvY2s9MDowOjAgYW5hbHlzZT0wOjAgbWU9ZGlhIHN1Ym1lPTAgcHN5PTEgcHN5X3JkPTEuMDA6MC4wMCBtaXhlZF9yZWY9MCBtZV9yYW5nZT0xNiBjaHJvbWFfbWU9MSB0cmVsbGlzPTAgOHg4ZGN0PTAgY3FtPTAgZGVhZHpvbmU9MjEsMTEgZmFzdF9wc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9MCB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVjaW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAgYmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MjUwIGtleWludF9taW49NCBzY2VuZWN1dD0wIGludHJhX3JlZnJlc2g9MCByYz1jcmYgbWJ0cmVlPTAgY3JmPTIzLjAgcWNvbXA9MC42MCBxcG1pbj0wIHFwbWF4PTY5IHFwc3RlcD00IGlwX3JhdGlvPTEuNDAgYXE9MACAAAAC7mWIhDoMYAFoAahi2FAaKJrU4AvHc+ADwf4lsZbRrv66ABUEovfVscSN33B+DxYCmEb7QW9c3kAAEQOF3MIAAgFawIAAQEwAMCjcAPBnQSpeFzyBXf2GLc2SQAPwALTkDh8M2EBMf9AhEJkxDAYFcpgWEYgAAg/AACMzwyAAIB4AAgoQwAEAAQTAABDmiMHAAEH4AASYuIAAIBoAAjexAABBoABYYwAEGXgLZRTBpUqW4WAAEFkXAAeTtFnyAuGG/tymRkht1MrP7AIXuJIBY+eA/4OY04nsewn1e//CAAIBBIA4EAAICYAHAGAACCEABftGkB9PAgS+DCM65yY94AFhYwrktDuI8uIiB8GBDRGmEXOZSkDCzgAIgAHQhygA7qSfwyZnJUcfwAHbEdJu7IitwxIACwJAAWANAA9QIETnhUAAx1AGAqc8IAAgQy4WGHQACnCCJkDjwGA03apdcoEGJ/9ggABABAAEBIKBMIAA0AAIDYSDxtY/NdgGMIwDqtAW9k2EMwgGxcOy+8ptOjI0A1YIcEc2tBsQqOQIWDX8b84LYADFswADAAEBAZmWBAtCHiQP8UMkBIBkCHRsICYaWK3DgAFACAyWHAALACA6WBwQYQEAQAMAA4KMNLVS3NxgACAAAAMCAj4w7WDAgDUdokqWqluXQQBgAvw5IAAQADxgFnAAQRihVwANiiglMOBBCIP+IAAsCAALAGADkCn1PCgABXIA4JlPBAAYCgygABHYChcp4VAAbQKExngYAAgw0AAQSoQAAgRYAAQC7K3LK3LENjAOAHbtC3YAAgDgACA5qaqWtljbhhgJ7tDfgwoK/tBZwAEAjHDeDgRZ8Z9hSnKBIT+ABTZETG/QyO+HFBjcAIbRJhv0ZnLwhaoTsvdRR+RdSAADYAUD5YcAA6ACgJlhAACAeAAoEDAYAAgWAACAvJG2k8XeMYI8CNDL11FGBXBNLuLaSmbKLsvkdRIgNe2AtMs0lgAFQAEnCAAAAI1BmiKLwxFAANRQADUB5CSWB5CSWBgAUQFgA0KlAqNXywRTYgBFWDz0f0xAOg8PfDEUAZuLvLYpiSyjhAYAaYKm8XLGOi3BYTHC8MRQADcUAA3AdMbywOjdZYHABXigBg1e+RmK8EskIAJliToU6YkOg6LfDEUAMvFNLYoxAs2QHAw4S0s0FcHj3BUodKAAAADHQZpAqLwxFAAEASB0EBKAOQjElg/aE0YOEgABGhYABOQt+GrcsEGF4HAAIQLhEDqZnjMHIPQeD3wxBwFeFzQ3fGUqlibQUCAqZYyw4qG+V+CAAIRBGPxKsL6EyCmGAqxvgUGD+vDEsAAQBYHgwLQeIZ3lhDsx15hOAASoWAAQqUpYHkSlggaSAYAAjQ2RhFMHO46FoGiBWjwxBwO4UBoIDUhGltzBK0FwQGTL7LDt4m7PwMAAhB4YlGCAg8CNg+PER0WhOcL6gAAAAM9BmmDovDESAAIATAGQjpgOQjElhzL1uhYABODBA6D0zctHE9zAycCAAEg6QUAXo5hhl51BqXjIODFSB/+GJZih8MmAoAAQHTCwABAHgNabW/B4hiplgOAARgQIPLko4gWgYhYaCq4CEa2JQfDEQAAIArAGoZEwHEM5ZYbLpz8LAAJQaQKihIpZZUsEDEogABEImFE4dBBqgDOS6QIKqNEFO8MSxig30RuMC4ABEZMLAAEASNlyc/B4SCIlgMAAQocIGN8oQOWPD3doCSkGgMA=");
     }
@@ -37229,6 +38870,52 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(staticUpload.ok,"static GIF fixture");store_.apply_sync(client_->conversation_sync());render_store();messages_->scrollToBottom();toggle_inline_gif(qstr(staticUpload.message_id));
         require(wait([&]{return photo_viewer_&&photo_viewer_->currentItem()->id==qstr(staticUpload.message_id)&&!photo_viewer_->currentImage().isNull();}),"static GIF first manual click");
         require(!photo_viewer_->streamingMode(),"static GIF incorrectly animated");photo_viewer_->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);activate_smoke_window();
+        // Shared attributes, not silence or a renamed MIME, select the MP4
+        // animation path. Both upload and decoded moving frames are exercised.
+        {
+            const auto mp4=QByteArray::fromBase64(desktop_ui::test_fixtures::animation_mp4_base64);
+            require(mp4.size()==3214&&QCryptographicHash::hash(mp4,QCryptographicHash::Sha256).toHex()=="5c3f46935286000998f512e18521f6b2dcfccb0ab15cf6fe4f852f540f778988","Document animation fixture changed");
+            PreparedDesktopFile prepared;prepared.path="typed-animation.mp4";prepared.name=prepared.path;prepared.mime="video/mp4";prepared.source_mime=prepared.mime;prepared.as_document=false;prepared.content=client_files::PreparedFileContent::fromBytes(mp4);
+#ifdef DESKTOP_HAVE_AUDIO_CAPTURE
+            prepare_desktop_video_details(prepared);
+#endif
+            require(prepared.video&&prepared.video_gifv&&!prepared.video_has_audio&&prepared.dimensions==QSize(64,48)&&prepared.video_duration>0,"Source-qualified MP4 animation probe failed");
+            const client_media::DocumentMedia metadata{client_media::DocumentMediaKind::Animation,prepared.dimensions.width(),prepared.dimensions.height(),prepared.video_duration};
+            require(client_->capabilities().document_media_upload,"Preview did not advertise typed document upload");
+            const std::string payload(mp4.constData(),std::size_t(mp4.size())),peer="ref_user_hello_blake";
+            const auto count=[&]{const auto state=client_->conversation_sync();for(const auto& room:state.conversations)if(room.conversation_id==peer)return room.messages.size();return std::size_t(0);};
+            const auto beforeInvalid=count();auto bad=metadata;bad.width=-1;
+            const auto rejected=client_->send_attachment_with_document_media(peer,"","invalid.mp4","video/mp4",payload,bad);int invalidProgress=0;
+            const auto rejectedChunk=client_->send_attachment_chunked_with_document_media(peer,"","invalid.mp4","video/mp4",payload,bad,[&](auto,auto){++invalidProgress;});
+            require(!rejected.ok&&!rejectedChunk.ok&&rejected.error_code=="invalid_document_media"&&count()==beforeInvalid&&invalidProgress==0,"Invalid media upload created data or progress");
+            std::vector<std::size_t> progress;const auto chunked=client_->send_attachment_chunked_with_document_media(peer,"","chunked-animation.mp4","video/mp4",payload,metadata,[&](auto sent,auto){progress.push_back(sent);},64);
+            require(chunked.ok&&chunked.document_media==metadata&&progress==std::vector<std::size_t>({0,std::size_t(mp4.size())}),"Typed chunked preview ACK/progress lost attributes");
+            const auto ordinary=client_->send_attachment(peer,"","ordinary-silent.mp4","video/mp4",payload);require(ordinary.ok&&!ordinary.document_media,"Ordinary silent MP4 was inferred as animation");
+            store_.apply_sync(client_->conversation_sync());render_store();
+            const auto modelRow=[&](const QString& messageId){for(int index=0;index<messages_->model()->rowCount();++index){const auto value=messages_->model()->index(index,0);if(value.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString()==messageId)return value;}return QModelIndex();};
+            require(!modelRow(qstr(ordinary.message_id)).data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool(),"Silent ordinary video received animation role");
+            require(attachment_uploads_==0,"Unrelated attachment upload in animation fixture");upload_prepared_attachments({prepared},{},peer);
+            const auto* pendingRoom=store_.selected_conversation();require(pendingRoom&&!pendingRoom->messages.empty()&&pendingRoom->messages.back().delivery_state=="pending"&&pendingRoom->messages.back().document_media==metadata,"Actual prepared upload pending lost document attributes");
+            require(wait([&]{return attachment_uploads_==0;}),"Typed prepared upload did not ACK");
+            const auto synced=client_->conversation_sync();std::optional<transport::SyncedMessage> typed;
+            for(const auto& room:synced.conversations)if(room.conversation_id==peer)for(const auto& message:room.messages)if(message.filename=="typed-animation.mp4")typed=message;
+            require(typed&&typed->document_media==metadata&&typed->mime_type=="video/mp4","Prepared upload or sync lost metadata or spoofed MIME");
+            store_.apply_sync(synced);preferences=desktop_ui::NativeAutoDownloadSettings();preferences.save(settings,scope);render_store();messages_->scrollToBottom();sync_inline_gifs();const auto typedId=qstr(typed->message_id);
+            require(wait([&]{return modelRow(typedId).data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool()&&modelRow(typedId).data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool();}),"Typed MP4 did not enter actual GIF playback");
+            const auto initialFrame=modelRow(typedId).data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage();require(!initialFrame.isNull()&&wait([&]{return modelRow(typedId).data(desktop_ui::BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage()!=initialFrame;}),"Typed MP4 remains a static poster");
+            if(!args_.smoke_save_dir.empty())messages_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("document-animation-timeline-runtime.png"));
+            auto update=chunked;update.message_id=typed->message_id;update.attachment_id=typed->attachment_id;update.filename=typed->filename;update.sender_user_id=typed->sender_user_id;update.created_at_ms=typed->created_at_ms;update.size_bytes=typed->size_bytes;update.document_media=client_media::DocumentMedia{client_media::DocumentMediaKind::Regular,64,48,prepared.video_duration};
+            store_.apply_sent_message(peer,update);render_store();sync_inline_gifs();require(!modelRow(typedId).data(desktop_ui::BubbleMessageModel::AnimatedDocumentRole).toBool()&&!modelRow(typedId).data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool()&&!inline_gifs_.contains(typedId),"Regular transition retained animation frames");
+            update.document_media=metadata;store_.apply_sent_message(peer,update);render_store();messages_->scrollToBottom();sync_inline_gifs();require(wait([&]{return modelRow(typedId).data(desktop_ui::BubbleMessageModel::GifActiveRole).toBool();}),"Animation transition did not restart decoded playback");
+            toggle_inline_gif(typedId);require(wait([&]{return photo_viewer_&&photo_viewer_->currentItem()->id==typedId&&photo_viewer_->streamingMode()&&!photo_viewer_->videoMode()&&!photo_viewer_->currentImage().isNull();}),"Typed MP4 GIF viewer absent");
+            QPointer<NativePhotoViewer> animationViewer=photo_viewer_;require(animationViewer->findChild<QWidget*>("mediaPlaybackControls")->isHidden()&&animationViewer->findChild<QToolButton*>("viewerDraw")->isHidden(),"Animation viewer exposed normal video/draw controls");animationViewer->enterPictureInPicture();require(!animationViewer->pictureInPicture(),"Animation viewer exposed PiP");
+            const auto viewerFrame=animationViewer->currentImage();require(wait([&]{return animationViewer&&animationViewer->currentImage()!=viewerFrame;}),"Animation viewer did not decode changing frames");
+            if(!args_.smoke_save_dir.empty())animationViewer->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("document-animation-viewer-runtime.png"));
+            QTemporaryDir destination;QString saveError;const auto originalPath=destination.filePath("original.mp4");require(desktop_ui::native_save_story_video(*animationViewer->videoAsset(),originalPath,&saveError),"Animation original save failed");QFile originalFile(originalPath);require(originalFile.open(QIODevice::ReadOnly)&&originalFile.readAll()==mp4,"Animation original bytes changed");
+            animationViewer->close();QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);activate_smoke_window();
+            const auto forwarded=client_->forward_message(peer,typed->message_id,"ref_group_three");require(forwarded.ok&&forwarded.document_media==metadata&&forwarded.mime_type=="video/mp4","Forward dropped animation attributes");
+            std::cout<<"[ok] actual shared document media optional upload capability/invalid atomicity/chunk progress/prepared pending-ACK/sync-forward; typed MP4 native moving timeline/regular distinction-transition/retirement/GIF viewer no-video-controls-no-PiP/original bytes; source player reused, fixture-only service/catalogue/full taxonomy/global visuals pending\n";
+        }
         std::cout<<"[ok] actual GIF decoded-animation/autoplay/manual-start-stop/preference/peer-retirement/animated-viewer/no-video-controls/no-PiP/rotate-copy/original-save\n";
     }
 
@@ -37251,8 +38938,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         wrong=result;wrong.stars_balance=-1;require(!apply_native_stars_balance(page,owner,generation,actor,wrong)&&page->balance()==14235,"Stars invalid balance accepted");
         auto* topUp=page->findChild<QAbstractButton*>("starsTopUp");auto* gift=page->findChild<QAbstractButton*>("starsAction_gift");auto* scroll=page->findChild<QScrollArea*>("starsScroll");
         require(topUp&&gift&&scroll&&topUp->height()==40&&topUp->width()==240&&scroll->viewport()->width()==scroll->width(),"Main Stars source controls geometry/scroll");
-        capture(dialog,"stars-overview-runtime");topUp->click();require(page->property("starsRequestedService").toString()=="Stars top ups","Stars topup dispatch missing");
-        gift->click();require(page->property("starsRequestedService").toString()=="Stars gifts","Stars gift dispatch missing");
+        capture(dialog,"stars-overview-runtime");topUp->click();require(page->property("starsRequestedService").toString()=="Stars top ups","Stars topup dispatch missing");auto* topUpOptions=qobject_cast<QDialog*>(first_top_level("starsTopUpOptionsModal"));require(topUpOptions && modal_host_->activeDialog()==topUpOptions,"Stars topup actual options absent");const int optionsDepth=modal_host_->depth();gift->click();require(modal_host_->depth()==optionsDepth && page->property("starsRequestedService").toString()=="Stars top ups","Covered Stars root replaced active options");auto* optionsClose=topUpOptions->findChild<QPushButton*>("starsOptionsClose");require(optionsClose,"Stars options Close absent");optionsClose->click();qApp->processEvents();require(modal_host_->activeDialog()==dialog,"Stars root not restored after options Close");
+        gift->click();require(page->property("starsRequestedService").toString()=="Stars gifts","Stars gift dispatch missing");auto* giftRecipients=qobject_cast<QDialog*>(first_top_level("starsGiftRecipientsModal"));require(giftRecipients && modal_host_->activeDialog()==giftRecipients,"Stars actual gift chooser absent");auto* giftCancel=giftRecipients->findChild<QPushButton*>("starsGiftRecipientsCancel");require(giftCancel,"Stars gift Cancel absent");giftCancel->click();qApp->processEvents();require(modal_host_->activeDialog()==dialog,"Stars root not restored after gift Cancel");
         page->setProperty("starsRequestedService",QString());++session_generation_;topUp->click();gift->click();--session_generation_;
         require(page->property("starsRequestedService").toString().isEmpty(),"Stars stale action dispatched");
         page->setBalance(std::nullopt);capture(dialog,"stars-unknown-runtime");page->setBalance(0);capture(dialog,"stars-zero-runtime");
@@ -37346,6 +39033,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check_preview_business_automation();
         check_preview_business_replies();
         check_preview_business_template_lifecycle();
+        check_preview_business_template_selection();
         check_preview_business_template_emoji();
     }
 
@@ -37418,9 +39106,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 dialog->reject();
             });
         };
-        answer(false,false);show_logout_confirmation();require(preserved(),"logout Cancel retired account");
-        answer(true,true);show_logout_confirmation();require(client_==owner && logged_in_,"stale logout confirmation retired account");session_generation_=generation;
-        answer(true,false);show_logout_confirmation();settle();
+        const auto logoutTemp=download_storage_.directory(download_owner_key(),qstr(args_.smoke_save_dir));
+        const auto logoutMarker=telegram_like::client::downloads::write_download(logoutTemp,"logout-owned.bin","owned account temp");require(logoutMarker.ok(),"Logout temp fixture failed");
+        answer(false,false);show_logout_confirmation();require(preserved(),"logout Cancel retired account");require(QFileInfo::exists(logoutMarker.path),"Logout Cancel cleared owned temp");
+        answer(true,true);show_logout_confirmation();require(client_==owner && logged_in_,"stale logout confirmation retired account");session_generation_=generation;require(QFileInfo::exists(logoutMarker.path),"Stale logout cleared owned temp");
+        answer(true,false);show_logout_confirmation();settle();require(!QFileInfo::exists(logoutTemp),"Confirmed logout retained owned temp directory");
         require(!client_ && !logged_in_ && store_.conversations().empty() && user_->text().isEmpty()
             && password_->text().isEmpty() && composer_->text().isEmpty() && composer_drafts_.isEmpty()
             && login_dialog_ && !login_dialog_->property("secondaryAccount").toBool(),"confirmed logout did not retire local state and open primary auth");
@@ -37456,9 +39146,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         balance.ok=true;balance.stars_balance=14235;
         auto* faq=hub->findChild<NativeSettingsRow*>("settingsHelp_faq");auto* features=hub->findChild<NativeSettingsRow*>("settingsHelp_features");auto* ask=hub->findChild<NativeSettingsRow*>("settingsHelp_ask");
         require(faq&&features&&ask&&faq->label()==desktop_ui::nativeSettingsHelpText("lng_settings_faq"),"source help rows absent");
-        auto* search=hub->findChild<QLineEdit*>("settingsHubSearch");search->show();search->setText("keyboard");
-        require(!faq->isHidden()&&features->isHidden()&&ask->isHidden(),"source help keywords filtering");
-        require(apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value()=="14.2K","hidden current row dropped balance metadata");search->clear();search->hide();
+        hub->findChild<QToolButton*>("settingsSearch")->click();auto* searchPage=first_top_level("settingsSearchModal");require(searchPage,"source Settings search page missing");
+        auto* search=searchPage->findChild<QLineEdit*>("settingsSearchInput");search->setText("keyboard");auto* results=searchPage->findChild<QListWidget*>("settingsSearchResults");bool hasLegend=false;for(int i=0;i<results->count();++i)hasLegend|=results->item(i)->data(Qt::UserRole).toString()=="help/keys";require(hasLegend,"source help keyboard result missing");
+        searchPage->findChild<QToolButton*>("nativeSettingsBack")->click();stars->hide();require(apply_native_settings_stars_balance(stars,provider,generation,actor,balance)&&stars->value()=="14.2K","hidden current row dropped balance metadata");stars->show();
         auto* scroll=hub->findChild<QScrollArea*>();scroll->ensureWidgetVisible(ask);settle();capture(hub,"settings-help-root-runtime");
         faq->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_settings_faq_link")),"FAQ route differs from source");
         features->click();require(hub->property("settingsHelpLastUrl").toUrl()==QUrl(desktop_ui::nativeSettingsHelpText("lng_telegram_features_url")),"Features route differs from source");
@@ -37519,7 +39209,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto action=[&](QMenu* menu,const QString& label){require(menu!=nullptr,"Template menu missing");for(auto* item:menu->actions())if(item->text()==label)return item;throw std::runtime_error("Template source action missing");};
         const auto trigger=[&](QMenu* menu,const QString& label){const QPointer<QMenu> owner(menu);action(menu,label)->trigger();if(owner)owner->close();settle();};
         const auto more=[&](QDialog* page){page->findChild<QToolButton*>("businessTemplateMore")->click();settle();auto* menu=page->findChild<QMenu*>("businessTemplateMoreMenu");require(menu&&menu->actions().size()==2,"Template header source two-action inventory wrong");return menu;};
-        const auto context=[&](QDialog* page,const std::string& message){auto* history=editorOf(page)->history();history->messageContextMenuRequested(qstr(message),history->mapToGlobal(QPoint(180,100)));settle();auto* menu=page->findChild<QMenu*>("businessTemplateMessageMenu");QStringList labels;if(menu)for(auto* action:menu->actions())labels.push_back(action->text());require(labels==QStringList({desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),desktop_ui::nativeBusinessLabel("lng_context_copy_text"),desktop_ui::nativeBusinessLabel("lng_context_delete_msg")}),"Implemented template actions differ from source relative order");return menu;};
+        const auto context=[&](QDialog* page,const std::string& message){auto* history=editorOf(page)->history();history->messageContextMenuRequested(qstr(message),history->mapToGlobal(QPoint(180,100)));settle();auto* menu=page->findChild<QMenu*>("businessTemplateMessageMenu");QStringList labels;if(menu)for(auto* action:menu->actions())labels.push_back(action->text());require(labels==QStringList({desktop_ui::nativeBusinessLabel("lng_context_edit_msg"),desktop_ui::nativeBusinessLabel("lng_context_copy_text"),desktop_ui::nativeBusinessLabel("lng_context_delete_msg"),desktop_ui::nativeBusinessLabel("lng_context_select_msg")}),"Implemented template actions differ from source relative order");return menu;};
         const auto button=[&](QDialog* dialog,QMessageBox::StandardButton id){require(dialog!=nullptr,"Template confirmation missing");for(auto* item:dialog->findChildren<QPushButton*>())if(item->property("nativeStandardButton").toInt()==int(id))return item;throw std::runtime_error("Template confirmation button missing");};
         auto page=open("fixtureText");settle(180);auto* editor=editorOf(page);auto* field=editor->composer();auto* send=page->findChild<QPushButton*>("businessTemplateSend");const auto id=page->property("businessTemplateId").toString();
         require(page->property("businessTemplateServiceAvailable").toBool()&&editor->history()->messages().empty(),"Actual template preview service not connected");
@@ -37546,6 +39236,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         require(store_.selected_conversation_id()==selected&&chatState()==beforeChat,"Template lifecycle changed ordinary selected chat/history");require(business_template_chat_fingerprint(client_->conversation_sync())==providerChatsBefore,"Template service changed ordinary preview conversations");
         std::cout<<"[ok] actual template text lifecycle/isolated-provider-rich-ACK/send-error/edit-cancel-error-save/copy/native-menus/rename-conflict/delete-message-shortcut-cancel-stale/limit20-premium/parent-counts/greeting-shared-ID/no-chat-writes\n";
     }
+    void check_preview_business_template_selection(){
+        if(!args_.preview_premium)return;
+        const auto oldProvider=client_;const auto oldState=business_replies_state_;const auto oldAutomation=business_automation_states_;const auto oldStore=store_;const auto generation=session_generation_;const int depth=modal_host_->depth();
+        const auto settle=[](int ms=60){QElapsedTimer timer;timer.start();while(timer.elapsed()<ms){QCoreApplication::sendPostedEvents(nullptr,QEvent::DeferredDelete);qApp->processEvents();}};
+        const auto restore=qScopeGuard([&]{while(modal_host_&&modal_host_->depth()>depth){auto* page=modal_host_->activeDialog();if(!page)break;page->reject();}settle();client_=oldProvider;business_replies_state_=oldState;business_automation_states_=oldAutomation;store_=oldStore;session_generation_=generation;});
+        const auto require=[](bool ok,const char* text){if(!ok)throw std::runtime_error(text);};
+        const auto capture=[this](QWidget* widget,const QString& name){if(!args_.smoke_save_dir.empty())widget->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(name+".png"));};
+        for(const auto* key:{"lng_context_select_msg","lng_context_clear_selection","lng_context_delete_selected","lng_selected_delete_sure#one","lng_selected_delete_sure#other"})require(!desktop_ui::nativeBusinessLabel(key).isEmpty(),"Source selection language key missing");
+        client_=desktop_ui::make_preview_backend({},store_.current_user_id());business_replies_state_.reset();business_automation_states_={};const auto state=business_replies_state();const auto before=business_template_chat_fingerprint(client_->conversation_sync());
+        desktop_ui::PreviewBusinessTemplateSnapshot seed;seed.actor=state->actor;seed.account_scope=state->scope;seed.id="selection-fixture";seed.name="selection";
+        for(int i=0;i<3;++i){desktop_ui::NativeRichTextState body;body.text=QString("Selected template message %1").arg(i+1);seed.messages.push_back({"selected-"+std::to_string(i),body});}
+        require(desktop_ui::preview_seed_business_template(*client_,state->actor,seed),"Selection seed failed");state->shortcuts.push_back({qstr(seed.id),seed.name,3});
+        QPointer<QDialog> page=show_native_business_template(qstr(seed.id),seed.name);settle(180);auto* editor=dynamic_cast<desktop_ui::NativeBusinessTemplateEditor*>(page->findChild<QWidget*>("businessTemplateEditor"));require(editor,"Selection editor missing");auto* history=editor->history();auto* field=editor->composer();field->setPlainText("Keep this draft");const auto draft=field->richState();
+        const auto snapshot=[&]{auto result=desktop_ui::preview_open_business_template(*client_,state->actor,state->scope,seed.id,seed.name);require(result.ack.ok&&result.snapshot.has_value(),"Selection snapshot unavailable");return *result.snapshot;};
+        const auto control=[&](const char* name){auto* item=page->findChild<QToolButton*>(name);require(item,"Selection control missing");return item;};
+        const auto bubble=[&](const QString& id){for(auto* item:history->findChildren<QWidget*>("templateMessageBubble"))if(item->property("templateMessageId").toString()==id)return item;throw std::runtime_error("Selection bubble missing");};
+        const auto context=[&](const QString& id){auto* item=bubble(id);QContextMenuEvent event(QContextMenuEvent::Mouse,item->rect().center(),item->mapToGlobal(item->rect().center()));QCoreApplication::sendEvent(item,&event);settle();auto* menu=page->findChild<QMenu*>("businessTemplateMessageMenu");require(menu,"Selection context menu missing");return menu;};
+        const auto choose=[&](QMenu* menu,const QString& label){const QPointer<QMenu> guard(menu);bool found=false;for(auto* action:menu->actions())if(action->text()==label){found=true;action->trigger();break;}require(found,"Selection source action missing");if(guard)guard->close();settle();};
+        const auto clickMessage=[&](const QString& id){auto* item=bubble(id);auto* body=dynamic_cast<desktop_ui::NativeRichMessageBody*>(item->findChild<QTextEdit*>());require(body,"Selection rich body missing");auto* target=body->viewport();const QPointF point=target->rect().center();for(const auto type:{QEvent::MouseButtonPress,QEvent::MouseButtonRelease}){QMouseEvent event(type,point,target->mapToGlobal(point.toPoint()),Qt::LeftButton,type==QEvent::MouseButtonPress?Qt::LeftButton:Qt::NoButton,Qt::NoModifier);QCoreApplication::sendEvent(target,&event);}settle();};
+        const auto confirm=[&]{control("businessTemplateSelectionDelete")->click();settle();auto* dialog=qobject_cast<QDialog*>(first_top_level("businessTemplateDeleteSelected"));require(dialog,"Selection delete confirmation missing");return dialog;};
+        const auto answer=[&](QDialog* dialog,QMessageBox::StandardButton id){for(auto* item:dialog->findChildren<QPushButton*>())if(item->property("nativeStandardButton").toInt()==int(id)){item->click();settle();return;}throw std::runtime_error("Selection confirmation answer missing");};
+        auto* menu=context("selected-0");require(menu->actions().size()==4,"Text menu must include source Select action");capture(menu,"business-template-selection-context-runtime");choose(menu,desktop_ui::nativeBusinessLabel("lng_context_select_msg"));
+        require(history->selectedMessageIds()==QStringList{"selected-0"}&&control("businessTemplateSelectionClear")->isVisible()&&control("businessTemplateSelectionDelete")->isVisible()&&!control("businessTemplateMore")->isVisible()&&!control("nativeSettingsClose")->isVisible(),"Selected header inventory wrong");
+        clickMessage("selected-2");require(history->selectedMessageIds()==QStringList({"selected-0","selected-2"})&&page->findChild<QLabel*>("nativeSettingsHeaderTitle")->text()==desktop_ui::nativeBusinessCount("lng_forum_messages",2),"Actual pointer multi-selection/count wrong");capture(page,"business-template-selection-two-runtime");
+        clickMessage("selected-0");require(history->selectedMessageIds()==QStringList{"selected-2"},"Actual selected pointer did not deselect");choose(context("selected-1"),desktop_ui::nativeBusinessLabel("lng_context_clear_selection"));require(history->selectedMessageIds().isEmpty()&&control("businessTemplateMore")->isVisible(),"Clear selection did not restore header");
+        choose(context("selected-0"),desktop_ui::nativeBusinessLabel("lng_context_select_msg"));clickMessage("selected-1");const auto ids=history->selectedMessageIds();const auto revision=snapshot().revision;
+        auto* dialog=confirm();capture(dialog,"business-template-selection-delete-runtime");answer(dialog,QMessageBox::Cancel);require(history->selectedMessageIds()==ids&&snapshot().revision==revision,"Cancel selection deletion changed state");
+        dialog=confirm();require(desktop_ui::preview_fail_next_business_template(*client_,state->actor,state->scope,"fixture_selection_failure"),"Could not seed selection failure");answer(dialog,QMessageBox::Yes);require(dialog->isVisible()&&history->selectedMessageIds()==ids&&snapshot().revision==revision,"Failed batch ACK lost selection/closed confirmation/partially deleted");capture(dialog,"business-template-selection-error-runtime");answer(dialog,QMessageBox::Cancel);
+        dialog=confirm();++session_generation_;answer(dialog,QMessageBox::Yes);require(snapshot().revision==revision&&history->selectedMessageIds()==ids,"Stale generation deleted selected messages");session_generation_=generation;answer(dialog,QMessageBox::Cancel);
+        page->resize(290,480);settle(180);capture(page,"business-template-selection-narrow-runtime");require(page->width()==290&&control("businessTemplateSelectionDelete")->geometry().right()<page->width(),"Narrow selected header overflowed");
+        dialog=confirm();answer(dialog,QMessageBox::Yes);require(snapshot().messages.size()==1&&snapshot().messages[0].id=="selected-2"&&history->selectedMessageIds().isEmpty()&&field->richState()==draft&&control("businessTemplateMore")->isVisible(),"Atomic selected delete ACK failed prune/draft/header");capture(page,"business-template-selection-after-delete-runtime");
+        choose(context("selected-2"),desktop_ui::nativeBusinessLabel("lng_context_select_msg"));QMetaObject::invokeMethod(field,"escapePressed",Qt::DirectConnection);settle();require(page&&history->selectedMessageIds().isEmpty()&&field->richState()==draft,"Escape closed template instead of clearing selection");
+        menu=context("selected-2");++session_generation_;choose(menu,desktop_ui::nativeBusinessLabel("lng_context_select_msg"));require(history->selectedMessageIds().isEmpty(),"Stale context entered selection");session_generation_=generation;
+        choose(context("selected-2"),desktop_ui::nativeBusinessLabel("lng_context_select_msg"));dialog=confirm();history->clearSelection();answer(dialog,QMessageBox::Yes);require(snapshot().messages.size()==1,"Changed selection confirmation deleted messages");answer(dialog,QMessageBox::Cancel);
+        require(business_template_chat_fingerprint(client_->conversation_sync())==before&&store_.selected_conversation_id()==oldStore.selected_conversation_id(),"Template selected deletion mutated ordinary chat");page->reject();settle();
+        std::cout<<"[ok] actual template selection/source-Select/delete-only-header/pointer-toggle/count/clear-Escape/cancel-error-stale/atomic-ACK/narrow/draft/no-chat-writes\n";
+    }
+
     void check_preview_business_template_emoji(){
         if(!args_.preview_premium)return;
         const auto oldProvider=client_;const auto oldState=business_replies_state_;const auto oldAutomation=business_automation_states_;const auto oldStore=store_;const auto generation=session_generation_;const auto oldRecent=recent_composer_tokens_;const auto ordinaryDraft=composer_->richState();const auto oldWindowSize=size();const int depth=modal_host_->depth();
@@ -37571,6 +39299,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         tap(cellOf(panel));settle();const auto inserted=field->richState();require(inserted.text==before.text.left(5)+token+before.text.mid(11)&&inserted.spans.contains({0,4,"**"})&&panel&&panel->isVisible(),"Actual emoji cell did not replace template selection/preserve rich spans/repeat panel");require(state->drafts.value(id)==inserted&&recent_composer_tokens_.front()==token&&composer_->richState()==ordinaryDraft,"Template emoji draft/recents incorrect or wrote ordinary composer");capture(page,"business-template-emoji-insert-runtime");
         tap(cellOf(panel));settle();require(field->text()==before.text.left(5)+token+token+before.text.mid(11),"Repeated template emoji insertion failed");
         auto* search=dynamic_cast<NativeTaggedTextEdit*>(panel->findChild<QWidget*>("emojiPanelSearch"));require(search,"Template emoji search field missing");search->setPlainText("unavailable-keyword");settle();require(panel->findChild<QLabel*>("emojiPanelEmpty")->text().contains("unavailable"),"Template emoji keyword service fabricated results");search->setPlainText({});settle();
+        {const auto saved=field->richState();const auto savedCursor=field->textCursor();const int start=savedCursor.selectionStart(),end=savedCursor.selectionEnd();telegram_like::client::emoji::KeywordPackUpdate keywords{"en",0,1,{{"fixture-template-search",{token},false}}};require(desktop_ui::preview_seed_emoji_keywords(*provider,state->actor,{keywords}),"Template keyword fixture failed");search->setPlainText("fixture-template");settle();QPointer<QPushButton> result;for(auto* cell:panel->findChildren<QPushButton*>("emojiToken"))if(cell->property("emojiSearchResult").toBool()){result=cell;break;}require(result&&result->property("token").toString()==token,"Actual template keyword result absent");capture(panel,"business-template-keyword-runtime");tap(result);settle();require(field->text()==saved.text.left(start)+token+saved.text.mid(end)&&composer_->richState()==ordinaryDraft,"Template keyword result wrote wrong recipient");field->setRichState(saved);auto cursor=field->textCursor();cursor.setPosition(start);field->setTextCursor(cursor);search->setPlainText({});settle();}
         for(int index:{1,2}){tabs->setCurrentIndex(index);settle();require(panel->findChild<QLabel*>("emojiPanelEmpty")->isVisibleTo(panel)&&panel->findChild<QLabel*>("emojiPanelEmpty")->text().contains("provider"),"Template sticker/GIF provider state fabricated success");capture(panel,index==1?"business-template-emoji-stickers-runtime":"business-template-emoji-gifs-runtime");}tabs->setCurrentIndex(0);settle();
         anchor->click();settle();waitClosed(panel,"toggle");require(!panel||!panel->isVisible(),"Template emoji click did not toggle closed");
         QEnterEvent entered(QPointF(22,23),QPointF(22,23),QPointF(anchor->mapToGlobal(QPoint(22,23))));QApplication::sendEvent(anchor,&entered);settle();panel=panelOf();require(panel&&panel->isVisible(),"Template smile hover did not open selector");QKeyEvent escape(QEvent::KeyPress,Qt::Key_Escape,Qt::NoModifier);QApplication::sendEvent(panel,&escape);settle();waitClosed(panel,"escape");require(!panel||!panel->isVisible(),"Template selector Escape failed");
@@ -37742,7 +39471,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto lateFeature=page->featureRequested;page->findChild<QAbstractButton*>("premiumFeature_business_hours")->click();settle();auto* preview=qobject_cast<QDialog*>(first_top_level("premiumFeatureModal"));require(preview,"nonpremium Business feature did not open source upsell");
         auto* feature=dynamic_cast<desktop_ui::NativePremiumFeaturePreview*>(preview->findChild<QWidget*>("premiumFeaturePreview"));require(feature&&feature->featureId()=="business_hours"&&feature->findChildren<QAbstractButton*>(QRegularExpression("premiumFeatureDot_.*")).size()==9,"Business uses wrong carousel or source feature");
         const int depth=modal_host_->depth();lateFeature("business_location");require(modal_host_->depth()==depth,"covered Business action changed current modal");capture(preview,"business-feature-runtime");preview->findChild<QPushButton*>("premiumFeatureClose")->click();settle();
-        page->findChild<QAbstractButton*>("premiumFeature_business_bots")->click();settle();require(page->property("businessEditorRequested").toString()=="business_bots"&&!first_top_level("premiumFeatureModal"),"nonpremium Bots incorrectly paywalled");
+        page->findChild<QAbstractButton*>("premiumFeature_business_bots")->click();settle();require(page->property("businessEditorRequested").toString()=="business_bots"&&!first_top_level("premiumFeatureModal"),"nonpremium Bots incorrectly paywalled"); auto* botsPage=qobject_cast<QDialog*>(first_top_level("businessBotsModal"));require(botsPage && modal_host_->activeDialog()==botsPage,"Nonpremium Bots did not open actual editor");auto* botsBack=botsPage->findChild<QToolButton*>("nativeSettingsBack");require(botsBack && botsBack->isVisibleTo(botsPage),"Business Bots Back missing");botsBack->click();settle();require(modal_host_->activeDialog()==dialog,"Business root not restored after Bots Back");
         status.premium=true;require(apply_native_business_status(page,provider,generation,actor,scope,status),"Business subscribed status rejected");settle();
         auto* pending=panel->findChild<QLabel*>("businessSponsoredPending");auto* ready=panel->findChild<QWidget*>("businessSponsoredReady");auto* toggle=panel->findChild<QPushButton*>("businessSponsoredToggle");
         require(panel->isVisible()&&pending->isVisible()&&ready->isHidden()&&!toggle->isEnabled()&&!panel->property("businessSponsoredKnown").toBool(),"Business invented unknown sponsored preference");
@@ -37812,6 +39541,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void check_preview_photo_viewer() {
         check_preview_literal_marker_policy();
         check_preview_inline_gif();
+        check_preview_gif_catalog();
         const auto savedGeometry=QSettings().value("media_viewer/window_geometry"); QSettings().remove("media_viewer/window_geometry");
         const auto restoreGeometrySetting=qScopeGuard([savedGeometry] { if(savedGeometry.isValid()) QSettings().setValue("media_viewer/window_geometry",savedGeometry); else QSettings().remove("media_viewer/window_geometry"); });
         const auto require=[](bool value,const char* message) { if(!value) throw std::runtime_error(message); };
@@ -38022,7 +39752,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             button=draw();button->click();settle();std::tie(box,edit)=editor();edit->rotateCounterclockwise();const auto edited=edit->editedImage();edit->findChild<QPushButton*>("photoEditorApply")->click();settle();
             auto* files=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));require(files && files->files().size()==1 && composer_reply_mode_=="Reply" && composer_reply_target_id_=="viewer-one" && files->findChild<QWidget*>("sendFilesReplyPreview"),"Draw Apply lost reply/file confirmation");
             require(files->files()[0].dimensions==edited.size() && files->captionField()->editor()->toPlainText()=="Draw reply caption","Draw confirmation lost edited pixels or caption");save(files,"photo-draw-reply-confirmation");
-            const auto count=store_.selected_conversation()->messages.size();files->send->click();settle();require(files->isVisible() && files->files().size()==1 && store_.selected_conversation()->messages.size()==count && files->captionField()->editor()->toPlainText()=="Draw reply caption","unsupported Draw reply sent or discarded input");files->reject();settle();hide_composer_reply_bar();
+            {
+                const auto provider = client_;
+                const auto supported = provider->capabilities().attachment_send_options;
+                require(desktop_ui::preview_set_attachment_send_options(*provider, false),
+                        "Draw reply fixture could not disable attachment options");
+                const auto restore_options = qScopeGuard([provider, supported] {
+                    (void)desktop_ui::preview_set_attachment_send_options(*provider, supported);
+                });
+                const auto count = store_.selected_conversation()->messages.size();
+                files->send->click();
+                settle();
+                require(files->isVisible() && files->files().size() == 1
+                            && store_.selected_conversation()->messages.size() == count
+                            && files->captionField()->editor()->toPlainText() == "Draw reply caption",
+                        "unsupported Draw reply sent or discarded input");
+                files->reject();
+                settle();
+                hide_composer_reply_bar();
+            }
             button=draw();require(client_->block_user("blake").ok,"Draw permission fixture failed");require(desktop_ui::preview_peer_details(*client_,"ref_group_three").can_send_files.value_or(false),"blocking a member incorrectly removed group Draw permission");require(wait([&]{return button->isHidden();}),"Draw remained visible after permission loss");photo_viewer_->drawRequested(photo_viewer_->currentIndex());settle();require(!first_top_level("photoEditorModal"),"late Draw permission loss opened editor");require(client_->unblock_user("blake").ok,"Draw permission restore failed");require(wait([&]{return button->isVisible();}),"Draw permission restoration not visible");button->click();settle();std::tie(box,edit)=editor();require(client_->block_user("blake").ok,"Draw Apply permission fixture failed");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal"),"Draw Apply bypassed late permission loss");require(client_->unblock_user("blake").ok,"Draw Apply permission restore failed");
             button=draw();button->click();settle();std::tie(box,edit)=editor();composer_->setText("Newer Draw draft");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal") && composer_->text()=="Newer Draw draft","Draw replaced newer draft");
             button=draw();button->click();settle();std::tie(box,edit)=editor();choose("ref_group_three");composer_->setText("New target Draw draft");edit->findChild<QPushButton*>("photoEditorApply")->click();settle();require(!first_top_level("sendFilesModal") && composer_->text()=="New target Draw draft","Draw stale peer mutated new chat");
@@ -39606,9 +41354,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto scroll_thumb=scrollbar_pixels.toImage().pixelColor(3,5); require(desktop_ui::design::is_dark_theme() ? scroll_thumb.lightness()>scroll_surface.lightness()+10 : scroll_thumb.lightness()<scroll_surface.lightness()-10,"scroll thumb lacks theme contrast");
             auto* hide_scroll_timer=hub_scroll->findChild<QTimer*>("settingsScrollHideTimer"); require(hide_scroll_timer,"scroll hiding timer missing"); hide_scroll_timer->setInterval(1); hide_scroll_timer->start(); require(wait([hide_scroll_timer] { return !hide_scroll_timer->isActive(); },500) && overlay_bar->isVisible(),"scroll thumb hides during drag");
             overlay_bar->setSliderDown(false); require(hide_scroll_timer->isActive(),"scroll thumb does not schedule hide after release"); require(wait([overlay_bar] { return !overlay_bar->isVisible(); },500),"scroll thumb remains visible after outside release"); hide_scroll_timer->setInterval(1500);
-            auto* hub_search=hub->findChild<QLineEdit*>("settingsHubSearch"); hub->findChild<QToolButton*>("settingsSearch")->click(); hub_search->setText("Privacy"); qApp->processEvents();
-            int visible_rows=0; for(auto* row:hub->findChildren<NativeSettingsRow*>("settingsHubRow")) visible_rows+=row->isVisible(); require(visible_rows==1,"settings search did not filter native rows");
-            hub_search->clear(); hub->findChild<QToolButton*>("settingsSearch")->click(); hub_scroll->verticalScrollBar()->setValue(0);
+            hub->findChild<QToolButton*>("settingsSearch")->click();auto* search_page=first_top_level("settingsSearchModal");require(search_page,"Settings independent search page missing");auto* hub_search=search_page->findChild<QLineEdit*>("settingsSearchInput");hub_search->setText("Privacy Phone");qApp->processEvents();
+            auto* search_results=search_page->findChild<QListWidget*>("settingsSearchResults");bool phone_result=false;for(int i=0;i<search_results->count();++i)phone_result|=search_results->item(i)->text().startsWith("Phone Number\n");require(phone_result,"Settings search did not index nested privacy control");
+            search_page->findChild<QToolButton*>("nativeSettingsBack")->click();hub_scroll->verticalScrollBar()->setValue(0);
             auto* scale_row=hub->findChild<NativeSettingsRow*>("settingsHubScaleRow"); require(scale_row,"native interface scale row missing");
             auto* hub_scale=hub->findChild<QSlider*>("settingsHubScaleSlider"); require(hub_scale,"hub native scale control missing"); check_native_scale_pixels(hub_scale); auto* scale_toggle=scale_row->findChild<QPushButton*>(); require(scale_toggle,"scale toggle missing"); const auto was_checked=scale_toggle->isChecked(); scale_row->click(); require(scale_toggle->isChecked()!=was_checked,"clicking scale row does not toggle preference"); scale_row->click();
             auto* profile_row=settings_row(hub,"My Account"); require(profile_row,"settings account row missing");
@@ -39667,7 +41415,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             modal_host_->dismissAll(); check_preview_about(); check_preview_native_messages(); check_preview_contact_delete_confirmation(); check_preview_chat_send_settings(); check_preview_info_subpages(); check_preview_join_requests(); check_preview_info_navigation(); check_preview_gift(); check_preview_photo_viewer(); check_preview_notifications(); check_preview_calls(); std::cout << "[ok ] profile links/header icons and settings hints follow live native schemes\n"; std::cout << "[timing] cumulative_ms=" << smoke_elapsed.elapsed() << std::endl;
 
 
-            show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("settingsChoiceModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
+            show_native_privacy_page(); auto* privacy=first_top_level("privacySettingsModal"); require(privacy && !privacy->findChild<QLineEdit*>("privacyTargetUser"),"native Privacy exposed a debug form"); capture_settings("privacy-runtime"); auto* phone_row=settings_row(privacy,"Phone Number"); require(phone_row,"privacy phone row missing"); phone_row->click(); auto* choice=first_top_level("privacyRuleModal"); require(choice,"privacy choices missing"); for(auto* radio:choice->findChildren<QRadioButton*>()) if(radio->text()=="Nobody") radio->setChecked(true); button(choice,"Save")->click(); require(phone_row->value()=="Nobody","preview privacy choice did not update"); modal_host_->dismissAll();
             show_native_devices_page(); auto* sessions=first_top_level("nativeDevicesModal"); require(sessions,"native Devices missing"); require(wait([sessions] { for(auto* row:sessions->findChildren<NativeSettingsRow*>()) if(row->value()=="Current session") return true; return false; }),"current session identity is wrong"); capture_settings("devices-runtime"); modal_host_->dismissAll();
             show_native_storage_page();
             auto* data_page=first_top_level("dataStorageModal");
@@ -41144,7 +42892,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* profilePage = first_top_level("profileModal");
                 require(profilePage && wait_for([this] { return project_username_generation_==session_generation_; })
                         && !profilePage->findChild<QLabel*>("profileLink"), "email sign-in exposed the credential as a public username");
-                show_account_information_dialog();
+                show_settings_search_dialog();
+                auto* search_page = first_top_level("settingsSearchModal");
+                auto* search_input = search_page ? search_page->findChild<QLineEdit*>("settingsSearchInput") : nullptr;
+                auto* search_results = search_page ? search_page->findChild<QListWidget*>("settingsSearchResults") : nullptr;
+                require(search_input && search_results, "Email settings search controls missing");
+                search_input->setText("email");
+                qApp->processEvents();
+                QListWidgetItem* email_result = nullptr;
+                for (int index = 0; index < search_results->count(); ++index) {
+                    auto* item = search_results->item(index);
+                    if (item->data(Qt::UserRole).toString() == "account/email") {
+                        email_result = item;
+                        break;
+                    }
+                }
+                require(email_result, "Verified account Email was not discoverable in settings search");
+                require(save_gui_smoke_modal_overlay_capture(search_page, "email-settings-search-runtime"),
+                        "Could not capture actual email settings search");
+                search_results->itemActivated(email_result);
+                qApp->processEvents();
                 auto* info = first_top_level("accountInformationModal");
                 auto* usernameRow = info ? dynamic_cast<NativeSettingsRow*>(info->findChild<QPushButton*>("accountInformationUsername")) : nullptr;
                 auto* emailRow = info ? dynamic_cast<NativeSettingsRow*>(info->findChild<QPushButton*>("accountInformationEmail")) : nullptr;
@@ -41152,6 +42919,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         && usernameRow->value()=="Add", "verified email and public username were not shown separately");
                 require(!info->findChild<NativeSettingsRow*>("accountInformationPhone"),
                         "Verified project editor retained an empty phone placeholder");
+                require(emailRow->property("settingsSearchHighlighted").toBool(),
+                        "Email search did not locate the authenticated owner field");
                 auto* bio_action = info->findChild<QPushButton*>("accountProjectBioSave");
                 require(bio_action && bio_action->isVisibleTo(info)
                             && 7 + QFontMetricsF(bio_action->font()).height() <= bio_action->height()
@@ -41160,6 +42929,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(save_gui_smoke_modal_overlay_capture(info, "email-account-identity-runtime"),
                         "Could not capture actual email-first account editor");
                 std::cout << "[ok ] project editor uses verified email without an empty phone placeholder\n";
+                std::cout << "[ok ] project Email settings search activated and highlighted the authenticated owner field\n";
+                modal_host_->dismissAll();
+                qApp->processEvents();
+                show_profile_reference_dialog();
+                profilePage = first_top_level("profileModal");
+                require(profilePage, "My Profile did not reopen after email search");
+                show_account_information_dialog();
+                info = first_top_level("accountInformationModal");
+                usernameRow = info ? info->findChild<NativeSettingsRow*>("accountInformationUsername") : nullptr;
+                emailRow = info ? info->findChild<NativeSettingsRow*>("accountInformationEmail") : nullptr;
+                require(usernameRow && emailRow && wait_for([emailRow, this] { return emailRow->value() == qstr(args_.user); }),
+                        "Owner account editor did not reopen after email search");
                 usernameRow->click();
                 auto* usernameEditor = first_top_level("accountUsernameModal");
                 auto* usernameInput = usernameEditor ? usernameEditor->findChild<QLineEdit*>("accountUsernameInput") : nullptr;
@@ -42136,6 +43917,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }), "peer personal channel removal did not invalidate the opened profile");
                 set_details_panel_visible(false);
                 std::cout << "[ok ] desktop refreshed a peer's personal channel card and revoked its association\n";
+
                 store_.set_selected_conversation(previous);
                 conversation_->setText(qstr(previous));
                 render_store();
@@ -42177,7 +43959,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(unavailable_save && unavailable_save->isEnabled(),"production local animation preference Save unavailable");
             for(auto* check:unavailable_power->findChildren<QCheckBox*>()) require(check->isEnabled(),"production local animation option disabled");
             unavailable_power->close(); qApp->processEvents();
-            show_native_privacy_page(); auto* native_privacy=first_top_level("privacySettingsModal"); require(native_privacy,"normal-provider Privacy missing"); NativeSettingsRow* phone_privacy=nullptr; for(auto* row:native_privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone_privacy=row; require(phone_privacy && phone_privacy->value()=="Unavailable","unverified privacy was presented as enforced"); phone_privacy->click(); auto* unsupported_choice=first_top_level("settingsChoiceModal"); require(unsupported_choice,"unsupported privacy choices missing"); for(auto* action:unsupported_choice->findChildren<QPushButton*>()) if(action->text()=="Save") require(!action->isEnabled(),"unsupported normal privacy Save was enabled"); modal_host_->dismissAll();
+            show_native_privacy_page(); auto* native_privacy=first_top_level("privacySettingsModal"); require(native_privacy,"normal-provider Privacy missing"); NativeSettingsRow* phone_privacy=nullptr; for(auto* row:native_privacy->findChildren<NativeSettingsRow*>()) if(row->label()=="Phone Number") phone_privacy=row; require(phone_privacy && phone_privacy->value()=="Unavailable","unverified privacy was presented as enforced"); phone_privacy->click(); auto* unsupported_choice=first_top_level("privacyRuleModal"); require(unsupported_choice,"unsupported privacy choices missing"); for(auto* action:unsupported_choice->findChildren<QPushButton*>()) if(action->text()=="Save") require(!action->isEnabled(),"unsupported normal privacy Save was enabled"); modal_host_->dismissAll();
 
 
             require(client_->block_user("u_bob").ok, "could not seed server block for workflow");
@@ -43303,8 +45085,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     downloaded.close();
                     QString reopened_path;
                     int opened = 0;
-                    download_open_operation_ = [&](client_downloads::FileOpenAction action, QString path) {
-                        if (action == client_downloads::FileOpenAction::Open) {
+                    download_open_operation_ = [&](telegram_like::client::downloads::FileOpenAction action, QString path) {
+                        if (action == telegram_like::client::downloads::FileOpenAction::Open) {
                             reopened_path = std::move(path);
                             ++opened;
                         }
@@ -43370,7 +45152,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(history_row && history_row->isVisible(), "Advanced did not expose Downloads");
                     history_row->click();
                     auto* history_dialog = first_top_level("downloadsManagerModal");
-                    auto* history = history_dialog && download_history_page_ ? download_history_page_->pane.data() : nullptr;
+                    auto* history = history_dialog && download_manager_ ? download_manager_->view.data() : nullptr;
                     require(history, "the desktop Downloads window did not open");
                     const auto records = history->rows();
                     const auto entry = std::find_if(records.cbegin(), records.cend(), [&](const auto& row) {
@@ -43391,16 +45173,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(confirmation && confirmation->standardButton(QMessageBox::Yes),
                             "the deletion confirmation could not be reopened");
                     const auto late = QDir(destination).filePath("saved-after-confirmation.mp4");
-                    require(client_downloads::write_selected(late, contents).ok()
+                    require(telegram_like::client::downloads::write_selected(late, contents).ok()
                                 && local_download_index().record(entry->file.latest.key, late, entry->file.latest.details),
                             "could not record the later copy");
-                    refresh_download_history(download_history_page_);
+                    refresh_native_downloads_manager();
                     confirmation->standardButton(QMessageBox::Yes)->click();
                     require(wait_for([&] { return !QFileInfo::exists(downloaded.fileName()); }) && QFileInfo::exists(late),
                             "download deletion did not keep the later copy");
                     const auto cancelled_path = QDir(destination).filePath("cancelled-download.mp4");
                     save_attachment(attachment_id_for_message(qstr(queued.message_id)), cancelled_path, {},
-                                    client_downloads::SaveIntent::SaveAs, qstr(queued.message_id));
+                                    telegram_like::client::downloads::SaveIntent::SaveAs, qstr(queued.message_id));
                     const auto active = history->tasks();
                     require(active.size() == 1, "the pending TCP attachment was missing from Downloads");
                     const auto cancelled = active.front();
@@ -43425,10 +45207,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         auto* search_action = settings ? settings->findChild<QToolButton*>("settingsSearch") : nullptr;
                         require(search_action, "Settings did not expose search");
                         search_action->click();
-                        auto* input = settings->findChild<QLineEdit*>("settingsHubSearch");
-                        auto* results = settings->findChild<QListWidget*>("settingsNestedSearchResults");
+                        auto* search = first_top_level("settingsSearchModal");
+                        auto* input = search ? search->findChild<QLineEdit*>("settingsSearchInput") : nullptr;
+                        auto* results = search ? search->findChild<QListWidget*>("settingsSearchResults") : nullptr;
                         require(input && results, "Settings search did not expose advanced results");
                         input->setText(query);
+                        results->setCurrentRow(0);
                         require(results->isVisible() && results->currentItem()
                                     && results->currentItem()->text().section('\n', 0, 0) == expected_title,
                                 "Settings search did not return the expected setting");
@@ -43438,14 +45222,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         modal_host_->dismissAll();
                     };
                     open_settings_result("custom download folder", "Download path", "downloadPathModal");
-                    open_settings_result("files saved history", "Downloads", "downloadsManagerModal");
+                    open_settings_result("downloads files saved", "Downloads", "downloadsManagerModal");
                     QSettings search_settings;
-                    const auto previous_preferences = client_downloads::read_preferences(search_settings);
-                    open_settings_result("ask save destination", "Ask download path for each file", "nativeAdvancedModal");
-                    require(client_downloads::read_preferences(search_settings) == previous_preferences,
+                    const auto previous_preferences = telegram_like::client::downloads::read_preferences(search_settings);
+                    open_settings_result("ask save file", "Ask download path for each file", "nativeAdvancedModal");
+                    require(telegram_like::client::downloads::read_preferences(search_settings) == previous_preferences,
                             "locating the download preference changed it");
                     std::cout << "[ok ] desktop Settings search opened download pages without changing preferences\n";
-
 
                 }
                 std::cout << (as_file
@@ -47864,12 +49647,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 : QStringLiteral("@%1\nPublic username").arg(qstr(conversation.channel_username));
         }
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
-        return details.username.empty() ? QString() : QStringLiteral("t.me/%1\nPublic link").arg(qstr(details.username));
+        return details.username.empty() ? QString() : (details.public_link.empty() ? QStringLiteral("t.me/%1").arg(qstr(details.username)) : qstr(details.public_link))+"\nPublic link";
     }
 
     QString group_profile_link_text(const telegram_like::client::app_desktop::DesktopConversation& conversation) const {
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
-        return details.username.empty() ? QString() : QStringLiteral("t.me/%1\nPublic link").arg(qstr(details.username));
+        return details.username.empty() ? QString() : (details.public_link.empty() ? QStringLiteral("t.me/%1").arg(qstr(details.username)) : qstr(details.public_link))+"\nPublic link";
     }
 
     QString conversation_profile_summary(const telegram_like::client::app_desktop::DesktopConversation& conversation,DetailPeerKind peer_kind) const {
@@ -50131,6 +51914,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
         painter.setRenderHint(QPainter::Antialiasing);
+        if(client_) {
+            const auto photo=desktop_ui::preview_peer_photo(*client_,store_.current_user_id(),seed);
+            if(!photo.isNull()) {
+                painter.setRenderHint(QPainter::SmoothPixmapTransform); QPainterPath clip;
+                if(square) clip.addRect(QRectF(0,0,side,side)); else clip.addEllipse(QRectF(0,0,side,side)); painter.setClipPath(clip);
+                const int edge=std::min(photo.width(),photo.height()); painter.drawImage(QRectF(0,0,side,side),photo,QRectF((photo.width()-edge)/2.,(photo.height()-edge)/2.,edge,edge));
+                return pixmap;
+            }
+        }
         painter.setBrush(native_avatar_gradient(qstr(seed),QRect(0,0,side,side)));
         painter.setPen(Qt::NoPen);
         if(square)painter.drawRect(0,0,side,side);else painter.drawEllipse(0, 0, side, side);
@@ -50402,6 +52194,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (quick_reply_suggestions_ && !project_quick_reply_chat()) quick_reply_suggestions_->hide();
         if (quick_reply_suggestions_ && store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
             quick_reply_suggestions_->hide();
+        refresh_native_window_title();
         const auto restoreEmojiDock=qScopeGuard([this]{sync_emoji_dock();});
         if(native_emoji_popup_){
             if(native_emoji_actor_valid_&&!native_emoji_actor_valid_()){emoji_dock_enabled_=false;detach_emoji_selector(true);native_emoji_popup_->hide();native_emoji_popup_->deleteLater();native_emoji_popup_=nullptr;native_emoji_actor_valid_={};}
@@ -50414,7 +52207,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(scheduled_history_active() && (scheduled_owner_.lock()!=client_ || scheduled_generation_!=session_generation_ || scheduled_user_!=store_.current_user_id() || scheduled_peer_!=store_.selected_conversation_id())) leave_scheduled_history(false);
         sync_composer_conversation();
         const auto selected_id = store_.selected_conversation_id();
-        refresh_document_availability(false);
         if (selected_id != last_rendered_conversation_id_) {
             narrow_show_list_ = selected_id.empty();
             last_rendered_conversation_id_ = selected_id;
@@ -50493,6 +52285,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         messages_->setSearchHighlight(message_search_->text().trimmed(), qstr(focused_id));
         messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
         messages_->refresh();
+        refresh_document_availability();
         if(!composer_reply_target_id_.isEmpty()) { if(composer_target_loaded(composer_snapshot())) refresh_composer_reply_preview(); else hide_composer_reply_bar(); }
         request_thumbnails_for_visible_messages();
         // Header send actions use historyStatusFgTyping/windowActiveTextFg.
@@ -50546,6 +52339,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_conversation_list() {
+        refresh_archive_entries();
         sync_typing_scope(); typing_state_.removeExpired(desktop_ui::native_typing_now()); typing_sidebar_has_actions_=false;
         const auto typingTimers=qScopeGuard([this] { sync_typing_timers(); });
         const QSignalBlocker selection_guard(conversations_);
@@ -50606,6 +52400,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             item->setData(ChatTimeRole, time);
             item->setData(ChatUnreadRole, static_cast<int>(conversation.unread_count));
             item->setData(ChatAvatarSeedRole, qstr(peer_avatar_seed(conversation)));
+            if(client_) item->setData(ChatAvatarImageRole,desktop_ui::preview_peer_photo(*client_,store_.current_user_id(),peer_avatar_seed(conversation)));
             item->setData(ChatSavedMessagesRole,is_saved_messages_peer(conversation));
             item->setData(ChatPinnedRole,conversation.pinned);
             item->setData(ChatMutedRole,conversation.muted_until_ms!=0);
@@ -50624,191 +52419,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (selected_row >= 0) {
             conversations_->setCurrentRow(selected_row);
         }
-    }
-
-    QString archive_preference_prefix() const {
-        const auto identity = QJsonDocument(QJsonArray{qstr(store_.current_user_id()), qstr(store_.account_scope())})
-                                  .toJson(QJsonDocument::Compact);
-        return "window/archive/" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex())
-            + '/';
-    }
-
-    bool archive_in_main_menu() const {
-        return QSettings().value(archive_preference_prefix() + "in_main_menu", false).toBool();
-    }
-
-    void mark_archived_chats_read() {
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto account = download_owner_key();
-        if (!provider || account.isEmpty()) {
-            return;
-        }
-        const auto current = [this, provider, generation, account] {
-            return !shutting_down_ && client_ == provider && session_generation_ == generation
-                && download_owner_key() == account;
-        };
-        std::vector<std::pair<std::string, std::string>> targets;
-        constexpr std::size_t confirm_reads = 1000;
-        std::size_t unread_count = 0;
-        std::size_t unavailable = 0;
-        for (const auto& chat : store_.conversation_view()) {
-            if (!chat.archived || chat.unread_count == 0) {
-                continue;
-            }
-            unread_count = std::min(confirm_reads + 1,
-                                    unread_count + std::min<std::size_t>(confirm_reads + 1, chat.unread_count));
-            const auto message = store_.last_history_message_id(chat.conversation_id);
-            if (message.empty()) {
-                ++unavailable;
-            } else {
-                targets.emplace_back(chat.conversation_id, message);
-            }
-        }
-        if (targets.empty()) {
-            if (unavailable != 0) {
-                show_native_toast("Unread archived chats are not available yet.");
-            }
-            return;
-        }
-        if (unread_count > confirm_reads
-            && ask_confirmation(this, {}, "Are you sure you want to mark all archived chats as read?", "Mark as read")
-                != QMessageBox::Yes) {
-            return;
-        }
-        if (!current()) {
-            return;
-        }
-        std::thread([this, window = QPointer<DesktopWindow>(this), provider, current, targets = std::move(targets),
-                     unavailable] {
-            std::vector<backend::AckResult> results;
-            results.reserve(targets.size());
-            for (const auto& [peer, message] : targets) {
-                results.push_back(provider->mark_read(peer, message));
-            }
-            QMetaObject::invokeMethod(qApp, [this, window, current, targets = std::move(targets),
-                                       results = std::move(results), unavailable] {
-                if (!window || !current()) {
-                    return;
-                }
-                auto failures = unavailable;
-                bool chats_changed = false;
-                for (std::size_t i = 0; i < targets.size(); ++i) {
-                    if (!results[i].ok) {
-                        ++failures;
-                        continue;
-                    }
-                    const auto& [peer, message] = targets[i];
-                    const auto& chats = store_.conversation_view();
-                    const auto chat = std::find_if(chats.begin(), chats.end(), [&peer](const auto& candidate) {
-                        return candidate.conversation_id == peer;
-                    });
-                    if (chat != chats.end() && chat->archived && store_.last_history_message_id(peer) == message) {
-                        store_.mark_conversation_read(peer, message);
-                    } else {
-                        chats_changed = true;
-                    }
-                }
-                save_cache();
-                render_store();
-                if (failures != 0) {
-                    show_native_toast("Some archived chats could not be marked as read.");
-                } else {
-                    statusBar()->showMessage(chats_changed ? "New or updated archived chats were kept unread."
-                                                          : "Archived chats marked as read.", 3200);
-                }
-            }, Qt::QueuedConnection);
-        }).detach();
-    }
-
-    void show_archive_entry_menu(QWidget* anchor, const QPoint& position, bool from_drawer,
-                                 std::function<void()> close_origin = {}) {
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto account = download_owner_key();
-        const auto current = [this, provider, generation, account] {
-            return provider && !account.isEmpty() && !shutting_down_ && client_ == provider
-                && session_generation_ == generation && download_owner_key() == account;
-        };
-        if (!current()) {
-            return;
-        }
-        QMenu menu(this);
-        menu.setObjectName(from_drawer ? "drawerArchiveContextMenu" : "archiveListContextMenu");
-        configure_native_icon_menu(&menu);
-        const bool in_menu = archive_in_main_menu();
-        if (!in_menu) {
-            const auto key = archive_preference_prefix() + "collapsed";
-            const bool collapsed = QSettings().value(key, false).toBool();
-            auto* toggle = menu.addAction(collapsed ? "Expand" : "Collapse", [this, current, key, collapsed] {
-                if (!current()) {
-                    return;
-                }
-                QSettings settings;
-                const auto previous = settings.value(key);
-                settings.setValue(key, !collapsed);
-                settings.sync();
-                if (settings.status() != QSettings::NoError) {
-                    if (previous.isValid()) {
-                        settings.setValue(key, previous);
-                    } else {
-                        settings.remove(key);
-                    }
-                    show_native_toast("The archive preference could not be saved.");
-                    return;
-                }
-                refresh_sidebar_folder_tabs();
-            });
-            toggle->setObjectName("archiveToggleCollapsed");
-        }
-        menu.addAction(in_menu ? "Move to chat list" : "Move to main menu", [this, current, close_origin, in_menu] {
-            if (!current()) {
-                return;
-            }
-            QSettings settings;
-            const auto key = archive_preference_prefix() + "in_main_menu";
-            const auto previous = settings.value(key);
-            settings.setValue(key, !in_menu);
-            settings.sync();
-            if (settings.status() != QSettings::NoError) {
-                if (previous.isValid()) {
-                    settings.setValue(key, previous);
-                } else {
-                    settings.remove(key);
-                }
-                show_native_toast("The archive preference could not be saved.");
-                return;
-            }
-            if (close_origin) {
-                close_origin();
-            }
-            refresh_sidebar_folder_tabs();
-        });
-        const auto& chats = store_.conversation_view();
-        if (std::any_of(chats.begin(), chats.end(), [](const auto& chat) {
-                return chat.archived && chat.unread_count > 0;
-            })) {
-            menu.addAction("Mark as read", [this, current, close_origin] {
-                if (!current()) {
-                    return;
-                }
-                if (close_origin) {
-                    close_origin();
-                }
-                mark_archived_chats_read();
-            });
-        }
-        menu.addSeparator();
-        menu.addAction("Archive Settings", [this, current, close_origin] {
-            if (!current()) {
-                return;
-            }
-            if (close_origin) {
-                close_origin();
-            }
-            show_archive_settings_dialog();
-        });
-        menu.exec(anchor->mapToGlobal(position));
     }
 
     void set_sidebar_folder(SidebarFolder folder) {
@@ -50834,22 +52444,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void refresh_sidebar_folder_counts() {
+        refresh_archive_entries();
         const auto counts = sidebar_folder_counts();
         set_sidebar_folder_tab_text(sidebar_all_tab_, QStringLiteral("All"), counts.all, true);
         set_sidebar_folder_tab_text(sidebar_unread_tab_, QStringLiteral("Unread"), counts.unread);
         set_sidebar_folder_tab_text(sidebar_pinned_tab_, QStringLiteral("Pinned"), counts.pinned);
         set_sidebar_folder_tab_text(sidebar_archived_tab_, QStringLiteral("Archived"), counts.archived);
-        if (sidebar_archive_entry_) {
-            const bool inside_archive = sidebar_folder_ == SidebarFolder::Archived && selected_native_folder_.isEmpty();
-            const bool collapsed = !inside_archive
-                && QSettings().value(archive_preference_prefix() + "collapsed", false).toBool();
-            sidebar_archive_entry_->setFixedHeight(collapsed ? 37 : tdstyle::kDialogsRowHeight);
-            sidebar_archive_entry_->setAccessibleDescription(collapsed ? "Collapsed" : "Expanded");
-            sidebar_archive_entry_->setText(inside_archive ? "Back to Chats" : "Archived Chats");
-            sidebar_archive_entry_->setVisible(inside_archive ||
-                (counts.archived > 0 && sidebar_folder_ == SidebarFolder::All && selected_native_folder_.isEmpty()
-                 && !archive_in_main_menu()));
-        }
     }
 
     bool conversation_matches_sidebar_folder(
@@ -51624,7 +53224,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool scheduled=scheduled_history_active(); const auto key=qstr(store_.selected_conversation_id());
         auto it=compose_stashes(scheduled).constFind(key); if(it==compose_stashes(scheduled).cend() || it->sending) return;
         const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto user=store_.current_user_id();
-        const auto valid=[this,provider,generation,user,key,scheduled,scope] { const auto& map=compose_stashes(scheduled); const auto item=map.constFind(key); return provider==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && key==qstr(store_.selected_conversation_id()) && scheduled==scheduled_history_active() && compose_stash_allowed() && item!=map.cend() && !item->sending; };
+        const auto identity=it->identity;
+        const auto valid=[this,provider,generation,user,key,scheduled,scope,identity] { const auto& map=compose_stashes(scheduled); const auto item=map.constFind(key); return provider==client_ && generation==session_generation_ && scope==store_.account_scope() && user==store_.current_user_id() && key==qstr(store_.selected_conversation_id()) && scheduled==scheduled_history_active() && compose_stash_allowed() && item!=map.cend() && item->identity==identity && !item->sending; };
         auto* menu=new QMenu(this); menu->setObjectName("composeStashMenu"); menu->setAttribute(Qt::WA_DeleteOnClose); menu->setAttribute(Qt::WA_NoMouseReplay); configure_telegram_menu(menu);
         add_peer_menu_action(menu,"Delete","delete",[this,valid,key,scheduled] { if(valid()) { compose_stashes(scheduled).remove(key); refresh_compose_stash(); } });
         const bool reminder=is_saved_messages_peer(*store_.selected_conversation());
@@ -52210,7 +53811,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if(composer_forward_options_>0) title="Sender names removed";
             if(composer_forward_options_==2 && composer_forward_targets_.size()<=1) {
-                for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_ && !message.attachment_id.empty()) preview=message.inline_mime().rfind("image/",0)==0 ? "Photo" : !message.filename.empty() ? qstr(message.filename) : "Attachment";
+                for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_ && !message.attachment_id.empty()) preview=client_presentation::message_media_summary(message,true).value_or(message.inline_mime().rfind("image/",0)==0 ? "Photo" : !message.filename.empty() ? qstr(message.filename) : "Attachment");
             }
             preview.replace('\n',' '); composer_reply_preview_->setPreview("Forward",title,preview,thumbnail); return;
         }
@@ -52221,6 +53822,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if(title=="Unknown user" && !is_group_detail_kind(kind) && kind!=DetailPeerKind::BroadcastChannel && qstr(message.sender_user_id)==peer_user_id_for(*peer)) title=peer_display_title(*peer);
             }
             preview=message.deleted ? QStringLiteral("Deleted message") : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : !message.attachment_id.empty() ? (message.inline_mime().starts_with("image/") ? QStringLiteral("Photo") : QStringLiteral("Attachment")) : QStringLiteral("Message");
+            if(composer_reply_mode_!="Edit")if(const auto summary=client_presentation::message_media_summary(message))preview=*summary;
             if(composer_reply_mode_!="Edit" && message.formatting.has_spoilers()) preview=QStringLiteral("Spoiler");
             preview.replace('\n',' '); if(!message.attachment_id.empty()) thumbnail=thumbnail_cache_.value(qstr(message.attachment_id)); break;
         }
@@ -52302,6 +53904,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto state=std::make_shared<State>(); auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0); auto* heading=new NativeSettingsTitle("New Checklist"); heading->setFixedHeight(48); heading->setContentsMargins(24,0,24,0); root->addWidget(heading);
         auto* scroll=new NativeSettingsScrollArea(dialog); scroll->setObjectName("checklistScroll"); scroll->setSolidBoxScroll(); scroll->setWidgetResizable(true); root->addWidget(scroll,1); auto* content=new QWidget(); auto* body=new QVBoxLayout(content); body->setContentsMargins(0,0,0,0); body->setSpacing(0); body->setSizeConstraint(QLayout::SetMinAndMaxSize); scroll->setWidget(content);
         ensure_modal_host();auto* emojiSelector=new NativePollEmojiSelector(dialog,modal_host_,[this,page=QPointer<NativePollDialog>(dialog),valid]{return page&&valid()&&modal_host_&&modal_host_->activeDialog()==page;},[this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;},[this](const QString& token){remember_recent_composer_token(token);});
+        emojiSelector->setKeywordSearchProvider(native_emoji_keyword_provider());
         const auto emojiButton=[dialog,emojiSelector](NativePollInput* field,QWidget* parent) { auto* emoji=new NativeFieldEmojiToggle(parent); emoji->setObjectName("checklistEmoji"); emoji->setFixedSize(30,30); emoji->setIconSize(QSize(24,24)); emoji->setAccessibleName("Add emoji"); emoji->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); field->setEmojiButton(emoji); emojiSelector->bind(field,emoji); return emoji; };
         const auto warning=[](QLabel* label,int remaining,int threshold) { label->setText((remaining<0 ? QString(QChar(0x2212)) : QString())+QString::number(std::abs(remaining))); label->setStyleSheet(QString("background:transparent;font-size:13px;color:%1;").arg(native_resolved_color(remaining<0 ? "boxTextFgError" : "windowSubTextFg",Qt::gray).name())); label->adjustSize(); label->setVisible(remaining<threshold); };
         auto* titleWrap=new NativePollFieldRow(); auto* titleLayout=new QHBoxLayout(titleWrap); titleLayout->setContentsMargins(22,5,52,5); auto* title=new NativePollInput("Title",32,36,120); title->setObjectName("checklistTitle"); titleLayout->addWidget(title); auto* titleEmoji=emojiButton(title,titleWrap); auto* titleCount=new QLabel(titleWrap); titleCount->setObjectName("checklistTitleRemaining"); title->changed=[title,titleCount,titleWrap,warning] { warning(titleCount,32-title->toPlainText().size(),12); titleCount->move(titleWrap->width()-58-titleCount->width(),4); }; titleWrap->resized=[title,titleEmoji,titleCount,titleWrap] { titleEmoji->move(title->geometry().right()+13,title->y()-1); titleEmoji->raise(); titleCount->move(titleWrap->width()-58-titleCount->width(),4); }; title->changed(); body->addWidget(titleWrap);
@@ -52908,6 +54511,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto section=[body](const QString& text,int bottom=9) { auto* wrap=new QWidget(); auto* row=new QHBoxLayout(wrap); row->setContentsMargins(22,7,10,bottom); row->setSpacing(0); auto* label=new QLabel(text); QFont font("Open Sans"); font.setPixelSize(14); font.setWeight(QFont::DemiBold); label->setFont(font); label->setStyleSheet(QString("background:transparent;color:%1;").arg(native_resolved_color("windowActiveTextFg",QColor("#168acd")).name())); row->addWidget(label); body->addWidget(wrap); return wrap; };
         auto* questionTitle=section("Question"); auto* questionCount=new QLabel(questionTitle); questionCount->setObjectName("pollQuestionRemaining"); questionCount->hide();
         ensure_modal_host();auto* emojiSelector=new NativePollEmojiSelector(dialog,modal_host_,[this,page=QPointer<NativePollDialog>(dialog),valid]{return page&&valid()&&modal_host_&&modal_host_->activeDialog()==page;},[this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;},[this](const QString& token){remember_recent_composer_token(token);});
+        emojiSelector->setKeywordSearchProvider(native_emoji_keyword_provider());
         const auto fieldRow=[this,body,dialog,state,emojiSelector,valid,mediaValid](const QString& placeholder,int limit,const QString& name,bool media) {
             auto* wrap=new NativePollFieldRow(); auto* row=new QHBoxLayout(wrap); row->setContentsMargins(22,5,media ? 11 : 52,5); row->setSpacing(0); auto* field=new NativePollInput(placeholder,limit); field->setObjectName(name);field->setQuoteObjectsEnabled(true); if(media) field->setFieldMargins(0,4,57,4); row->addWidget(field);
             auto* emoji=new NativeFieldEmojiToggle(wrap); emoji->setObjectName(name+"Emoji"); emoji->setFixedSize(30,30); emoji->setIconSize(QSize(24,24)); emoji->setAccessibleName("Add emoji"); emoji->setStyleSheet("QToolButton {background:transparent;border:none;padding:0;}"); field->setEmojiButton(emoji); emojiSelector->bind(field,emoji);
@@ -53161,21 +54765,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return repeat;
     }
 
-    void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={},std::function<bool(qint64,bool,int)> media_commit={},std::function<bool()> media_valid={}) {
-        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && !media_commit && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
+    void show_schedule_message_dialog(bool stash=false,QPointer<NativeSendFilesDialog> files={},std::function<bool(qint64,bool,int)> mediaCommit={},std::function<bool()> mediaValid={}) {
+        const auto* peer=store_.selected_conversation(); if(!peer || !client_ || (!stash && !files && !mediaCommit && composer_->text().trimmed().isEmpty()) || selected_peer_read_only()) return;
         if(stash && !compose_stash_allowed()) return;
         if(files && (files->preparing() || (files->contextValid && !files->contextValid()))) return;
-        const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : media_commit ? "scheduleMediaModal" : "scheduleMessageModal";
+        const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : mediaCommit ? "scheduleMediaModal" : "scheduleMessageModal";
         const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto key=qstr(store_.selected_conversation_id()); const bool scheduled=scheduled_history_active();
         if(auto* existing=first_top_level(name)) { existing->raise(); return; }
         request_header_account_features(); const bool reminder=is_saved_messages_peer(*peer),premium=header_premium_.value_or(false);
-        auto* dialog=make_native_date_time_dialog(name,reminder ? "Remind me on..." : "Send this message on...","Schedule",files && files->scheduleDraft()>QDateTime::currentMSecsSinceEpoch()+10000 ? files->scheduleDraft() : QDateTime::currentMSecsSinceEpoch()+600000);
-        if (media_valid) {
-            const auto previous = dialog->contextValid;
-            dialog->contextValid = [previous, media_valid] {
-                return (!previous || previous()) && media_valid();
-            };
-        }
+        qint64 initial=files&&files->scheduleDraft()>QDateTime::currentMSecsSinceEpoch()+10000?files->scheduleDraft():QDateTime::currentMSecsSinceEpoch()+600000;
+        std::shared_ptr<const char> stashIdentity;
+        if(stash){const auto& entries=compose_stashes(scheduled);const auto entry=entries.constFind(key);if(entry==entries.cend()||entry->sending)return;stashIdentity=entry->identity;if(!entry->files.empty()&&entry->files.front().schedule_draft_ms>QDateTime::currentMSecsSinceEpoch()+10000)initial=entry->files.front().schedule_draft_ms;}
+        auto* dialog=make_native_date_time_dialog(name,reminder ? "Remind me on..." : "Send this message on...","Schedule",initial);
+        if(stash){const auto previous=dialog->contextValid;dialog->contextValid=[this,previous,stashIdentity,key,scheduled]{if(previous&&!previous())return false;const auto& entries=compose_stashes(scheduled);const auto entry=entries.constFind(key);return entry!=entries.cend()&&entry->identity==stashIdentity&&!entry->sending;};}
+        if(mediaValid){const auto previous=dialog->contextValid;dialog->contextValid=[previous,mediaValid]{return (!previous||previous())&&mediaValid();};}
         if(files) { const auto current=dialog->contextValid; dialog->contextValid=[current,files] { return files && (!current || current()) && (!files->contextValid || files->contextValid()); }; connect(files,&QDialog::finished,dialog,&QDialog::reject); }
         auto* repeat = add_schedule_repeat_row(dialog, premium);
         if (files && !files->files().empty()) repeat->setValue(files->files()[0].schedule_repeat);
@@ -53187,16 +54790,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         }
         const auto forcedSilent=std::make_shared<bool>(false);
-        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files,media_commit](qint64 time) {
+        dialog->commit=[this,page=QPointer<NativeDateTimeDialog>(dialog),repeat=QPointer<NativeScheduleRepeatRow>(repeat),forcedSilent,stash,provider,generation,scope,key,scheduled,files,mediaCommit](qint64 time) {
             if(!page || !repeat || (page->contextValid && !page->contextValid())) return false;
             if(stash && (provider!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || key!=qstr(store_.selected_conversation_id()) || scheduled!=scheduled_history_active() || !compose_stash_allowed())) return false;
-            if (media_commit) {
-                const bool silent = std::exchange(*forcedSilent, false)
-                    || bool(page->submitModifiers() & Qt::ControlModifier)
-                    || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
-                return media_commit(time, silent, repeat->value());
-            }
-            if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); if (uses_project_backend()) { files->send->click(); return files && !files->isVisible(); } show_native_toast("Scheduling attachments isn't available for this account yet. Your files and selected time have been kept.",page); return false; }
+            if(mediaCommit){const bool silent=std::exchange(*forcedSilent,false)||bool(page->submitModifiers()&Qt::ControlModifier)||bool(QApplication::keyboardModifiers()&Qt::ControlModifier);return mediaCommit(time,silent,repeat->value());}
+            if(files) { const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier); files->setScheduleDraft(time,repeat->value(),silent); files->send->click(); const bool accepted=files && !files->isVisible(); if(!accepted && page && page->isVisible()) show_native_toast("These files could not be scheduled. Your files and selected time have been kept.",page); return accepted; }
             const bool silent=std::exchange(*forcedSilent,false) || bool(page->submitModifiers() & Qt::ControlModifier) || bool(QApplication::keyboardModifiers() & Qt::ControlModifier);
             const int period = repeat->value();
             if (period != 0) {
@@ -54582,7 +56180,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(title && page->canArchiveAll()) add_peer_menu_action(menu,"Pack into ZIP archive","archive",[this,page,valid] { if(valid()) page->packArchive(page->archivableIndices(),desktop_attachment_limit()); });
         if(title && page->hasArchives()) add_peer_menu_action(menu,"Unpack archive","unarchive",[page,valid] { if(valid()) page->unpackArchives(); });
         const auto* peer=store_.selected_conversation(); const bool reminder=peer && is_saved_messages_peer(*peer),service=current_conversation_is_service();
-        if(!service && !reminder) add_peer_menu_action(menu,"Send without sound","mute",[this,page,valid] { if(valid()) { const auto first=page->files().front(); page->setScheduleDraft(first.schedule_draft_ms,first.schedule_repeat,true); if (uses_project_backend()) { page->send->click(); return; } show_native_toast("Sending attachments without sound isn't available for this account yet. Your files have been kept.",page); } });
+        if(!service && !reminder) add_peer_menu_action(menu,"Send without sound","mute",[this,page,valid] { if(valid()) { const auto first=page->files().front(); page->setScheduleDraft(first.schedule_draft_ms,first.schedule_repeat,true); page->send->click(); } });
         const bool hasTtl=std::any_of(page->files().begin(),page->files().end(),[](const auto& file) { return !file.as_document && file.ttl_seconds>0; });
         if(!service && !hasTtl) add_peer_menu_action(menu,reminder?"Set a reminder":"Schedule message","send_schedule",[this,page,valid] { if(valid()) show_schedule_message_dialog(false,page); });
         if((page->highQualityOption() || page->hasSpoilerOption() || page->captionPlacementOption()) && !menu->actions().isEmpty()) menu->addSeparator();
@@ -54677,7 +56275,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return false;
             }
             if(!telegram_like::client::backend::valid_message_send_options(options) || (options.scheduled_at_ms>0 && options.scheduled_at_ms<=QDateTime::currentMSecsSinceEpoch()) || std::any_of(files.begin(),files.end(),[&](const auto& file){return file.schedule_repeat!=options.schedule_repeat_period || file.silent_draft!=options.silent || file.schedule_draft_ms!=options.scheduled_at_ms;})) { show_native_toast("These attachment send options aren't available. Your files and selected time have been kept.",page); return false; }
-            if(!live && !options.is_default()) { show_native_toast("Media send options are unavailable. Your files and selected time have been kept.",page); return false; }
+            if(!live && !options.is_default() && !client_->capabilities().attachment_send_options) { show_native_toast("Media send options are unavailable. Your files and selected time have been kept.",page); return false; }
             const auto caption_state = live ? page->captionField()->editor()->appliedRichState() : NativeRichTextState{};
             const auto restore_failed = [this, valid, options, caption_state](std::vector<PreparedDesktopFile> failed, QString caption) {
                 if (!valid() || failed.empty() || options.scheduled_at_ms <= 0) return;
@@ -54758,7 +56356,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); auto* save=new NativeBoxButton("Save"); save->setObjectName("editFileCaptionSave"); for(auto* button:{cancel,save}) { button->setProperty("nativeCallFooter",true); style_native_box_button(button); button->setFixedHeight(34); button->setAutoDefault(false); actions->addWidget(button); } layout->addLayout(actions);
                 const auto commit=[page,target,valid,box,field] { const int index=target(); if(index<0) { box->reject(); return; } if(!page || !valid() || index>=int(page->files().size())) { box->reject(); return; } page->setFileCaption(index,field->editor()->richState()); box->accept(); };
                 connect(save,&QPushButton::clicked,box,commit); connect(cancel,&QPushButton::clicked,box,&QDialog::reject); field->setSubmitHandler(commit); connect(page,&QDialog::finished,box,&QDialog::reject); field->setHeightChangedCallback([box,layout] { layout->invalidate(); layout->activate(); box->resize(320,layout->sizeHint().height()); });
-                field->setEmojiFocusFade(true);ensure_modal_host();auto* anchor=field->emojiButton();auto* panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);panel->setObjectName("editCaptionEmojiPanel");panel->setEmbedded(true);panel->setHoverEnabled(true);panel->setFieldAnchor(anchor,NativeEmojiPanel::FieldPlacement::Automatic,true);
+                field->setEmojiFocusFade(true);ensure_modal_host();auto* anchor=field->emojiButton();auto* panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);panel->setKeywordSearchProvider(native_emoji_keyword_provider());panel->setObjectName("editCaptionEmojiPanel");panel->setEmbedded(true);panel->setHoverEnabled(true);panel->setFieldAnchor(anchor,NativeEmojiPanel::FieldPlacement::Automatic,true);
                 const auto caption_context=[this,box=QPointer<QDialog>(box),page,editor=QPointer<NativeTaggedTextEdit>(field->editor()),valid] {return box&&page&&editor&&box->isVisible()&&editor->isVisible()&&editor->isEnabled()&&valid()&&modal_host_&&modal_host_->activeDialog()==box;};
                 panel->setSelectionGuard(caption_context);panel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
                 connect(box,&QDialog::finished,panel,&QWidget::hide);connect(box,&QObject::destroyed,panel,&QObject::deleteLater);
@@ -54777,7 +56375,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             } menu->popup(QCursor::pos());
         };
         auto* caption_editor=page->captionField()->editor();auto* caption_anchor=page->captionField()->emojiButton();
-        auto* caption_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);caption_panel->setObjectName("sendFilesEmojiPanel");caption_panel->setEmbedded(true);caption_panel->setHoverEnabled(true);caption_panel->setFieldAnchor(caption_anchor,NativeEmojiPanel::FieldPlacement::Above);
+        auto* caption_panel=new NativeEmojiPanel(modal_host_,NativeEmojiPanel::Mode::EmojiOnly);caption_panel->setKeywordSearchProvider(native_emoji_keyword_provider());caption_panel->setObjectName("sendFilesEmojiPanel");caption_panel->setEmbedded(true);caption_panel->setHoverEnabled(true);caption_panel->setFieldAnchor(caption_anchor,NativeEmojiPanel::FieldPlacement::Above);
         const auto caption_context=[this,page=QPointer<NativeSendFilesDialog>(page),editor=QPointer<NativeTaggedTextEdit>(caption_editor),anchor=QPointer<QToolButton>(caption_anchor),valid] {return page&&editor&&anchor&&page->isVisible()&&editor->isVisible()&&editor->isEnabled()&&anchor->isVisible()&&anchor->isEnabled()&&valid()&&modal_host_&&modal_host_->activeDialog()==page;};
         caption_panel->setSelectionGuard(caption_context);caption_panel->setRecentTokensProvider([this]{QStringList recent;for(const auto& token:recent_composer_tokens_)if(!token.startsWith('['))recent.push_back(token);return recent;});
         connect(page,&QDialog::finished,caption_panel,&QWidget::hide);connect(page,&QObject::destroyed,caption_panel,&QObject::deleteLater);
@@ -54796,38 +56394,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool upload_prepared_attachments(const std::vector<PreparedDesktopFile>& files,const QString& captionText,const std::string& conversation,const std::function<void(std::vector<PreparedDesktopFile>,QString)>& completed={},const telegram_like::client::backend::MessageSendOptions& options={},const NativeRichTextState& captionState={}) {
         if(!client_ || files.empty()) return false;
         const bool live = uses_project_backend();
-        if(!telegram_like::client::backend::valid_message_send_options(options)||(!live&&!options.is_default())){show_native_toast("Media send options are unavailable. Your files have been kept.");return false;}
+        if(!telegram_like::client::backend::valid_message_send_options(options)||(!live&&!options.is_default()&&!client_->capabilities().attachment_send_options)){show_native_toast("Media send options are unavailable. Your files have been kept.");return false;}
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id();
         const auto remaining=std::make_shared<std::vector<PreparedDesktopFile>>(); const auto retainedCaption=std::make_shared<QString>(captionText); const auto outstanding=std::make_shared<int>(int(files.size()));
-        namespace media = ::telegram_like::client::media;
-        std::vector<std::optional<media::DocumentMedia>> document_media(files.size());
-        if (owner->capabilities().document_media_upload) {
-            for (size_t i = 0; i < files.size(); ++i) {
-                const auto& file = files[i];
-                if (file.as_document && prepared_desktop_compressible_media(file)) {
-                    document_media[i] = media::DocumentMedia{media::DocumentMediaKind::File};
-                } else if (file.document_media && media::valid_document_media_for_mime(*file.document_media, str(file.mime))) {
-                    document_media[i] = file.document_media;
-                } else if (file.mime.startsWith("audio/")) {
-                    document_media[i] = media::DocumentMedia{media::DocumentMediaKind::Music};
-                } else if (file.video_gifv && !file.as_document && file.mime == "video/mp4") {
-                    document_media[i] = media::normalized_document_media(media::DocumentMedia{
-                        media::DocumentMediaKind::Animation, file.dimensions.width(),
+        std::vector<std::optional<client_media::DocumentMedia>> documentMedia;
+        documentMedia.reserve(files.size());
+        for (const auto& file : files) {
+            std::optional<client_media::DocumentMedia> media;
+            if (owner->capabilities().document_media_upload && file.as_document
+                && prepared_desktop_compressible_media(file)) {
+                media = client_media::DocumentMedia{client_media::DocumentMediaKind::File};
+            } else if (owner->capabilities().document_media_upload) {
+                const auto mime = str(file.mime);
+                if (file.document_media && client_media::valid_document_media_for_mime(*file.document_media, mime)) {
+                    media = file.document_media;
+                } else if (mime.starts_with("audio/")) {
+                    media = client_media::DocumentMedia{client_media::DocumentMediaKind::Music};
+                } else if (file.video_gifv && !file.as_document && mime == "video/mp4") {
+                    media = client_media::normalized_document_media(client_media::DocumentMedia{
+                        client_media::DocumentMediaKind::Animation, file.dimensions.width(),
                         file.dimensions.height(), file.video_duration, std::nullopt});
                 }
             }
+            documentMedia.push_back(media);
         }
         std::vector<std::string> pending;
         for(int i=0;i<int(files.size());++i) {
             if (live && options.scheduled_at_ms > 0) { pending.emplace_back(); continue; }
-            pending.push_back(store_.add_pending_attachment_message(conversation,i+1==int(files.size()) ? str(captionText) : str(files[i].caption),str(files[i].name),str(files[i].mime),files[i].content.size(),0,document_media[i],options));
+            pending.push_back(store_.add_pending_attachment_message(conversation,i+1==int(files.size()) ? str(captionText) : str(files[i].caption),str(files[i].name),str(files[i].mime),files[i].content.size(),0,documentMedia[i],options));
         }
         attachment_uploads_+=int(files.size()); save_cache(); render_store(); send_->setEnabled(false); attach_->setEnabled(false);
         if(store_.selected_conversation_id()==conversation)messages_->scrollToBottom();
+        for(int i=0;i<int(files.size());++i)if(client_media::is_sticker(documentMedia[i],str(files[i].mime))&&!files[i].thumbnail.isNull())messages_->set_sticker_frame(qstr(pending[i]),"pending",*documentMedia[i],QPixmap::fromImage(files[i].thumbnail),{});
 
         // One worker preserves the selected document order. Every item retains
         // its own pending/failed row and acknowledges only its own upload.
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,scope,user,conversation,files,captionText,pending,document_media,completed,remaining,retainedCaption,outstanding,options,captionState,live] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,scope,user,conversation,files,captionText,pending,documentMedia,completed,remaining,retainedCaption,outstanding,options,captionState,live] {
             for(int i=0;i<int(files.size());++i) {
                 const auto& file=files[i]; QString readError; const auto bytes=file.content.read(&readError); const std::string content(bytes.constData(),static_cast<size_t>(bytes.size())); const auto caption=i+1==int(files.size()) ? str(captionText) : str(file.caption);
                 const auto progress=[this,guard,owner,generation,scope,user](size_t uploaded,size_t total) {
@@ -54838,15 +56440,21 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const auto rich = i+1==int(files.size()) ? captionState
                         : desktop_ui::native_apply_typed_markdown(NativeSendFilesDialog::fileCaptionState(file));
                     const auto formatting = project_text_formatting(rich);
-                    const auto* attributes = document_media[i] ? &*document_media[i] : nullptr;
-                    if (attributes || !options.is_default() || !formatting.empty()) {
+                    if (!options.is_default() || !formatting.empty()) {
                         result=owner->send_configured_attachment(conversation,rich.text.isEmpty() ? caption : str(rich.text),
-                            str(file.name),str(file.mime),content,options,formatting,progress,256 * 1024,attributes);
+                            str(file.name),str(file.mime),content,options,formatting,progress,256 * 1024,
+                            documentMedia[i] ? &*documentMedia[i] : nullptr);
+                    } else if (documentMedia[i]) {
+                        result = content.size()>1024*1024
+                            ? owner->send_attachment_chunked_with_document_media(conversation,caption,str(file.name),str(file.mime),content,*documentMedia[i],progress)
+                            : owner->send_attachment_with_document_media(conversation,caption,str(file.name),str(file.mime),content,*documentMedia[i]);
                     } else {
                         result = content.size()>1024*1024 ? owner->send_attachment_chunked(conversation,caption,str(file.name),str(file.mime),content,progress)
                             : owner->send_attachment(conversation,caption,str(file.name),str(file.mime),content);
                     }
                 }
+                else if(!options.is_default())result=content.size()>1024*1024?owner->send_attachment_chunked_with_options(conversation,caption,str(file.name),str(file.mime),content,options,documentMedia[i],progress):owner->send_attachment_with_options(conversation,caption,str(file.name),str(file.mime),content,options,documentMedia[i]);
+                else if(documentMedia[i])result=content.size()>1024*1024?owner->send_attachment_chunked_with_document_media(conversation,caption,str(file.name),str(file.mime),content,*documentMedia[i],progress):owner->send_attachment_with_document_media(conversation,caption,str(file.name),str(file.mime),content,*documentMedia[i]);
                 else result=content.size()>1024*1024 ? owner->send_attachment_chunked(conversation,caption,str(file.name),str(file.mime),content,progress) : owner->send_attachment(conversation,caption,str(file.name),str(file.mime),content);
                 QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,scope,user,conversation,id=pending[i],result,file,completed,remaining,retainedCaption,outstanding,last=i+1==int(files.size())] {
                     if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) return;
@@ -54903,16 +56511,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool restricted=preview_content_sharing_disabled(source);
         std::vector<NativePhotoViewerItem> items; int selected=-1;
         for(const auto& message:peer->messages) {
-            if(message.deleted || message.scheduled || message.delivery_state=="pending" || message.delivery_state=="failed" || message.attachment_id.empty() || (message.inline_mime().rfind("image/",0)!=0&&message.inline_mime().rfind("video/",0)!=0)) continue;
+            if(message.deleted || message.scheduled || message.delivery_state=="pending" || message.delivery_state=="failed" || message.attachment_id.empty() || (message.inline_mime().rfind("image/",0)!=0&&message.inline_mime().rfind("video/",0)!=0&&!client_media::is_animation(message.document_media,message.mime_type))) continue;
             if(qstr(message.message_id)==messageId) selected=int(items.size());
             const auto sender=sender_names_.value(qstr(message.sender_user_id),qstr(message.sender_user_id));
             const auto date=message.created_at_ms>0 ? native_photo_date(QDateTime::fromMSecsSinceEpoch(message.created_at_ms)) : QString();
             const bool own=message.sender_user_id==store_.current_user_id();
             const bool restrictedDelete=peer->peer_kind=="channel" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
-            const bool gif = client_media::is_gifv(message.document_media, message.mime_type)
-                || (client_media::is_animation(message.document_media, message.mime_type)
-                    && gif_preview_infos_.value(qstr(message.attachment_id)).kind != 0);
-            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,!gif&&message.inline_mime().rfind("video/",0)==0,gif});
+            items.push_back({qstr(message.message_id),qstr(message.attachment_id),qstr(message.filename),sender,date,qstr(message.text),QImage(),!restricted,own || !restrictedDelete,qstr(message.sender_user_id),NativePhotoContext::Message,message.inline_mime().rfind("video/",0)==0&&!client_media::is_animation(message.document_media,message.mime_type),client_media::is_animation(message.document_media,message.mime_type)&&((message.document_media&&message.document_media->kind==client_media::DocumentMediaKind::Animation)||gif_preview_infos_.value(qstr(message.attachment_id)).kind!=0)});
         }
         if(selected<0) return false;
         if(photo_viewer_) photo_viewer_->close();
@@ -54964,46 +56569,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
             const auto item=*page->currentItem();const auto cached=page->videoAsset();
             const auto filename=QFileInfo(item.filename).fileName();
-            const auto path=QFileDialog::getSaveFileName(page,"Save As...",filename.isEmpty() ? "photo.png" : filename);
-            if(!path.isEmpty()&&valid()){
-                if(item.video){if(!page->currentItem()||page->currentItem()->id!=item.id)return;if(cached){if(page->videoAsset()!=cached)return;QString error;if(!desktop_ui::native_save_story_video(*cached,path,&error))show_native_toast(error,page);}else save_attachment(item.attachment,path,source);}
-                else save_attachment(item.attachment, path, source, client_downloads::SaveIntent::SaveAs, item.id);
+            const auto path=choose_viewer_save_path(page,filename.isEmpty()?QStringLiteral("photo.png"):filename);
+            if(!path.isEmpty()&&valid()&&page->currentItem()&&page->currentItem()->id==item.id){
+                if(item.video){if(!page->currentItem()||page->currentItem()->id!=item.id)return;if(cached){if(page->videoAsset()!=cached)return;QString error;const auto bytes=cached->content.read(&error);if(!error.isEmpty()){show_native_toast(error,page);return;}const auto written=telegram_like::client::downloads::write_selected(path,bytes);if(!written.ok())show_native_toast(written.error,page);else record_saved_download(written.path,qstr(source),item.attachment,item.id,item.filename,{},QDateTime::currentMSecsSinceEpoch());}else save_attachment(item.attachment,path,source,telegram_like::client::downloads::SaveIntent::SaveAs,item.id);}
+                else save_attachment(item.attachment,path,source,telegram_like::client::downloads::SaveIntent::SaveAs,item.id);
             }
         };
-        viewer->downloadRequested = [this, page, valid, source](int index) {
-            if (!valid() || !page->currentItem() || !page->currentItem()->canSave) {
-                return;
+        viewer->downloadRequested=[this,page,valid,source](int index){
+            if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;
+            namespace policy=telegram_like::client::downloads;QSettings settings;const auto preferences=policy::read_preferences(settings);
+            if(preferences.ask_path){if(page->saveRequested)page->saveRequested(index);return;}
+            const auto item=*page->currentItem();const auto cached=page->videoAsset();
+            if(item.video&&cached){
+                QString error;const auto bytes=cached->content.read(&error);if(!valid()||!page->currentItem()||page->currentItem()->id!=item.id||page->videoAsset()!=cached)return;
+                if(!error.isEmpty()){show_native_toast("Could not read this video.",page);return;}
+                const auto result=policy::write_download(configured_download_directory(preferences),item.filename,bytes);
+                if(!result.ok())show_native_toast("Could not save this video.",page);else{record_saved_download(result.path,qstr(source),item.attachment,item.id,item.filename,{},QDateTime::currentMSecsSinceEpoch());statusBar()->showMessage("Attachment saved");}
+            }else{
+                std::function<void(QString)> saved;
+                if(!item.video&&!item.gif)saved=[this,page,valid,id=item.id,attachment=item.attachment](QString path){
+                    const auto current=[page,valid,id,attachment]{return page&&valid()&&page->currentItem()&&page->currentItem()->id==id&&page->currentItem()->attachment==attachment&&page->currentItem()->canSave;};
+                    if(current())show_image_saved_feedback(path,page,current);
+                };
+                save_attachment(item.attachment,{},source,policy::SaveIntent::Download,item.id,std::move(saved));
             }
-            QSettings settings;
-            const auto preferences = client_downloads::read_preferences(settings);
-            if (preferences.ask_path) {
-                page->saveRequested(index);
-                return;
-            }
-            const auto item = *page->currentItem();
-            const auto cached = page->videoAsset();
-            if (!item.video || !cached) {
-                save_attachment(item.attachment, {}, source, client_downloads::SaveIntent::Download, item.id);
-                return;
-            }
-            QString error;
-            const auto bytes = cached->content.read(&error);
-            if (!error.isEmpty()) {
-                show_native_toast("Could not read this video.", page);
-                return;
-            }
-            const auto result = client_downloads::write_download(download_directory(preferences), item.filename, bytes);
-            if (!result.ok()) {
-                show_native_toast("Could not save this video.", page);
-                return;
-            }
-            remember_attachment_download(result.path, source, item.attachment,
-                                         {item.id, item.filename, {}, QDateTime::currentMSecsSinceEpoch()});
         };
-        if (auto* download = viewer->findChild<QToolButton*>("viewerSave")) {
-            download->setToolTip("Download");
-            download->setAccessibleName("Download");
-        }
         viewer->copyRequested=[this,page,valid,source](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->streamingMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source);};
         viewer->shareRequested=[this,page,valid,source](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
@@ -55106,129 +56696,364 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }).detach();
     }
 
-    void remember_attachment_download(const QString& path, const std::string& peer, const QString& attachment,
-                                      client_downloads::LocalDownloadDetails details) {
-        desktop_ui::platform::postprocess_downloaded_file(path);
-        const auto account = download_owner_key();
-        if (!account.isEmpty() && !peer.empty()
-            && !local_download_index().record({account, qstr(peer), attachment}, path, std::move(details))) {
-            show_native_toast("The file was saved, but its local download record could not be updated.");
+    telegram_like::client::downloads::DownloadTasks download_tasks_;
+    static QString download_task_owner(const std::shared_ptr<backend::ChatBackend>& provider,std::uint64_t generation,const std::string& user,const std::string& scope){return QString::fromUtf8(QJsonDocument(QJsonArray{qstr(scope),qstr(user),QString::number(generation),QString::number(qulonglong(reinterpret_cast<quintptr>(provider.get())))}).toJson(QJsonDocument::Compact));}
+    struct DownloadManagerState {
+        QPointer<QDialog> page;
+        QPointer<desktop_ui::NativeDownloadsPane> view;
+        std::shared_ptr<backend::ChatBackend> provider;
+        std::uint64_t generation=0;
+        std::string actor,scope;
+        QString account,task_owner;
+    };
+    std::shared_ptr<DownloadManagerState> download_manager_;
+    std::function<bool(QString)> download_folder_operation_;
+
+    bool download_manager_owner_current(const std::shared_ptr<DownloadManagerState>& state) const {
+        return state&&!shutting_down_&&client_==state->provider&&session_generation_==state->generation&&store_.current_user_id()==state->actor&&store_.account_scope()==state->scope;
+    }
+    bool download_manager_live(const std::shared_ptr<DownloadManagerState>& state) const {
+        return download_manager_owner_current(state)&&state==download_manager_&&state->page&&state->view&&!state->page->property("downloadHistoryClosed").toBool();
+    }
+    bool download_manager_active(const std::shared_ptr<DownloadManagerState>& state) const {
+        return download_manager_live(state)&&state->page->isVisible()&&modal_host_->activeDialog()==state->page;
+    }
+    QVector<desktop_ui::NativeDownloadRow> native_download_rows(const std::shared_ptr<DownloadManagerState>& state) {
+        QVector<desktop_ui::NativeDownloadRow> result;if(!download_manager_live(state))return result;
+        QHash<QPair<QString,QString>,QString> attachments;QHash<QString,bool> forwardable;
+        for(const auto& peer:store_.conversation_view()){
+            const auto peerId=qstr(peer.conversation_id);forwardable.insert(peerId,!preview_content_sharing_disabled(peer.conversation_id));
+            for(const auto& message:peer.messages)if(!message.attachment_id.empty()&&!message.deleted&&!message.scheduled&&message.delivery_state!="pending"&&message.delivery_state!="failed")attachments.insert({peerId,qstr(message.message_id)},qstr(message.attachment_id));
         }
-        statusBar()->showMessage("Attachment saved");
-        refresh_document_availability();
-        refresh_download_history(download_history_page_);
+        for(auto& value:telegram_like::client::downloads::history_rows(local_download_index(),state->account)){
+            desktop_ui::NativeDownloadRow row;row.file=std::move(value);
+            if(row.file.latest.key.origin==telegram_like::client::downloads::LocalDownloadOrigin::Attachment&&!row.file.latest.details.message_id.isEmpty()){
+                const auto found=attachments.constFind({row.file.latest.key.peer,row.file.latest.details.message_id});
+                row.can_show_chat=found!=attachments.cend()&&*found==row.file.latest.key.attachment;
+                row.can_forward=row.can_show_chat&&forwardable.value(row.file.latest.key.peer,false);
+            }
+            result.push_back(std::move(row));
+        }
+        return result;
+    }
+    // Device-local files are projected by the controller, never queried by paint/data().
+    void refresh_document_availability() {
+        if(!messages_)return;
+        QSet<QString> available;
+        const auto* peer=store_.selected_conversation();
+        if(client_&&peer&&(!local_file_operations_preview()||!args_.smoke_save_dir.empty())) {
+            const auto owner=download_owner_key();const auto peerId=qstr(peer->conversation_id);
+            for(const auto& message:peer->messages) {
+                if(message.deleted||message.attachment_id.empty()||message.inline_mime().starts_with("image/")||message.inline_mime().starts_with("video/")||message.inline_mime().starts_with("audio/")
+                    ||telegram_like::client::media::is_sticker(message.document_media,message.mime_type)||telegram_like::client::media::is_animation(message.document_media,message.mime_type))continue;
+                const auto attachment=qstr(message.attachment_id);
+                if(local_download_index().find({owner,peerId,attachment}))available.insert(attachment);
+            }
+        }
+        messages_->set_document_availability(std::move(available));
     }
 
-    void save_attachment(const QString& explicit_id = {}, const QString& forced_path = {},
-                         const std::string& source_peer = {},
-                         client_downloads::SaveIntent intent = client_downloads::SaveIntent::SaveAs,
-                         const QString& message_id = {}) {
-        const auto conversation_id = source_peer.empty() ? store_.selected_conversation_id() : source_peer;
-        if (!client_ || preview_content_sharing_disabled(conversation_id)) {
-            return;
+    void cancel_native_download_task(const std::shared_ptr<DownloadManagerState>& state,const QString& id){
+        if(!download_manager_active(state)||!download_tasks_.cancel(id,state->task_owner))return;
+        for(auto* request:findChildren<QObject*>("attachmentDownloadRequest"))if(request->property("downloadTaskId").toString()==id&&request->property("downloadTaskOwner").toString()==state->task_owner)request->setProperty("ordinaryDownloadKey",QVariant());
+        save_attachment_->setEnabled(download_tasks_.active(state->task_owner).isEmpty());refresh_native_downloads_manager();
+    }
+    void refresh_native_downloads_manager() {
+        refresh_document_availability();
+        if(download_manager_live(download_manager_)){download_manager_->view->setRows(native_download_rows(download_manager_));download_manager_->view->setTasks(download_tasks_.active(download_manager_->task_owner));download_manager_->view->setError(local_download_index().writable()?QString():QStringLiteral("Download history could not be loaded. Close and reopen this page to retry."));}
+    }
+    std::optional<desktop_ui::NativeDownloadRow> current_download_row(const std::shared_ptr<DownloadManagerState>& state,const QString& id) {
+        for(auto& row:native_download_rows(state))if(row.file.id==id)return row;return {};
+    }
+    void record_saved_download(const QString& path,const QString& peer,const QString& attachment,const QString& message,const QString& name,const QString& mime,qint64 started,telegram_like::client::downloads::LocalDownloadOrigin origin=telegram_like::client::downloads::LocalDownloadOrigin::Attachment) {
+        QString resolvedMime=mime;
+        if(resolvedMime.isEmpty()&&origin==telegram_like::client::downloads::LocalDownloadOrigin::Attachment)
+            for(const auto& conversation:store_.conversation_view())if(qstr(conversation.conversation_id)==peer)
+                for(const auto& item:conversation.messages)if(qstr(item.attachment_id)==attachment&&!item.deleted){resolvedMime=qstr(item.mime_type);break;}
+        desktop_ui::platform::postprocess_downloaded_file(path);
+        if(!local_download_index().record({download_owner_key(),peer,attachment,origin},path,{message,name,resolvedMime,started}))
+            show_native_toast("The file was saved, but its local download record could not be updated.");
+        refresh_native_downloads_manager();
+    }
+    void download_manager_open(const std::shared_ptr<DownloadManagerState>& state,const QString& id) {
+        if(!download_manager_active(state))return;const auto row=current_download_row(state,id);if(!row)return;
+        const auto& file=row->file;
+        if(file.latest.key.origin==telegram_like::client::downloads::LocalDownloadOrigin::Attachment&&preview_content_sharing_disabled(str(file.latest.key.peer)))return;
+        if(!file.available){
+            if(file.latest.key.origin==telegram_like::client::downloads::LocalDownloadOrigin::Attachment)save_attachment(file.latest.key.attachment,{},str(file.latest.key.peer),telegram_like::client::downloads::SaveIntent::Download,file.latest.details.message_id);
+            else show_native_toast("This file is no longer available.",state->page);
+            refresh_native_downloads_manager();return;
         }
-        const auto owner = client_;
-        const auto generation = session_generation_;
-        const auto user = store_.current_user_id();
-        const auto scope = store_.account_scope();
-        const auto attachment_id = explicit_id.isEmpty() ? attachment_id_->text().trimmed() : explicit_id;
-        if (attachment_id.isEmpty()) {
-            return;
+        if(row->can_show_chat&&(file.latest.details.mime_type.startsWith("image/")||file.latest.details.mime_type.startsWith("video/"))&&open_photo_viewer(file.latest.details.message_id,str(file.latest.key.peer)))return;
+        open_indexed_download(*file.usable,[this,state]{return download_manager_live(state);});
+    }
+    void download_manager_show_chat(const std::shared_ptr<DownloadManagerState>& state,const QString& id) {
+        if(!download_manager_active(state))return;const auto row=current_download_row(state,id);if(!row||!row->can_show_chat)return;
+        const auto peer=str(row->file.latest.key.peer);const auto message=row->file.latest.details.message_id;
+        navigate_to_message(peer, message);
+    }
+    void download_manager_forward(const std::shared_ptr<DownloadManagerState>& state,const QStringList& ids) {
+        if(!download_manager_active(state)||ids.isEmpty())return;QString peer;QStringList messages;
+        for(const auto& id:ids){const auto row=current_download_row(state,id);if(!row||!row->can_forward)return;if(peer.isEmpty())peer=row->file.latest.key.peer;else if(peer!=row->file.latest.key.peer){show_native_toast("Forwarding files from multiple chats is not available yet.",state->page);return;}messages<<row->file.latest.details.message_id;}
+        forward_messages(messages,peer);
+    }
+    void download_manager_folder(const std::shared_ptr<DownloadManagerState>& state,const QString& id) {
+        if(!download_manager_active(state))return;const auto row=current_download_row(state,id);if(!row)return;const auto path=row->file.latest.path;const auto operation=download_folder_operation_;
+        QTimer::singleShot(0,state->page,[this,state,path,operation]{
+            if(!download_manager_live(state))return;
+            if(!operation&&local_file_operations_preview()){show_native_toast("Folder opening is unavailable in this preview.",state->page);return;}
+            if(!(operation?operation(path):desktop_ui::platform::show_local_file_in_folder(path)))show_native_toast("Could not open this folder.",state->page);
+        });
+    }
+    struct DownloadDeleteWork {
+        QPointer<QObject> job;
+        QVector<telegram_like::client::downloads::LocalDownload> files,failed;
+        qsizetype next=0;
+        std::shared_ptr<DownloadManagerState> owner;
+        telegram_like::client::downloads::LocalDownloadIndex* index=nullptr;
+    };
+    void run_download_delete_batch(const std::shared_ptr<DownloadDeleteWork>& work) {
+        if(!work->job)return;namespace policy=telegram_like::client::downloads;
+        for(int count=0;count<8&&work->next<work->files.size();++count){
+            const auto& value=work->files[work->next++];
+            const auto result=local_download_index_.get()==work->index?policy::remove_recorded_file(value,work->index):policy::DownloadFileRemoval::Changed;
+            if(result==policy::DownloadFileRemoval::Changed||result==policy::DownloadFileRemoval::Failed)work->failed.push_back(value);
         }
-        auto filename = qstr(store_.attachment_filename(conversation_id, str(attachment_id)));
-        if (filename.isEmpty()) {
-            filename = attachment_id + ".bin";
+        if(work->next<work->files.size()){QTimer::singleShot(0,work->job,[this,work]{run_download_delete_batch(work);});return;}
+        if(download_manager_owner_current(work->owner)&&local_download_index_.get()==work->index){
+            const bool restored=work->index->restore_entries(work->failed);refresh_native_downloads_manager();
+            if(!work->failed.isEmpty())show_native_toast(restored?"Some files changed or could not be deleted.":"Some files could not be deleted, and download history could not be updated.",work->owner->page);
         }
-        filename = client_downloads::safe_filename(filename);
+        work->job->deleteLater();
+    }
+    void download_manager_delete(const std::shared_ptr<DownloadManagerState>& state,QStringList ids,bool all=false) {
+        if(!download_manager_active(state))return;
+        if(all){ids.clear();for(const auto& row:native_download_rows(state))ids<<row.file.id;}
+        ids.removeDuplicates();if(ids.isEmpty()&&!all)return;
+        const auto confirmed = telegram_like::client::downloads::snapshot_history_delete(
+            local_download_index(), state->account, ids);
+        const auto text=all?QStringLiteral("Do you want to delete all files?"):ids.size()==1?QStringLiteral("Do you want to delete this file?"):QString("Do you want to delete %1 files?").arg(ids.size());
+        // No authoritative cloud-recovery capability is supplied by this
+        // provider. Do not promise that a deleted local file remains in cloud.
+        auto* box=new NativeMessageDialog(this,{},text,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Delete","Cancel",true);box->setObjectName("downloadHistoryDeleteModal");box->setAttribute(Qt::WA_DeleteOnClose);
+        connect(box,&QDialog::finished,box,[box]{box->setProperty("downloadHistoryDeleteClosed",true);});
+        connect(state->page,&QDialog::finished,box,&QDialog::reject);
+        box->setConfirmationHandler([this,state,confirmed,page=QPointer<NativeMessageDialog>(box)]{
+            if(!page||page->property("downloadHistoryDeleteClosed").toBool())return;
+            if(!download_manager_live(state)){page->reject();return;}
+            auto plan = telegram_like::client::downloads::commit_history_delete(
+                local_download_index(), state->account, confirmed);
+            if(!plan.ok()){page->setErrorMessage(plan.error);return;}
+            page->accept();state->view->clearSelection();refresh_native_downloads_manager();
+            if(plan.files.isEmpty())return;auto work=std::make_shared<DownloadDeleteWork>();work->files=std::move(plan.files);work->owner=state;work->index=local_download_index_.get();work->job=new QObject(this);work->job->setObjectName("downloadHistoryDeleteJob");QTimer::singleShot(0,work->job,[this,work]{run_download_delete_batch(work);});
+        });present_dialog(box);
+    }
+    void download_manager_menu(const std::shared_ptr<DownloadManagerState>& state,const QString& id,const QPoint& point,bool all=false) {
+        if(!download_manager_active(state))return;const auto row=all?std::optional<desktop_ui::NativeDownloadRow>():current_download_row(state,id);if(!all&&!row)return;
+        auto* menu=new QMenu(state->page);menu->setObjectName("downloadHistoryContextMenu");menu->setAttribute(Qt::WA_DeleteOnClose);menu->setAttribute(Qt::WA_NoMouseReplay);configure_native_icon_menu(menu);
+        const auto add=[this,state,menu](QString text,QString icon,std::function<void()> callback,bool attention=false){add_native_icon_menu_action(menu,text,icon,[this,state,callback=std::move(callback)]{if(download_manager_active(state))callback();},attention);};
+        if(all){add("Delete All Files","delete",[this,state]{download_manager_delete(state,{},true);},true);}
+        else if(state->view->selectedIds().contains(id)){
+            const auto selection=state->view->selectedIds();bool forward=true;for(const auto& selected:selection){const auto current=current_download_row(state,selected);forward=forward&&current&&current->can_forward;}
+            if(forward)add("Forward Selected","forward",[this,state,selection]{download_manager_forward(state,selection);});
+            add("Delete from Disk","delete",[this,state,selection]{download_manager_delete(state,selection);},true);add("Clear Selection","header_checklist",[state]{state->view->clearSelection();});
+        }else{
+            if(row->can_show_chat)add("Show in Chat","call_show_in_chat",[this,state,id]{download_manager_show_chat(state,id);});
+            add("Show in Folder","folder",[this,state,id]{download_manager_folder(state,id);});
+            if(row->can_forward)add("Forward","forward",[this,state,id]{download_manager_forward(state,{id});});
+            add("Delete from Disk","delete",[this,state,id]{download_manager_delete(state,{id});},true);add("Select","header_checklist",[state,id]{state->view->select(id);});
+        }
+        menu->popup(point);
+    }
+    void show_native_downloads_manager() {
+        if(!client_||store_.current_user_id().empty())return;
+        if(!local_download_index().writable())local_download_index().reload();
+        if(download_manager_&&download_manager_->page)download_manager_->page->reject();
+        auto state=std::make_shared<DownloadManagerState>();state->provider=client_;state->generation=session_generation_;state->actor=store_.current_user_id();state->scope=store_.account_scope();state->account=download_owner_key();state->task_owner=download_task_owner(client_,session_generation_,state->actor,state->scope);
+        auto* page=new QDialog(this);page->setObjectName("downloadsManagerModal");page->setAttribute(Qt::WA_DeleteOnClose);page->resize(392,std::max(260,std::min(560,height()-80)));state->page=page;
+        auto* root=new QVBoxLayout(page);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
+        auto* view=new desktop_ui::NativeDownloadsPane([](desktop_ui::DownloadHeaderAction action,QWidget* parent)->QAbstractButton*{
+            using Action=desktop_ui::DownloadHeaderAction;const auto key=action==Action::Close||action==Action::ClearSelection?"close":action==Action::Search?"search":action==Action::More?"more":action==Action::Delete?"story_select_delete":"forward";
+            auto* result=new NativeTopBarButton(key,parent);result->setProperty("nativeInfoTopBarAction",true);if(action==Action::ClearSelection||action==Action::Delete||action==Action::Forward)result->setProperty("nativeTemplateSelectionAction",true);return result;
+        },[](QString key,QColor fallback){return native_resolved_color(key,fallback);},page);state->view=view;root->addWidget(view);download_manager_=state;
+        connect(page,&QDialog::finished,page,[this,state]{if(state->page)state->page->setProperty("downloadHistoryClosed",true);if(download_manager_==state)download_manager_.reset();});
+        view->contextValid=[this,state]{return download_manager_live(state);};view->closeRequested=[state]{if(state->page)state->page->reject();};
+        view->openRequested=[this,state](QString id){download_manager_open(state,id);};view->showChatRequested=[this,state](QString id){download_manager_show_chat(state,id);};
+        view->forwardRequested=[this,state](QStringList ids){download_manager_forward(state,ids);};view->deleteRequested=[this,state](QStringList ids){download_manager_delete(state,ids);};
+        view->contextRequested=[this,state](QString id,QPoint point){download_manager_menu(state,id,point);};view->moreRequested=[this,state](QPoint point){download_manager_menu(state,{},point,true);};
+        view->taskCancelRequested=[this,state](QString id){cancel_native_download_task(state,id);};
+        view->taskContextRequested=[this,state](QString id,QPoint point){
+            if(!download_manager_active(state)||!download_tasks_.mayCommit(id,state->task_owner))return;
+            auto* menu=new QMenu(state->page);menu->setObjectName("downloadTaskContextMenu");menu->setAttribute(Qt::WA_DeleteOnClose);menu->setAttribute(Qt::WA_NoMouseReplay);configure_native_icon_menu(menu);
+            auto* cancel=menu->addAction(desktop_assets::application_grayscale_icon(":/downloads/icons/menu_cancel",menu->palette().color(QPalette::Text)),"Cancel download");connect(cancel,&QAction::triggered,menu,[this,state,id]{cancel_native_download_task(state,id);});menu->popup(point);
+        };
+        refresh_native_downloads_manager();present_dialog(page);
+    }
 
-        QSettings settings;
-        const auto preferences = client_downloads::read_preferences(settings);
-        const bool automatic = forced_path.isEmpty() && intent == client_downloads::SaveIntent::Download
-            && !preferences.ask_path;
-        const auto folder = forced_path.isEmpty() ? download_directory(preferences) : QString();
-        if (automatic && folder.isEmpty()) {
-            set_transfer_progress("Download location unavailable", 0);
-            return;
+    telegram_like::client::downloads::TemporaryDownloads download_storage_;
+    QString download_test_system_,download_test_temp_parent_;
+    std::function<QString(QString)> download_save_picker_;
+
+    std::unique_ptr<telegram_like::client::downloads::LocalDownloadIndex> local_download_index_;
+    QString local_download_test_index_;
+    std::function<bool(telegram_like::client::downloads::FileOpenAction,QString)> download_open_operation_;
+
+    telegram_like::client::downloads::LocalDownloadIndex& local_download_index() {
+        if(!local_download_index_){
+            const auto root=args_.smoke_save_dir.empty()?QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation):qstr(args_.smoke_save_dir);
+            const auto path=local_download_test_index_.isEmpty()?(root.isEmpty()?QString():QDir(root).filePath("local-download-index.json")):local_download_test_index_;
+            local_download_index_=std::make_unique<telegram_like::client::downloads::LocalDownloadIndex>(path);
         }
-        auto selected = forced_path;
-        if (selected.isEmpty() && !automatic) {
-            const auto initial = folder.isEmpty() ? filename : QDir(folder).filePath(filename);
-            selected = QFileDialog::getSaveFileName(this, "Save attachment", initial);
+        return *local_download_index_;
+    }
+
+    bool local_file_operations_preview() const {
+        return args_.ui_preview||args_.preview_smoke||args_.gui_smoke||args_.ui_workflow_smoke||args_.smoke||args_.cache_storage_smoke;
+    }
+
+    bool try_open_downloaded_document(const QString& attachment) {
+        refresh_document_availability();
+        if(!client_)return false;const auto peer=store_.selected_conversation_id();
+        if(preview_content_sharing_disabled(peer))return true;
+        const auto found=local_download_index().find({download_owner_key(),qstr(peer),attachment});
+        if(!found)return false;open_indexed_download(*found);return true;
+    }
+
+    void open_indexed_download(const telegram_like::client::downloads::LocalDownload& entry,std::function<bool()> allowed={}) {
+        namespace policy=telegram_like::client::downloads;
+        if(!client_||entry.key.account!=download_owner_key()||!policy::LocalDownloadIndex::valid(entry))return;
+        const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto peer=str(entry.key.peer);
+        const QPointer<DesktopWindow> window(this);const auto operation=download_open_operation_;
+        const auto current=[window,provider,generation,actor,scope,peer,entry,allowed]{return window&&!window->shutting_down_&&window->client_==provider&&window->session_generation_==generation&&window->store_.current_user_id()==actor&&window->store_.account_scope()==scope&&(entry.key.origin==policy::LocalDownloadOrigin::GeneratedFile||!window->preview_content_sharing_disabled(peer))&&policy::LocalDownloadIndex::valid(entry)&&(!allowed||allowed());};
+        request_file_open_confirmation(entry.path,false,[window,current,operation](policy::FileOpenAction action,QString path){
+            if(!current())return true;QTimer::singleShot(0,window,[window,current,operation,action,path]{
+                if(!current())return;
+                if(!operation&&window->local_file_operations_preview()){window->show_native_toast("File opening is unavailable in this preview.");return;}
+                const bool ok=operation?operation(action,path):desktop_ui::platform::open_local_file(action,path);
+                if(!ok&&window)window->show_native_toast("Could not open this file.");
+            });return true;
+        },current);
+    }
+
+    QString download_owner_key() const {
+        return QString::fromUtf8(QJsonDocument(QJsonArray{qstr(store_.account_scope()),qstr(store_.current_user_id())}).toJson(QJsonDocument::Compact));
+    }
+
+    QString temporary_download_parent() const {
+        if(!download_test_temp_parent_.isEmpty())return download_test_temp_parent_;
+        const auto cache=QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        return cache.isEmpty()?QString():QDir(cache).filePath("downloads");
+    }
+
+    QString temporary_download_directory() {
+        return download_storage_.directory(download_owner_key(),temporary_download_parent());
+    }
+
+    QString configured_download_directory(const telegram_like::client::downloads::DownloadPreferences& preferences) {
+        namespace policy=telegram_like::client::downloads;
+        const auto systemRoot=QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        const auto system=download_test_system_.isEmpty()?(systemRoot.isEmpty()?QString():QDir(systemRoot).filePath("Telegram-like Desktop")):download_test_system_;
+        const bool needsTemp=preferences.directory==policy::DirectoryMode::Temporary||(preferences.directory==policy::DirectoryMode::System&&system.isEmpty());
+        return policy::resolve_directory(preferences,{system,needsTemp?temporary_download_directory():QString()});
+    }
+
+    QString choose_viewer_save_path(QWidget* parent,const QString& filename,const QString& filters={}) {
+        return download_save_picker_?download_save_picker_(filename):QFileDialog::getSaveFileName(parent,"Save As...",filename,filters);
+    }
+
+    void show_image_saved_feedback(const QString& path,QWidget* viewer,std::function<bool()> current) {
+        const QPointer<DesktopWindow> window(this);
+        const auto valid=[window,current]{return window&&!window->shutting_down_&&(!current||current());};
+        if(!valid())return;
+        desktop_ui::NativeImageSavedToast::showSaved(viewer,path,valid,[window,valid](const QString& saved){
+            if(!valid())return false;const auto operation=window->download_folder_operation_;
+            if(!operation&&window->local_file_operations_preview())return false;
+            return operation?operation(saved):desktop_ui::platform::show_local_file_in_folder(saved);
+        });
+    }
+
+    void save_loaded_profile_image(const QImage& image,QWidget* parent,const std::function<bool()>& current,telegram_like::client::downloads::SaveIntent intent) {
+        if(image.isNull()||!current())return;namespace policy=telegram_like::client::downloads;
+        const QPointer<QWidget> page(parent);QSettings settings;const auto preferences=policy::read_preferences(settings);
+        const bool picker=intent==policy::SaveIntent::SaveAs||preferences.ask_path;
+        const auto path=picker?choose_viewer_save_path(page,"photo.png","PNG image (*.png);;JPEG image (*.jpg)"):QString();
+        if(!page||!current()||(picker&&path.isEmpty()))return;
+        const auto extension=picker?QFileInfo(path).suffix().toLower():QStringLiteral("png");
+        const QByteArray format=extension=="jpg"||extension=="jpeg"?QByteArray("JPEG"):extension=="png"?QByteArray("PNG"):QByteArray();
+        QByteArray bytes;QBuffer buffer(&bytes);buffer.open(QIODevice::WriteOnly);
+        if(format.isEmpty()||!image.save(&buffer,format.constData())){show_native_toast("Could not save this image.",page);return;}
+        if(!current())return;
+        const auto result=picker?policy::write_selected(path,bytes):policy::write_download(configured_download_directory(preferences),"photo.png",bytes);
+        if(!result.ok())show_native_toast("Could not save this image.",page);
+        else{
+            QByteArray identity=bytes;if(format!="PNG"){QBuffer canonical(&identity);identity.clear();canonical.open(QIODevice::WriteOnly);if(!image.save(&canonical,"PNG"))identity=bytes;}
+            const auto object=QString::fromLatin1(QCryptographicHash::hash(identity,QCryptographicHash::Sha256).toHex());
+            record_saved_download(result.path,qstr(store_.current_user_id()),object,{},QFileInfo(result.path).fileName(),format=="JPEG"?"image/jpeg":"image/png",QDateTime::currentMSecsSinceEpoch(),policy::LocalDownloadOrigin::GeneratedFile);
+            statusBar()->showMessage("Image saved");
+            if(!picker&&current())show_image_saved_feedback(result.path,page,current);
         }
-        if ((!automatic && selected.isEmpty()) || preview_content_sharing_disabled(conversation_id)
-            || client_ != owner || session_generation_ != generation || store_.current_user_id() != user
-            || store_.account_scope() != scope) {
-            return;
+    }
+
+    void save_attachment(const QString& explicitId={},const QString& forcedPath={},const std::string& sourcePeer={},telegram_like::client::downloads::SaveIntent intent=telegram_like::client::downloads::SaveIntent::SaveAs,const QString& sourceMessage={},std::function<void(QString)> onSaved={}) {
+        const auto conversation_id=sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
+        if (!client_ || preview_content_sharing_disabled(conversation_id)) return;
+        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
+        const auto attachment_id = str(explicitId.isEmpty() ? attachment_id_->text().trimmed() : explicitId);
+        if (attachment_id.empty()) return;
+        namespace policy=telegram_like::client::downloads;
+        QSettings settings;const auto preferences=policy::read_preferences(settings);
+        const bool ordinary=forcedPath.isEmpty()&&intent==policy::SaveIntent::Download&&!preferences.ask_path;
+        // One active ordinary request per provider/session/account/peer/attachment.
+        // Explicit SaveAs remains a separate user-chosen output operation.
+        const auto requestKey=ordinary?QString::fromUtf8(QJsonDocument(QJsonArray{qstr(scope),qstr(user),qstr(conversation_id),qstr(attachment_id),QString::number(generation),QString::number(qulonglong(reinterpret_cast<quintptr>(owner.get())))}).toJson(QJsonDocument::Compact)):QString();
+        if(ordinary)for(auto* pending:findChildren<QObject*>("attachmentDownloadRequest"))
+            if(pending->property("ordinaryDownloadKey").toString()==requestKey)return;
+        const auto known_filename=store_.attachment_filename(conversation_id,attachment_id);
+        const auto filename=policy::safe_filename(qstr(known_filename.empty()?attachment_id+".bin":known_filename));
+        QString directory,path=forcedPath;
+        if(ordinary){
+            directory=configured_download_directory(preferences);
+            if(directory.isEmpty()){set_transfer_progress("Download directory unavailable",0);return;}
+        }else if(path.isEmpty()){
+            path=download_save_picker_?download_save_picker_(filename):QFileDialog::getSaveFileName(this,"Save attachment",filename);
         }
-        const auto task_owner = download_task_owner(download_owner_key(), generation);
-        const auto ordinary_key = intent == client_downloads::SaveIntent::Download && forced_path.isEmpty()
-            ? QString::fromUtf8(QJsonDocument(QJsonArray{task_owner, qstr(conversation_id), attachment_id})
-                                    .toJson(QJsonDocument::Compact))
-            : QString();
-        if (!ordinary_key.isEmpty() && ordinary_downloads_.contains(ordinary_key)) {
-            return;
-        }
-        const auto started_ms = QDateTime::currentMSecsSinceEpoch();
-        const auto task_peer = conversation_id.empty() ? qstr(user) : qstr(conversation_id);
-        const auto task_id = download_tasks_.begin(task_owner, task_peer, attachment_id, filename, started_ms);
-        if (task_id.isEmpty()) {
-            return;
-        }
-        if (!ordinary_key.isEmpty()) {
-            ordinary_downloads_.insert(ordinary_key, task_id);
-        }
+        if((!ordinary&&path.isEmpty()) || preview_content_sharing_disabled(conversation_id) || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
         save_attachment_->setEnabled(false);
-        set_transfer_progress("Downloading " + str(attachment_id), 35);
-        refresh_download_history(download_history_page_);
+        set_transfer_progress("Downloading " + attachment_id, -1);
 
-        std::thread([this, guard = QPointer<DesktopWindow>(this), owner, attachment_id, folder,
-                     selected, automatic, generation, user, conversation_id, scope, message_id,
-                     task_id, task_owner, ordinary_key, started_ms] {
-            const auto fetched = owner->fetch_attachment(str(attachment_id));
-            QMetaObject::invokeMethod(qApp, [this, guard, owner, fetched, attachment_id, folder,
-                                       selected, automatic, generation, user, conversation_id, scope, message_id,
-                                       task_id, task_owner, ordinary_key, started_ms] {
-                if (!guard) {
+        const auto started=QDateTime::currentMSecsSinceEpoch();
+        const auto taskOwner=download_task_owner(owner,generation,user,scope);const auto taskId=download_tasks_.begin(taskOwner,qstr(conversation_id),qstr(attachment_id),filename,started);if(taskId.isEmpty()){save_attachment_->setEnabled(true);set_transfer_progress("Download request unavailable",0);return;}
+        auto* request=new QObject(this);request->setObjectName("attachmentDownloadRequest");request->setProperty("ordinaryDownloadKey",requestKey);request->setProperty("downloadTaskId",taskId);request->setProperty("downloadTaskOwner",taskOwner);refresh_native_downloads_manager();
+        auto client = owner;
+        const auto save_path = str(path);
+        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, attachment_id, save_path,generation,user,conversation_id,scope,ordinary,directory,filename,sourceMessage,started,taskOwner,taskId,request=QPointer<QObject>(request),onSaved=std::move(onSaved)] {
+            auto fetched = client->fetch_attachment(attachment_id);
+            QMetaObject::invokeMethod(qApp, [this, fetched=std::move(fetched), save_path, window_guard, client,generation,user,conversation_id,scope,attachment_id,ordinary,directory,filename,sourceMessage,started,taskOwner,taskId,request,onSaved=std::move(onSaved)] {
+                if(request){request->setProperty("ordinaryDownloadKey",QVariant());request->deleteLater();}
+                if(!window_guard)return;
+                // Retire only this request; cancellation blocks publication, not transport.
+                const bool mayPublish=download_tasks_.mayCommit(taskId,taskOwner);download_tasks_.finish(taskId,taskOwner);
+                if (!window_guard || client_ != client || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope) return;
+                if (shutting_down_) return;
+                save_attachment_->setEnabled(download_tasks_.active(taskOwner).isEmpty());refresh_native_downloads_manager();
+                if(!mayPublish){set_transfer_progress("Download cancelled",0);return;}
+                if(preview_content_sharing_disabled(conversation_id)) { set_transfer_progress("Saving is disabled in this chat",0); return; }
+                if (!policy::valid_attachment_payload(qstr(attachment_id),fetched)) {
+                    set_transfer_progress("Download failed", 0);show_native_toast("Download failed",download_manager_active(download_manager_)?static_cast<QWidget*>(download_manager_->page.data()):this);
+                    append_line("[error] attachment fetch failed: " + qstr(fetched.error_code + " " + fetched.error_message));
                     return;
                 }
-                const auto can_write = download_tasks_.mayCommit(task_id, task_owner);
-                download_tasks_.finish(task_id, task_owner);
-                if (!ordinary_key.isEmpty() && ordinary_downloads_.value(ordinary_key) == task_id) {
-                    ordinary_downloads_.remove(ordinary_key);
-                }
-                if (shutting_down_ || client_ != owner || session_generation_ != generation
-                    || store_.current_user_id() != user || store_.account_scope() != scope) {
-                    return;
-                }
-                save_attachment_->setEnabled(download_tasks_.active(task_owner).isEmpty());
-                refresh_download_history(download_history_page_);
-                if (!can_write) {
-                    return;
-                }
-                if (preview_content_sharing_disabled(conversation_id)) {
-                    set_transfer_progress("Saving is disabled in this chat", 0);
-                    return;
-                }
-                if (!client_downloads::valid_attachment_payload(attachment_id, fetched)) {
-                    set_transfer_progress("Download failed", 0);
-                    return;
-                }
-                set_transfer_progress("Saving " + fetched.filename, 75);
-                const QByteArrayView bytes(fetched.content.data(), static_cast<qsizetype>(fetched.content.size()));
-                const auto result = automatic ? client_downloads::write_download(folder, qstr(fetched.filename), bytes)
-                                              : client_downloads::write_selected(selected, bytes);
-                if (!result.ok()) {
-                    set_transfer_progress("Save failed", 0);
-                    append_line("[error] " + result.error);
-                    return;
-                }
-                set_transfer_progress("Saved " + str(QFileInfo(result.path).fileName()), 100);
-                remember_attachment_download(result.path, conversation_id, attachment_id,
-                                             {message_id, qstr(fetched.filename), qstr(fetched.mime_type), started_ms});
+                set_transfer_progress("Saving " + fetched.filename, -1);
+                const QByteArrayView bytes(fetched.content.data(),qsizetype(fetched.content.size()));
+                const auto written=ordinary?policy::write_download(directory,filename,bytes):policy::write_selected(qstr(save_path),bytes);
+                if(!written.ok()){set_transfer_progress("Save failed",0);show_native_toast("Save failed",download_manager_active(download_manager_)?static_cast<QWidget*>(download_manager_->page.data()):this);append_line("[error] attachment save failed: "+written.error);return;}
+                record_saved_download(written.path,qstr(conversation_id),qstr(attachment_id),sourceMessage,qstr(fetched.filename),qstr(fetched.mime_type),started);
+                set_transfer_progress("Saved " + fetched.filename, 100);
+                statusBar()->showMessage("Attachment saved");
+                if(onSaved)onSaved(written.path);
             }, Qt::QueuedConnection);
         }).detach();
     }
-
 
     void refresh_profile() {
         if (!client_) return;
@@ -56141,7 +57966,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void set_transfer_progress(const std::string& label, int percent) {
         if (transfer_status_) transfer_status_->setText(qstr(label));
-        if (transfer_progress_) transfer_progress_->setValue(percent);
+        if (transfer_progress_) {
+            transfer_progress_->setAccessibleDescription(qstr(label));
+            if(percent<0)transfer_progress_->setRange(0,0);
+            else{transfer_progress_->setRange(0,100);transfer_progress_->setValue(std::clamp(percent,0,100));}
+        }
     }
 
     void post_error(std::string message, quint64 auth_generation = 0) {
@@ -56628,8 +58457,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPushButton* sidebar_unread_tab_ {nullptr};
     QPushButton* sidebar_pinned_tab_ {nullptr};
     QPushButton* sidebar_archived_tab_ {nullptr};
-    QPushButton* sidebar_archive_entry_ {nullptr};
-    bool drawer_accounts_expanded_ {false};
+    NativeArchiveFolderRow* archive_folder_row_ {nullptr};
+    bool drawer_accounts_expanded_ {QSettings().value("window/main_menu_accounts_shown",false).toBool()};
     QWidget* search_row_wrap_ {nullptr};
     QLineEdit* message_search_ {nullptr};
     QPushButton* prev_match_ {nullptr};
@@ -56704,7 +58533,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::uint64_t inline_gif_generation_=0;
     QSet<QString> manual_gif_pending_;
     QTimer* inline_gif_timer_=nullptr;
-    client_animation::StickerPlayback* sticker_playback_ = nullptr;
+    client_animation::StickerPlayback* sticker_playback_=nullptr;
     QWidget* attachment_drop_overlay_ {nullptr};
     QWidget* composer_reply_bar_ {nullptr};
     NativeComposePreview* composer_reply_preview_ {nullptr};

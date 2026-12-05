@@ -33,12 +33,10 @@ if __package__:
     from .validate_desktop_image_diff import DEFAULT_FILES
 else:
     from validate_desktop_image_diff import DEFAULT_FILES
-
 if __package__:
     from .desktop_capture_diagnostics import preserve_failed_capture
 else:
     from desktop_capture_diagnostics import preserve_failed_capture
-
 
 
 REPO = Path(__file__).resolve().parent.parent
@@ -215,6 +213,9 @@ def main() -> int:
         except (OSError, subprocess.CalledProcessError):
             commit = "unavailable"
         inputs = [REPO / "client/src/CMakeLists.txt",
+                  *sorted((REPO / "client/cmake").glob("*.cmake")),
+                  *sorted((REPO / "third_party/qrcodegen").glob("*")),
+                  *sorted((REPO / "client/src/countries").glob("*.inc")),
                   REPO / "client/src/app_desktop/assets/premium/catalog.json",
                   REPO / "client/src/app_desktop/assets/application/keys_legend/catalog.json",
                   *sorted((REPO / "client/src/app_desktop/assets/application/business").glob("*")),

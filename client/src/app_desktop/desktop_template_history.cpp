@@ -11,6 +11,7 @@
 #include <QContextMenuEvent>
 #include <QCoreApplication>
 #include <QHash>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QPointer>
@@ -56,6 +57,7 @@ public:
         body_->setMessageState(message.body,true);setAccessibleName(message.body.text);
     }
     void setGrouping(bool previous,bool next){previous_=previous;next_=next;update();}
+    void setSelected(bool value){selected_=value;setProperty("templateMessageSelected",value);update();}
     QSize fittedSize(int available){
         // Source430 includes the11px horizontal padding on both sides.
         const int maximum=std::max(1,std::min(430,available)-22);
@@ -84,6 +86,7 @@ public:
     std::function<void()> layoutChanged;
 protected:
     bool eventFilter(QObject* watched,QEvent* event)override{
+        if(watched==body_->viewport()&&selectionMouseEvent(event))return true;
         if(watched==body_->viewport()&&event->type()==QEvent::Wheel&&history_){
             // The fixed-height text document has no scroll range of its own.
             // Preserve touchpad phases/deltas and let the enclosing history
@@ -96,13 +99,25 @@ protected:
         QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setRenderHint(QPainter::TextAntialiasing);
         const QRect bubble(0,0,std::max(1,width()-6),std::max(1,height()-1));
         const auto& theme=design::active_theme();QLinearGradient gradient(bubble.topLeft(),bubble.bottomLeft());
-        gradient.setColorAt(0,QColor(theme.own_bubble_top));gradient.setColorAt(1,QColor(theme.own_bubble_bottom));
+        gradient.setColorAt(0,selected_?native_theme_color("msgOutBgSelected",QColor("#b7dbdb")):QColor(theme.own_bubble_top));
+        gradient.setColorAt(1,selected_?native_theme_color("msgOutBgSelected",QColor("#b7dbdb")):QColor(theme.own_bubble_bottom));
         paintNativeMessageBubble(painter,bubble,true,previous_,next_,!next_,gradient);
         const int right=bubble.x()+bubble.width()-9,bottom=bubble.y()+bubble.height()-3;
-        paintNativeShortcutSent(painter,QPoint(right-15,bottom-15),design::native_message_color(design::NativeMessageColor::OutgoingCheck));
+        paintNativeShortcutSent(painter,QPoint(right-15,bottom-15),selected_?native_theme_color("msgOutSentIconSelected",design::native_message_color(design::NativeMessageColor::OutgoingCheck)):design::native_message_color(design::NativeMessageColor::OutgoingCheck));
     }
+    void mousePressEvent(QMouseEvent* event)override{if(!selectionMouseEvent(event))QWidget::mousePressEvent(event);}
+    void mouseReleaseEvent(QMouseEvent* event)override{if(!selectionMouseEvent(event))QWidget::mouseReleaseEvent(event);}
     void contextMenuEvent(QContextMenuEvent* event)override{showContextMenu(event->globalPos());event->accept();}
 private:
+    bool selectionMouseEvent(QEvent* event){
+        if(event->type()!=QEvent::MouseButtonPress&&event->type()!=QEvent::MouseButtonRelease&&event->type()!=QEvent::MouseButtonDblClick)return false;
+        auto* mouse=static_cast<QMouseEvent*>(event);if(mouse->button()!=Qt::LeftButton)return false;
+        if(event->type()==QEvent::MouseButtonRelease&&selectionGesture_){selectionGesture_=false;mouse->accept();return true;}
+        if(!history_||history_->selectedMessageIds().isEmpty())return false;
+        mouse->accept();
+        if(event->type()==QEvent::MouseButtonPress){selectionGesture_=true;history_->setMessageSelected(message_.id,!selected_);}
+        return true;
+    }
     bool valid()const{
         if(!history_||!isEnabled())return false;
         const QPointer<const TemplateBubble> self(this);const auto history=history_;
@@ -116,7 +131,7 @@ private:
     QPointer<NativeTemplateHistory> history_;
     NativeRichMessageBody* body_;
     NativeTemplateMessage message_;
-    bool previous_=false,next_=false;
+    bool previous_=false,next_=false,selected_=false,selectionGesture_=false;
 };
 
 class TemplateCanvas final:public QWidget {
@@ -217,6 +232,7 @@ struct NativeTemplateHistory::Impl {
     NativeCaptionScrollBar* bar=nullptr;
     QVector<NativeTemplateMessage> messages;
     QHash<QString,TemplateBubble*> bubbles;
+    QSet<QString> selected;
     bool pending=false,layingOut=false,closing=false,followBottom=true;
 };
 
@@ -265,9 +281,28 @@ bool NativeTemplateHistory::setMessages(QVector<NativeTemplateMessage> messages)
         auto*& bubble=impl_->bubbles[message.id];if(!bubble){bubble=new TemplateBubble(this,impl_->canvas);bubble->layoutChanged=[this]{impl_->requestLayout();};}
         bubble->setMessage(message);
     }
-    impl_->messages=std::move(messages);impl_->layout();return true;
+    const auto oldSelection=impl_->selected;impl_->selected.intersect(ids);
+    impl_->messages=std::move(messages);impl_->layout();
+    if(oldSelection!=impl_->selected){const auto callback=selectionChanged;if(callback)callback();}
+    return true;
 }
 const QVector<NativeTemplateMessage>& NativeTemplateHistory::messages()const{return impl_->messages;}
+QStringList NativeTemplateHistory::selectedMessageIds()const{
+    QStringList result;for(const auto& message:impl_->messages)if(impl_->selected.contains(message.id))result.push_back(message.id);return result;
+}
+bool NativeTemplateHistory::setMessageSelected(const QString& id,bool selected){
+    const QPointer<NativeTemplateHistory> guard(this);const auto check=contextValid;
+    if(check&&!check())return false;if(!guard)return false;
+    auto* bubble=impl_->bubbles.value(id,nullptr);if(!bubble)return false;
+    if(impl_->selected.contains(id)==selected)return true;
+    if(selected)impl_->selected.insert(id);else impl_->selected.remove(id);
+    bubble->setSelected(selected);const auto callback=selectionChanged;if(callback)callback();return true;
+}
+void NativeTemplateHistory::clearSelection(){
+    if(impl_->selected.isEmpty())return;impl_->selected.clear();
+    for(auto* bubble:impl_->bubbles)bubble->setSelected(false);
+    const auto callback=selectionChanged;if(callback)callback();
+}
 void NativeTemplateHistory::resizeEvent(QResizeEvent* event){const QScopedValueRollback guard(impl_->layingOut,true);QScrollArea::resizeEvent(event);impl_->requestLayout();}
 void NativeTemplateHistory::scrollContentsBy(int dx,int dy){QScrollArea::scrollContentsBy(dx,dy);if(impl_&&!impl_->closing){viewport()->update();impl_->canvas->update();}}
 

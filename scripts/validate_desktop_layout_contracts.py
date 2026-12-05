@@ -10,22 +10,18 @@ if __package__:
     from .validate_desktop_image_diff import read_png
 else:
     from validate_desktop_image_diff import read_png
-
 if __package__:
     from .validate_desktop_reference_map import validate_capture_contract
 else:
     from validate_desktop_reference_map import validate_capture_contract
-
 if __package__:
     from .validate_theme_tokens import parse_theme_block
 else:
     from validate_theme_tokens import parse_theme_block
-
 if __package__:
     from .validate_desktop_gui_smoke import validate_native_capture_geometry
 else:
     from validate_desktop_gui_smoke import validate_native_capture_geometry
-
 
 REPO = Path(__file__).resolve().parent.parent
 

@@ -4252,28 +4252,30 @@
       "path": "qrcodegen/qrcodegen.cpp",
       "bytes": 27322,
       "sha256": "1f3b3fcdac6954c32cf583ccd02ec9b5901f756a38c461acedc70be4a77d3757",
-      "type": "other",
+      "type": "source-code",
       "required": true,
       "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.cpp",
       "source_evidence": "Project Nayuki QR Code generator v1.8.0 peeled commit 720f62bddb7226106071d4728c292cb1df519ceb https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.cpp",
-      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; compiled in the client_qrcode library, with integer-module Qt rendering and four-module quiet zone.",
+      "handling_decision": "Reuse pinned MIT source bytes unchanged in the Qt-free client_qrcode target; native frontend owns rendering. Source is not a runtime artwork resource.",
       "status": "reused",
       "implementation_target": "third_party/qrcodegen/qrcodegen.cpp",
-      "license": "MIT"
+      "license": "MIT",
+      "packaged": false
     },
     {
       "id": "A-native-qrcodegen-qrcodegen-hpp",
       "path": "qrcodegen/qrcodegen.hpp",
       "bytes": 20431,
       "sha256": "b779c3b156cf7a57ce789d6fee4fc991ccc2913774d26c909d22bb8f26b2a793",
-      "type": "other",
+      "type": "source-code",
       "required": true,
       "source_url": "https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.hpp",
       "source_evidence": "Project Nayuki QR Code generator v1.8.0 peeled commit 720f62bddb7226106071d4728c292cb1df519ceb https://raw.githubusercontent.com/nayuki/QR-Code-generator/720f62bddb7226106071d4728c292cb1df519ceb/cpp/qrcodegen.hpp",
-      "handling_decision": "Reuse pinned MIT-licensed C++ QR encoder unchanged; compiled in the client_qrcode library, with integer-module Qt rendering and four-module quiet zone.",
+      "handling_decision": "Reuse pinned MIT source bytes unchanged in the Qt-free client_qrcode target; native frontend owns rendering. Source is not a runtime artwork resource.",
       "status": "reused",
       "implementation_target": "third_party/qrcodegen/qrcodegen.hpp",
-      "license": "MIT"
+      "license": "MIT",
+      "packaged": false
     },
     {
       "path": "wallpaper/background.svg",
@@ -4306,9 +4308,10 @@
       "type": "data",
       "required": true,
       "source_evidence": "https://github.com/telegramdesktop/tdesktop/blob/690d9209eebef6b2d4efc1778b2a100b9fa6d55f/Telegram/SourceFiles/countries/countries_instance.cpp#L18-L250",
-      "handling_decision": "Project all 231 checked-in fallback rows to name, ISO2 and first calling code without inferred or network data.",
+      "handling_decision": "Reuse unchanged generated QtCore country initializer from client/src/countries; compile-time frontend data, not a runtime file or server authority.",
       "status": "reused",
-      "implementation_target": "client/src/countries/countries.inc"
+      "implementation_target": "client/src/countries/countries.inc",
+      "packaged": false
     },
     {
       "id": "A-native-icons-menu-show_in_chat-png",
@@ -14875,7 +14878,7 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "c7248db45f42067addb8c332d74415ab27d5bc6c80d49663679fe56b54c1a3ac"
+      "sha256": "f2f3140a2c413484758bbfc321aee10b35dd3a08b642c658e6b6db0fba6d8961"
     },
     {
       "path": "icon-map.json",
@@ -14964,6 +14967,10 @@
   "integrity_schema_version": 1,
   "required": true,
   "source_locations": {
+    "qrcodegen/qrcodegen.cpp": "third_party/qrcodegen/qrcodegen.cpp",
+    "qrcodegen/qrcodegen.hpp": "third_party/qrcodegen/qrcodegen.hpp",
+    "qrcodegen/LICENSE-MIT.txt": "third_party/qrcodegen/LICENSE-MIT.txt",
+    "qrcodegen/provenance.json": "third_party/qrcodegen/provenance.json",
     "contact/tools/export.cpp": "tools/desktop_assets/native_contact/export.cpp",
     "contact/tools/CMakeLists.txt": "tools/desktop_assets/native_contact/CMakeLists.txt",
     "photo-editor/tools/export.cpp": "tools/desktop_assets/native_photo_editor/export.cpp",
@@ -14973,6 +14980,7 @@
     "report/tools/export.cpp": "tools/desktop_assets/native_report/export.cpp",
     "report/tools/CMakeLists.txt": "tools/desktop_assets/native_report/CMakeLists.txt",
     "sharing/tools/export.cpp": "tools/desktop_assets/native_sharing/export.cpp",
-    "sharing/tools/CMakeLists.txt": "tools/desktop_assets/native_sharing/CMakeLists.txt"
+    "sharing/tools/CMakeLists.txt": "tools/desktop_assets/native_sharing/CMakeLists.txt",
+    "countries.inc": "client/src/countries/countries.inc"
   }
 }

@@ -7,12 +7,10 @@ from __future__ import annotations
 import argparse, hashlib, json
 from pathlib import Path
 from PIL import Image, ImageDraw
-
 if __package__:
     from .validate_desktop_image_diff import read_image
 else:
     from validate_desktop_image_diff import read_image
-
 if __package__:
     from .validate_desktop_reference_map import normalize_reference, crop_image, validate_capture_contract
 else:

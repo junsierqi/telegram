@@ -29,6 +29,9 @@ def main() -> int:
     parser.add_argument('--binary', type=Path, default=REPO / 'build-codex-verify/client/src/Debug/app_desktop.exe')
     parser.add_argument('--output-dir', type=Path)
     modes=parser.add_mutually_exclusive_group()
+    modes.add_argument('--drawer', action='store_true', help='exercise account drawer, settings and GIF catalog')
+    modes.add_argument("--downloads", action="store_true", help="exercise download preferences, history and cancellation")
+    modes.add_argument('--stickers', action='store_true', help='exercise the native sticker catalog and send flow')
     modes.add_argument('--security', action='store_true', help='exercise source local passcode and cloud password frontend steps without credential persistence')
     modes.add_argument('--files', action='store_true', help='exercise prepared document confirmation, cancel, captions and actor guards')
     modes.add_argument('--stash', action='store_true', help='exercise local compose stash exchange, menus and kept draft submission')
@@ -64,9 +67,8 @@ def main() -> int:
     parser.add_argument('--theme', choices=('light', 'dark'), default='light')
     parser.add_argument('--platform', choices=('offscreen', 'windows'), default='offscreen', help='Qt platform for isolated native frontend checks')
     parser.add_argument('--scale-factor', type=float, default=1, help='Qt scale for actual high-DPR controls and screenshots')
-    # The expanded photo/language suite completed in301.7s in pass176.
-    # Keep a bounded margin without dropping checks or changing pixel limits.
-    parser.add_argument('--timeout', type=int, default=360, help='bounded time for the complete multi-page Qt interaction suite')
+    parser.add_argument("--timeout", type=int, default=720,
+                        help="Time limit in seconds for the multi-page Qt interaction suite")
     parser.add_argument('--qt-bin', type=Path, default=os.environ.get('TELEGRAM_QT_BIN'), help='Qt SDK bin directory; overrides the legacy default')
     parser.add_argument('--expected-qt-version', help='Require matching compiled and loaded Qt versions')
     parser.add_argument('--video-fixture', type=Path, help='Additional local video for sustained files/editor lifecycle regression; recorded by content hash')

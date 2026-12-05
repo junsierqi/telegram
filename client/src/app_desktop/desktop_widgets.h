@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "app_desktop/desktop_rich_text.h"
+#include "emoji/keyword_index.h"
+#include "files/prepared_file_content.h"
 
 #include <QPlainTextEdit>
 #include <QTextEdit>
@@ -41,6 +43,7 @@
 #include <optional>
 
 class QPainter;
+class QTimer;
 class QMimeData;
 class QDialog;
 class QMainWindow;
@@ -53,10 +56,6 @@ class QLineEdit;
 class QLabel;
 class QMenu;
 class QVideoFrame;
-
-namespace telegram_like::client::files {
-class PreparedFileContent;
-}
 
 namespace telegram_like::client::app_desktop {
 
@@ -589,6 +588,7 @@ class VoiceCapture final : public QObject {
     std::unique_ptr<Impl> impl_;
 };
 
+// Camera objects never exist in fixture mode. Frames/errors are explicit inputs.
 class VideoNoteCapture final : public QObject {
     Q_OBJECT
 public:
@@ -670,6 +670,15 @@ struct NativeQrReactionItem {
     QImage image;
     bool selectable=true;
 };
+struct NativeEmojiKeywordResults {
+    enum class State {Ready,Loading,Unavailable};
+    State state=State::Unavailable;
+    QString scope,error;
+    unsigned long long revision=0;
+    QVector<emoji::KeywordMatch> matches;
+    bool operator==(const NativeEmojiKeywordResults&)const=default;
+};
+
 class NativeEmojiPanel final : public QFrame {
     Q_OBJECT
 public:
@@ -693,10 +702,12 @@ public:
     [[nodiscard]] bool isHiding() const;
     void setSelectionGuard(std::function<bool()> guard);
     [[nodiscard]] bool selectionContextValid() const;
-    void setGifProvider(NativeGifProvider);
-    void setStickerProvider(NativeStickerProvider);
     void setRecentTokens(QStringList tokens);
     void setRecentTokensProvider(std::function<QStringList()> provider);
+    using KeywordSearchProvider=std::function<NativeEmojiKeywordResults(const QString&)>;
+    void setKeywordSearchProvider(KeywordSearchProvider);
+    void setGifProvider(NativeGifProvider);
+    void setStickerProvider(NativeStickerProvider);
     void showAt(const QRect& globalAnchor);
     void showAt(QWidget* anchor);
     void setQrReactions(std::vector<NativeQrReactionItem> items,bool loaded=true,QString error={});
@@ -753,6 +764,12 @@ private:
     bool emoji_layout_active_=false;
     std::array<NativeEmojiSearchBar*,3> searches_{};
     QString emoji_search_query_;
+    QVector<QWidget*> emoji_search_cells_;
+    KeywordSearchProvider keyword_provider_;
+    NativeEmojiKeywordResults keyword_results_;
+    QTimer* keyword_timer_=nullptr;
+    int emoji_search_selected_=-1;
+    void refreshKeywordSearch(bool force=false);
     NativeGifPanel* gifs_ = nullptr;
     NativeStickerPanel* stickers_ = nullptr;
     QLabel* empty_ = nullptr;
@@ -814,6 +831,7 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override;
     bool hitButton(const QPoint& position) const override;
+    void nextCheckState() override;
 private:
     std::unique_ptr<NativeIndicatorMotion> motion_;
 };
@@ -878,6 +896,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
+
 // Cached QImage playback. Decoder creation and teardown stay off the UI thread.
 class NativeCachedVideoPlayer final {
 public:
@@ -892,7 +911,7 @@ public:
         std::function<void(qreal)> playbackRate;
         std::function<void(qreal)> frameRate;
     };
-    NativeCachedVideoPlayer(files::PreparedFileContent content,QString filename,
+    NativeCachedVideoPlayer(::telegram_like::client::files::PreparedFileContent content,QString filename,
         QObject* context,Callbacks callbacks,bool loop=true,bool paused=false,
         std::shared_ptr<std::atomic_bool> preview_start_gate={},
         bool enable_audio=false,qreal volume=1.);
@@ -925,7 +944,7 @@ struct NativeVideoModifications {
 class NativeVideoEditor final : public QWidget {
     Q_OBJECT
 public:
-    NativeVideoEditor(files::PreparedFileContent content,QString filename,QSize dimensions,
+    NativeVideoEditor(::telegram_like::client::files::PreparedFileContent content,QString filename,QSize dimensions,
         qint64 duration,bool hasAudio,QImage poster,QImage background,
         NativeVideoModifications initial,QWidget* parent=nullptr);
     ~NativeVideoEditor() override;

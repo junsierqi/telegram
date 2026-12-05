@@ -1,17 +1,22 @@
 #include "app_desktop/preview_backend.h"
 #include "backend/contact_selection.h"
+#include "app_desktop/desktop_assets.h"
+#include <QColor>
 #include "app_desktop/desktop_business.h"
 
 #include <QString>
 
 #include <algorithm>
 #include <limits>
+#include <QRegularExpression>
 #include <QUrl>
+#include <QSet>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cctype>
 #include <map>
+#include <tuple>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -321,6 +326,187 @@ public:
 
 class PreviewBackend final : public PreviewDefaults {
 public:
+
+    media::StickerPage sticker_catalog_query(const media::StickerRequest& request)override{
+        std::lock_guard lock(mutex_);media::StickerPage result;result.request=request;
+        if(request.actor!=user_id_||request.actor!=sticker_actor_||!sticker_ready_||request.query.size()>4096||request.set_id.size()>512
+            ||(!request.query.empty()&&!request.set_id.empty())||request.offset.size()>4096)return result;
+        result.state=media::StickerCatalogState::Ready;result.scope="preview-stickers:"+instance_id_;result.revision=sticker_revision_;
+        const auto query=QString::fromStdString(request.query).trimmed();
+        for(const auto& group:sticker_groups_){
+            if(!request.set_id.empty()&&(group.kind!=media::StickerGroupKind::Pack||group.id!=request.set_id))continue;
+            if(request.query.empty()&&request.set_id.empty()&&group.kind==media::StickerGroupKind::Pack&&!group.installed)continue;
+            auto g=group;g.items.clear();
+            for(const auto& i:group.items)if(query.isEmpty()||QString::fromStdString(i.filename+" "+i.document.sticker->alt+" "+group.title).contains(query,Qt::CaseInsensitive))g.items.push_back(i);
+            if(group.kind==media::StickerGroupKind::Recent&&request.query.empty()&&g.items.size()>20)g.items.resize(20);
+            if(!g.items.empty()||!request.set_id.empty())result.groups.push_back(std::move(g));
+        }
+        // Fixture paging tokens are opaque and bound to the full request and revision.
+        std::size_t start=0;
+        if(!request.offset.empty()){
+            auto i=sticker_offsets_.find(request.offset);
+            if(i==sticker_offsets_.end()||std::get<0>(i->second)!=request.query||std::get<1>(i->second)!=request.set_id||std::get<2>(i->second)!=sticker_revision_){result.state=media::StickerCatalogState::Unavailable;result.groups.clear();return result;}
+            start=std::get<3>(i->second);
+        }
+        if(!request.query.empty()||!request.set_id.empty()){
+            std::size_t index=0,end=start+40;bool remaining=false;
+            for(auto& g:result.groups){auto all=std::move(g.items);g.items.clear();for(auto& i:all){if(index>=start&&index<end)g.items.push_back(std::move(i));if(index>=end)remaining=true;++index;}}
+            std::erase_if(result.groups,[](const auto& g){return g.items.empty();});
+            if(remaining){result.next_offset="sticker-offset:"+std::to_string(++sticker_serial_);sticker_offsets_[result.next_offset]={request.query,request.set_id,sticker_revision_,end};}
+        }
+        return result;
+    }
+    std::optional<media::StickerItem> sticker_catalog_item(const std::string& actor,const std::string& scope,std::uint64_t revision,const std::string& id)override{
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_||actor!=sticker_actor_||!sticker_ready_||scope!="preview-stickers:"+instance_id_||revision!=sticker_revision_)return {};
+        for(const auto& g:sticker_groups_)for(const auto& i:g.items)if(i.id==id)return i;return {};
+    }
+    media::StickerActionResult sticker_catalog_action(const media::StickerAction& a)override{
+        using K=media::StickerActionKind;using S=media::StickerActionStatus;
+        std::lock_guard lock(mutex_);
+        if(!sticker_ready_||a.actor!=user_id_||a.actor!=sticker_actor_)return {S::Unavailable,{}};
+        if(a.scope!="preview-stickers:"+instance_id_||a.revision!=sticker_revision_)return {S::Stale,"Sticker results changed. Open the panel again."};
+        auto next=sticker_groups_;
+        if (a.kind == K::RecordRecent) {
+            const auto item = sticker_catalog_item(a.actor, a.scope, a.revision, a.id);
+            if (!item) {
+                return {S::Invalid, "Sticker not found."};
+            }
+            auto recent = std::find_if(next.begin(), next.end(), [](const auto& group) {
+                return group.kind == media::StickerGroupKind::Recent;
+            });
+            if (recent == next.end()) {
+                next.insert(next.begin(), {media::StickerGroupKind::Recent, {}, "Recent stickers", false, {}});
+                recent = next.begin();
+            }
+            std::erase_if(recent->items, [&](const auto& value) { return value.id == a.id; });
+            recent->items.insert(recent->items.begin(), *item);
+            if (recent->items.size() > 40) {
+                recent->items.resize(40);
+            }
+        } else if(a.kind==K::SetInstalled){
+            auto g=std::find_if(next.begin(),next.end(),[&](const auto& g){return g.kind==media::StickerGroupKind::Pack&&g.id==a.id;});
+            if(g==next.end())return {S::Invalid,"Sticker set not found."};g->installed=a.enabled;
+        }else if(a.kind==K::SetFavorite||a.kind==K::RemoveRecent){
+            const auto item=sticker_catalog_item(a.actor,a.scope,a.revision,a.id);if(!item)return {S::Invalid,"Sticker not found."};
+            if(a.kind==K::SetFavorite){
+                for(auto& g:next)for(auto& i:g.items)if(i.id==a.id)i.favorite=a.enabled;
+                auto f=std::find_if(next.begin(),next.end(),[](const auto& g){return g.kind==media::StickerGroupKind::Favorites;});
+                if(f==next.end()){next.insert(next.begin(),{media::StickerGroupKind::Favorites,{},"Favorite stickers",false,{}});f=next.begin();}
+                std::erase_if(f->items,[&](const auto& i){return i.id==a.id;});
+                if(a.enabled){auto favorite=*item;favorite.favorite=true;f->items.insert(f->items.begin(),std::move(favorite));}
+            }else for(auto& g:next)if(g.kind==media::StickerGroupKind::Recent)std::erase_if(g.items,[&](const auto& i){return i.id==a.id;});
+        }else return {S::Invalid,"Invalid sticker action."};
+        if(!media::valid_sticker_groups(next))return {S::Invalid,"Invalid sticker catalogue."};
+        sticker_groups_=std::move(next);++sticker_revision_;sticker_offsets_.clear();return {S::Applied,{}};
+    }
+    bool seed_sticker_catalog(const std::string& actor,std::vector<media::StickerGroup> groups,bool ready){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||!media::valid_sticker_groups(groups))return false;
+        for(const auto& g:groups)for(const auto& i:g.items){const auto bytes=fetch_attachment(i.attachment_id);if(!bytes.ok||bytes.mime_type!=i.mime_type||bytes.content.size()!=i.size_bytes)return false;}
+        std::stable_sort(groups.begin(),groups.end(),[](const auto& a,const auto& b){return int(a.kind)<int(b.kind);});
+        sticker_actor_=actor;sticker_groups_=std::move(groups);sticker_ready_=ready;++sticker_revision_;sticker_offsets_.clear();return true;
+    }
+    media::GifPage gif_catalog_query(const media::GifRequest& request)override{
+        std::lock_guard lock(mutex_);media::GifPage result;result.request=request;
+        if(request.actor!=user_id_||request.actor!=gif_catalog_actor_||!gif_catalog_ready_||request.query.size()>4096||request.offset.size()>4096)return result;
+        result.state=media::GifState::Ready;result.scope="preview-gifs:"+instance_id_;result.revision=gif_catalog_revision_;
+        std::vector<media::GifItem> matches;
+        const auto query=QString::fromStdString(request.query).toLower();
+        for(const auto& item:gif_catalog_items_)if(request.query.empty()?item.saved:QString::fromStdString(item.filename).toLower().contains(query))matches.push_back(item);
+        if(request.query.empty()){if(!request.offset.empty()){result.state=media::GifState::Unavailable;return result;}result.items=std::move(matches);return result;}
+        std::size_t start=0;
+        if(!request.offset.empty()){
+            const auto found=gif_catalog_offsets_.find(request.offset);
+            if(found==gif_catalog_offsets_.end()||std::get<0>(found->second)!=request.query||std::get<1>(found->second)!=gif_catalog_revision_){result.state=media::GifState::Unavailable;return result;}
+            start=std::get<2>(found->second);
+        }
+        // Two is a deterministic fixture size only, not an official page size.
+        const auto end=std::min(matches.size(),start+2);
+        for(auto i=start;i<end;++i)result.items.push_back(matches[i]);
+        if(end<matches.size()){result.next_offset="fixture-offset:"+std::to_string(++gif_catalog_serial_);gif_catalog_offsets_[result.next_offset]={request.query,gif_catalog_revision_,end};}
+        return result;
+    }
+    std::optional<media::GifItem> gif_catalog_item(const std::string& actor,const std::string& scope,std::uint64_t revision,const std::string& id)override{
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_||actor!=gif_catalog_actor_||!gif_catalog_ready_||scope!="preview-gifs:"+instance_id_||revision!=gif_catalog_revision_)return {};
+        for(const auto& item:gif_catalog_items_)if(item.id==id)return item;return {};
+    }
+    bool gif_catalog_set_saved(const std::string& actor,const std::string& scope,std::uint64_t revision,const media::GifItem& expected,bool saved)override{
+        std::lock_guard lock(mutex_);const auto current=gif_catalog_item(actor,scope,revision,expected.id);
+        if(!current||*current!=expected||!media::is_gifv(expected.document,expected.mime_type))return false;
+        for(auto& item:gif_catalog_items_)if(item.id==expected.id){item.saved=saved;++gif_catalog_revision_;gif_catalog_offsets_.clear();return true;}return false;
+    }
+    bool seed_gif_catalog(const std::string& actor,std::vector<media::GifItem> items,bool ready){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||items.size()>4096)return false;std::set<std::string> ids;
+        for(const auto& item:items){if(!media::valid_gif_item(item)||!ids.insert(item.id).second)return false;const auto bytes=fetch_attachment(item.attachment_id);if(!bytes.ok||bytes.mime_type!=item.mime_type)return false;}
+        gif_catalog_actor_=actor;gif_catalog_items_=std::move(items);gif_catalog_ready_=ready;++gif_catalog_revision_;gif_catalog_offsets_.clear();return true;
+    }
+    static QString resolve_keyword_emoji(const QString& text){
+        if(text.isEmpty()||desktop_assets::native_emoji_length(text)!=text.size())return {};
+        auto plain=text;plain.remove(QChar(0xfe0f));
+        for(auto candidate:desktop_assets::native_emoji_variants(text)){
+            auto key=candidate;key.remove(QChar(0xfe0f));if(key!=plain)continue;
+            if(desktop_assets::native_emoji_length(candidate)!=candidate.size())candidate+=QChar(0xfe0f);
+            if(desktop_assets::native_emoji_length(candidate)==candidate.size())return candidate;
+        }
+        return {};
+    }
+    std::optional<PreviewEmojiKeywords> emoji_keywords(const std::string& actor)const{
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;auto result=emoji_keywords_;result.actor=user_id_;result.account_scope="preview-keywords:"+instance_id_;return result;
+    }
+    bool seed_emoji_keywords(const std::string& actor,const QVector<emoji::KeywordPackUpdate>& updates,PreviewEmojiKeywordState state,QString error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||int(state)<0||int(state)>2)return false;auto index=std::make_shared<emoji::KeywordIndex>();
+        for(const auto& update:updates)if(!index->apply(update,resolve_keyword_emoji))return false;
+        emoji_keywords_.index=std::move(index);emoji_keywords_.state=state;emoji_keywords_.error=std::move(error);++emoji_keywords_.revision;return true;
+    }
+    bool apply_emoji_keyword_pack(const PreviewEmojiKeywords& expected,const emoji::KeywordPackUpdate& update){
+        std::lock_guard lock(mutex_);const auto current=emoji_keywords(expected.actor);if(!current||expected.account_scope!=current->account_scope||expected.revision!=current->revision)return false;
+        auto index=current->index?std::make_shared<emoji::KeywordIndex>(*current->index):std::make_shared<emoji::KeywordIndex>();if(!index->apply(update,resolve_keyword_emoji))return false;
+        emoji_keywords_.index=std::move(index);++emoji_keywords_.revision;return true;
+    }
+    bool set_emoji_keyword_state(const PreviewEmojiKeywords& expected,PreviewEmojiKeywordState state,QString error){
+        std::lock_guard lock(mutex_);const auto current=emoji_keywords(expected.actor);if(!current||expected.account_scope!=current->account_scope||expected.revision!=current->revision||int(state)<0||int(state)>2)return false;
+        emoji_keywords_.state=state;emoji_keywords_.error=std::move(error);++emoji_keywords_.revision;return true;
+    }
+
+    long long emoji_status_now() const { return emoji_status_clock_.value_or(preview_now()/1000); }
+    void expire_emoji_status() {
+        if(emoji_status_.until_seconds && emoji_status_.until_seconds<=emoji_status_now()) {
+            emoji_status_.selected_id.clear(); emoji_status_.until_seconds=0; ++emoji_status_.revision; features_.emoji_status.clear();
+        }
+    }
+    std::optional<PreviewEmojiStatusSnapshot> emoji_status(const std::string& actor) {
+        std::lock_guard lock(mutex_);
+        if(!emoji_status_available_ || actor!=user_id_) return std::nullopt;
+        expire_emoji_status();
+        auto result=emoji_status_; result.actor=user_id_; result.account_scope="preview-status:"+instance_id_;
+        result.now_seconds=emoji_status_now(); result.premium=emoji_status_premium_.value_or(features_.premium);
+        result.entries={{"fixture-status-sparkles",QString::fromUtf8("✨"),"Sparkles"},{"fixture-status-star",QString::fromUtf8("⭐"),"Star"},
+            {"fixture-status-fire",QString::fromUtf8("🔥"),"Fire"},{"fixture-status-heart",QString::fromUtf8("❤"),"Heart"},
+            {"fixture-status-sun",QString::fromUtf8("☀"),"Sun"},{"fixture-status-moon",QString::fromUtf8("🌙"),"Moon"},
+            {"fixture-status-coffee",QString::fromUtf8("☕"),"Coffee"},{"fixture-status-check",QString::fromUtf8("✅"),"Check"}};
+        return result;
+    }
+    AckResult update_emoji_status(const PreviewEmojiStatusSnapshot& expected,const std::string& id,long long until) {
+        std::lock_guard lock(mutex_); expire_emoji_status();
+        const auto current=emoji_status(expected.actor);
+        if(!current || expected.account_scope!=current->account_scope) return preview_error<AckResult>("status_unavailable","Emoji status is unavailable for this account.");
+        if(expected.revision!=current->revision) return preview_error<AckResult>("status_changed","Your status changed. Choose again to apply your selection.");
+        if(!id.empty() && !current->premium) return preview_error<AckResult>("premium_required","Premium is required for emoji status.");
+        const auto found=std::find_if(current->entries.begin(),current->entries.end(),[&](const auto& entry) { return entry.id==id; });
+        if((!id.empty() && found==current->entries.end()) || (id.empty() && until!=0) || until<0
+            || (until && (until<=current->now_seconds || until-current->now_seconds>8035200))) return preview_error<AckResult>("invalid_status","Choose an available status and a future expiry.");
+        if(!emoji_status_error_.empty()) return preview_error<AckResult>("status_save_failed",std::exchange(emoji_status_error_,{}));
+        emoji_status_.selected_id=id; emoji_status_.until_seconds=until; ++emoji_status_.revision;
+        features_.emoji_status=id.empty() ? std::string() : found->glyph.toUtf8().toStdString();
+        return accepted();
+    }
+    bool configure_emoji_status(bool available,std::optional<bool> premium,std::optional<long long> now) {
+        std::lock_guard lock(mutex_);
+        if(now && (*now<=0 || *now>std::numeric_limits<long long>::max()-8035200)) return false;
+        emoji_status_available_=available; emoji_status_premium_=premium; emoji_status_clock_=now; ++emoji_status_.revision; expire_emoji_status(); return true;
+    }
+    bool plan_emoji_status_error(std::string message) { std::lock_guard lock(mutex_); emoji_status_error_=std::move(message); return true; }
     std::optional<PreviewArchiveSettings> archive_settings(const std::string& actor) const {
         std::lock_guard lock(mutex_);
         if(actor!=user_id_) return std::nullopt;
@@ -347,7 +533,6 @@ public:
         }
         return result;
     }
-
     PreviewBackend(SyncResult initial, std::string current_user)
         : user_id_(current_user.empty() ? "alice" : std::move(current_user)),
           conversations_(std::move(initial.conversations)) {
@@ -406,12 +591,31 @@ public:
         if (conversations_.empty()) seed_conversations();
     }
 
+    privacy::AccountInactivityResult account_inactivity_get() override {
+        std::lock_guard lock(mutex_);
+        if(!inactivity_available_.load(std::memory_order_relaxed)) return privacy::account_inactivity_unavailable();
+        return {true,privacy::AccountInactivitySnapshot{user_id_,"preview-inactivity:"+instance_id_,inactivity_revision_,inactivity_days_},{},{}};
+    }
+    privacy::AccountInactivityResult account_inactivity_update(const privacy::AccountInactivitySnapshot& expected,int days) override {
+        std::lock_guard lock(mutex_);const auto current=account_inactivity_get();if(!current.ok)return current;
+        if(expected.actor!=user_id_||expected.account_scope!=current.snapshot->account_scope)return {false,{},"account_inactivity_owner","This account inactivity setting belongs to another account."};
+        if(!privacy::valid_account_inactivity_days(days))return {false,current.snapshot,"account_inactivity_invalid","Choose an available account inactivity period."};
+        if(expected!=*current.snapshot)return {false,current.snapshot,"account_inactivity_changed","This setting changed. Review your choice and try again."};
+        if(inactivity_revision_==std::numeric_limits<std::uint64_t>::max())return {false,current.snapshot,"account_inactivity_revision","This setting could not be saved."};
+        inactivity_days_=days;++inactivity_revision_;return account_inactivity_get();
+    }
+    void set_account_inactivity_available(bool available){inactivity_available_.store(available,std::memory_order_relaxed);}
     BackendCapabilities capabilities() const noexcept override {
         BackendCapabilities result;
         result.account_password = true;
         result.broadcast_channels = true;
+        result.document_media_upload = true;
+        result.attachment_send_options = attachment_options_enabled_.load(std::memory_order_relaxed);
+        result.account_inactivity = inactivity_available_.load(std::memory_order_relaxed);
         return result;
     }
+
+    void set_attachment_send_options(bool enabled){attachment_options_enabled_.store(enabled,std::memory_order_relaxed);}
 
     bool connect(const std::string&, unsigned short) override {
         std::lock_guard lock(mutex_);
@@ -641,13 +845,25 @@ public:
 
     MessageResult send_attachment(const std::string& id, const std::string& caption,
         const std::string& filename, const std::string& mime, const std::string& content) override {
+        return send_attachment_with_options(id,caption,filename,mime,content,{});
+    }
+
+    MessageResult send_attachment_with_options(const std::string& id,const std::string& caption,const std::string& filename,const std::string& mime,const std::string& content,const MessageSendOptions& options,std::optional<media::DocumentMedia> attributes=std::nullopt)override {
         std::lock_guard lock(mutex_);
+        if(!valid_message_send_options(options))return preview_error<MessageResult>("invalid_send_options","Invalid media send options.");
+        if (options.schedule_repeat_period != 0) {
+            return preview_error<MessageResult>("unsupported_provider",
+                                                "Repeating scheduled messages require the project service.");
+        }
+        if(!attachment_options_enabled_.load(std::memory_order_relaxed)&&!options.is_default())return preview_error<MessageResult>("attachment_send_options_unavailable","Media send options are unavailable.");
+        if(attributes&&(!media::valid_document_media_for_mime(*attributes,mime)||(attributes->kind==media::DocumentMediaKind::Sticker&&(content.empty()||content.size()>media::maximum_sticker_bytes))))return preview_error<MessageResult>("invalid_document_media","Invalid document media attributes.");
         if (filename.empty() || content.empty()) return preview_error<MessageResult>("attachment_required", "Choose a nonempty local preview file.");
         if (content.size() > 25u * 1024u * 1024u) return preview_error<MessageResult>("attachment_too_large", "The local preview keeps files up to 25 MB in memory.");
-        auto result = send_message(id, caption.empty() ? filename : caption);
+        auto result = options.reply_to_message_id.empty()?send_message(id,caption.empty()?filename:caption,options.silent,options.scheduled_at_ms):reply_message(id,options.reply_to_message_id,caption.empty()?filename:caption,options.silent,options.scheduled_at_ms);
         if (!result.ok) return result;
         auto* message = find_message(id, result.message_id);
         message->text = caption;
+        message->document_media = attributes;
         message->attachment_id = "preview_attachment_" + instance_id_ + "_" + std::to_string(++attachment_counter_);
         message->filename = filename;
         message->mime_type = mime.empty() ? "application/octet-stream" : mime;
@@ -711,7 +927,23 @@ public:
         return result;
     }
 
+    MessageResult send_attachment_chunked_with_options(const std::string& id,const std::string& caption,const std::string& filename,const std::string& mime,const std::string& content,const MessageSendOptions& options,std::optional<media::DocumentMedia> attributes=std::nullopt,ChunkedUploadProgressCallback progress={},std::size_t=256*1024)override {
+        if(!valid_message_send_options(options))return preview_error<MessageResult>("invalid_send_options","Invalid media send options.");
+        if (options.schedule_repeat_period != 0) {
+            return preview_error<MessageResult>("unsupported_provider",
+                                                "Repeating scheduled messages require the project service.");
+        }
+        if(!attachment_options_enabled_.load(std::memory_order_relaxed)&&!options.is_default())return preview_error<MessageResult>("attachment_send_options_unavailable","Media send options are unavailable.");
+        if(attributes&&(!media::valid_document_media_for_mime(*attributes,mime)||(attributes->kind==media::DocumentMediaKind::Sticker&&(content.empty()||content.size()>media::maximum_sticker_bytes))))return preview_error<MessageResult>("invalid_document_media","Invalid document media attributes.");
+        if(progress)progress(0,content.size());
+        auto result=send_attachment_with_options(id,caption,filename,mime,content,options,attributes);
+        if(result.ok&&progress)progress(content.size(),content.size());
+        return result;
+    }
+
+    void set_attachment_fetch_hook(std::function<void(const std::string&)> hook){std::lock_guard lock(fetch_hook_mutex_);fetch_hook_=std::move(hook);}
     AttachmentFetchResult fetch_attachment(const std::string& id) override {
+        std::function<void(const std::string&)> hook;{std::lock_guard lock(fetch_hook_mutex_);hook=fetch_hook_;}if(hook)hook(id);
         std::lock_guard lock(mutex_);
         const auto attachment = attachments_.find(id);
         if (attachment == attachments_.end()) return preview_error<AttachmentFetchResult>("preview_asset_unavailable", "No local content is loaded for this sample attachment.");
@@ -901,6 +1133,41 @@ public:
     ConversationActionResult create_channel(const std::string& title, const std::string& description) {
         std::lock_guard lock(mutex_);
         return create_peer({}, title, "channel", description);
+    }
+
+    ConversationActionResult create_group(const std::string& actor,const std::vector<std::string>& members,const std::string& title,const QImage& photo) {
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_) return preview_error<ConversationActionResult>("account_changed","This account is no longer available.");
+        if(members.empty()) return preview_error<ConversationActionResult>("members_required","Select at least one sample contact.");
+        auto result=create_peer(members,QString::fromStdString(title).trimmed().toStdString(),"group",{});
+        if(result.ok && !photo.isNull()) peer_photos_[result.conversation.conversation_id]=photo;
+        return result;
+    }
+    ConversationActionResult create_channel(const PreviewChannelCreationRequest& request) {
+        std::lock_guard lock(mutex_);
+        if(request.actor!=user_id_) return preview_error<ConversationActionResult>("account_changed","This account is no longer available.");
+        const auto username=QString::fromStdString(request.username).trimmed();
+        if(request.is_public) {
+            if(!QRegularExpression("^[A-Za-z][A-Za-z0-9_]{4,31}$").match(username).hasMatch()) return preview_error<ConversationActionResult>("username_invalid","Use 5–32 letters, numbers or underscores. Start with a letter.");
+            for(const auto& peer:conversations_) if(peer.peer_kind=="channel") {
+                const auto it=channel_usernames_.find(peer.conversation_id);
+                const auto occupied=it==channel_usernames_.end() ? QString("m_team_preview") : QString::fromStdString(it->second);
+                if(!occupied.isEmpty() && occupied.compare(username,Qt::CaseInsensitive)==0) return preview_error<ConversationActionResult>("username_occupied","This link is already in use. Choose another link.");
+            }
+        }
+        auto result=create_peer({},QString::fromStdString(request.title).trimmed().toStdString(),"channel",request.description);
+        if(result.ok) {
+            const auto& id=result.conversation.conversation_id;
+            channel_public_[id]=request.is_public; channel_usernames_[id]=request.is_public ? username.toStdString() : std::string();
+            if(!request.photo.isNull()) peer_photos_[id]=request.photo;
+        }
+        return result;
+    }
+    QImage peer_photo(const std::string& actor,const std::string& id) const {
+        std::lock_guard lock(mutex_);
+        const auto* peer=find_conversation(id);
+        if(actor!=user_id_ || !peer || std::find(peer->participant_user_ids.begin(),peer->participant_user_ids.end(),user_id_)==peer->participant_user_ids.end()) return {};
+        const auto found=peer_photos_.find(id); return found==peer_photos_.end() ? QImage() : found->second;
     }
 
     bool owns_managed_peer(const SyncedConversation* peer) const {
@@ -1139,7 +1406,7 @@ public:
         return settings_;
     }
 
-    AccountFeaturesResult account_features_get() override { std::lock_guard lock(mutex_); return features_; }
+    AccountFeaturesResult account_features_get() override { std::lock_guard lock(mutex_); expire_emoji_status(); return features_; }
 
     AccountFeaturesResult account_features_update(const std::string& emoji, const std::string& story_title,
         const std::string&, const std::string& gift_title, const std::string& recipient) override {
@@ -1282,6 +1549,274 @@ public:
     }
     bool business_templates_available()const{std::lock_guard lock(mutex_);return business_templates_available_;}
     bool configure_business_templates(bool available,std::optional<bool> premium){std::lock_guard lock(mutex_);business_templates_available_=available;business_template_premium_=premium;return true;}
+    std::optional<PreviewStarsAffiliateContext> stars_affiliate_context(const std::string& actor)const {
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;PreviewStarsAffiliateContext result;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_affiliate_revision_;result.state=stars_affiliate_.state;result.recipient_state=stars_affiliate_.recipient_state;result.capability_known=stars_affiliate_.capability_known;result.allowed=stars_affiliate_.allowed;result.error=stars_affiliate_.error;result.recipient_error=stars_affiliate_.recipient_error;result.recipients=stars_affiliate_.recipients;return result;
+    }
+    std::optional<PreviewStarsAffiliateDetail> stars_affiliate_detail(const std::string& actor,const std::string& program,const std::string& recipient)const {
+        std::lock_guard lock(mutex_);const auto context=stars_affiliate_context(actor);if(!context)return std::nullopt;PreviewStarsAffiliateDetail result;result.context=*context;result.recipient_id=recipient;
+        if(context->state!=PreviewStarsDataState::Ready || !context->capability_known || !context->allowed)return result;
+        const auto item=std::find_if(stars_affiliate_.programs.begin(),stars_affiliate_.programs.end(),[&](const auto& value){return value.id==program;});if(item!=stars_affiliate_.programs.end())result.program=*item;
+        const auto found=std::find_if(stars_affiliate_.connections.begin(),stars_affiliate_.connections.end(),[&](const auto& value){return value.program_id==program&&value.recipient_id==recipient&&!value.revoked;});if(found!=stars_affiliate_.connections.end())result.connection=*found;return result;
+    }
+    std::optional<PreviewStarsAffiliatePage> stars_affiliate_page(const std::string& actor,PreviewStarsAffiliateList kind,PreviewStarsAffiliateSort sort,const std::string& cursor){
+        std::lock_guard lock(mutex_);const auto context=stars_affiliate_context(actor);if(!context)return std::nullopt;PreviewStarsAffiliatePage result;result.context=*context;result.kind=kind;result.sort=sort;
+        const auto reject=[&](const char* code,const QString& error){result.context.state=PreviewStarsDataState::Unavailable;result.context.error=error;result.error_code=code;return std::optional<PreviewStarsAffiliatePage>(result);};
+        if((kind!=PreviewStarsAffiliateList::Suggested&&kind!=PreviewStarsAffiliateList::Joined)||(sort!=PreviewStarsAffiliateSort::Profitability&&sort!=PreviewStarsAffiliateSort::Revenue&&sort!=PreviewStarsAffiliateSort::Date)||(kind==PreviewStarsAffiliateList::Joined&&sort!=PreviewStarsAffiliateSort::Profitability))return reject("stars_affiliate_query_invalid","Invalid affiliate list or ordering.");
+        if(context->state!=PreviewStarsDataState::Ready)return result;if(!context->capability_known||!context->allowed)return reject("stars_affiliate_unavailable","Affiliate programs are unavailable.");
+        std::size_t offset=0;if(!cursor.empty()){const auto found=stars_affiliate_cursors_.find(cursor);if(found==stars_affiliate_cursors_.end()||found->second.revision!=stars_affiliate_revision_||found->second.kind!=kind||found->second.sort!=sort)return reject("stars_affiliate_cursor_expired","Affiliate programs changed. Reload to continue.");offset=found->second.offset;}
+        if(!stars_affiliate_read_error_.empty())return reject("stars_affiliate_read_failed",QString::fromStdString(std::exchange(stars_affiliate_read_error_,{})));
+        std::vector<PreviewStarsAffiliateProgram> programs;std::vector<PreviewStarsAffiliateConnection> connections;
+        for(const auto& item:stars_affiliate_.programs){const auto connection=std::find_if(stars_affiliate_.connections.begin(),stars_affiliate_.connections.end(),[&](const auto& value){return value.program_id==item.id&&value.recipient_id==actor&&!value.revoked;});if(kind==PreviewStarsAffiliateList::Joined){if(connection!=stars_affiliate_.connections.end())connections.push_back(*connection);}else if(connection==stars_affiliate_.connections.end())programs.push_back(item);}
+        if(kind==PreviewStarsAffiliateList::Suggested){std::stable_sort(programs.begin(),programs.end(),[&](const auto& left,const auto& right){const auto rank=[&](const auto& value){return sort==PreviewStarsAffiliateSort::Revenue?value.revenue_rank:sort==PreviewStarsAffiliateSort::Date?value.date_rank:value.profitability_rank;};return rank(left)!=rank(right)?rank(left)<rank(right):left.id<right.id;});}
+        else std::stable_sort(connections.begin(),connections.end(),[](const auto& left,const auto& right){return left.date!=right.date?left.date>right.date:left.id<right.id;});
+        const auto count=kind==PreviewStarsAffiliateList::Joined?connections.size():programs.size();if(offset>count)return reject("stars_affiliate_cursor_expired","Affiliate programs changed. Reload to continue.");const auto end=std::min(count,offset+50);
+        if(kind==PreviewStarsAffiliateList::Joined){result.connections.assign(connections.begin()+offset,connections.begin()+end);for(const auto& connection:result.connections){const auto program=std::find_if(stars_affiliate_.programs.begin(),stars_affiliate_.programs.end(),[&](const auto& value){return value.id==connection.program_id;});if(program!=stars_affiliate_.programs.end())result.programs.push_back(*program);}}else result.programs.assign(programs.begin()+offset,programs.begin()+end);result.all_loaded=end==count;
+        if(!result.all_loaded){const auto position=std::make_tuple(int(kind),int(sort),end);auto& token=stars_affiliate_positions_[position];if(token.empty()){token="preview-affiliate-page-"+business_links_scope_+"-"+std::to_string(++stars_affiliate_cursor_serial_);stars_affiliate_cursors_[token]=AffiliateCursor{stars_affiliate_revision_,kind,sort,end};}result.next_cursor=token;}return result;
+    }
+    PreviewStarsAffiliateResult mutate_stars_affiliate(const PreviewStarsAffiliateContext& expected,const std::string& identity,const std::string& recipient,bool revoke){
+        std::lock_guard lock(mutex_);PreviewStarsAffiliateResult result;const auto reject=[&](const char* code,const std::string& error,bool own=true){result.ack.error_code=code;result.ack.error_message=error;if(own)result.context=stars_affiliate_context(user_id_);return result;};
+        if(expected.actor!=user_id_||expected.account_scope!=business_links_scope_)return reject("stars_affiliate_context_changed","This program belongs to another account.",false);
+        if(expected.revision!=stars_affiliate_revision_)return reject("stars_affiliate_changed","Affiliate information changed. Review the latest data and try again.");
+        if(stars_affiliate_.state!=PreviewStarsDataState::Ready||!stars_affiliate_.capability_known||!stars_affiliate_.allowed)return reject("stars_affiliate_unavailable","Affiliate programs are unavailable.");
+        auto existing=stars_affiliate_.connections.end();std::string target=recipient;const PreviewStarsAffiliateProgram* program=nullptr;
+        if(revoke){existing=std::find_if(stars_affiliate_.connections.begin(),stars_affiliate_.connections.end(),[&](const auto& value){return value.id==identity;});if(existing==stars_affiliate_.connections.end())return reject("stars_affiliate_connection_missing","This referral link is no longer available.");target=existing->recipient_id;}
+        const auto receiver=std::find_if(stars_affiliate_.recipients.begin(),stars_affiliate_.recipients.end(),[&](const auto& value){return value.id==target;});
+        if(receiver==stars_affiliate_.recipients.end()||!preview_stars_affiliate_recipient_eligible(*receiver,user_id_)||(stars_affiliate_.recipient_state!=PreviewStarsDataState::Ready&&receiver->kind!=PreviewStarsAffiliateRecipientKind::Self))return reject("stars_affiliate_recipient_unavailable","This revenue recipient is no longer available.");
+        if(!revoke){const auto found=std::find_if(stars_affiliate_.programs.begin(),stars_affiliate_.programs.end(),[&](const auto& value){return value.id==identity;});if(found==stars_affiliate_.programs.end())return reject("stars_affiliate_program_missing","This affiliate program is no longer available.");program=&*found;if(!program->is_bot||!program->can_join||program->unresolved||program->bot_id==target)return reject("stars_affiliate_program_unavailable","This affiliate program is unavailable for the recipient.");existing=std::find_if(stars_affiliate_.connections.begin(),stars_affiliate_.connections.end(),[&](const auto& value){return value.program_id==identity&&value.recipient_id==target&&!value.revoked;});if(existing!=stars_affiliate_.connections.end()){result.ack.ok=true;result.context=stars_affiliate_context(user_id_);result.connection=*existing;return result;}}
+        else if(existing->revoked){result.ack.ok=true;result.context=stars_affiliate_context(user_id_);result.connection=*existing;return result;}
+        const PreviewStarsAffiliateJoinTarget* suppliedLink=nullptr;if(!revoke){const auto found=std::find_if(stars_affiliate_.join_targets.begin(),stars_affiliate_.join_targets.end(),[&](const auto& value){return value.program_id==identity&&value.recipient_id==target;});if(found==stars_affiliate_.join_targets.end())return reject("stars_affiliate_link_unavailable","A referral link is unavailable for this recipient.");suppliedLink=&*found;if(stars_affiliate_.connections.size()>=5000)return reject("stars_affiliate_fixture_limit","The preview connection limit was reached.");}
+        if(!stars_affiliate_edit_error_.empty())return reject("stars_affiliate_edit_failed",std::exchange(stars_affiliate_edit_error_,{}));
+        if(revoke){existing->revoked=true;result.connection=*existing;}
+        else{PreviewStarsAffiliateConnection connection;connection.id="preview-affiliate-connection-"+business_links_scope_+"-"+std::to_string(++stars_affiliate_connection_serial_);connection.program_id=identity;connection.recipient_id=target;connection.link=suppliedLink->link;connection.date=QDateTime::currentDateTimeUtc();stars_affiliate_.connections.push_back(connection);result.connection=std::move(connection);}
+        ++stars_affiliate_revision_;stars_affiliate_cursors_.clear();stars_affiliate_positions_.clear();result.ack.ok=true;result.context=stars_affiliate_context(user_id_);return result;
+    }
+    bool seed_stars_affiliate(const std::string& actor,PreviewStarsAffiliateSeed value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_||!valid_stars_state(value.state)||!valid_stars_state(value.recipient_state)||(value.allowed&&!value.capability_known)||value.programs.size()>1000||value.recipients.size()>1000||value.connections.size()>5000||value.join_targets.size()>10000||value.error.size()>4096||value.recipient_error.size()>4096)return false;
+        const auto safe=[](const QString& text){const QUrl url(text);return url.isValid()&&url.scheme()=="https"&&!url.host().isEmpty()&&url.userInfo().isEmpty()&&text.size()<=4096;};std::set<std::string> programs,recipients,connections;std::set<std::pair<std::string,std::string>> joined,targets;
+        for(const auto& item:value.programs)if(item.id.empty()||item.id.size()>256||!programs.insert(item.id).second||item.bot_id.empty()||item.bot_id.size()>256||item.conversation_id.size()>256||item.name.size()>512||item.description.size()>4096||item.revenue_text.size()>256||item.commission<0||item.commission>1000||item.duration_months<0||item.duration_months>1200||item.profitability_rank<0||item.revenue_rank<0||item.date_rank<0)return false;
+        for(const auto& item:value.recipients)if(item.id.empty()||item.id.size()>256||!recipients.insert(item.id).second||item.name.size()>512||int(item.kind)<int(PreviewStarsAffiliateRecipientKind::Self)||int(item.kind)>int(PreviewStarsAffiliateRecipientKind::Other)||(item.kind==PreviewStarsAffiliateRecipientKind::Self&&item.id!=actor))return false;
+        for(const auto& item:value.connections)if(item.id.empty()||item.id.size()>512||!connections.insert(item.id).second||!programs.contains(item.program_id)||!recipients.contains(item.recipient_id)||!safe(item.link)||item.users<0||!item.date.isValid()||(!item.revoked&&!joined.insert({item.program_id,item.recipient_id}).second))return false;
+        for(const auto& item:value.join_targets)if(!programs.contains(item.program_id)||!recipients.contains(item.recipient_id)||!targets.insert({item.program_id,item.recipient_id}).second||!safe(item.link))return false;
+        stars_affiliate_=std::move(value);++stars_affiliate_revision_;stars_affiliate_cursors_.clear();stars_affiliate_positions_.clear();return true;
+    }
+    bool plan_stars_affiliate_error(std::string error,bool read){std::lock_guard lock(mutex_);(read?stars_affiliate_read_error_:stars_affiliate_edit_error_)=std::move(error);return true;}
+
+    std::optional<PreviewStarsRevenueSnapshot> stars_revenue(const std::string& actor)const {
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;auto result=stars_revenue_;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_revenue_revision_;return result;
+    }
+    PreviewStarsWithdrawalCheck check_stars_withdrawal(const PreviewStarsRevenueSnapshot& expected,long long amount){
+        std::lock_guard lock(mutex_);PreviewStarsWithdrawalCheck result;
+        const auto reject=[&](const char* code,const std::string& error,bool own=true){result.ack.error_code=code;result.ack.error_message=error;if(own)result.snapshot=stars_revenue(user_id_);return result;};
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_)return reject("stars_revenue_context_changed","This revenue belongs to another account.",false);
+        if(expected.revision!=stars_revenue_revision_)return reject("stars_revenue_changed","Revenue information changed. Review the latest values and try again.");
+        const auto& value=stars_revenue_;if(value.state!=PreviewStarsDataState::Ready || !value.capability_known || !value.statistics_enabled || !value.withdrawal_enabled)return reject("stars_withdrawal_unavailable","Withdrawals are unavailable.");
+        if(value.next_withdrawal_at.isValid())return reject("stars_withdrawal_locked","Withdrawals are temporarily locked.");
+        if(amount<value.withdrawal_min || amount>value.withdrawal_max || amount>value.available.whole)return reject("stars_withdrawal_amount_invalid","The withdrawal amount is outside the available limits.");
+        if(!stars_withdrawal_error_.empty())return reject("stars_withdrawal_check_failed",std::exchange(stars_withdrawal_error_,{}));
+        result.ack.ok=true;result.snapshot=stars_revenue(user_id_);return result;
+    }
+    bool seed_stars_revenue(const std::string& actor,PreviewStarsRevenueSnapshot value){
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || (!value.actor.empty() && value.actor!=actor) || !valid_stars_state(value.state) || value.now_seconds<=0 || value.withdrawal_min<=0 || value.withdrawal_max<value.withdrawal_min || (value.statistics_enabled&&!value.capability_known))return false;
+        const auto validAmount=[](const PreviewStarsRevenueAmount& amount){return amount.whole>=0 && amount.nano>=0 && amount.nano<1000000000;};if(!validAmount(value.available)||!validAmount(value.current)||!validAmount(value.total))return false;
+        if(value.available_usd.size()>128 || value.current_usd.size()>128 || value.total_usd.size()>128 || value.error.size()>4096 || value.chart_dates.size()>10000 || value.chart_series.size()>8)return false;
+        for(const auto& text:{value.buy_ads_url,value.learn_url})if(!text.isEmpty()){const QUrl url(text);if(!url.isValid() || url.scheme()!="https" || url.host().isEmpty() || !url.userInfo().isEmpty())return false;}
+        long long previous=0;for(const auto date:value.chart_dates){if(date<=previous || !QDateTime::fromSecsSinceEpoch(date,Qt::UTC).isValid())return false;previous=date;}
+        std::set<std::string> ids;for(const auto& line:value.chart_series){if(line.id.empty() || line.id.size()>128 || !ids.insert(line.id).second || line.name.size()>256 || !QColor(line.color).isValid() || line.values.size()!=value.chart_dates.size())return false;for(const auto amount:line.values)if(amount<0)return false;}
+        if(value.chart_dates.empty()!=value.chart_series.empty())return false;
+        value.actor=user_id_;value.account_scope=business_links_scope_;value.revision=++stars_revenue_revision_;stars_revenue_=std::move(value);return true;
+    }
+    bool plan_stars_withdrawal_error(std::string error){std::lock_guard lock(mutex_);stars_withdrawal_error_=std::move(error);return true;}
+
+    std::optional<PreviewStarsSubscriptionsSnapshot> stars_subscriptions(const std::string& actor,const std::string& cursor,const std::string& id={}) {
+        std::lock_guard lock(mutex_);if(actor!=user_id_)return std::nullopt;
+        PreviewStarsSubscriptionsSnapshot result;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_subscriptions_revision_;result.now_seconds=stars_subscriptions_now_;result.state=stars_subscriptions_state_;result.can_edit=stars_subscriptions_can_edit_;result.error=stars_subscriptions_error_;
+        if(result.state!=PreviewStarsDataState::Ready)return result;
+        if(!id.empty()){const auto found=std::find_if(stars_subscriptions_.begin(),stars_subscriptions_.end(),[&](const auto& entry){return entry.id==id;});if(found!=stars_subscriptions_.end())result.entries.push_back(*found);result.all_loaded=true;return result;}
+        const auto reject=[&](const char* code,const QString& error){result.state=PreviewStarsDataState::Unavailable;result.error_code=code;result.error=error;return std::optional<PreviewStarsSubscriptionsSnapshot>(result);};
+        std::size_t offset=0;if(!cursor.empty()){const auto found=stars_subscriptions_cursors_.find(cursor);if(found==stars_subscriptions_cursors_.end())return reject("stars_subscriptions_cursor_expired","Subscriptions changed. Reload to continue.");offset=found->second;}
+        if(!stars_subscriptions_read_error_.empty())return reject("stars_subscriptions_read_failed",QString::fromStdString(std::exchange(stars_subscriptions_read_error_,{})));
+        const auto end=std::min(stars_subscriptions_.size(),offset+20);result.entries.assign(stars_subscriptions_.begin()+offset,stars_subscriptions_.begin()+end);result.all_loaded=end==stars_subscriptions_.size();
+        if(!result.all_loaded){auto& token=stars_subscriptions_positions_[end];if(token.empty()){token="preview-subscriptions-"+business_links_scope_+"-"+std::to_string(++stars_subscriptions_cursor_serial_);stars_subscriptions_cursors_[token]=end;}result.next_cursor=token;}return result;
+    }
+    PreviewStarsSubscriptionResult edit_stars_subscription(const PreviewStarsSubscriptionsSnapshot& expected,const std::string& id,bool cancelled){
+        std::lock_guard lock(mutex_);PreviewStarsSubscriptionResult result;
+        const auto reject=[&](const char* code,const std::string& error,bool own=true){result.ack.error_code=code;result.ack.error_message=error;if(own)result.snapshot=stars_subscriptions(user_id_,{},id);return result;};
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_)return reject("stars_subscription_context_changed","This subscription belongs to another account.",false);
+        if(expected.revision!=stars_subscriptions_revision_)return reject("stars_subscription_changed","Subscriptions changed. Review the latest details and try again.");
+        if(stars_subscriptions_state_!=PreviewStarsDataState::Ready || !stars_subscriptions_can_edit_)return reject("stars_subscription_unavailable","Subscription changes are unavailable.");
+        auto found=std::find_if(stars_subscriptions_.begin(),stars_subscriptions_.end(),[&](const auto& entry){return entry.id==id;});
+        if(found==stars_subscriptions_.end())return reject("stars_subscription_missing","This subscription is no longer available.");
+        if(found->cancelled_by_bot)return reject("stars_subscription_revoked","The bot has canceled this subscription.");
+        if(found->expired || found->until.toSecsSinceEpoch()<=stars_subscriptions_now_)return reject("stars_subscription_expired","This subscription requires a new subscription flow.");
+        if(found->cancelled==cancelled){result.ack.ok=true;result.snapshot=stars_subscriptions(user_id_,{},id);return result;}
+        if(!stars_subscriptions_edit_error_.empty())return reject("stars_subscription_edit_failed",std::exchange(stars_subscriptions_edit_error_,{}));
+        found->cancelled=cancelled;++stars_subscriptions_revision_;stars_subscriptions_cursors_.clear();stars_subscriptions_positions_.clear();result.ack.ok=true;result.snapshot=stars_subscriptions(user_id_,{},id);return result;
+    }
+    bool seed_stars_subscriptions(const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsSubscription> entries,long long now,bool canEdit,QString error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || !valid_stars_state(state) || entries.size()>5000 || now<=0 || (state!=PreviewStarsDataState::Ready && !entries.empty()))return false;std::set<std::string> ids;
+        for(const auto& entry:entries)if(entry.id.empty() || entry.id.size()>512 || !ids.insert(entry.id).second || entry.peer_id.empty() || entry.peer_id.size()>256 || entry.invite_hash.size()>1024 || entry.slug.size()>1024 || entry.title.size()>512 || entry.peer_name.size()>256 || entry.credits<=0 || entry.period<=0 || !entry.until.isValid())return false;
+        stars_subscriptions_=std::move(entries);stars_subscriptions_now_=now;stars_subscriptions_can_edit_=canEdit;stars_subscriptions_state_=state;stars_subscriptions_error_=std::move(error);++stars_subscriptions_revision_;stars_subscriptions_cursors_.clear();stars_subscriptions_positions_.clear();return true;
+    }
+    bool plan_stars_subscription_error(std::string error,bool read){std::lock_guard lock(mutex_);(read?stars_subscriptions_read_error_:stars_subscriptions_edit_error_)=std::move(error);return true;}
+
+    std::optional<PreviewStarsHistoryPage> stars_history(const std::string& actor,PreviewStarsHistoryFilter filter,const std::string& cursor){
+        std::lock_guard lock(mutex_);if(!stars_history_available_ || actor!=user_id_)return std::nullopt;
+        PreviewStarsHistoryPage result;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_ledger_revision_;result.filter=filter;result.state=stars_history_state_;
+        const auto reject=[&](const char* code,const QString& error){result.state=PreviewStarsDataState::Unavailable;result.error_code=code;result.error=error;return std::optional<PreviewStarsHistoryPage>(result);};
+        if(filter!=PreviewStarsHistoryFilter::All && filter!=PreviewStarsHistoryFilter::Incoming && filter!=PreviewStarsHistoryFilter::Outgoing)return reject("stars_history_filter_invalid","Invalid history filter.");
+        if(!stars_history_filters_ && filter!=PreviewStarsHistoryFilter::All)return reject("stars_history_filter_unavailable","This history filter is unavailable.");
+        if(stars_history_state_!=PreviewStarsDataState::Ready){result.error=stars_history_error_;return result;}
+        if(stars_history_filters_)for(const auto& entry:stars_ledger_){result.has_incoming|=entry.incoming;result.has_outgoing|=!entry.incoming;}
+        std::size_t offset=0;if(!cursor.empty()){const auto found=stars_history_cursors_.find(cursor);if(found==stars_history_cursors_.end() || found->second.revision!=stars_ledger_revision_ || found->second.filter!=filter)return reject("stars_history_cursor_expired","Transaction history changed or the cursor expired. Reload to continue.");offset=found->second.offset;}
+        if(!stars_history_next_error_.empty()){const auto error=std::exchange(stars_history_next_error_,{});return reject("stars_history_failed",QString::fromStdString(error));}
+        std::vector<PreviewStarsHistoryEntry> filtered;for(const auto& entry:stars_ledger_)if(filter==PreviewStarsHistoryFilter::All || (filter==PreviewStarsHistoryFilter::Incoming)==entry.incoming)filtered.push_back(entry);
+        if(offset>filtered.size())return reject("stars_history_cursor_expired","Transaction history changed. Reload to continue.");
+        const auto end=std::min(filtered.size(),offset+std::size_t(stars_history_page_size_));result.entries.assign(filtered.begin()+offset,filtered.begin()+end);result.all_loaded=end==filtered.size();
+        if(!result.all_loaded){const auto position=std::make_pair(int(filter),end);auto& token=stars_history_positions_[position];if(token.empty()){token="preview-history-"+business_links_scope_+"-"+std::to_string(++stars_history_cursor_serial_);stars_history_cursors_.emplace(token,StarsHistoryCursor{stars_ledger_revision_,filter,end});}result.next_cursor=token;}return result;
+    }
+    std::optional<PreviewStarsReceiptSnapshot> stars_receipt(const std::string& actor,const std::string& id)const {
+        std::lock_guard lock(mutex_);if(!stars_history_available_ || actor!=user_id_)return std::nullopt;
+        PreviewStarsReceiptSnapshot result;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_ledger_revision_;result.id=id;result.state=stars_history_state_;result.error=stars_history_error_;
+        if(result.state==PreviewStarsDataState::Ready){const auto entry=std::find_if(stars_ledger_.begin(),stars_ledger_.end(),[&](const auto& value){return value.id==id;});if(entry!=stars_ledger_.end())result.entry=*entry;}return result;
+    }
+    bool configure_stars_history(bool available,bool filters,int pageSize){std::lock_guard lock(mutex_);if(pageSize<1 || pageSize>100)return false;stars_history_available_=available;stars_history_filters_=filters;stars_history_page_size_=pageSize;++stars_ledger_revision_;stars_history_cursors_.clear();stars_history_positions_.clear();return true;}
+    bool seed_stars_history(const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsHistoryEntry> entries,QString error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || !valid_stars_state(state) || entries.size()>5000 || (state!=PreviewStarsDataState::Ready && !entries.empty()))return false;std::set<std::string> ids;
+        for(const auto& entry:entries){if(entry.id.empty() || entry.id.size()>512 || !ids.insert(entry.id).second || entry.peer_id.size()>256 || entry.transaction_id.size()>1024 || entry.title.size()>512 || entry.description.size()>4096 || entry.peer_name.size()>256 || !entry.date.isValid() || entry.nano<0 || entry.nano>=1000000000)return false;
+            const bool negative=entry.whole<0,positive=entry.whole>0 || (entry.whole==0 && entry.nano>0);if((negative && entry.incoming)||(positive && !entry.incoming))return false;
+            if(entry.status!=PreviewStarsHistoryStatus::Complete && entry.status!=PreviewStarsHistoryStatus::Pending && entry.status!=PreviewStarsHistoryStatus::Failed && entry.status!=PreviewStarsHistoryStatus::Refunded)return false;
+            if(entry.kind!=PreviewStarsHistoryKind::TopUp && entry.kind!=PreviewStarsHistoryKind::Gift && entry.kind!=PreviewStarsHistoryKind::Purchase && entry.kind!=PreviewStarsHistoryKind::Refund && entry.kind!=PreviewStarsHistoryKind::Other)return false;
+            if(int(entry.origin)<int(PreviewStarsHistoryOrigin::Peer) || int(entry.origin)>int(PreviewStarsHistoryOrigin::Other))return false;
+            if(!entry.success_url.isEmpty()){const QUrl url(entry.success_url);if(!url.isValid() || url.scheme()!="https" || url.host().isEmpty() || !url.userInfo().isEmpty())return false;}
+        }
+        stars_ledger_=std::move(entries);stars_history_state_=state;stars_history_error_=std::move(error);++stars_ledger_revision_;stars_history_cursors_.clear();stars_history_positions_.clear();return true;
+    }
+    bool plan_stars_history_error(std::string error){std::lock_guard lock(mutex_);stars_history_next_error_=std::move(error);return true;}
+
+    std::optional<PreviewStarsRecipientsSnapshot> stars_recipients(const std::string& actor)const {
+        std::lock_guard lock(mutex_);if(!stars_available_ || actor!=user_id_)return std::nullopt;auto result=stars_recipients_;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_revision_;return result;
+    }
+    std::optional<PreviewStarsCatalogSnapshot> stars_catalog(const std::string& actor,const std::string& recipient)const {
+        std::lock_guard lock(mutex_);if(!stars_available_ || actor!=user_id_)return std::nullopt;
+        PreviewStarsCatalogSnapshot result;result.actor=user_id_;result.account_scope=business_links_scope_;result.revision=stars_revision_;result.gift=!recipient.empty();result.recipient_id=result.gift?recipient:user_id_;
+        if(result.gift){
+            if(stars_recipients_.state!=PreviewStarsDataState::Ready){result.state=stars_recipients_.state;result.error=stars_recipients_.error.isEmpty()?QString("Gift recipient details are unavailable."):stars_recipients_.error;return result;}
+            if(!stars_recipients_.can_select){result.error="Stars gifts are unavailable for this account.";return result;}
+            const auto entry=std::find_if(stars_recipients_.recipients.begin(),stars_recipients_.recipients.end(),[&](const auto& item){return item.id==recipient;});
+            if(entry==stars_recipients_.recipients.end()){result.error="This recipient is no longer available.";return result;}result.recipient=*entry;
+            if(!preview_stars_recipient_eligible(*entry,actor)){result.error="This recipient cannot receive Stars gifts.";return result;}
+        }
+        const auto found=stars_offers_.find(recipient);if(found==stars_offers_.end()){result.error="Stars offers are unavailable for this account.";return result;}
+        result.state=found->second.state;result.error=found->second.error;result.can_prepare=found->second.can_prepare;result.terms_url=found->second.terms_url;
+        if(result.state==PreviewStarsDataState::Ready)result.offers=found->second.offers;return result;
+    }
+    PreviewStarsPrepareResult prepare_stars_intent(const PreviewStarsCatalogSnapshot& expected,const std::string& offerId,const std::string& requestKey){
+        std::lock_guard lock(mutex_);PreviewStarsPrepareResult result;
+        const auto reject=[&](const char* code,const std::string& error,bool snapshot=true){result.ack.error_code=code;result.ack.error_message=error;if(snapshot && expected.actor==user_id_ && expected.account_scope==business_links_scope_)result.snapshot=stars_catalog(user_id_,expected.gift?expected.recipient_id:std::string());return result;};
+        if(!stars_available_)return reject("stars_unavailable","Stars offers are unavailable for this account.",false);
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_ || (!expected.gift && expected.recipient_id!=user_id_))return reject("stars_context_changed","This offer belongs to another account context.",false);
+        if(expected.revision!=stars_revision_)return reject("stars_offers_changed","Stars offers changed. Review the latest options and try again.");
+        auto latest=stars_catalog(user_id_,expected.gift?expected.recipient_id:std::string());
+        if(!latest || latest->state!=PreviewStarsDataState::Ready || !latest->can_prepare)return reject("stars_checkout_unavailable",latest && !latest->error.isEmpty()?latest->error.toStdString():"Stars checkout is unavailable.");
+        const auto option=std::find_if(latest->offers.begin(),latest->offers.end(),[&](const auto& item){return item.id==offerId;});
+        if(option==latest->offers.end())return reject("stars_offer_missing","This Stars offer is no longer available.");
+        if(requestKey.empty() || requestKey.size()>128)return reject("stars_request_invalid","Invalid checkout request token.");
+        const auto existing=stars_intents_.find(requestKey);if(existing!=stars_intents_.end()){
+            const auto& intent=existing->second;if(intent.catalog_revision!=expected.revision || intent.gift!=expected.gift || intent.recipient_id!=expected.recipient_id || intent.offer.id!=offerId)return reject("stars_request_reused","This checkout request token belongs to another offer.");
+            result.ack.ok=true;result.snapshot=latest;result.intent=intent;return result;
+        }
+        if(stars_intents_.size()>=2048)return reject("stars_fixture_limit","The preview intent limit has been reached.");
+        if(!stars_prepare_error_.empty()){const auto error=std::exchange(stars_prepare_error_,{});return reject("stars_prepare_failed",error);}
+        PreviewStarsPreparedIntent intent;intent.id="preview-intent-"+business_links_scope_+"-"+std::to_string(++stars_intent_serial_);intent.actor=user_id_;intent.account_scope=business_links_scope_;intent.request_key=requestKey;intent.recipient_id=latest->recipient_id;intent.gift=latest->gift;intent.catalog_revision=latest->revision;intent.offer=*option;
+        stars_intents_.emplace(requestKey,intent);result.ack.ok=true;result.snapshot=latest;result.intent=std::move(intent);return result;
+    }
+    bool configure_stars(bool available){std::lock_guard lock(mutex_);stars_available_=available;++stars_revision_;return true;}
+    bool seed_stars_recipients(const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsRecipient> recipients,bool canSelect,QString error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || !valid_stars_state(state) || recipients.size()>1000 || (state!=PreviewStarsDataState::Ready && !recipients.empty()))return false;std::set<std::string> ids;
+        for(const auto& recipient:recipients)if(recipient.id.empty() || recipient.id.size()>256 || !ids.insert(recipient.id).second || recipient.name.size()>256 || recipient.username.size()>256 || recipient.frequent_rank < -1)return false;
+        stars_recipients_.state=state;stars_recipients_.recipients=std::move(recipients);stars_recipients_.can_select=canSelect;stars_recipients_.error=std::move(error);++stars_revision_;return true;
+    }
+    bool seed_stars_offers(const std::string& actor,const std::string& recipient,PreviewStarsDataState state,std::vector<PreviewStarsOffer> offers,bool canPrepare,QString terms,QString error){
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || recipient.size()>256 || !valid_stars_state(state) || offers.size()>128 || (state!=PreviewStarsDataState::Ready && !offers.empty()))return false;std::set<std::string> ids;
+        static const QRegularExpression currency("^[A-Z0-9]{2,12}$");for(const auto& offer:offers)if(offer.id.empty() || offer.id.size()>256 || !ids.insert(offer.id).second || offer.product.empty() || offer.product.size()>256 || offer.credits<=0 || offer.credits>1000000000000ll || offer.amount_minor<0 || offer.display_price.isEmpty() || offer.display_price.size()>256 || !currency.match(offer.currency).hasMatch())return false;
+        if(!terms.isEmpty()){const QUrl url(terms);if(!url.isValid() || url.scheme()!="https" || url.host().isEmpty() || !url.userInfo().isEmpty())return false;}
+        stars_offers_[recipient]={state,std::move(error),std::move(terms),canPrepare,std::move(offers)};++stars_revision_;return true;
+    }
+    bool plan_stars_prepare_error(std::string error){std::lock_guard lock(mutex_);stars_prepare_error_=std::move(error);return true;}
+    std::optional<unsigned long long> stars_prepared_count(const std::string& actor)const{std::lock_guard lock(mutex_);return actor==user_id_?std::optional<unsigned long long>(stars_intents_.size()):std::nullopt;}
+
+    std::optional<PreviewBusinessBotsSnapshot> business_bots(const std::string& actor)const {
+        std::lock_guard lock(mutex_);if(!business_bots_available_ || actor!=user_id_)return std::nullopt;auto result=business_bots_;result.actor=user_id_;result.account_scope=business_links_scope_;return result;
+    }
+    PreviewBusinessBotsResult update_business_bots(const PreviewBusinessBotsSnapshot& expected,PreviewBusinessBotConfiguration value) {
+        std::lock_guard lock(mutex_);PreviewBusinessBotsResult result;
+        const auto reject=[&](const char* code,const std::string& error,bool snapshot=true){result.ack.error_code=code;result.ack.error_message=error;if(snapshot && expected.actor==user_id_ && expected.account_scope==business_links_scope_)result.snapshot=business_bots(user_id_);return result;};
+        if(!business_bots_available_)return reject("business_bots_unavailable","Business bots are unavailable for this account.",false);
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_)return reject("business_bots_context_changed","This bot belongs to another account context.",false);
+        if(expected.revision!=business_bots_.revision)return reject("business_bots_conflict","Business bot settings changed. Review your draft and try again.");
+        if(!business_bots_.can_edit)return reject("business_bots_readonly","Business bot settings cannot be changed for this account.");
+        std::optional<PreviewBusinessBot> selectedBot;
+        if(value.bot_id.empty())value={};
+        else {
+            const auto found=std::find_if(business_bots_.catalog.begin(),business_bots_.catalog.end(),[&](const auto& item){return item.id==value.bot_id;});
+            const PreviewBusinessBot* bot=found!=business_bots_.catalog.end()?&*found:business_bots_.current_bot && business_bots_.current_bot->id==value.bot_id && business_bots_.configuration.bot_id==value.bot_id?&*business_bots_.current_bot:nullptr;
+            if(value.bot_id!=business_bots_.configuration.bot_id && (!business_bots_.catalog_available || business_bots_.catalog_loading))return reject("business_bot_lookup_unavailable","Business bot lookup is unavailable. Your draft was not saved.");
+            if(!bot)return reject("business_bot_metadata_unavailable","Selected bot details are unavailable. Your draft was not saved.");
+            if(!bot->is_bot || !bot->supports_business)return reject("business_bot_unsupported","This bot does not support Telegram Business.");
+            selectedBot=*bot;
+            if((value.permissions&~0x7fffu) || !(value.permissions&1u))return reject("business_bot_permissions_invalid","Invalid business bot permissions.");
+            auto& recipients=value.recipients;
+            if((recipients.included_types&~15) || (recipients.excluded_types&~15) || recipients.included_users.size()>100 || recipients.excluded_users.size()>100)return reject("business_bot_recipients_invalid","Invalid business recipients.");
+            const auto validUsers=[](const QStringList& values){QSet<QString> seen;for(const auto& id:values){if(id.isEmpty() || id.size()>256 || seen.contains(id))return false;seen.insert(id);}return true;};
+            if(!validUsers(recipients.included_users) || !validUsers(recipients.excluded_users))return reject("business_bot_recipients_invalid","Invalid business recipient identifiers.");
+            if(!recipients.included_types && recipients.included_users.empty())recipients.all_except=true;
+            if(!recipients.all_except && recipients.excluded_types)return reject("business_bot_recipients_invalid","Selected-chat exclusions must contain users only.");
+            for(const auto& id:recipients.included_users)if(recipients.excluded_users.contains(id))return reject("business_bot_recipients_invalid","Included and excluded users overlap.");
+        }
+        if(!business_bot_error_.empty()){const auto error=std::exchange(business_bot_error_,{});return reject("business_bots_failed",error);}
+        business_bots_.configuration=std::move(value);business_bots_.current_bot=std::move(selectedBot);++business_bots_.revision;result.ack.ok=true;result.snapshot=business_bots(user_id_);return result;
+    }
+    bool configure_business_bots(bool available,bool canEdit){std::lock_guard lock(mutex_);business_bots_available_=available;business_bots_.can_edit=canEdit;++business_bots_.revision;return true;}
+    bool seed_business_bot_catalog(const std::string& actor,std::vector<PreviewBusinessBot> catalog,bool available,bool loading,QString error) {
+        std::lock_guard lock(mutex_);if(actor!=user_id_ || catalog.size()>256 || (!available && loading))return false;std::set<std::string> ids;QSet<QString> usernames;
+        for(const auto& bot:catalog){const auto username=bot.username.toLower();if(bot.id.empty() || bot.id.size()>256 || !ids.insert(bot.id).second || username.isEmpty() || preview_business_bot_query(username)!=username || usernames.contains(username) || bot.name.size()>256)return false;usernames.insert(username);}
+        for(const auto& bot:catalog)if(bot.id==business_bots_.configuration.bot_id)business_bots_.current_bot=bot;
+        business_bots_.catalog=std::move(catalog);business_bots_.catalog_available=available;business_bots_.catalog_loading=loading;business_bots_.catalog_error=std::move(error);++business_bots_.revision;return true;
+    }
+    bool plan_business_bot_error(std::string error){std::lock_guard lock(mutex_);business_bot_error_=std::move(error);return true;}
+
+    std::optional<PreviewBusinessIntroSnapshot> business_intro(const std::string& actor)const {
+        std::lock_guard lock(mutex_); if(!business_intro_available_ || actor!=user_id_) return std::nullopt;
+        auto result=business_intro_; result.actor=user_id_; result.account_scope=business_links_scope_; return result;
+    }
+    PreviewBusinessIntroResult update_business_intro(const PreviewBusinessIntroSnapshot& expected,PreviewBusinessIntro value) {
+        std::lock_guard lock(mutex_); PreviewBusinessIntroResult result;
+        const auto reject=[&](const char* code,const std::string& error,bool snapshot=true) { result.ack.error_code=code; result.ack.error_message=error; if(snapshot && expected.actor==user_id_ && expected.account_scope==business_links_scope_) result.snapshot=business_intro(user_id_); return result; };
+        if(!business_intro_available_) return reject("business_intro_unavailable","Chat intro is unavailable for this account.",false);
+        if(expected.actor!=user_id_ || expected.account_scope!=business_links_scope_) return reject("business_intro_context_changed","This intro belongs to another account context.",false);
+        if(expected.revision!=business_intro_.revision) return reject("business_intro_conflict","Chat intro changed. Review your draft and try again.");
+        if(!business_intro_.can_edit) return reject("business_intro_readonly","Chat intro cannot be changed for this account.");
+        const auto valid=[](const QString& text,int limit) { if(text.size()>limit) return false; for(int i=0;i<text.size();++i) { if(text[i].isHighSurrogate()) { if(++i>=text.size() || !text[i].isLowSurrogate()) return false; } else if(text[i].isLowSurrogate()) return false; } return true; };
+        if(!valid(value.title,business_intro_.title_limit) || !valid(value.description,business_intro_.description_limit)) return reject("business_intro_text_invalid","The intro text exceeds its limit or has invalid Unicode.");
+        // Unchanged selected IDs survive transient catalog unavailability. A new
+        // selection requires an authoritative ready catalog and exact ID.
+        if(!value.sticker_id.empty() && value.sticker_id!=business_intro_.intro.sticker_id && (business_intro_.catalog_state!=PreviewBusinessIntroCatalogState::Ready || std::none_of(business_intro_.stickers.begin(),business_intro_.stickers.end(),[&](const auto& item) { return item.id==value.sticker_id; }))) return reject("business_intro_sticker_missing","This sticker is no longer available.");
+        if(!business_intro_error_.empty()) { const auto error=std::exchange(business_intro_error_,{}); return reject("business_intro_failed",error); }
+        business_intro_.intro=std::move(value); ++business_intro_.revision; result.ack.ok=true; result.snapshot=business_intro(user_id_); return result;
+    }
+    bool configure_business_intro(bool available,bool canEdit,int titleLimit,int descriptionLimit) {
+        std::lock_guard lock(mutex_); if(titleLimit<1 || titleLimit>4096 || descriptionLimit<1 || descriptionLimit>4096) return false;
+        business_intro_available_=available; business_intro_.can_edit=canEdit; business_intro_.title_limit=titleLimit; business_intro_.description_limit=descriptionLimit; ++business_intro_.revision; return true;
+    }
+    bool seed_business_intro_catalog(const std::string& actor,PreviewBusinessIntroCatalogState state,std::vector<PreviewBusinessIntroSticker> stickers,std::string randomId,QString error) {
+        std::lock_guard lock(mutex_); if(actor!=user_id_ || stickers.size()>256 || (state!=PreviewBusinessIntroCatalogState::Ready && state!=PreviewBusinessIntroCatalogState::Loading && state!=PreviewBusinessIntroCatalogState::Unavailable)) return false;
+        if(state!=PreviewBusinessIntroCatalogState::Ready && (!stickers.empty() || !randomId.empty())) return false;
+        std::set<std::string> ids; qint64 bytes=0; for(const auto& sticker:stickers) { if(sticker.id.empty() || !ids.insert(sticker.id).second || sticker.image.width()>2048 || sticker.image.height()>2048 || sticker.label.size()>256) return false; bytes+=sticker.image.sizeInBytes(); if(bytes>64*1024*1024) return false; }
+        if(!randomId.empty() && !ids.contains(randomId)) return false;
+        business_intro_.catalog_state=state; business_intro_.catalog_error=std::move(error); business_intro_.stickers=std::move(stickers); business_intro_.random_sticker_id=std::move(randomId); ++business_intro_.revision; return true;
+    }
+    bool plan_business_intro_error(std::string error) { std::lock_guard lock(mutex_); business_intro_error_=std::move(error); return true; }
+
     std::optional<PreviewBusinessChatLinksSnapshot> business_chat_links(const std::string& actor)const {
         std::lock_guard lock(mutex_); if(!business_links_available_ || actor!=user_id_) return std::nullopt;
         PreviewBusinessChatLinksSnapshot result; result.actor=user_id_; result.account_scope=business_links_scope_; result.revision=business_links_revision_; result.premium=business_links_premium_.value_or(features_.premium); result.limit=business_links_limit_;
@@ -1597,6 +2132,20 @@ public:
         metadata.served=key;metadata.served_kept=true;result.ok=true;qr_appearance_attempts_.push_back({actor,target,key,true});return result;
     }
 
+    std::optional<PreviewGiftEntryCapabilities> gift_entry_capabilities(const std::string& actor) const {
+        std::lock_guard lock(mutex_); if(actor!=user_id_ || !connected_) return std::nullopt; return gift_entry_capabilities_;
+    }
+    std::optional<std::vector<PreviewGiftRecipient>> gift_recipients(const std::string& actor) const {
+        std::lock_guard lock(mutex_);
+        if(actor!=user_id_ || !connected_ || !gift_directory_available_ || !gift_entry_capabilities_.premium_possible || !gift_entry_capabilities_.can_buy) return std::nullopt;
+        std::vector<PreviewGiftRecipient> result={{user_id_,profile_.display_name.empty() ? user_id_ : profile_.display_name,true}};
+        std::set<std::string> ids={user_id_};
+        for(const auto& contact:contacts_) if(ids.insert(contact.user_id).second && gift_catalog(contact.user_id)) result.push_back({contact.user_id,contact.display_name.empty() ? contact.user_id : contact.display_name,false});
+        return result;
+    }
+    bool configure_gift_entry(PreviewGiftEntryCapabilities capabilities,bool available) {
+        std::lock_guard lock(mutex_); gift_entry_capabilities_=capabilities; gift_directory_available_=available; return true;
+    }
     std::optional<PreviewGiftCatalog> gift_catalog(const std::string& id) const {
         std::lock_guard lock(mutex_);
         if(!connected_ || id.empty()) return std::nullopt;
@@ -1607,7 +2156,7 @@ public:
         const bool knownUser=id==user_id_ || std::any_of(known.begin(),known.end(),[&](const auto& user) { return user.user_id==id; })
             || std::any_of(conversations_.begin(),conversations_.end(),[&](const auto& conversation) { return std::find(conversation.participant_user_ids.begin(),conversation.participant_user_ids.end(),id)!=conversation.participant_user_ids.end(); });
         if(!channel && !knownUser) return std::nullopt;
-        PreviewGiftCatalog result; result.recipient_id=id; result.sender_name=profile_.display_name; result.can_send=features_.gifts_available>0; result.stars_balance=features_.stars_balance;
+        PreviewGiftCatalog result; result.recipient_id=id; result.sender_name=profile_.display_name; result.can_send=features_.gifts_available>0 && gift_entry_capabilities_.premium_possible && gift_entry_capabilities_.can_buy; result.stars_balance=features_.stars_balance;
         // These prices/conversion amounts are isolated fixture data, not live store offers.
         if(!channel && id!=user_id_) {
             result.offers.push_back({"premium3","3 months","$9.99",PreviewGiftKind::Premium,3,0});
@@ -1677,6 +2226,11 @@ public:
                 result.bio = description == descriptions_.end()
                     ? "A local sample chat for exploring the desktop interface." : description->second;
                 result.username = conversation->peer_kind == "channel" ? "m_team_preview" : "";
+                if(const auto found=channel_public_.find(id);found!=channel_public_.end()) {
+                    result.is_public=found->second;
+                    result.username=channel_usernames_.at(id);
+                    if(found->second) result.public_link="https://preview.invalid/"+result.username;
+                }
                 result.last_seen = "sample members";
                 return result;
             }
@@ -1779,7 +2333,12 @@ private:
     }
 
     std::vector<PreviewGiftAttempt> gift_attempts_;
-    PreviewArchiveSettings archive_settings_{{},{},1};
+    mutable std::mutex fetch_hook_mutex_;
+    std::function<void(const std::string&)> fetch_hook_;
+    std::atomic<bool> attachment_options_enabled_{true};
+    std::atomic<bool> inactivity_available_{true};
+    int inactivity_days_=365; // Explicit isolated fixture, not an official default.
+    std::uint64_t inactivity_revision_=1;
     mutable std::recursive_mutex mutex_;
     bool connected_ {true};
     const std::string session_id_ {"local-ui-preview-session"};
@@ -1787,7 +2346,72 @@ private:
     std::string current_device_id_ {"preview_desktop"};
     PushHandler push_handler_;
     ProfileResult profile_;
+    std::map<std::string,QImage> peer_photos_;
+    std::map<std::string,bool> channel_public_;
+    std::map<std::string,std::string> channel_usernames_;
+    PreviewGiftEntryCapabilities gift_entry_capabilities_;
+    bool gift_directory_available_=true;
+    PreviewArchiveSettings archive_settings_{{},{},1};
+    PreviewEmojiKeywords emoji_keywords_;
+    std::string sticker_actor_;
+    bool sticker_ready_=false;
+    std::uint64_t sticker_revision_=1,sticker_serial_=0;
+    std::vector<media::StickerGroup> sticker_groups_;
+    std::map<std::string,std::tuple<std::string,std::string,std::uint64_t,std::size_t>> sticker_offsets_;
+    std::string gif_catalog_actor_;
+    bool gif_catalog_ready_=false;
+    std::uint64_t gif_catalog_revision_=1,gif_catalog_serial_=0;
+    std::vector<media::GifItem> gif_catalog_items_;
+    std::map<std::string,std::tuple<std::string,std::uint64_t,std::size_t>> gif_catalog_offsets_;
+
+    PreviewEmojiStatusSnapshot emoji_status_;
+    bool emoji_status_available_=true;
+    std::optional<bool> emoji_status_premium_;
+    std::optional<long long> emoji_status_clock_;
+    std::string emoji_status_error_;
     bool business_templates_available_=true;
+    PreviewStarsAffiliateSeed stars_affiliate_;
+    unsigned long long stars_affiliate_revision_=1,stars_affiliate_cursor_serial_=0,stars_affiliate_connection_serial_=0;
+    struct AffiliateCursor{unsigned long long revision;PreviewStarsAffiliateList kind;PreviewStarsAffiliateSort sort;std::size_t offset;};
+    std::map<std::string,AffiliateCursor> stars_affiliate_cursors_;
+    std::map<std::tuple<int,int,std::size_t>,std::string> stars_affiliate_positions_;
+    std::string stars_affiliate_read_error_,stars_affiliate_edit_error_;
+    PreviewStarsRevenueSnapshot stars_revenue_;
+    unsigned long long stars_revenue_revision_=1;
+    std::string stars_withdrawal_error_;
+    std::vector<PreviewStarsSubscription> stars_subscriptions_;
+    PreviewStarsDataState stars_subscriptions_state_=PreviewStarsDataState::Unavailable;
+    QString stars_subscriptions_error_="Subscriptions are unavailable for this account.";
+    long long stars_subscriptions_now_=0;
+    bool stars_subscriptions_can_edit_=false;
+    unsigned long long stars_subscriptions_revision_=1,stars_subscriptions_cursor_serial_=0;
+    std::map<std::string,std::size_t> stars_subscriptions_cursors_;
+    std::map<std::size_t,std::string> stars_subscriptions_positions_;
+    std::string stars_subscriptions_read_error_,stars_subscriptions_edit_error_;
+    struct StarsHistoryCursor {unsigned long long revision;PreviewStarsHistoryFilter filter;std::size_t offset;};
+    bool stars_history_available_=true,stars_history_filters_=true;
+    int stars_history_page_size_=20;
+    unsigned long long stars_ledger_revision_=1,stars_history_cursor_serial_=0;
+    PreviewStarsDataState stars_history_state_=PreviewStarsDataState::Unavailable;
+    QString stars_history_error_="Transaction history is unavailable for this account.";
+    std::string stars_history_next_error_;
+    std::vector<PreviewStarsHistoryEntry> stars_ledger_;
+    std::map<std::string,StarsHistoryCursor> stars_history_cursors_;
+    std::map<std::pair<int,std::size_t>,std::string> stars_history_positions_;
+    static bool valid_stars_state(PreviewStarsDataState state){return state==PreviewStarsDataState::Ready || state==PreviewStarsDataState::Loading || state==PreviewStarsDataState::Unavailable;}
+    struct StarsOffersData {PreviewStarsDataState state=PreviewStarsDataState::Unavailable;QString error,terms_url;bool can_prepare=false;std::vector<PreviewStarsOffer> offers;};
+    bool stars_available_=true;
+    unsigned long long stars_revision_=1,stars_intent_serial_=0;
+    PreviewStarsRecipientsSnapshot stars_recipients_;
+    std::map<std::string,StarsOffersData> stars_offers_;
+    std::map<std::string,PreviewStarsPreparedIntent> stars_intents_;
+    std::string stars_prepare_error_;
+    bool business_bots_available_=true;
+    PreviewBusinessBotsSnapshot business_bots_;
+    std::string business_bot_error_;
+    bool business_intro_available_=true;
+    PreviewBusinessIntroSnapshot business_intro_;
+    std::string business_intro_error_;
     bool business_links_available_=true;
     std::optional<bool> business_links_premium_;
     int business_links_limit_=100;
@@ -1853,18 +2477,20 @@ private:
 
 }
 
+bool preview_set_attachment_fetch_hook(backend::ChatBackend& backend,std::function<void(const std::string&)> hook){auto* preview=dynamic_cast<PreviewBackend*>(&backend);if(!preview)return false;preview->set_attachment_fetch_hook(std::move(hook));return true;}
+
+bool preview_set_account_inactivity_available(backend::ChatBackend& backend,bool available){if(auto* p=dynamic_cast<PreviewBackend*>(&backend)){p->set_account_inactivity_available(available);return true;}return false;}
+bool preview_set_attachment_send_options(backend::ChatBackend& backend,bool enabled){if(auto* p=dynamic_cast<PreviewBackend*>(&backend)){p->set_attachment_send_options(enabled);return true;}return false;}
+
+bool preview_seed_sticker_catalog(backend::ChatBackend& backend,const std::string& actor,std::vector<media::StickerGroup> groups,bool ready){if(auto* p=dynamic_cast<PreviewBackend*>(&backend))return p->seed_sticker_catalog(actor,std::move(groups),ready);return false;}
+bool preview_seed_gif_catalog(backend::ChatBackend& backend,const std::string& actor,std::vector<media::GifItem> items,bool ready){if(auto* p=dynamic_cast<PreviewBackend*>(&backend))return p->seed_gif_catalog(actor,std::move(items),ready);return false;}
+std::optional<PreviewEmojiKeywords> preview_emoji_keywords(const backend::ChatBackend& backend,const std::string& actor){if(const auto* provider=dynamic_cast<const PreviewBackend*>(&backend))return provider->emoji_keywords(actor);return std::nullopt;}
+bool preview_seed_emoji_keywords(backend::ChatBackend& backend,const std::string& actor,const QVector<emoji::KeywordPackUpdate>& updates,PreviewEmojiKeywordState state,QString error){if(auto* provider=dynamic_cast<PreviewBackend*>(&backend))return provider->seed_emoji_keywords(actor,updates,state,std::move(error));return false;}
+bool preview_apply_emoji_keyword_pack(backend::ChatBackend& backend,const PreviewEmojiKeywords& expected,const emoji::KeywordPackUpdate& update){if(auto* provider=dynamic_cast<PreviewBackend*>(&backend))return provider->apply_emoji_keyword_pack(expected,update);return false;}
+bool preview_set_emoji_keyword_state(backend::ChatBackend& backend,const PreviewEmojiKeywords& expected,PreviewEmojiKeywordState state,QString error){if(auto* provider=dynamic_cast<PreviewBackend*>(&backend))return provider->set_emoji_keyword_state(expected,state,std::move(error));return false;}
+
 std::shared_ptr<backend::ChatBackend> make_preview_backend(backend::SyncResult initial_state, std::string current_user) {
     return std::make_shared<PreviewBackend>(std::move(initial_state), std::move(current_user));
-}
-
-std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend& backend,const std::string& actor) {
-    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->archive_settings(actor);
-    return std::nullopt;
-}
-
-backend::AckResult preview_update_archive_settings(backend::ChatBackend& backend,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy policy,bool archiveAndMute) {
-    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->update_archive_settings(expected,policy,archiveAndMute);
-    return preview_error<backend::AckResult>("archive_settings_unavailable","Archive settings are unavailable for this account.");
 }
 
 bool is_preview_backend(const backend::ChatBackend& backend) {
@@ -1876,6 +2502,17 @@ bool preview_plan_profile_update(backend::ChatBackend& backend,std::string code,
     return false;
 }
 
+backend::ConversationActionResult preview_create_group(backend::ChatBackend& backend,const std::string& actor,const std::vector<std::string>& members,const std::string& title,const QImage& photo) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->create_group(actor,members,title,photo);
+    return preview_error<backend::ConversationActionResult>("preview_required","Photo creation is unavailable for this account service.");
+}
+backend::ConversationActionResult preview_create_channel(backend::ChatBackend& backend,const PreviewChannelCreationRequest& request) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(request);
+    return preview_error<backend::ConversationActionResult>("preview_required","Creating channels is unavailable for this account service.");
+}
+QImage preview_peer_photo(const backend::ChatBackend& backend,const std::string& actor,const std::string& peer) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->peer_photo(actor,peer); return {};
+}
 backend::ConversationActionResult preview_create_channel(backend::ChatBackend& backend,
     const std::string& title, const std::string& description) {
     if (auto* preview = dynamic_cast<PreviewBackend*>(&backend)) return preview->create_channel(title, description);
@@ -1941,12 +2578,6 @@ bool preview_plan_qr_appearance_save(backend::ChatBackend& backend,std::string e
 PreviewQrAppearanceResult preview_save_qr_appearance(backend::ChatBackend& backend,const std::string& actor,const std::string& target,const PreviewQrThemeKey& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->save_qr_appearance(actor,target,key);return preview_error<PreviewQrAppearanceResult>("qr_appearance_unavailable","This QR appearance is unavailable.");}
 std::vector<PreviewQrAppearanceAttempt> preview_qr_appearance_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_appearance_attempts();return {};}
 
-std::optional<PreviewBusinessChatLinksSnapshot> preview_business_chat_links(const backend::ChatBackend& backend,const std::string& actor) { if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->business_chat_links(actor); return std::nullopt; }
-PreviewBusinessChatLinkResult preview_mutate_business_chat_link(backend::ChatBackend& backend,const PreviewBusinessChatLinksSnapshot& expected,PreviewBusinessChatLinkMutation request) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->mutate_business_chat_link(expected,std::move(request)); PreviewBusinessChatLinkResult result; result.ack.error_code="business_links_unavailable"; result.ack.error_message="Chat links are unavailable for this account."; return result; }
-bool preview_configure_business_chat_links(backend::ChatBackend& backend,bool available,std::optional<bool> premium,int limit) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_business_chat_links(available,premium,limit); return false; }
-bool preview_plan_business_chat_link_error(backend::ChatBackend& backend,std::string error) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->plan_business_chat_link_error(std::move(error)); return false; }
-bool preview_seed_business_chat_links(backend::ChatBackend& backend,const std::string& actor,std::vector<PreviewBusinessChatLink> values) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_business_chat_links(actor,std::move(values)); return false; }
-
 std::optional<std::vector<PreviewBusinessTemplateSnapshot>> preview_business_templates(backend::ChatBackend& backend,const std::string& actor,const std::string& scope){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->business_templates(actor,scope);return std::nullopt;}
 bool preview_business_templates_available(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->business_templates_available();return false;}
 PreviewBusinessTemplateResult preview_open_business_template(backend::ChatBackend& backend,const std::string& actor,const std::string& scope,const std::string& id,const QString& name){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->open_business_template(actor,scope,id,name);return template_error("template_provider_unavailable","Template messages are unavailable on this server.");}
@@ -1988,6 +2619,15 @@ bool preview_plan_qr_request(backend::ChatBackend& backend,std::string error,std
 PreviewQrTokenResult preview_request_qr_token(backend::ChatBackend& backend,const std::string& actor,PreviewQrTokenKind kind){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->request_qr_token(actor,kind);return preview_error<PreviewQrTokenResult>("qr_unavailable","QR link unavailable");}
 std::vector<PreviewQrRequestAttempt> preview_qr_request_attempts(const backend::ChatBackend& backend){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->qr_attempts();return {};}
 
+std::optional<PreviewGiftEntryCapabilities> preview_gift_entry_capabilities(const backend::ChatBackend& backend,const std::string& actor) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_entry_capabilities(actor); return std::nullopt;
+}
+std::optional<std::vector<PreviewGiftRecipient>> preview_gift_recipients(const backend::ChatBackend& backend,const std::string& actor) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_recipients(actor); return std::nullopt;
+}
+bool preview_configure_gift_entry(backend::ChatBackend& backend,PreviewGiftEntryCapabilities capabilities,bool available) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_gift_entry(capabilities,available); return false;
+}
 std::optional<PreviewGiftCatalog> preview_gift_catalog(const backend::ChatBackend& backend,const std::string& recipient) {
     if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->gift_catalog(recipient);
     return std::nullopt;
@@ -2004,6 +2644,101 @@ std::vector<PreviewGiftAttempt> preview_gift_attempts(const backend::ChatBackend
 PreviewPeerDetails preview_peer_details(const backend::ChatBackend& backend, const std::string& id) {
     if (const auto* preview = dynamic_cast<const PreviewBackend*>(&backend)) return preview->details(id);
     return {};
+}
+
+bool preview_stars_affiliate_recipient_eligible(const PreviewStarsAffiliateRecipient& value,const std::string& actor){using Kind=PreviewStarsAffiliateRecipientKind;return !value.id.empty()&&((value.kind==Kind::Self&&value.id==actor)||(value.kind==Kind::Bot&&value.can_edit)||(value.kind==Kind::Broadcast&&value.can_post));}
+std::optional<PreviewStarsAffiliateContext> preview_stars_affiliate_context(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_affiliate_context(actor);return std::nullopt;}
+std::optional<PreviewStarsAffiliatePage> preview_stars_affiliate_page(backend::ChatBackend& backend,const std::string& actor,PreviewStarsAffiliateList kind,PreviewStarsAffiliateSort sort,const std::string& cursor){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->stars_affiliate_page(actor,kind,sort,cursor);return std::nullopt;}
+std::optional<PreviewStarsAffiliateDetail> preview_stars_affiliate_detail(const backend::ChatBackend& backend,const std::string& actor,const std::string& program,const std::string& recipient){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_affiliate_detail(actor,program,recipient);return std::nullopt;}
+PreviewStarsAffiliateResult preview_join_stars_affiliate(backend::ChatBackend& backend,const PreviewStarsAffiliateContext& expected,const std::string& program,const std::string& recipient){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->mutate_stars_affiliate(expected,program,recipient,false);PreviewStarsAffiliateResult result;result.ack.error_code="stars_affiliate_unavailable";result.ack.error_message="Affiliate programs are unavailable.";return result;}
+PreviewStarsAffiliateResult preview_revoke_stars_affiliate(backend::ChatBackend& backend,const PreviewStarsAffiliateContext& expected,const std::string& connection){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->mutate_stars_affiliate(expected,connection,{},true);PreviewStarsAffiliateResult result;result.ack.error_code="stars_affiliate_unavailable";result.ack.error_message="Affiliate programs are unavailable.";return result;}
+bool preview_seed_stars_affiliate(backend::ChatBackend& backend,const std::string& actor,PreviewStarsAffiliateSeed value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_affiliate(actor,std::move(value));return false;}
+bool preview_plan_stars_affiliate_error(backend::ChatBackend& backend,std::string error,bool read){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_stars_affiliate_error(std::move(error),read);return false;}
+
+std::optional<PreviewStarsRevenueSnapshot> preview_stars_revenue(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_revenue(actor);return std::nullopt;}
+PreviewStarsWithdrawalCheck preview_check_stars_withdrawal(backend::ChatBackend& backend,const PreviewStarsRevenueSnapshot& expected,long long amount){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->check_stars_withdrawal(expected,amount);PreviewStarsWithdrawalCheck result;result.ack.error_code="stars_revenue_unavailable";result.ack.error_message="Withdrawals are unavailable.";return result;}
+bool preview_seed_stars_revenue(backend::ChatBackend& backend,const std::string& actor,PreviewStarsRevenueSnapshot value){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_revenue(actor,std::move(value));return false;}
+bool preview_plan_stars_withdrawal_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_stars_withdrawal_error(std::move(error));return false;}
+
+std::optional<PreviewStarsSubscriptionsSnapshot> preview_stars_subscriptions(backend::ChatBackend& backend,const std::string& actor,const std::string& cursor){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->stars_subscriptions(actor,cursor);return std::nullopt;}
+std::optional<PreviewStarsSubscriptionsSnapshot> preview_stars_subscription(backend::ChatBackend& backend,const std::string& actor,const std::string& id){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return id.empty()?std::nullopt:preview->stars_subscriptions(actor,{},id);return std::nullopt;}
+PreviewStarsSubscriptionResult preview_edit_stars_subscription(backend::ChatBackend& backend,const PreviewStarsSubscriptionsSnapshot& expected,const std::string& id,bool cancelled){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->edit_stars_subscription(expected,id,cancelled);PreviewStarsSubscriptionResult result;result.ack.error_code="stars_subscriptions_unavailable";result.ack.error_message="Subscription changes are unavailable.";return result;}
+bool preview_seed_stars_subscriptions(backend::ChatBackend& backend,const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsSubscription> entries,long long now,bool canEdit,QString error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_subscriptions(actor,state,std::move(entries),now,canEdit,std::move(error));return false;}
+bool preview_plan_stars_subscription_error(backend::ChatBackend& backend,std::string error,bool read){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_stars_subscription_error(std::move(error),read);return false;}
+
+std::optional<PreviewStarsHistoryPage> preview_stars_history(backend::ChatBackend& backend,const std::string& actor,PreviewStarsHistoryFilter filter,const std::string& cursor){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->stars_history(actor,filter,cursor);return std::nullopt;}
+std::optional<PreviewStarsReceiptSnapshot> preview_stars_receipt(const backend::ChatBackend& backend,const std::string& actor,const std::string& id){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_receipt(actor,id);return std::nullopt;}
+bool preview_configure_stars_history(backend::ChatBackend& backend,bool available,bool filters,int pageSize){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->configure_stars_history(available,filters,pageSize);return false;}
+bool preview_seed_stars_history(backend::ChatBackend& backend,const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsHistoryEntry> entries,QString error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_history(actor,state,std::move(entries),std::move(error));return false;}
+bool preview_plan_stars_history_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_stars_history_error(std::move(error));return false;}
+
+bool preview_stars_recipient_eligible(const PreviewStarsRecipient& recipient,const std::string& actor){return !recipient.id.empty() && recipient.id!=actor && !recipient.is_self && !recipient.is_bot && !recipient.is_service && !recipient.inaccessible && recipient.can_receive;}
+std::optional<PreviewStarsRecipientsSnapshot> preview_stars_recipients(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_recipients(actor);return std::nullopt;}
+std::optional<PreviewStarsCatalogSnapshot> preview_stars_catalog(const backend::ChatBackend& backend,const std::string& actor,const std::string& recipient){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_catalog(actor,recipient);return std::nullopt;}
+PreviewStarsPrepareResult preview_prepare_stars_intent(backend::ChatBackend& backend,const PreviewStarsCatalogSnapshot& expected,const std::string& offer,const std::string& key){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->prepare_stars_intent(expected,offer,key);PreviewStarsPrepareResult result;result.ack.error_code="stars_unavailable";result.ack.error_message="Stars checkout is unavailable for this account.";return result;}
+bool preview_configure_stars(backend::ChatBackend& backend,bool available){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->configure_stars(available);return false;}
+bool preview_seed_stars_recipients(backend::ChatBackend& backend,const std::string& actor,PreviewStarsDataState state,std::vector<PreviewStarsRecipient> recipients,bool canSelect,QString error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_recipients(actor,state,std::move(recipients),canSelect,std::move(error));return false;}
+bool preview_seed_stars_offers(backend::ChatBackend& backend,const std::string& actor,const std::string& recipient,PreviewStarsDataState state,std::vector<PreviewStarsOffer> offers,bool canPrepare,QString terms,QString error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_stars_offers(actor,recipient,state,std::move(offers),canPrepare,std::move(terms),std::move(error));return false;}
+bool preview_plan_stars_prepare_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_stars_prepare_error(std::move(error));return false;}
+std::optional<unsigned long long> preview_stars_prepared_count(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->stars_prepared_count(actor);return std::nullopt;}
+
+const std::vector<PreviewBusinessBotPermission>& preview_business_bot_permissions(){
+    static const std::vector<PreviewBusinessBotPermission> result={
+        {0x0001,"lng_chatbots_read","lng_chatbots_manage_messages"},{0x0002,"lng_chatbots_reply","lng_chatbots_manage_messages"},{0x0004,"lng_chatbots_mark_as_read","lng_chatbots_manage_messages"},{0x0008,"lng_chatbots_delete_sent","lng_chatbots_manage_messages"},{0x0010,"lng_chatbots_delete_received","lng_chatbots_manage_messages"},
+        {0x0020,"lng_chatbots_edit_name","lng_chatbots_manage_profile"},{0x0040,"lng_chatbots_edit_bio","lng_chatbots_manage_profile"},{0x0080,"lng_chatbots_edit_userpic","lng_chatbots_manage_profile"},{0x0100,"lng_chatbots_edit_username","lng_chatbots_manage_profile"},
+        {0x0200,"lng_chatbots_view_gifts","lng_chatbots_manage_gifts"},{0x0400,"lng_chatbots_sell_gifts","lng_chatbots_manage_gifts"},{0x0800,"lng_chatbots_gift_settings","lng_chatbots_manage_gifts"},{0x1000,"lng_chatbots_transfer_gifts","lng_chatbots_manage_gifts"},{0x2000,"lng_chatbots_transfer_stars","lng_chatbots_manage_gifts"},{0x4000,"lng_chatbots_manage_stories",nullptr}};return result;
+}
+QString preview_business_bot_query(QString text){
+    text=text.trimmed();if(text.startsWith('@'))text=text.mid(1);else{static const QRegularExpression extract(R"(^(https://)?([a-zA-Z0-9\.]+/)?([a-zA-Z0-9_\.]+))");const auto match=extract.match(text);if(match.hasMatch())text=match.captured(3);}static const QRegularExpression valid(R"(^[a-zA-Z0-9_\.]+$)");return !text.isEmpty() && valid.match(text).hasMatch()?text:QString();
+}
+std::optional<PreviewBusinessBotsSnapshot> preview_business_bots(const backend::ChatBackend& backend,const std::string& actor){if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend))return preview->business_bots(actor);return std::nullopt;}
+PreviewBusinessBotLookup preview_lookup_business_bots(const backend::ChatBackend& backend,const std::string& actor,const QString& input){
+    PreviewBusinessBotLookup result;const auto snapshot=preview_business_bots(backend,actor);if(!snapshot){result.error="Business bot lookup is unavailable for this account.";return result;}result.actor=snapshot->actor;result.account_scope=snapshot->account_scope;result.revision=snapshot->revision;result.query=preview_business_bot_query(input);
+    if(result.query.isEmpty()){result.state=PreviewBusinessBotLookupState::Empty;return result;}
+    if(!snapshot->catalog_available){result.error=snapshot->catalog_error.isEmpty()?QString("Business bot lookup is unavailable."):snapshot->catalog_error;return result;}
+    if(snapshot->catalog_loading){result.state=PreviewBusinessBotLookupState::Loading;return result;}
+    const auto append=[&](const PreviewBusinessBot& bot){if(result.bots.size()<3 && bot.is_bot && bot.supports_business && std::none_of(result.bots.begin(),result.bots.end(),[&](const auto& item){return item.id==bot.id;}))result.bots.push_back(bot);};
+    bool exactUnsupported=false;for(const auto& bot:snapshot->catalog)if(bot.username.compare(result.query,Qt::CaseInsensitive)==0){append(bot);exactUnsupported=bot.is_bot&&!bot.supports_business;}
+    for(const bool own:{true,false})for(const auto& bot:snapshot->catalog)if(bot.own_result==own && (bot.username.contains(result.query,Qt::CaseInsensitive)||bot.name.contains(result.query,Qt::CaseInsensitive)))append(bot);
+    result.state=result.bots.empty()&&exactUnsupported?PreviewBusinessBotLookupState::Unsupported:PreviewBusinessBotLookupState::Ready;return result;
+}
+PreviewBusinessBotsResult preview_update_business_bots(backend::ChatBackend& backend,const PreviewBusinessBotsSnapshot& expected,PreviewBusinessBotConfiguration configuration){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->update_business_bots(expected,std::move(configuration));PreviewBusinessBotsResult result;result.ack.error_code="business_bots_unavailable";result.ack.error_message="Business bots are unavailable for this account.";return result;}
+bool preview_configure_business_bots(backend::ChatBackend& backend,bool available,bool canEdit){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->configure_business_bots(available,canEdit);return false;}
+bool preview_seed_business_bot_catalog(backend::ChatBackend& backend,const std::string& actor,std::vector<PreviewBusinessBot> catalog,bool available,bool loading,QString error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->seed_business_bot_catalog(actor,std::move(catalog),available,loading,std::move(error));return false;}
+bool preview_plan_business_bot_error(backend::ChatBackend& backend,std::string error){if(auto* preview=dynamic_cast<PreviewBackend*>(&backend))return preview->plan_business_bot_error(std::move(error));return false;}
+
+std::optional<PreviewBusinessIntroSnapshot> preview_business_intro(const backend::ChatBackend& backend,const std::string& actor) { if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->business_intro(actor); return std::nullopt; }
+PreviewBusinessIntroResult preview_update_business_intro(backend::ChatBackend& backend,const PreviewBusinessIntroSnapshot& expected,PreviewBusinessIntro intro) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->update_business_intro(expected,std::move(intro)); PreviewBusinessIntroResult result; result.ack.error_code="business_intro_unavailable"; result.ack.error_message="Chat intro is unavailable for this account."; return result; }
+bool preview_configure_business_intro(backend::ChatBackend& backend,bool available,bool canEdit,int titleLimit,int descriptionLimit) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_business_intro(available,canEdit,titleLimit,descriptionLimit); return false; }
+bool preview_seed_business_intro_catalog(backend::ChatBackend& backend,const std::string& actor,PreviewBusinessIntroCatalogState state,std::vector<PreviewBusinessIntroSticker> stickers,std::string randomId,QString error) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_business_intro_catalog(actor,state,std::move(stickers),std::move(randomId),std::move(error)); return false; }
+bool preview_plan_business_intro_error(backend::ChatBackend& backend,std::string error) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->plan_business_intro_error(std::move(error)); return false; }
+
+std::optional<PreviewBusinessChatLinksSnapshot> preview_business_chat_links(const backend::ChatBackend& backend,const std::string& actor) { if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->business_chat_links(actor); return std::nullopt; }
+PreviewBusinessChatLinkResult preview_mutate_business_chat_link(backend::ChatBackend& backend,const PreviewBusinessChatLinksSnapshot& expected,PreviewBusinessChatLinkMutation request) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->mutate_business_chat_link(expected,std::move(request)); PreviewBusinessChatLinkResult result; result.ack.error_code="business_links_unavailable"; result.ack.error_message="Chat links are unavailable for this account."; return result; }
+bool preview_configure_business_chat_links(backend::ChatBackend& backend,bool available,std::optional<bool> premium,int limit) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_business_chat_links(available,premium,limit); return false; }
+bool preview_plan_business_chat_link_error(backend::ChatBackend& backend,std::string error) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->plan_business_chat_link_error(std::move(error)); return false; }
+bool preview_seed_business_chat_links(backend::ChatBackend& backend,const std::string& actor,std::vector<PreviewBusinessChatLink> values) { if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->seed_business_chat_links(actor,std::move(values)); return false; }
+
+std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend& backend,const std::string& actor) {
+    if(const auto* preview=dynamic_cast<const PreviewBackend*>(&backend)) return preview->archive_settings(actor);
+    return std::nullopt;
+}
+std::optional<PreviewEmojiStatusSnapshot> preview_emoji_status(backend::ChatBackend& backend,const std::string& actor) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->emoji_status(actor); return std::nullopt;
+}
+backend::AckResult preview_update_emoji_status(backend::ChatBackend& backend,const PreviewEmojiStatusSnapshot& expected,const std::string& id,long long until) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->update_emoji_status(expected,id,until);
+    return preview_error<backend::AckResult>("status_unavailable","Emoji status is unavailable for this account.");
+}
+bool preview_configure_emoji_status(backend::ChatBackend& backend,bool available,std::optional<bool> premium,std::optional<long long> now) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->configure_emoji_status(available,premium,now); return false;
+}
+bool preview_plan_emoji_status_error(backend::ChatBackend& backend,std::string message) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->plan_emoji_status_error(std::move(message)); return false;
+}
+backend::AckResult preview_update_archive_settings(backend::ChatBackend& backend,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy policy,bool archiveAndMute) {
+    if(auto* preview=dynamic_cast<PreviewBackend*>(&backend)) return preview->update_archive_settings(expected,policy,archiveAndMute);
+    return preview_error<backend::AckResult>("archive_settings_unavailable","Archive settings are unavailable for this account.");
 }
 
 int preview_default_history_ttl(const backend::ChatBackend& backend) {

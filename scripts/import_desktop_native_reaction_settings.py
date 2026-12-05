@@ -8,6 +8,11 @@ from pathlib import Path
 import subprocess
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 TD = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
@@ -23,9 +28,9 @@ def main():
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root), 'rev-parse', 'HEAD'], text=True).strip() == TD
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
     for name, side in (('player/player_check', (24,24)),('chat/reactions_bubble',(21,18)),('chat/reactions_bubble_shadow',(21,18))):
         for scale in (1, 2, 3):
@@ -51,10 +56,10 @@ def main():
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons.update(favorite_reaction_check='player/player_check',message_reactions_bubble='chat/reactions_bubble',message_reactions_bubble_shadow='chat/reactions_bubble_shadow')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Favorite reaction selection mask' not in notice:
         notice += (f'\n## Favorite reaction selection mask\n\nOriginal player_check PNG mask from Telegram Desktop {TD}\n'
                    'is preserved byte-for-byte at1x/2x/3x with its24px canvas. No redraw or resampling.\n'
@@ -66,14 +71,14 @@ def main():
     encoded = (json.dumps(manifest, indent=2) + '\n').encode()
     if args.verify_only:
         for path, data in prepared.items():
-            assert (TARGET / path).read_bytes() == data, path
-        assert (TARGET / 'manifest.json').read_bytes() == encoded
+            assert (desktop_asset_path(TARGET, path)).read_bytes() == data, path
+        assert (desktop_asset_path(TARGET, 'manifest.json')).read_bytes() == encoded
     else:
         for path, data in prepared.items():
-            destination = TARGET / path
+            destination = desktop_asset_path(TARGET, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        (TARGET / 'manifest.json').write_bytes(encoded)
+        (desktop_asset_path(TARGET, 'manifest.json')).write_bytes(encoded)
     print(('Verified' if args.verify_only else 'Imported') + '788 assets/22support;9original reaction-settings/strip masks')
     return 0
 

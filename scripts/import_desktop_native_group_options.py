@@ -8,6 +8,11 @@ from pathlib import Path
 import subprocess
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 COMMIT = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
@@ -21,9 +26,9 @@ def main():
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root), 'rev-parse', 'HEAD'], text=True).strip() == COMMIT
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
     for scale in (1, 2, 3):
         suffix = '' if scale == 1 else f'@{scale}x'
@@ -46,7 +51,7 @@ def main():
     manifest['assets'] = original[:index] + records + original[index:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons['auto_delete'] = 'menu/auto_delete'
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
     for entry in manifest['support_files']:
@@ -55,11 +60,11 @@ def main():
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     if args.verify_only:
         for path, data in prepared.items():
-            assert (TARGET / path).read_bytes() == data, path
+            assert (desktop_asset_path(TARGET, path)).read_bytes() == data, path
         print('Verified676 assets/22support; original GroupInfoBox auto-delete masks at1x/2x/3x; no files changed')
     else:
         for path, data in prepared.items():
-            destination = TARGET / path
+            destination = desktop_asset_path(TARGET, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         print('Imported3original GroupInfoBox auto-delete masks;788 assets/22support')

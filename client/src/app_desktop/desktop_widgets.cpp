@@ -1,4 +1,5 @@
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_premium.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/native_panel_animation.h"
 #include "app_desktop/design_tokens.h"
@@ -1152,7 +1153,9 @@ void paintNativeButton(QAbstractButton* button, int indicator, bool radio,
     painter.setPen(QPen(ink,2.));
     auto fill=ink; fill.setAlphaF(fill.alphaF()*level);
     painter.setBrush(!radio ? QBrush(fill) : Qt::NoBrush);
-    if (radio) {
+    if (radio && button->property("privacyPremiumLocked").toBool()) {
+        desktop_assets::application_grayscale_icon(":/native/icons/info/info_rights_lock",border).paint(&painter,indicatorRect);
+    } else if (radio) {
         if(languageRadio) painter.setBrush(QColor(design::active_theme().surface));
         painter.drawEllipse(shape);
         if (checked) {
@@ -2926,7 +2929,7 @@ public:
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);p.setRenderHint(QPainter::Antialiasing);
-        if(underMouse()||isDown()) {p.setPen(Qt::NoPen);p.setBrush(native_theme_color("emojiPanHover",QColor("#f1f1f1")));p.drawRoundedRect(QRectF((width()-34)/2,(height()-32)/2,34,32),8,8);}
+        if(underMouse()||isDown()||property("emojiKeyboardSelected").toBool()) {p.setPen(Qt::NoPen);p.setBrush(native_theme_color("emojiPanHover",QColor("#f1f1f1")));p.drawRoundedRect(QRectF((width()-34)/2,(height()-32)/2,34,32),8,8);}
         const QRect glyph((width()-24)/2,(height()-24)/2,24,24);
         if(!icon().isNull())p.drawPixmap(glyph.topLeft(),desktop_assets::native_emoji_pixmap(property("token").toString(),24,p.device()->devicePixelRatioF()));else{QFont font("Segoe UI Emoji");font.setPixelSize(24);p.setFont(font);p.setPen(native_theme_color("windowFg",Qt::black));p.drawText(rect(),Qt::AlignCenter,text());}
     }
@@ -3473,6 +3476,7 @@ void NativeEmojiPanel::finishPresentation(){
     if(!embedded_)return;auto& state=*embedded_;state.reveal.stop();state.opacity.stop();state.hiding=false;state.renderer.reset();state.cache={};
     const auto children=std::exchange(state.children,{});for(const auto& child:children)if(child)child->show();
     if(isVisible()&&state.animation_focus&&selectionContextValid()&&!QApplication::focusWidget())state.animation_focus->setFocus(Qt::OtherFocusReason);state.animation_focus=nullptr;
+    if(tabs_)updateTab(); // Restore the current tab, not the animation snapshot tab.
     updateEmbeddedShadow();update();
 }
 
@@ -3604,17 +3608,12 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
     connect(scroll_->verticalScrollBar(),&QScrollBar::valueChanged,this,[this]{updateCategoryFromScroll();});
     empty_ = new QLabel(this);
     empty_->setObjectName("emojiPanelEmpty");
+    empty_->setTextFormat(Qt::PlainText);
     empty_->setAlignment(Qt::AlignCenter);
     empty_->setWordWrap(true);
     empty_->setMargin(20);
-    if (mode_ == Mode::Full) {
-        gifs_ = new NativeGifPanel(this);
-        gifs_->hide();
-        stickers_ = new NativeStickerPanel(this);
-        stickers_->setObjectName("nativeStickerCatalog");
-        stickers_->hide();
-    }
 
+    if(mode_==Mode::Full){gifs_=new NativeGifPanel(this);gifs_->hide();stickers_=new NativeStickerPanel(this);stickers_->setObjectName("nativeStickerCatalog");stickers_->hide();}
     categories_ = new NativeEmojiFooter(this);
     categories_->setObjectName("emojiPanelCategories");
     const QStringList labels {tr("Recent"),tr("Emoji & People"),tr("Nature"),tr("Food & Drink"),tr("Activity"),tr("Travel and Places"),tr("Objects"),tr("Symbols and Flags")};
@@ -3643,24 +3642,18 @@ NativeEmojiPanel::NativeEmojiPanel(QWidget* parent,Mode mode)
             bar->queryChanged=[this,index](QString query){
                 if(index==0){
                     if(variant_picker_)variant_picker_->hideFast();
-                    for(auto* cell:scroll_->widget()->findChildren<QPushButton*>("emojiToken",Qt::FindDirectChildrenOnly))if(cell->property("emojiSearchResult").toBool())delete cell;
-                    emoji_search_query_=std::move(query);
-                    const int length=desktop_assets::native_emoji_length(emoji_search_query_);
-                    if(length>0){
-                        const auto preferences=QSettings().value("emoji/variants").toMap();makeEmojiCell(emoji_search_query_.left(length),-1,0,preferences);
-                    }
+                    emoji_search_query_=std::move(query);refreshKeywordSearch(true);
                     scroll_->verticalScrollBar()->setValue(0);
                 }
-                if (index == 1 && stickers_) {
-                    stickers_->setQuery(query);
-                }
-                if (index == 2 && gifs_) {
-                    gifs_->setQuery(query);
-                }
+                if(index==2&&gifs_)gifs_->setQuery(query);
+                if(index==1&&stickers_)stickers_->setQuery(query);
                 updateTab();
             };
         }
     }
+    if(searches_[0])searches_[0]->editor()->installEventFilter(this);
+    keyword_timer_=new QTimer(this);keyword_timer_->setInterval(250);
+    connect(keyword_timer_,&QTimer::timeout,this,[this]{if(isVisible()&&tabs_->currentIndex()==0&&!emoji_search_query_.isEmpty())refreshKeywordSearch();});
     rebuildGrid();
     updateTab();
 }
@@ -3691,14 +3684,52 @@ void NativeEmojiPanel::setDocked(bool docked){
     embedded_->hide_timer.stop();embedded_->hover_region=0;syncHoverTracking();updateEmbeddedShadow();updateTab();update();
 }
 
+void NativeEmojiPanel::setStickerProvider(NativeStickerProvider provider){
+    if(!stickers_)return;const auto check=std::move(provider.valid);QPointer<NativeEmojiPanel> self(this);
+    provider.valid=[self,check]{if(!self||self->isHiding()||!self->selectionContextValid())return false;return !check||check();};
+    stickers_->setProperty("stickerProviderConfigured",true);stickers_->configure(std::move(provider));
+}
+void NativeEmojiPanel::setGifProvider(NativeGifProvider provider){
+    if(!gifs_)return;const auto check=std::move(provider.valid);QPointer<NativeEmojiPanel> self(this);
+    provider.valid=[self,check]{if(!self||self->isHiding()||!self->selectionContextValid())return false;const bool valid=!check||check();return self&&valid;};
+    gifs_->setProperty("gifProviderConfigured",true);gifs_->configure(std::move(provider));
+}
+void NativeEmojiPanel::setKeywordSearchProvider(KeywordSearchProvider provider){keyword_provider_=std::move(provider);if(!qr_)refreshKeywordSearch(true);}
+void NativeEmojiPanel::refreshKeywordSearch(bool force){
+    if(qr_||!scroll_)return;const QPointer<NativeEmojiPanel> self(this);
+    const bool eligible=!emoji_search_query_.isEmpty()&&keyword_provider_&&selectionContextValid();if(!self)return;
+    NativeEmojiKeywordResults response;if(eligible){const auto provider=keyword_provider_;response=provider(emoji_search_query_);if(!self)return;}
+    if(!force&&response==keyword_results_)return;
+    keyword_results_=std::move(response);emoji_search_selected_=-1;
+    if(variant_picker_)variant_picker_->hideFast();qDeleteAll(emoji_search_cells_);emoji_search_cells_.clear();
+    QStringList tokens;const auto preferences=QSettings().value("emoji/variants").toMap();
+    const int length=desktop_assets::native_emoji_length(emoji_search_query_);if(length>0)tokens.push_back(emoji_search_query_.left(length));
+    if(keyword_results_.state==NativeEmojiKeywordResults::State::Ready)for(const auto& match:keyword_results_.matches){
+        if(tokens.size()>=32)break;
+        if(!match.token.isEmpty()&&desktop_assets::native_emoji_length(match.token)==match.token.size()&&!tokens.contains(match.token))tokens.push_back(match.token);
+    }
+    for(int index=0;index<tokens.size();++index){const bool literal=length>0&&index==0;auto* cell=makeEmojiCell(tokens[index],-1,index,literal?QVariantMap{}:preferences);cell->setProperty("emojiLiteralSearch",literal);cell->installEventFilter(this);emoji_search_cells_.push_back(cell);}
+    setProperty("emojiKeywordState",int(keyword_results_.state));setProperty("emojiKeywordRevision",QVariant::fromValue<qulonglong>(keyword_results_.revision));
+    updateTab();
+}
+
 void NativeEmojiPanel::finishSelection(QString token,QString variantBase){
-    const QPointer<NativeEmojiPanel> self(this);if(!selectionContextValid()){if(self&&!isDocked())hide();return;}
+    const QPointer<NativeEmojiPanel> self(this);if(!isVisible()||!selectionContextValid()){if(self&&!isDocked())hide();return;}
+    if(!emoji_search_query_.isEmpty()){
+        const int length=desktop_assets::native_emoji_length(emoji_search_query_);const auto literal=emoji_search_query_.left(length);
+        const bool local=length>0&&(literal==token||desktop_assets::native_emoji_variants(literal).contains(token));
+        if(!local){
+            const auto provider=keyword_provider_;const auto fresh=provider?provider(emoji_search_query_):NativeEmojiKeywordResults{};if(!self)return;
+            const bool present=std::any_of(fresh.matches.cbegin(),fresh.matches.cend(),[&](const auto& match){return match.token==token||desktop_assets::native_emoji_variants(match.token).contains(token);});
+            if(!selectionContextValid()||fresh.state!=NativeEmojiKeywordResults::State::Ready||fresh.scope!=keyword_results_.scope||fresh.revision!=keyword_results_.revision||!present){refreshKeywordSearch(true);return;}
+        }
+    }
     if(!variantBase.isEmpty()){QSettings settings;auto choices=settings.value("emoji/variants").toMap();choices[variantBase]=token;settings.setValue("emoji/variants",choices);refreshVariantPreferences();}
     emit tokenSelected(token);if(self&&!embedded_)close();
 }
 
 QWidget* NativeEmojiPanel::makeEmojiCell(const QString& token,int section,int index,const QVariantMap& preferences){
-    const auto variants=desktop_assets::native_emoji_variants(token);const auto base=variants.isEmpty()?token:variants.front();const auto preferred=preferences.value(base).toString();const bool hasPreferred=variants.contains(preferred);const auto selection=section<=0||!hasPreferred?token:preferred;
+    const auto variants=desktop_assets::native_emoji_variants(token);const auto base=variants.isEmpty()?token:variants.front();const auto preferred=preferences.value(base).toString();const bool hasPreferred=variants.contains(preferred);const auto selection=section==0||!hasPreferred?token:preferred;
     auto* cell=new NativeEmojiCell(selection,scroll_->widget(),variant_picker_,section<0||hasPreferred);cell->setObjectName("emojiToken");cell->setProperty("token",selection);cell->setProperty("sourceToken",token);cell->setProperty("baseToken",base);cell->setProperty("emojiSection",section);cell->setProperty("emojiIndex",index);cell->setProperty("emojiSearchResult",section<0);cell->setAccessibleName(selection);cell->setToolTip(selection);cell->setCursor(Qt::PointingHandCursor);if(embedded_)cell->setFocusPolicy(Qt::NoFocus);
     const auto glyph=desktop_assets::native_emoji_pixmap(selection,24,devicePixelRatioF());if(!glyph.isNull()){cell->setText({});cell->setIcon(QIcon(glyph));cell->setIconSize(QSize(24,24));}
     if(variants.size()>1)cell->setVariantCallback([this,cell,base,variants]{
@@ -3711,15 +3742,17 @@ QWidget* NativeEmojiPanel::makeEmojiCell(const QString& token,int section,int in
 
 void NativeEmojiPanel::refreshVariantPreferences(){
     const auto preferences=QSettings().value("emoji/variants").toMap();
-    for(auto* widget:emoji_cells_){auto* cell=static_cast<NativeEmojiCell*>(widget);const int section=cell->property("emojiSection").toInt();const auto base=cell->property("baseToken").toString();const auto variants=desktop_assets::native_emoji_variants(base);const auto preferred=preferences.value(base).toString();const bool chosen=variants.contains(preferred);cell->setPreferredVariant(chosen);cell->setFocusPolicy(embedded_?Qt::NoFocus:Qt::StrongFocus);if(section<=0)continue;
+    auto cells=emoji_cells_;cells+=emoji_search_cells_;
+    for(auto* widget:cells){auto* cell=static_cast<NativeEmojiCell*>(widget);const int section=cell->property("emojiSection").toInt();const auto base=cell->property("baseToken").toString();const auto variants=desktop_assets::native_emoji_variants(base);const auto preferred=preferences.value(base).toString();const bool chosen=variants.contains(preferred);cell->setPreferredVariant(chosen);cell->setFocusPolicy(embedded_?Qt::NoFocus:Qt::StrongFocus);if(section==0||cell->property("emojiLiteralSearch").toBool())continue;
         const auto token=chosen?preferred:cell->property("sourceToken").toString();if(token==cell->property("token").toString())continue;cell->setProperty("token",token);cell->setAccessibleName(token);cell->setToolTip(token);cell->setIcon(QIcon(desktop_assets::native_emoji_pixmap(token,24,devicePixelRatioF())));
     }
 }
 
 void NativeEmojiPanel::updateEmbeddedShadow(){if(embedded_&&embedded_->shadow){if(isDocked()){embedded_->shadow->hide();return;}embedded_->shadow->setGeometry(geometry().adjusted(-10,-10,10,10));if(embedded_->renderer&&!embedded_->capturing)embedded_->shadow->raise();else embedded_->shadow->stackUnder(this);embedded_->shadow->setVisible(isVisible());}}
 void NativeEmojiPanel::moveEvent(QMoveEvent* event){QFrame::moveEvent(event);updateEmbeddedShadow();}
-void NativeEmojiPanel::showEvent(QShowEvent* event){QFrame::showEvent(event);if(embedded_){updateEmbeddedShadow();embedded_->timer.start();syncHoverTracking();}}
+void NativeEmojiPanel::showEvent(QShowEvent* event){const QPointer<NativeEmojiPanel> self(this);QFrame::showEvent(event);if(keyword_timer_)keyword_timer_->start();if(!emoji_search_query_.isEmpty())refreshKeywordSearch();if(!self)return;if(embedded_){updateEmbeddedShadow();embedded_->timer.start();syncHoverTracking();}}
 void NativeEmojiPanel::hideEvent(QHideEvent* event){
+    if(keyword_timer_)keyword_timer_->stop();
     if(variant_picker_)variant_picker_->hideFast();
     if(embedded_&&embedded_->menu){const QPointer<NativeEmojiPanel> alive(this);const auto menu=embedded_->menu;embedded_->menu=nullptr;menu->close();if(!alive)return;}
     if(embedded_){embedded_->hide_timer.stop();embedded_->hover_region=0;finishPresentation();embedded_->timer.stop();syncHoverTracking();if(embedded_->shadow)embedded_->shadow->hide();const auto focus=QApplication::focusWidget();if(focus&&(focus==this||isAncestorOf(focus))&&embedded_->return_focus&&selectionContextValid())embedded_->return_focus->setFocus(Qt::OtherFocusReason);}
@@ -3727,40 +3760,6 @@ void NativeEmojiPanel::hideEvent(QHideEvent* event){
 }
 
 void NativeEmojiPanel::setRecentTokensProvider(std::function<QStringList()> provider){recent_provider_=std::move(provider);}
-void NativeEmojiPanel::setStickerProvider(NativeStickerProvider provider) {
-    if (!stickers_) {
-        return;
-    }
-    const auto check = std::move(provider.valid);
-    QPointer<NativeEmojiPanel> self(this);
-    provider.valid = [self, check] {
-        if (!self || self->isHiding() || !self->selectionContextValid()) {
-            return false;
-        }
-        const bool valid = !check || check();
-        return self && valid;
-    };
-    stickers_->setProperty("stickerProviderConfigured", true);
-    stickers_->configure(std::move(provider));
-}
-
-void NativeEmojiPanel::setGifProvider(NativeGifProvider provider) {
-    if (!gifs_) {
-        return;
-    }
-    const auto check = std::move(provider.valid);
-    QPointer<NativeEmojiPanel> self(this);
-    provider.valid = [self, check] {
-        if (!self || self->isHiding() || !self->selectionContextValid()) {
-            return false;
-        }
-        const bool valid = !check || check();
-        return self && valid;
-    };
-    gifs_->setProperty("gifProviderConfigured", true);
-    gifs_->configure(std::move(provider));
-}
-
 void NativeEmojiPanel::setRecentTokens(QStringList tokens){
     tokens.removeAll(QString());tokens.removeDuplicates();tokens=tokens.mid(0,64);if(recent_==tokens)return;
     const int savedCategory=std::clamp(category_,0,7),savedOffset=scroll_->verticalScrollBar()->value(),savedTop=emoji_section_top_[savedCategory];
@@ -3768,7 +3767,7 @@ void NativeEmojiPanel::setRecentTokens(QStringList tokens){
     recent_=std::move(tokens);if(variant_picker_)variant_picker_->hideFast();
     for(int index=emoji_cells_.size()-1;index>=0;--index)if(emoji_cells_[index]->property("emojiSection").toInt()==0){delete emoji_cells_[index];emoji_cells_.removeAt(index);}
     const auto preferences=QSettings().value("emoji/variants").toMap();for(int index=0;index<recent_.size();++index)emoji_cells_.push_back(makeEmojiCell(recent_[index],0,index,preferences));
-    updateTab();if(emoji_search_query_.isEmpty())scroll_->verticalScrollBar()->setValue(savedOffset+emoji_section_top_[savedCategory]-savedTop);
+    updateTab();if(emoji_search_query_.isEmpty())scroll_->verticalScrollBar()->setValue(savedOffset+emoji_section_top_[savedCategory]-savedTop);else refreshKeywordSearch();
 }
 
 void NativeEmojiPanel::rebuildGrid() {
@@ -3803,14 +3802,11 @@ void NativeEmojiPanel::layoutEmojiGrid() {
     }
     if(variant_picker_)variant_picker_->setSingleSize(QSize(cellWidth,cellHeight));
     if(!emoji_search_query_.isEmpty()){
-        // SearchEmoji first resolves literal Unicode locally. Keyword packs
-        // and custom emoji remain provider-dependent; do not fabricate them.
         int count=0;
-        for(auto* cell:scroll_->widget()->findChildren<QPushButton*>("emojiToken",Qt::FindDirectChildrenOnly))if(cell->property("emojiSearchResult").toBool()){
-            cell->setProperty("emojiColumn",0);cell->setProperty("emojiColumns",columns);cell->setGeometry(left,49,cellWidth,cellHeight);cell->setVisible(tabs_->currentIndex()==0);++count;
-        }
-        empty_->setVisible(tabs_->currentIndex()!=0||count==0);scroll_->widget()->setMinimumSize(viewportWidth,std::max(scroll_->viewport()->height(),49+(count?cellHeight:0)));return;
+        for(auto* cell:emoji_search_cells_){const int index=count++;cell->setProperty("emojiColumn",index%columns);cell->setProperty("emojiColumns",columns);cell->setGeometry(left+(index%columns)*cellWidth,49+(index/columns)*cellHeight,cellWidth,cellHeight);cell->setVisible(tabs_->currentIndex()==0);}
+        empty_->setVisible(tabs_->currentIndex()!=0||count==0);scroll_->widget()->setMinimumSize(viewportWidth,std::max(scroll_->viewport()->height(),49+((count+columns-1)/columns)*cellHeight+7));return;
     }
+
     const int lastTop=emoji_section_top_[7],lastHeight=emoji_section_end_[7]-lastTop;
     scroll_->widget()->setMinimumSize(viewportWidth,lastTop+std::max(lastHeight,std::max(0,scroll_->viewport()->height()-7))+7);
 }
@@ -3833,7 +3829,11 @@ void NativeEmojiPanel::updateTab() {
     for(int index=0;index<3;++index)if(searches_[index])searches_[index]->setVisible(tabs_->currentIndex()==index);
     for(auto* cell:emoji_cells_)cell->setVisible(!searching);
     for(int index=0;index<emoji_headers_.size();++index)emoji_headers_[index]->setVisible(index!=0&&!searching);
-    if(searching)empty_->setText(tr("Emoji keyword search is unavailable for this account service."));
+    if(searching){
+        if(keyword_results_.state==NativeEmojiKeywordResults::State::Ready)empty_->setText(nativePromoSourceLabel("lng_emoji_nothing_found"));
+        else if(keyword_results_.state==NativeEmojiKeywordResults::State::Loading)empty_->setText(nativePromoSourceLabel("lng_contacts_loading"));
+        else empty_->setText(keyword_results_.error.isEmpty()?tr("Emoji keyword search is unavailable for this account service."):keyword_results_.error);
+    }
     else if(!emoji)empty_->setText(tabs_->currentIndex()==1?tr("No sticker provider is connected. Sticker search is unavailable."):tr("No GIF provider is connected. GIF search is unavailable."));
     const bool footerTop=mode_==Mode::PeerTitle||(embedded_&&mode_==Mode::EmojiOnly&&embedded_->drop_down);
     const int tabsTop=mode_==Mode::Full?42:0,top=footerTop?36:tabsTop,bottom=footerTop?0:36;
@@ -3842,24 +3842,8 @@ void NativeEmojiPanel::updateTab() {
     for(int index=1;index<3;++index)if(searches_[index])searches_[index]->setGeometry(9,tabsTop+11,std::max(1,width()-19),33);
     empty_->setGeometry(8,tabsTop+49,std::max(1,width()-16),std::max(1,height()-tabsTop-49-bottom));
     layoutEmojiGrid();
-    if (stickers_) {
-        const bool active = tabs_->currentIndex() == 1 && stickers_->property("stickerProviderConfigured").toBool();
-        auto area = empty_->geometry();
-        area.setHeight(area.height() + bottom);
-        stickers_->setGeometry(area);
-        stickers_->setVisible(active);
-        if (active) {
-            empty_->hide();
-        }
-    }
-    if (gifs_) {
-        const bool active = tabs_->currentIndex() == 2 && gifs_->property("gifProviderConfigured").toBool();
-        gifs_->setGeometry(empty_->geometry());
-        gifs_->setVisible(active);
-        if (active) {
-            empty_->hide();
-        }
-    }
+    if(stickers_){const bool active=tabs_->currentIndex()==1&&stickers_->property("stickerProviderConfigured").toBool();auto area=empty_->geometry();area.setHeight(area.height()+bottom);stickers_->setGeometry(area);stickers_->setVisible(active);if(active)empty_->hide();}
+    if(gifs_){const bool active=tabs_->currentIndex()==2&&gifs_->property("gifProviderConfigured").toBool();gifs_->setGeometry(empty_->geometry());gifs_->setVisible(active);if(active)empty_->hide();}
     if(mode_==Mode::Full)tabs_->raise();
 }
 
@@ -3987,6 +3971,18 @@ void NativeEmojiPanel::showAt(QWidget* anchor) {
 
 bool NativeEmojiPanel::eventFilter(QObject* watched,QEvent* event) {
     if(qr_){if(watched==qr_->scroll->viewport()&&event->type()==QEvent::Resize)QTimer::singleShot(0,this,[this]{if(qr_)qr_->layout();});return QFrame::eventFilter(watched,event);}
+    if(isVisible()&&tabs_&&tabs_->currentIndex()==0&&!emoji_search_query_.isEmpty()&&!emoji_search_cells_.isEmpty()&&event->type()==QEvent::KeyPress){
+        const bool editor=searches_[0]&&watched==searches_[0]->editor();const auto widget=qobject_cast<QWidget*>(watched);const int cellIndex=emoji_search_cells_.indexOf(widget);
+        if(editor||cellIndex>=0){auto* key=static_cast<QKeyEvent*>(event);int next=emoji_search_selected_;const int columns=std::max(1,emoji_columns_);bool navigate=true;
+            if(key->key()==Qt::Key_Down)next=next<0?0:next+columns;
+            else if(key->key()==Qt::Key_Up)next=next<0?int(emoji_search_cells_.size())-1:next-columns;
+            else if(!editor&&key->key()==Qt::Key_Left)next=cellIndex-1;
+            else if(!editor&&key->key()==Qt::Key_Right)next=cellIndex+1;
+            else navigate=false;
+            if(navigate){emoji_search_selected_=std::clamp(next,0,int(emoji_search_cells_.size())-1);for(int index=0;index<emoji_search_cells_.size();++index){auto* cell=emoji_search_cells_[index];cell->setProperty("emojiKeyboardSelected",index==emoji_search_selected_);cell->update();}scroll_->ensureWidgetVisible(emoji_search_cells_[emoji_search_selected_],0,0);event->accept();return true;}
+            if(editor&&(key->key()==Qt::Key_Return||key->key()==Qt::Key_Enter)){const int selected=std::clamp(emoji_search_selected_,0,int(emoji_search_cells_.size())-1);static_cast<QPushButton*>(emoji_search_cells_[selected])->click();event->accept();return true;}
+        }
+    }
     if(embedded_&&(mode_==Mode::EmojiOnly||mode_==Mode::PeerTitle)&&embedded_->hover_enabled&&watched==tracked_anchor_){
         if(event->type()==QEvent::Enter){showAt(tracked_anchor_);hoverAnchorEntered(static_cast<QEnterEvent*>(event)->globalPosition().toPoint());}
         else if(event->type()==QEvent::Leave){
@@ -4234,6 +4230,9 @@ void NativeCheckBox::paintEvent(QPaintEvent*) { paintNativeButton(this, 22, fals
 QSize NativeRadioButton::sizeHint() const { return nativeButtonSize(this, 22); }
 QSize NativeRadioButton::minimumSizeHint() const { return sizeHint(); }
 bool NativeRadioButton::hitButton(const QPoint& position) const { return rect().contains(position); }
+void NativeRadioButton::nextCheckState() {
+    if (!property("privacyPremiumLocked").toBool()) QRadioButton::nextCheckState();
+}
 void NativeRadioButton::paintEvent(QPaintEvent*) {
     paintNativeButton(this, 22, true, isChecked() ? Qt::Checked : Qt::Unchecked,motion_.get());
 }
@@ -5097,13 +5096,15 @@ void NativePhotoEditor::keyPressEvent(QKeyEvent* event) {
     }
     if(event->key()==Qt::Key_Escape) { emit cancelRequested(); event->accept(); } else if(event->key()==Qt::Key_Return || event->key()==Qt::Key_Enter) { if(impl_->apply->isEnabled()) emit applyRequested(editedImage()); event->accept(); } else QWidget::keyPressEvent(event); }
 
+// Desktop adapter keeps the established video worker source unchanged.
+using PreparedFileContent = ::telegram_like::client::files::PreparedFileContent;
 
 
 // Local decoder liveness,not an animation duration or native UI style token.
 constexpr auto kNativeLocalVideoWatchdogMs=10000;
 
 struct NativeCachedVideoPlayer::State : std::enable_shared_from_this<State> {
-    files::PreparedFileContent content;
+    PreparedFileContent content;
     QString filename;
     QPointer<QObject> context;
     Callbacks callbacks;
@@ -5245,7 +5246,7 @@ struct NativeCachedVideoRegistry {
     }
 };
 
-NativeCachedVideoPlayer::NativeCachedVideoPlayer(files::PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate,bool enable_audio,qreal volume)
+NativeCachedVideoPlayer::NativeCachedVideoPlayer(PreparedFileContent content,QString filename,QObject* context,Callbacks callbacks,bool loop,bool paused,std::shared_ptr<std::atomic_bool> preview_start_gate,bool enable_audio,qreal volume)
     :state_(std::make_shared<State>()) {
     state_->content=std::move(content); state_->filename=std::move(filename); state_->context=context; state_->callbacks=std::move(callbacks); state_->loop=loop; state_->paused=paused; state_->previewStartGate=std::move(preview_start_gate);
     state_->audioEnabled=enable_audio;state_->volume=std::clamp(std::isfinite(volume)?volume:1.,0.,1.);
@@ -5469,7 +5470,7 @@ protected:
 
 struct NativeVideoEditor::Impl {
     NativeVideoEditor* q=nullptr;
-    files::PreparedFileContent content;
+    ::telegram_like::client::files::PreparedFileContent content;
     QString filename;
     QSize dimensions;
     qint64 duration=1;
@@ -5661,7 +5662,7 @@ struct NativeVideoEditor::Impl {
     }
 };
 
-NativeVideoEditor::NativeVideoEditor(files::PreparedFileContent content,QString filename,QSize dimensions,qint64 duration,bool hasAudio,QImage poster,QImage background,NativeVideoModifications initial,QWidget* parent)
+NativeVideoEditor::NativeVideoEditor(::telegram_like::client::files::PreparedFileContent content,QString filename,QSize dimensions,qint64 duration,bool hasAudio,QImage poster,QImage background,NativeVideoModifications initial,QWidget* parent)
     :QWidget(parent),impl_(std::make_unique<Impl>()) {
     auto& s=*impl_; s.q=this; s.content=std::move(content); s.filename=std::move(filename); s.dimensions=dimensions; s.duration=std::max<qint64>(1,duration); s.hasAudio=hasAudio; s.gif=initial.gif;
     setObjectName("nativeVideoEditor"); setFocusPolicy(Qt::StrongFocus); setAttribute(Qt::WA_NoSystemBackground); setStyleSheet("background:transparent;border:none;");
@@ -7088,7 +7089,7 @@ void DesktopModalHost::dismissAll() {
     while (!sheets_.isEmpty()) {
         const auto count = sheets_.size();
         dismissTop();
-        if (sheets_.size() == count) break;
+        if (sheets_.size() >= count) break;
     }
 }
 

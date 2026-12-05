@@ -3,6 +3,11 @@ from __future__ import annotations
 import argparse, hashlib, io, json, subprocess
 from pathlib import Path
 from PIL import Image
+
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
 ROOT=Path(__file__).resolve().parents[1]
 TARGET=ROOT/'client/src/app_desktop/assets/native'
 TD='bf4f714036f21c750d535dab199c811b3f9bfdd4'
@@ -20,9 +25,9 @@ def main():
     args=parser.parse_args()
     target=TARGET.resolve()
     assert target.is_relative_to(ROOT.resolve())
-    manifest=json.loads((target/'manifest.json').read_text(encoding='utf-8'))
+    manifest=json.loads((desktop_asset_path(target, 'manifest.json')).read_text(encoding='utf-8'))
     for entry in manifest['assets']+manifest['support_files']:
-        assert digest((target/entry['path']).read_bytes())==entry['sha256'],entry['path']
+        assert digest((desktop_asset_path(target, entry['path'])).read_bytes())==entry['sha256'],entry['path']
     ref=args.reference_root.resolve()
     assert subprocess.check_output(['git','-C',str(ref),'rev-parse','HEAD'],text=True).strip()==TD
     for directory,revision in [('lib_ui',UI),('codegen',CG)]:
@@ -73,9 +78,9 @@ def main():
     records.append(dict(path='emoji/catalog.json',sha256=MAP_SHA,bytes=len(raw),source_url=f'https://raw.githubusercontent.com/desktop-app/lib_ui/{UI}/emoji.txt',license='GPL-3.0-or-later; original generator/data notices retained upstream',id='A-native-emoji-catalog',type='data',required=True,source_evidence=f'https://github.com/desktop-app/codegen/tree/{CG}/codegen/emoji',handling_decision='Exact original generator export; no handwritten index parser.',status='derived',implementation_target='client/src/app_desktop/assets/native/emoji/catalog.json'))
     provenance['atlas_images']=image_stats
     prepared['emoji/provenance.json']=(json.dumps(provenance,indent=2)+'\n').encode()
-    icons=json.loads((target/'icon-map.json').read_text(encoding='utf-8'))
+    icons=json.loads((desktop_asset_path(target, 'icon-map.json')).read_text(encoding='utf-8'))
     for name in names: assert icons[name]=='emoji/'+name
-    notice=(target/'NOTICE.md').read_text(encoding='utf-8')
+    notice=(desktop_asset_path(target, 'NOTICE.md')).read_text(encoding='utf-8')
     heading='## Emoji atlas and catalogue'
     section='\n\nOriginal Telegram Desktop v7.4.4 '+TD+' emoji atlas and category masks.\nThe eight WebP atlas sheets are losslessly re-encoded as PNG for the Qt build without\na WebP plugin; decoded RGBA hashes and original hashes are retained in emoji/provenance.json.\nThe 72px cells,32columns and original generator indices are unchanged.\nCatalogue data is the exact export of pinned desktop-app/codegen '+CG+'\nPrepareData,ReadData and compatibility data functions, using lib_ui '+UI+' emoji.txt.\nThe build-only exporter in scripts/native_emoji_catalog compiles these original sources\nand the standalone original lib_base QStringView header without source rewrites.\nSource notices and upstream resource licensing remain with their original authors;\nthis project does not claim authorship of the emoji artwork or Unicode metadata.\n'
     start=notice.index(heading)+len(heading);end=notice.find('\n## ',start)
@@ -94,15 +99,15 @@ def main():
     manifest['support_files']=list(support.values())
     assert len({x['path'] for x in manifest['assets']})==manifest['asset_count']==788
     if args.verify_only:
-        for path,content in prepared.items(): assert (target/path).read_bytes()==content,path
-        assert (target/'manifest.json').read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'
+        for path,content in prepared.items(): assert (desktop_asset_path(target, path)).read_bytes()==content,path
+        assert (desktop_asset_path(target, 'manifest.json')).read_text(encoding='utf-8')==json.dumps(manifest,indent=2)+'\n','Manifest regeneration differs'
         print(f'Verified{manifest["asset_count"]} assets/{len(support)} support files;8lossless atlas sheets and{GLYPHS}glyphs; no files changed')
         return 0
     for path,content in prepared.items():
-        destination=target/path
+        destination=desktop_asset_path(target, path)
         if destination.read_bytes()==content: continue
         destination.write_bytes(content)
-    (target/'manifest.json').write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
+    (desktop_asset_path(target, 'manifest.json')).write_text(json.dumps(manifest,indent=2)+'\n',encoding='utf-8',newline='\n')
     print(f'Imported8pixel-identical atlases,{GLYPHS}glyphs,3961aliases,7static categories;24unchanged masks verified;{manifest["asset_count"]} assets/{len(support)} support files')
     return 0
 if __name__=='__main__': raise SystemExit(main())

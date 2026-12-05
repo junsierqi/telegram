@@ -10,7 +10,6 @@ sys.path.insert(0, str(REPO))
 from server.server.app import ServerApplication
 from server.server.protocol import MessageType
 from server.server.state import ConversationRecord
-
 if __package__:
     from .validate_tdesktop_parity_backend import dispatch, login
 else:
@@ -65,9 +64,12 @@ def main() -> int:
     assert all(c["conversation_id"] != "alice_only" for c in removed["conversations"])
     print("[ok ] inaccessible and removed cursor peers carry tombstones without leaking content")
 
-    header = (REPO / "client/src/app_desktop/desktop_chat_store.h").read_text(encoding="utf-8")
+    header = (REPO / "client/src/chat/chat_store.h").read_text(encoding="utf-8")
     main_cpp = (REPO / "client/src/app_desktop/main.cpp").read_text(encoding="utf-8")
     assert '"transport/control_plane_client.h"' not in header
+    assert 'app_desktop/' not in header and 'render_selected_timeline_html' not in header and '#include <Q' not in header
+    bridge = (REPO / "client/src/app_mobile/mobile_chat_bridge.h").read_text(encoding="utf-8")
+    assert '#include "chat/chat_store.h"' in bridge and 'app_desktop/' not in bridge
     assert "std::shared_ptr<backend::ChatBackend> client_" in main_cpp
     assert "backend::make_backend(provider)" in main_cpp
     assert 'setValue(QStringLiteral("auth/password")' not in main_cpp

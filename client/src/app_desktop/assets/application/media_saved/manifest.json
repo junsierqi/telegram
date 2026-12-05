@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "source_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "license": "GPL-3.0",
+  "assets": [
+    {
+      "path": "save_check.png",
+      "sha256": "73663614ca6a03ac7f305eef02cb0f881754dd51505b8d040b71734e2cc25147",
+      "source_path": "Telegram/Resources/icons/mediaview/save_check.png",
+      "scale": 1,
+      "pixel_size": [
+        22,
+        18
+      ]
+    },
+    {
+      "path": "save_check@2x.png",
+      "sha256": "889d278f990265868a66af1508e97b8ff9fb33da0546eacb1b84f89e3cafea54",
+      "source_path": "Telegram/Resources/icons/mediaview/save_check@2x.png",
+      "scale": 2,
+      "pixel_size": [
+        44,
+        36
+      ]
+    },
+    {
+      "path": "save_check@3x.png",
+      "sha256": "fa99c0df3bffa810232c102186d8dabf0566ebb7da1d3ba664b5ad30724f0cb2",
+      "source_path": "Telegram/Resources/icons/mediaview/save_check@3x.png",
+      "scale": 3,
+      "pixel_size": [
+        66,
+        54
+      ]
+    }
+  ],
+  "source_style": "Telegram/SourceFiles/media/view/media_view.style",
+  "source_widget": "Telegram/SourceFiles/media/view/media_view_overlay_widget.cpp",
+  "source_palette": "Telegram/lib_ui/ui/colors.palette",
+  "source_strings": "Telegram/Resources/langs/lang.strings",
+  "scope": "Image quick download only; explicit SaveAs and Ask use a separate source path.",
+  "metrics": {
+    "check": [
+      22,
+      18
+    ],
+    "check_position": [
+      23,
+      21
+    ],
+    "padding": [
+      55,
+      19,
+      29,
+      20
+    ],
+    "font_px": 16,
+    "radius": 9,
+    "show_ms": 200,
+    "hold_ms": 2000,
+    "hide_ms": 2500
+  }
+}

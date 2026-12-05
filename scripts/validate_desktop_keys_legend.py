@@ -2,11 +2,10 @@
 import argparse,base64,io,json
 from pathlib import Path
 from PIL import Image
-
 if __package__:
-    from .import_desktop_keys_legend import TARGET,generate
+    from .import_desktop_keys_legend import TARGET, generate
 else:
-    from import_desktop_keys_legend import TARGET,generate
+    from import_desktop_keys_legend import TARGET, generate
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--reference-root',type=Path,required=True);args=parser.parse_args()

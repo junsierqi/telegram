@@ -4,6 +4,11 @@ import argparse, hashlib, io, json, subprocess
 from pathlib import Path
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 TD = '690d9209eebef6b2d4efc1778b2a100b9fa6d55f'
@@ -32,11 +37,11 @@ def main():
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root),
         'rev-parse', 'HEAD'], text=True).strip() == TD
-    manifest = json.loads((TARGET / 'manifest.json').read_text())
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text())
     for item in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / item['path']).read_bytes()) == item['sha256'], item['path']
+        assert digest((desktop_asset_path(TARGET, item['path'])).read_bytes()) == item['sha256'], item['path']
     prepared, records = {}, []
-    icons = json.loads((TARGET / 'icon-map.json').read_text())
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text())
     for key, (name, size) in FAMILIES.items():
         icons[key] = name
         for scale in (1, 2, 3):
@@ -64,7 +69,7 @@ def main():
     manifest['asset_count'] = len(manifest['assets'])
     assert len(records) == 48 and len({item['path'] for item in manifest['assets']}) == manifest['asset_count'] == 788
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text()
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text()
     if '## Photo viewer masks' not in notice:
         notice += f'\n## Photo viewer masks\n\nOriginal Telegram Desktop {TD} media/view/media_view.style navigation and Windows title masks retain their24px and44x32px canvases and complete PNG bytes at1x/2x/3x, including original shadow layers. See upstream GPL license above.\n'
     prepared['NOTICE.md'] = notice.encode()
@@ -74,11 +79,11 @@ def main():
     prepared['manifest.json'] = (json.dumps(manifest, indent=2) + '\n').encode()
     if args.verify_only:
         for path, data in prepared.items():
-            assert (TARGET / path).read_bytes() == data, path
+            assert (desktop_asset_path(TARGET, path)).read_bytes() == data, path
         print('Verified788 assets/22support;48 original photo viewer masks')
     else:
         for path, data in prepared.items():
-            destination = TARGET / path
+            destination = desktop_asset_path(TARGET, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         print('Imported48 original photo viewer masks;788 assets/22support')

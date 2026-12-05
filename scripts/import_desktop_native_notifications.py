@@ -9,6 +9,11 @@ import subprocess
 import xml.etree.ElementTree as ET
 from PIL import Image
 
+if __package__:
+    from .desktop_asset_paths import desktop_asset_path
+else:
+    from desktop_asset_paths import desktop_asset_path
+
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = ROOT / 'client/src/app_desktop/assets/native'
 TD = 'bf4f714036f21c750d535dab199c811b3f9bfdd4'
@@ -24,9 +29,9 @@ def main():
     parser.add_argument('--verify-only', action='store_true')
     args = parser.parse_args()
     assert subprocess.check_output(['git', '-C', str(args.reference_root), 'rev-parse', 'HEAD'], text=True).strip() == TD
-    manifest = json.loads((TARGET / 'manifest.json').read_text(encoding='utf-8'))
+    manifest = json.loads((desktop_asset_path(TARGET, 'manifest.json')).read_text(encoding='utf-8'))
     for entry in manifest['assets'] + manifest['support_files']:
-        assert digest((TARGET / entry['path']).read_bytes()) == entry['sha256'], entry['path']
+        assert digest((desktop_asset_path(TARGET, entry['path'])).read_bytes()) == entry['sha256'], entry['path']
     prepared, records = {}, []
 
     def original(source, path):
@@ -74,7 +79,7 @@ def main():
     manifest['assets'] = retained[:insertion] + records + retained[insertion:]
     manifest['asset_count'] = len(manifest['assets'])
     assert len({entry['path'] for entry in manifest['assets']}) == manifest['asset_count'] == 788
-    icons = json.loads((TARGET / 'icon-map.json').read_text(encoding='utf-8'))
+    icons = json.loads((desktop_asset_path(TARGET, 'icon-map.json')).read_text(encoding='utf-8'))
     icons.update(notify_flash='menu/dock_bounce', notify_receive_calls='menu/calls_receive',
                  notify_reactions='menu/group_reactions', notify_monitor='monitor', notify_message_reactions='menu/unread',
                  notify_poll_votes='menu/create_poll', notify_tone='menu/sound_enable', notify_invite='menu/invite',
@@ -83,7 +88,7 @@ def main():
                  notify_customize='menu/customize', notify_upload_add='settings/add',
                  notify_group_type='dialogs/dialogs_chat', notify_channel_type='dialogs/dialogs_channel')
     prepared['icon-map.json'] = (json.dumps(icons, indent=2) + '\n').encode()
-    notice = (TARGET / 'NOTICE.md').read_text(encoding='utf-8')
+    notice = (desktop_asset_path(TARGET, 'NOTICE.md')).read_text(encoding='utf-8')
     if '## Notification controls and preview artwork' not in notice:
         notice += (f'\n## Notification controls and preview artwork\n\nOriginal dock_bounce, calls_receive, group_reactions, unread and monitor PNG masks from Telegram Desktop {TD}\n'
                    'are preserved byte-for-byte at1x/2x/3x, including the300x229 monitor canvas. The original126x126 Dino SVG\n'
@@ -109,14 +114,14 @@ def main():
     encoded = (json.dumps(manifest, indent=2) + '\n').encode()
     if args.verify_only:
         for path, data in prepared.items():
-            assert (TARGET / path).read_bytes() == data, path
-        assert (TARGET / 'manifest.json').read_bytes() == encoded
+            assert (desktop_asset_path(TARGET, path)).read_bytes() == data, path
+        assert (desktop_asset_path(TARGET, 'manifest.json')).read_bytes() == encoded
     else:
         for path, data in prepared.items():
-            destination = TARGET / path
+            destination = desktop_asset_path(TARGET, path)
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
-        (TARGET / 'manifest.json').write_bytes(encoded)
+        (desktop_asset_path(TARGET, 'manifest.json')).write_bytes(encoded)
     print(('Verified' if args.verify_only else 'Imported') + '788 assets/22support;38original notification settings/title resources')
     return 0
 

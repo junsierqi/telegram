@@ -1,16 +1,387 @@
 #pragma once
 
 #include "backend/chat_backend.h"
+#include "emoji/keyword_index.h"
 #include "app_desktop/desktop_rich_text.h"
 #include "app_desktop/desktop_story_media.h"
 #include <QImage>
+#include <QStringList>
+#include <QDateTime>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace telegram_like::client::app_desktop {
+
+// Deterministic isolated fetch timing fixture; no formal provider or transport API.
+[[nodiscard]] bool preview_set_attachment_fetch_hook(backend::ChatBackend&,std::function<void(const std::string&)>);
+
+// Explicit isolated account inactivity availability; never touches a real account.
+[[nodiscard]] bool preview_set_account_inactivity_available(backend::ChatBackend&,bool);
+
+// Explicit isolated capability fixture; never enables formal providers.
+[[nodiscard]] bool preview_set_attachment_send_options(backend::ChatBackend&,bool enabled);
+
+// Explicit isolated fixture; referenced attachments must already exist.
+[[nodiscard]] bool preview_seed_sticker_catalog(backend::ChatBackend&,const std::string& actor,std::vector<media::StickerGroup>,bool ready=true);
+[[nodiscard]] bool preview_seed_gif_catalog(backend::ChatBackend&,const std::string& actor,std::vector<media::GifItem>,bool ready=true);
+
+// Desktop fixture envelope around the reusable frontend index, not a wire DTO.
+enum class PreviewEmojiKeywordState {Ready,Loading,Unavailable};
+struct PreviewEmojiKeywords {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    PreviewEmojiKeywordState state=PreviewEmojiKeywordState::Unavailable;
+    QString error;
+    std::shared_ptr<const emoji::KeywordIndex> index;
+};
+[[nodiscard]] std::optional<PreviewEmojiKeywords> preview_emoji_keywords(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] bool preview_seed_emoji_keywords(backend::ChatBackend&,const std::string& actor,const QVector<emoji::KeywordPackUpdate>&,PreviewEmojiKeywordState=PreviewEmojiKeywordState::Ready,QString error={});
+[[nodiscard]] bool preview_apply_emoji_keyword_pack(backend::ChatBackend&,const PreviewEmojiKeywords&,const emoji::KeywordPackUpdate&);
+[[nodiscard]] bool preview_set_emoji_keyword_state(backend::ChatBackend&,const PreviewEmojiKeywords&,PreviewEmojiKeywordState,QString error={});
+
+// Isolated UI fixture contract, not a Python or Telegram wire format. The real
+// provider must supply policy/capabilities and enforce them on incoming chats.
+enum class PreviewUnarchivePolicy { AnyUnmuted, NotInFoldersUnmuted, None };
+struct PreviewArchiveSettings {
+    std::string actor, account_scope;
+    unsigned long long revision=0;
+    PreviewUnarchivePolicy policy=PreviewUnarchivePolicy::AnyUnmuted;
+    bool show_archive_and_mute=true, archive_and_mute=false;
+    bool operator==(const PreviewArchiveSettings&)const=default;
+};
+[[nodiscard]] std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] backend::AckResult preview_update_archive_settings(backend::ChatBackend&,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy,bool archive_and_mute);
+
+// Status catalog identifiers below are opaque synthetic fixture IDs, never
+// Telegram document IDs. Production adapters must provide their own contract.
+struct PreviewEmojiStatusEntry {
+    std::string id;
+    QString glyph,label;
+};
+struct PreviewEmojiStatusSnapshot {
+    std::string actor,account_scope,selected_id;
+    unsigned long long revision=1;
+    long long now_seconds=0,until_seconds=0;
+    bool premium=true;
+    std::vector<PreviewEmojiStatusEntry> entries;
+};
+[[nodiscard]] std::optional<PreviewEmojiStatusSnapshot> preview_emoji_status(backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] backend::AckResult preview_update_emoji_status(backend::ChatBackend&,const PreviewEmojiStatusSnapshot& expected,const std::string& id,long long until_seconds);
+[[nodiscard]] bool preview_configure_emoji_status(backend::ChatBackend&,bool available,std::optional<bool> premium={},std::optional<long long> now_seconds={});
+[[nodiscard]] bool preview_plan_emoji_status_error(backend::ChatBackend&,std::string message);
+
+enum class PreviewStarsDataState {Ready,Loading,Unavailable};
+
+// Affiliate fixtures are desktop-local; authoritative shared contracts come later.
+enum class PreviewStarsAffiliateSort {Profitability,Revenue,Date};
+enum class PreviewStarsAffiliateList {Suggested,Joined};
+enum class PreviewStarsAffiliateRecipientKind {Self,Bot,Broadcast,Other};
+struct PreviewStarsAffiliateRecipient {
+    std::string id;QString name;
+    PreviewStarsAffiliateRecipientKind kind=PreviewStarsAffiliateRecipientKind::Other;
+    bool can_edit=false,can_post=false;
+    bool operator==(const PreviewStarsAffiliateRecipient&)const=default;
+};
+struct PreviewStarsAffiliateProgram {
+    std::string id,bot_id,conversation_id;
+    QString name,description,revenue_text;
+    int commission=0,duration_months=0,profitability_rank=0,revenue_rank=0,date_rank=0;
+    bool is_bot=true,can_join=true,unresolved=false;
+    bool operator==(const PreviewStarsAffiliateProgram&)const=default;
+};
+struct PreviewStarsAffiliateConnection {
+    std::string id,program_id,recipient_id;QString link;
+    int users=0;bool revoked=false;QDateTime date;
+    bool operator==(const PreviewStarsAffiliateConnection&)const=default;
+};
+struct PreviewStarsAffiliateJoinTarget {std::string program_id,recipient_id;QString link;};
+struct PreviewStarsAffiliateSeed {
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable,recipient_state=PreviewStarsDataState::Unavailable;
+    bool capability_known=false,allowed=false;
+    QString error,recipient_error;
+    std::vector<PreviewStarsAffiliateProgram> programs;
+    std::vector<PreviewStarsAffiliateRecipient> recipients;
+    std::vector<PreviewStarsAffiliateConnection> connections;
+    std::vector<PreviewStarsAffiliateJoinTarget> join_targets;
+};
+struct PreviewStarsAffiliateContext {
+    std::string actor,account_scope;unsigned long long revision=1;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable,recipient_state=PreviewStarsDataState::Unavailable;
+    bool capability_known=false,allowed=false;
+    QString error,recipient_error;
+    std::vector<PreviewStarsAffiliateRecipient> recipients;
+};
+struct PreviewStarsAffiliatePage {
+    PreviewStarsAffiliateContext context;
+    PreviewStarsAffiliateList kind=PreviewStarsAffiliateList::Suggested;
+    PreviewStarsAffiliateSort sort=PreviewStarsAffiliateSort::Profitability;
+    std::string next_cursor;bool all_loaded=false;
+    QString error_code;
+    std::vector<PreviewStarsAffiliateProgram> programs;
+    std::vector<PreviewStarsAffiliateConnection> connections;
+};
+struct PreviewStarsAffiliateDetail {
+    PreviewStarsAffiliateContext context;std::string recipient_id;
+    std::optional<PreviewStarsAffiliateProgram> program;
+    std::optional<PreviewStarsAffiliateConnection> connection;
+};
+struct PreviewStarsAffiliateResult {
+    backend::AckResult ack;
+    std::optional<PreviewStarsAffiliateContext> context;
+    std::optional<PreviewStarsAffiliateConnection> connection;
+};
+[[nodiscard]] bool preview_stars_affiliate_recipient_eligible(const PreviewStarsAffiliateRecipient&,const std::string& actor);
+[[nodiscard]] std::optional<PreviewStarsAffiliateContext> preview_stars_affiliate_context(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] std::optional<PreviewStarsAffiliatePage> preview_stars_affiliate_page(backend::ChatBackend&,const std::string& actor,PreviewStarsAffiliateList,PreviewStarsAffiliateSort,const std::string& cursor={});
+[[nodiscard]] std::optional<PreviewStarsAffiliateDetail> preview_stars_affiliate_detail(const backend::ChatBackend&,const std::string& actor,const std::string& program_id,const std::string& recipient_id);
+[[nodiscard]] PreviewStarsAffiliateResult preview_join_stars_affiliate(backend::ChatBackend&,const PreviewStarsAffiliateContext&,const std::string& program_id,const std::string& recipient_id);
+[[nodiscard]] PreviewStarsAffiliateResult preview_revoke_stars_affiliate(backend::ChatBackend&,const PreviewStarsAffiliateContext&,const std::string& connection_id);
+[[nodiscard]] bool preview_seed_stars_affiliate(backend::ChatBackend&,const std::string& actor,PreviewStarsAffiliateSeed);
+[[nodiscard]] bool preview_plan_stars_affiliate_error(backend::ChatBackend&,std::string error,bool read=false);
+
+// Earnings preview data is not a shared payment or service wire contract.
+struct PreviewStarsRevenueAmount {long long whole=0;int nano=0;bool operator==(const PreviewStarsRevenueAmount&)const=default;};
+struct PreviewStarsRevenueSeries {
+    std::string id;QString name,color;std::vector<long long> values;bool hidden=false;
+    bool operator==(const PreviewStarsRevenueSeries&)const=default;
+};
+struct PreviewStarsRevenueSnapshot {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    bool capability_known=false,statistics_enabled=false,withdrawal_enabled=false;
+    PreviewStarsRevenueAmount available,current,total;
+    QString available_usd,current_usd,total_usd,error,buy_ads_url,learn_url;
+    long long now_seconds=0,withdrawal_min=1000,withdrawal_max=1000000000;
+    QDateTime next_withdrawal_at;
+    std::vector<long long> chart_dates;
+    std::vector<PreviewStarsRevenueSeries> chart_series;
+};
+struct PreviewStarsWithdrawalCheck {
+    // ok means input/preflight valid only. No signed URL, transfer or debit.
+    backend::AckResult ack;
+    std::optional<PreviewStarsRevenueSnapshot> snapshot;
+};
+[[nodiscard]] std::optional<PreviewStarsRevenueSnapshot> preview_stars_revenue(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] PreviewStarsWithdrawalCheck preview_check_stars_withdrawal(backend::ChatBackend&,const PreviewStarsRevenueSnapshot&,long long amount);
+[[nodiscard]] bool preview_seed_stars_revenue(backend::ChatBackend&,const std::string& actor,PreviewStarsRevenueSnapshot);
+[[nodiscard]] bool preview_plan_stars_withdrawal_error(backend::ChatBackend&,std::string error);
+
+// Subscription fixtures remain desktop-local, not a shared service wire schema.
+struct PreviewStarsSubscription {
+    std::string id,peer_id,invite_hash,slug;
+    QString title,peer_name;
+    long long credits=0;
+    int period=0;
+    QDateTime until;
+    bool cancelled=false,cancelled_by_bot=false,expired=false,is_bot=false,can_refulfill=false;
+    bool operator==(const PreviewStarsSubscription&)const=default;
+};
+struct PreviewStarsSubscriptionsSnapshot {
+    std::string actor,account_scope,next_cursor;
+    unsigned long long revision=1;
+    long long now_seconds=0;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    bool can_edit=false,all_loaded=false;
+    QString error,error_code;
+    std::vector<PreviewStarsSubscription> entries;
+};
+struct PreviewStarsSubscriptionResult {
+    backend::AckResult ack;
+    std::optional<PreviewStarsSubscriptionsSnapshot> snapshot;
+};
+[[nodiscard]] std::optional<PreviewStarsSubscriptionsSnapshot> preview_stars_subscriptions(backend::ChatBackend&,const std::string& actor,const std::string& cursor={});
+[[nodiscard]] std::optional<PreviewStarsSubscriptionsSnapshot> preview_stars_subscription(backend::ChatBackend&,const std::string& actor,const std::string& id);
+[[nodiscard]] PreviewStarsSubscriptionResult preview_edit_stars_subscription(backend::ChatBackend&,const PreviewStarsSubscriptionsSnapshot&,const std::string& id,bool cancelled);
+[[nodiscard]] bool preview_seed_stars_subscriptions(backend::ChatBackend&,const std::string& actor,PreviewStarsDataState,std::vector<PreviewStarsSubscription>,long long now_seconds,bool can_edit=true,QString error={});
+[[nodiscard]] bool preview_plan_stars_subscription_error(backend::ChatBackend&,std::string error,bool read=false);
+
+// Read-only ledger fixtures, separate from quote intents and account balance.
+// Canonical floor amount: whole + nano/1e9, with 0 <= nano < 1e9.
+enum class PreviewStarsHistoryFilter {All,Incoming,Outgoing};
+enum class PreviewStarsHistoryStatus {Complete,Pending,Failed,Refunded};
+enum class PreviewStarsHistoryKind {TopUp,Gift,Purchase,Refund,Other};
+enum class PreviewStarsHistoryOrigin {Peer,AppStore,PlayMarket,Fragment,PremiumBot,Ads,API,Other};
+struct PreviewStarsHistoryEntry {
+    std::string id,peer_id;
+    QString transaction_id,title,description,peer_name;
+    long long whole=0;
+    int nano=0;
+    bool incoming=true,can_copy_id=true;
+    PreviewStarsHistoryStatus status=PreviewStarsHistoryStatus::Complete;
+    PreviewStarsHistoryKind kind=PreviewStarsHistoryKind::Other;
+    PreviewStarsHistoryOrigin origin=PreviewStarsHistoryOrigin::Other;
+    QDateTime date,success_date;
+    QString success_url;
+    bool operator==(const PreviewStarsHistoryEntry&)const=default;
+};
+struct PreviewStarsHistoryPage {
+    std::string actor,account_scope,next_cursor;
+    unsigned long long revision=1;
+    PreviewStarsHistoryFilter filter=PreviewStarsHistoryFilter::All;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    bool has_incoming=false,has_outgoing=false,all_loaded=false;
+    QString error,error_code;
+    std::vector<PreviewStarsHistoryEntry> entries;
+};
+struct PreviewStarsReceiptSnapshot {
+    std::string actor,account_scope,id;
+    unsigned long long revision=1;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    QString error;
+    std::optional<PreviewStarsHistoryEntry> entry;
+};
+[[nodiscard]] std::optional<PreviewStarsHistoryPage> preview_stars_history(backend::ChatBackend&,const std::string& actor,PreviewStarsHistoryFilter,const std::string& cursor={});
+[[nodiscard]] std::optional<PreviewStarsReceiptSnapshot> preview_stars_receipt(const backend::ChatBackend&,const std::string& actor,const std::string& id);
+[[nodiscard]] bool preview_configure_stars_history(backend::ChatBackend&,bool available,bool filters=true,int page_size=20);
+[[nodiscard]] bool preview_seed_stars_history(backend::ChatBackend&,const std::string& actor,PreviewStarsDataState,std::vector<PreviewStarsHistoryEntry>,QString error={});
+[[nodiscard]] bool preview_plan_stars_history_error(backend::ChatBackend&,std::string error);
+
+// Stars UI fixture contracts. Preparing an intent never pays or credits funds.
+struct PreviewStarsRecipient {
+    std::string id;
+    QString name,username;
+    bool is_self=false,is_bot=false,is_service=false,inaccessible=false,can_receive=false;
+    int frequent_rank=-1;
+};
+struct PreviewStarsOffer {
+    std::string id,product;
+    long long credits=0,amount_minor=0;
+    QString currency,display_price;
+    bool extended=false;
+    bool operator==(const PreviewStarsOffer&)const=default;
+};
+struct PreviewStarsRecipientsSnapshot {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    bool can_select=false;
+    QString error;
+    std::vector<PreviewStarsRecipient> recipients;
+};
+struct PreviewStarsCatalogSnapshot {
+    std::string actor,account_scope,recipient_id;
+    unsigned long long revision=1;
+    bool gift=false,can_prepare=false;
+    PreviewStarsDataState state=PreviewStarsDataState::Unavailable;
+    QString error,terms_url;
+    std::optional<PreviewStarsRecipient> recipient;
+    std::vector<PreviewStarsOffer> offers;
+};
+struct PreviewStarsPreparedIntent {
+    std::string id,actor,account_scope,request_key,recipient_id;
+    unsigned long long catalog_revision=0;
+    bool gift=false;
+    PreviewStarsOffer offer;
+    // Explicit unavailable checkout, not a paid transaction or balance credit.
+    QString checkout_error="Payments are unavailable for this provider.";
+};
+struct PreviewStarsPrepareResult {
+    backend::AckResult ack;
+    std::optional<PreviewStarsCatalogSnapshot> snapshot;
+    std::optional<PreviewStarsPreparedIntent> intent;
+};
+[[nodiscard]] bool preview_stars_recipient_eligible(const PreviewStarsRecipient&,const std::string& actor);
+[[nodiscard]] std::optional<PreviewStarsRecipientsSnapshot> preview_stars_recipients(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] std::optional<PreviewStarsCatalogSnapshot> preview_stars_catalog(const backend::ChatBackend&,const std::string& actor,const std::string& gift_recipient={});
+[[nodiscard]] PreviewStarsPrepareResult preview_prepare_stars_intent(backend::ChatBackend&,const PreviewStarsCatalogSnapshot& expected,const std::string& offer_id,const std::string& request_key);
+[[nodiscard]] bool preview_configure_stars(backend::ChatBackend&,bool available);
+[[nodiscard]] bool preview_seed_stars_recipients(backend::ChatBackend&,const std::string& actor,PreviewStarsDataState,std::vector<PreviewStarsRecipient>,bool can_select=true,QString error={});
+[[nodiscard]] bool preview_seed_stars_offers(backend::ChatBackend&,const std::string& actor,const std::string& gift_recipient,PreviewStarsDataState,std::vector<PreviewStarsOffer>,bool can_prepare=true,QString terms_url={},QString error={});
+[[nodiscard]] bool preview_plan_stars_prepare_error(backend::ChatBackend&,std::string error);
+[[nodiscard]] std::optional<unsigned long long> preview_stars_prepared_count(const backend::ChatBackend&,const std::string& actor);
+
+// Business bot metadata/configuration fixture, not actual bot delegation.
+// Capability is supplied explicitly, never inferred from a name or identifier.
+struct PreviewBusinessBot {
+    std::string id;
+    QString username,name;
+    bool is_bot=false,supports_business=false,own_result=false;
+};
+struct PreviewBusinessBotRecipients {
+    bool all_except=true;
+    int included_types=0,excluded_types=0; // new/existing/contact/noncontact bits
+    QStringList included_users,excluded_users;
+    bool operator==(const PreviewBusinessBotRecipients&)const=default;
+};
+struct PreviewBusinessBotConfiguration {
+    std::string bot_id;
+    PreviewBusinessBotRecipients recipients;
+    unsigned permissions=1; // fixed source mandatory ViewMessages
+    bool operator==(const PreviewBusinessBotConfiguration&)const=default;
+};
+struct PreviewBusinessBotPermission {
+    unsigned flag;
+    const char* label_key;
+    const char* group_key;
+};
+[[nodiscard]] const std::vector<PreviewBusinessBotPermission>& preview_business_bot_permissions();
+[[nodiscard]] QString preview_business_bot_query(QString text);
+struct PreviewBusinessBotsSnapshot {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    bool can_edit=true,catalog_available=true,catalog_loading=false;
+    QString catalog_error;
+    PreviewBusinessBotConfiguration configuration;
+    std::optional<PreviewBusinessBot> current_bot; // bound identity, independent of lookup availability
+    std::vector<PreviewBusinessBot> catalog;
+};
+enum class PreviewBusinessBotLookupState {Empty,Loading,Ready,Unsupported,Unavailable};
+struct PreviewBusinessBotLookup {
+    PreviewBusinessBotLookupState state=PreviewBusinessBotLookupState::Unavailable;
+    QString query,error;
+    std::string actor,account_scope;
+    unsigned long long revision=0;
+    std::vector<PreviewBusinessBot> bots;
+};
+struct PreviewBusinessBotsResult {
+    backend::AckResult ack;
+    std::optional<PreviewBusinessBotsSnapshot> snapshot;
+};
+[[nodiscard]] std::optional<PreviewBusinessBotsSnapshot> preview_business_bots(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] PreviewBusinessBotLookup preview_lookup_business_bots(const backend::ChatBackend&,const std::string& actor,const QString& query);
+[[nodiscard]] PreviewBusinessBotsResult preview_update_business_bots(backend::ChatBackend&,const PreviewBusinessBotsSnapshot& expected,PreviewBusinessBotConfiguration);
+[[nodiscard]] bool preview_configure_business_bots(backend::ChatBackend&,bool available,bool can_edit=true);
+[[nodiscard]] bool preview_seed_business_bot_catalog(backend::ChatBackend&,const std::string& actor,std::vector<PreviewBusinessBot>,bool available=true,bool loading=false,QString error={});
+[[nodiscard]] bool preview_plan_business_bot_error(backend::ChatBackend&,std::string error);
+
+// Explicit Intro fixture data; opaque IDs are not Telegram document IDs.
+// Supplied raster frames test media plumbing, not full sticker playback/packs.
+struct PreviewBusinessIntro {
+    QString title,description;
+    std::string sticker_id; // empty means random; random preview is never saved.
+    bool operator==(const PreviewBusinessIntro&)const=default;
+};
+struct PreviewBusinessIntroSticker {
+    std::string id;
+    QString label;
+    QImage image;
+};
+enum class PreviewBusinessIntroCatalogState {Ready,Loading,Unavailable};
+struct PreviewBusinessIntroSnapshot {
+    std::string actor,account_scope;
+    unsigned long long revision=1;
+    bool can_edit=true;
+    int title_limit=32,description_limit=70;
+    PreviewBusinessIntro intro;
+    PreviewBusinessIntroCatalogState catalog_state=PreviewBusinessIntroCatalogState::Unavailable;
+    QString catalog_error="Sticker catalog is unavailable for this provider.";
+    std::string random_sticker_id;
+    std::vector<PreviewBusinessIntroSticker> stickers;
+};
+struct PreviewBusinessIntroResult {
+    backend::AckResult ack;
+    std::optional<PreviewBusinessIntroSnapshot> snapshot;
+};
+[[nodiscard]] std::optional<PreviewBusinessIntroSnapshot> preview_business_intro(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] PreviewBusinessIntroResult preview_update_business_intro(backend::ChatBackend&,const PreviewBusinessIntroSnapshot& expected,PreviewBusinessIntro);
+[[nodiscard]] bool preview_configure_business_intro(backend::ChatBackend&,bool available,bool can_edit=true,int title_limit=32,int description_limit=70);
+[[nodiscard]] bool preview_seed_business_intro_catalog(backend::ChatBackend&,const std::string& actor,PreviewBusinessIntroCatalogState,std::vector<PreviewBusinessIntroSticker>,std::string random_id={},QString error={});
+[[nodiscard]] bool preview_plan_business_intro_error(backend::ChatBackend&,std::string error);
 
 // Isolated Business link catalog. URLs are supplied by this provider, never
 // inferred Telegram registrations. account_scope is a provider-instance nonce.
@@ -326,6 +697,16 @@ struct PreviewInviteLinkResult : backend::AckResult { PreviewInviteLink link; };
 
 // Catalog data is explicit preview capability; real providers return no catalog.
 enum class PreviewGiftKind { Premium, Stars };
+struct PreviewGiftEntryCapabilities {
+    bool premium_possible=true,can_buy=true;
+};
+struct PreviewGiftRecipient {
+    std::string user_id,display_name;
+    bool self=false;
+};
+[[nodiscard]] std::optional<PreviewGiftEntryCapabilities> preview_gift_entry_capabilities(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] std::optional<std::vector<PreviewGiftRecipient>> preview_gift_recipients(const backend::ChatBackend&,const std::string& actor);
+[[nodiscard]] bool preview_configure_gift_entry(backend::ChatBackend&,PreviewGiftEntryCapabilities,bool directory_available=true);
 struct PreviewGiftOffer {
     std::string id,title,price_label;
     PreviewGiftKind kind=PreviewGiftKind::Stars;
@@ -360,6 +741,10 @@ struct PreviewPeerDetails {
     std::string phone;
     std::string bio;
     std::string last_seen;
+    // Present only when explicitly supplied by the provider; never infer a
+    // private/public identity from an empty username or a preview URL.
+    std::optional<bool> is_public;
+    std::string public_link;
     bool online {false};
     bool contact {false};
     // UI-preview capability; absent for production providers until mapped.
@@ -384,17 +769,6 @@ struct PreviewPeerDetails {
     backend::SyncResult initial_state = {},
     std::string current_user = "alice");
 
-enum class PreviewUnarchivePolicy { AnyUnmuted, NotInFoldersUnmuted, None };
-struct PreviewArchiveSettings {
-    std::string actor, account_scope;
-    unsigned long long revision=0;
-    PreviewUnarchivePolicy policy=PreviewUnarchivePolicy::AnyUnmuted;
-    bool show_archive_and_mute=true, archive_and_mute=false;
-    bool operator==(const PreviewArchiveSettings&)const=default;
-};
-[[nodiscard]] std::optional<PreviewArchiveSettings> preview_archive_settings(const backend::ChatBackend&,const std::string& actor);
-[[nodiscard]] backend::AckResult preview_update_archive_settings(backend::ChatBackend&,const PreviewArchiveSettings& expected,PreviewUnarchivePolicy,bool archive_and_mute);
-
 [[nodiscard]] bool is_preview_backend(const backend::ChatBackend& backend);
 
 // One-shot local UI-test outcome; returns false for every production provider.
@@ -405,6 +779,15 @@ struct PreviewArchiveSettings {
     backend::ChatBackend& backend,
     const std::string& title,
     const std::string& description = {});
+
+struct PreviewChannelCreationRequest {
+    std::string actor,title,description,username;
+    bool is_public=true;
+    QImage photo;
+};
+[[nodiscard]] backend::ConversationActionResult preview_create_channel(backend::ChatBackend&,const PreviewChannelCreationRequest&);
+[[nodiscard]] backend::ConversationActionResult preview_create_group(backend::ChatBackend&,const std::string& actor,const std::vector<std::string>& members,const std::string& title,const QImage& photo={});
+[[nodiscard]] QImage preview_peer_photo(const backend::ChatBackend&,const std::string& actor,const std::string& peer);
 
 [[nodiscard]] PreviewInviteLinkResult preview_save_invite_link(backend::ChatBackend& backend,
     const std::string& conversation_id,const std::string& link_id,const std::string& title,

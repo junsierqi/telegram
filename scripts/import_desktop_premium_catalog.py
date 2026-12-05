@@ -140,9 +140,9 @@ def generate(reference):
     credits_style=read('Telegram/SourceFiles/ui/effects/credits.style').decode()
     read('Telegram/SourceFiles/ui/effects/premium_top_bar.cpp')
     read('Telegram/SourceFiles/ui/effects/credits_graphics.cpp')
-    read('Telegram/SourceFiles/settings/settings_credits_graphics.cpp')
+    credits_options_source=read('Telegram/SourceFiles/settings/settings_credits_graphics.cpp').decode()
     read('Telegram/SourceFiles/lang/lang_tag.cpp')
-    read('Telegram/SourceFiles/boxes/gift_credits_box.cpp')
+    credits_gift_source=read('Telegram/SourceFiles/boxes/gift_credits_box.cpp').decode()
     credits_button=credits_style.split('creditsSettingsBigBalanceButton:',1)[1].split('}',1)[0]
     credits_cover=credits_style.split('creditsPremiumCover:',1)[1].split('creditsCurrencyCoverLottieSize:',1)[0]
     credit_keys=('lng_credits_summary_title','lng_credits_summary_about','lng_credits_summary_balance','lng_credits_balance_me_count','lng_credits_topup_button','lng_credits_stats_button','lng_credits_gift_button','lng_credits_earn_button')
@@ -150,6 +150,40 @@ def generate(reference):
     styles+='\n'+read('Telegram/SourceFiles/ui/menu_icons.style').decode()
     credits=dict(button_width=scalar('width',credits_button),button_height=scalar('height',credits_button),button_text_top=scalar('textTop',credits_button),star_top=scalar('starTopSkip',credits_cover),title_font=int(re.search(r'titleFont:\s*font\((\d+)px',credits_cover)[1]),about_max_width=scalar('aboutMaxWidth',credits_cover),row_padding=padding('boxRowPadding',ui_layers),action_padding=padding('padding',styles.split('settingsCreditsButton:',1)[1].split('}',1)[0]),divider_height=scalar('boxDividerHeight',ui_widgets),vertical_skip=scalar('defaultVerticalListSkip',ui_basic),icons={key:icon_data(symbol)for key,symbol in [('gift','settingsButtonIconGift'),('earn','settingsButtonIconEarn'),('stats','menuIconStats')]})
     credits['icons']['add']=icon_data('settingsIconAdd')
+    for key in sorted(set(re.findall(r'tr::(lng_\w+)',credits_options_source+'\n'+credits_gift_source))|{'lng_contacts_loading','lng_contacts_header','lng_contacts_empty','lng_search','lng_cancel','lng_close','lng_retry','lng_create_group_back'}):
+        if key in strings:labels[key]=strings[key]
+        else:
+            for suffix in ('#one','#other'):
+                if key+suffix in strings:labels[key+suffix]=strings[key+suffix]
+    gift_photo=premium_style.split('premiumGiftsUserpicButton:',1)[1].split('}',1)[0]
+    credits['entry']=dict(box_width=scalar('boxWideWidth',ui_layers),gift_photo_size=scalar('photoSize',gift_photo),offer_action='direct invoice checkout, no radio-buy step',extended='hidden initially; More reveals extended rows',gift_excludes=['self','bots','service','inaccessible'],star_stack=dict(shift=3,outline=.6,stroke=3),full_checkout='independent frontend and service work required')
+    history_sources='\n'.join(read(path).decode()for path in (
+        'Telegram/SourceFiles/settings/sections/settings_credits.cpp',
+        'Telegram/SourceFiles/info/statistics/info_statistics_list_controllers.cpp',
+        'Telegram/SourceFiles/boxes/gift_premium_box.cpp'))
+    for key in sorted(set(re.findall(r'tr::(lng_\w+)',history_sources))|{'lng_gift_link_label_date','lng_retry'}):
+        if key in strings:labels[key]=strings[key]
+        else:
+            for suffix in ('#one','#other'):
+                if key+suffix in strings:labels[key+suffix]=strings[key+suffix]
+    credits['history']=dict(auto_load_threshold=100,page_size=20,filters='All; incoming/outgoing only when corresponding slices nonempty',amount='canonical floor whole + nonnegative nano / 1e9; exact integer formatting',receipt='standard read-only entry; specialized gift/collectible/subscription branches remain independent')
+    read('Telegram/SourceFiles/data/data_subscriptions.h')
+    credits['subscriptions']=dict(auto_load=False,show_more='not allLoaded; independent from ledger100 threshold',row_height=72,status_priority=['expired','cancelled','active'],right_priority=['cancelledByBot','cancelled','expired'],renew_by_api='until > authoritative now; not bot-revoked',expired='invite or invoice frontend and actual provider required')
+    revenue_source=read('Telegram/SourceFiles/info/bot/earn/info_bot_earn_list.cpp').decode()
+    read('Telegram/SourceFiles/data/data_credits_earn.h');read('Telegram/SourceFiles/data/components/credits.cpp');read('Telegram/SourceFiles/api/api_earn.cpp');read('Telegram/SourceFiles/data/data_statistics_chart.h')
+    for key in sorted(set(re.findall(r'tr::(lng_\w+)',revenue_source))|{'lng_context_copy_link','lng_bot_earn_title','lng_bot_earn_balance_button','lng_bot_earn_credits_out_minimal_link'}):
+        if key in strings:labels[key]=strings[key]
+        else:
+            for suffix in ('#one','#other'):
+                if key+suffix in strings:labels[key+suffix]=strings[key+suffix]
+    credits['statistics']=dict(self_history=False,graph='optional StackBar',overview=['availableBalance','currentBalance','overallRevenue'],statistics_visibility='loaded statsEnabled, API revenue capability not numeric balance',withdrawal_lock='non-null nextWithdrawalAt does not self-authorize on countdown zero',withdrawal_min_default=1000,full_authorization='cloud password/SRP/signed URL/service remains mandatory')
+    affiliate_source='\n'.join(read(path).decode()for path in ('Telegram/SourceFiles/info/bot/starref/info_bot_starref_join_widget.cpp','Telegram/SourceFiles/info/bot/starref/info_bot_starref_common.cpp'))
+    for key in sorted(set(re.findall(r'tr::(lng_\w+)',affiliate_source))|{'lng_months','lng_years','lng_search','lng_cancel','lng_close','lng_retry','lng_box_ok'}):
+        if key in strings:labels[key]=strings[key]
+        else:
+            for suffix in ('#one','#other'):
+                if key+suffix in strings:labels[key+suffix]=strings[key+suffix]
+    credits['affiliate']=dict(per_page=50,sorts=['Profitability','Revenue','Date'],commission='integer tenths percent',duration='0 forever; less than12 months; otherwise integer years',self_entry='appconfig enabled and authenticated self',receiver_roles=['authenticated self','owned editable bot','postable broadcast'],copy_behavior='preview stays; button closes',info_icons={name:icon_data(symbol)for name,symbol in [('reliable','menuIconAntispam'),('transparent','menuIconTransparent'),('simple','menuIconLike'),('bot','menuIconBot')]})
     layout['credits']=credits
     read('Telegram/SourceFiles/settings/sections/settings_main.cpp')
     read('Telegram/SourceFiles/window/window_controller.cpp')
@@ -165,7 +199,7 @@ def generate(reference):
         business_features.append(dict(id=key,icon=icon_data(icon),title=strings[title],about=strings[about],title_key=title,about_key=about,new_badge=new))
     business_keys=('lng_business_title','lng_business_about','lng_business_unlocked','lng_business_subtitle_sponsored',
         'lng_business_button_sponsored','lng_business_about_sponsored','lng_business_about_sponsored_link',
-        'lng_business_about_sponsored_url','lng_contacts_loading')
+        'lng_business_about_sponsored_url','lng_contacts_loading','lng_emoji_nothing_found')
     labels.update({key:strings[key]for key in business_keys})
     business=dict(features=business_features,preview_order=business_order,root_icon=icon_data('menuIconShop'),
         logo_png=base64.b64encode(read('Telegram/Resources/art/business_logo.png')).decode(),

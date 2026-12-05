@@ -68,8 +68,8 @@ See <https://github.com/nayuki/QR-Code-generator/tree/720f62bddb7226106071d4728c
 `qrcodegen/LICENSE-MIT.txt` and `qrcodegen/provenance.json`.
 No local encoder source was available; the reference checkout's `Telegram/lib_qr`
 submodule was empty and has not been initialized or modified.
-The implementation is included only by `desktop_assets.cpp`, not separately added
-to CMake. Qt rendering uses exact UTF-8 data with ECI, medium error correction,
+The unchanged implementation lives in `third_party/qrcodegen` and is compiled once
+by the Qt-free `client_qrcode` CMake target. Qt rendering uses exact UTF-8 data with ECI, medium error correction,
 an integer physical pixel scale and at least a four-module quiet zone. Payloads
 come from the caller's own application URL; this does not provide Telegram login
 tokens or make any network request.
@@ -231,7 +231,7 @@ Frames0..21 are rendered at original44px logical canvas and1x/2x/3x using the ex
 Telegram-pinned desktop-app/rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7. The build-only renderer is not shipped.
 The six PNG atlases preserve original artwork and alpha; no AI artwork or substitute icons are used.
 Original Telegram resource authorship/licensing remains unchanged. Renderer source is LGPL-2.1-or-later;
-it is obtained separately for reproducibility. Copy contact/tools into a temporary root, clone the pinned
+it is obtained separately for reproducibility. Copy tools/desktop_assets/native_contact into a temporary root, clone the pinned
 renderer as its source subdirectory, configure with installed Qt6, and build native_contact_frames.
 Import with scripts/import_desktop_native_contact_icons.py; provenance records source/recipe/RGBA hashes.
 
@@ -249,7 +249,7 @@ Five original photo_editor TGS resources from Telegram Desktop 690d9209eebef6b2d
 All30 frames are rendered with desktop-app/rlottie 8c69fc20cf2e150db304311f1233a4b55a8892d7, at native20px and1x/2x/3x.
 Original RGBA artwork is preserved. No artwork is redrawn. Source licensing remains unchanged.
 The LGPL-2.1-or-later renderer is obtained separately and used only at build time.
-Copy photo-editor/tools to a temporary directory, configure RLOTTIE_SOURCE_DIR to the pinned
+Copy tools/desktop_assets/native_photo_editor to a temporary directory, configure RLOTTIE_SOURCE_DIR to the pinned
 clean source and CMAKE_PREFIX_PATH to Qt6, and build native_photo_frames.
 Run scripts/import_desktop_native_photo_tools.py; provenance includes every frame RGBA hash.
 
@@ -403,3 +403,16 @@ The notification resource group is now pinned to Telegram Desktop v7.4.4 (bf4f71
 The original Dino SVG removes the former SVG mask, allowing Qt 6.11.3 to render the vector paths sharply at high DPI.
 The other 37 notification masks and anonymous-logo resource retain identical bytes. The 126px viewBox and 36px display size are unchanged.
 Per-resource manifest entries identify this source; unrelated resource groups retain their existing provenance.
+
+
+## Physical source and build-tool locations
+
+The logical source-catalog identifiers above remain stable for reproduction.
+The QR source, MIT license and provenance are in `third_party/qrcodegen`;
+the QtCore country initializer is in `client/src/countries/countries.inc`.
+Artwork exporters and their unchanged recipes are in `tools/desktop_assets`.
+`scripts/desktop_asset_paths.py` resolves the old catalog names to these physical
+locations. Catalog counts include source/support inputs; they do not describe
+the runtime resource count. Source code and exporter recipes are not embedded
+as artwork. The QR MIT license and provenance retain their original resource
+aliases, while image/font/animation bytes and aliases remain unchanged.

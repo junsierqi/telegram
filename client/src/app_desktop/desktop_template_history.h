@@ -21,7 +21,11 @@ public:
     ~NativeTemplateHistory() override;
     bool setMessages(QVector<NativeTemplateMessage> messages);
     const QVector<NativeTemplateMessage>& messages()const;
+    QStringList selectedMessageIds()const;
+    bool setMessageSelected(const QString& id,bool selected);
+    void clearSelection();
     std::function<bool()> contextValid;
+    std::function<void()> selectionChanged;
     std::function<void(QString,QString)> linkActivated;
     std::function<void(QString,QPoint)> messageContextMenuRequested;
 protected:

@@ -1,5 +1,4 @@
 """Verify the reproducible source-pinned Business configuration catalog."""
-
 if __package__:
     from .import_desktop_business_catalog import main
 else:
