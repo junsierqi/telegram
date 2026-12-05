@@ -9042,6 +9042,23 @@ public:
             if(peer) for(const auto& message:peer->messages) if(qstr(message.message_id)==id && (message.inline_mime().rfind("image/",0)==0||message.inline_mime().rfind("video/",0)==0||client_media::is_animation(message.document_media,message.mime_type))) { open_photo_viewer(id); return; }
             const auto aid=attachment_id_for_message(id); if(!aid.isEmpty()&&!try_open_downloaded_document(aid)) save_attachment(aid,{},{},telegram_like::client::downloads::SaveIntent::Download,id);
         });
+        connect(messages_, &desktop_ui::BubbleListView::attachmentDownloadCancelRequested, this,
+                [this](const QString& message) {
+            if (!client_ || !logged_in_ || shutting_down_ || local_desktop_locked_) {
+                return;
+            }
+            const auto* peer = store_.selected_conversation();
+            if (!peer) {
+                return;
+            }
+            const auto owner = download_task_owner(client_, session_generation_,
+                                                   store_.current_user_id(), store_.account_scope());
+            const auto task = download_tasks().ordinary_task(owner, qstr(peer->conversation_id),
+                                                             attachment_id_for_message(message));
+            if (task) {
+                cancel_current_download_task(task->id, owner);
+            }
+        });
         QObject::connect(qApp,&QCoreApplication::aboutToQuit,voice_playback_,&VoicePlayback::stop);
         voice_recording_bar_=new QWidget(); voice_recording_bar_->setObjectName("voiceRecordingBar"); voice_recording_bar_->setFixedHeight(46);
         auto* recording_layout=new QHBoxLayout(voice_recording_bar_); recording_layout->setContentsMargins(12,0,0,0); recording_layout->setSpacing(10);
@@ -41944,6 +41961,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 const auto pending = view->download_tasks().ordinary_task(owner, "download_ui_peer", attachment);
                 return pending ? pending->id : QString();
             };
+            actions.timeline = [this](bool archive) {
+                auto* view = archive ? archive_window_.data() : this;
+                return view ? view->messages_ : nullptr;
+            };
             actions.same_owner = [this] {
                 return archive_window_ && archive_window_->client_ == client_ &&
                        archive_window_->session_generation_ == session_generation_ &&
@@ -58047,6 +58068,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void refresh_document_availability() {
         if(!messages_)return;
         QSet<QString> available;
+        QHash<QString, desktop_ui::NativeDocumentTransfer> transfers;
         const auto* peer=store_.selected_conversation();
         if(client_&&peer&&(!local_file_operations_preview()||!args_.smoke_save_dir.empty())) {
             const auto owner=download_owner_key();const auto peerId=qstr(peer->conversation_id);
@@ -58057,13 +58079,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if(local_download_index().find({owner,peerId,attachment}))available.insert(attachment);
             }
         }
+        if (client_ && logged_in_ && peer) {
+            const auto owner = download_task_owner(client_, session_generation_,
+                                                   store_.current_user_id(), store_.account_scope());
+            for (const auto& task : download_tasks().active(owner)) {
+                if (task.ordinary && task.peer == qstr(peer->conversation_id)) {
+                    transfers.insert(task.attachment, {task.received_bytes, task.total_bytes});
+                }
+            }
+        }
+        messages_->set_document_transfers(peer ? qstr(peer->conversation_id) : QString(), std::move(transfers));
         messages_->set_document_availability(std::move(available));
     }
 
     void cancel_native_download_task(const std::shared_ptr<DownloadManagerState>& state,const QString& id){
-        if(!download_manager_active(state)||!download_tasks().cancel(id,state->task_owner))return;
-        for(auto* request:findChildren<QObject*>("attachmentDownloadRequest"))if(request->property("downloadTaskId").toString()==id&&request->property("downloadTaskOwner").toString()==state->task_owner)request->setProperty("ordinaryDownloadKey",QVariant());
-        save_attachment_->setEnabled(download_tasks().active(state->task_owner).isEmpty());refresh_native_downloads_manager();
+        if (download_manager_active(state)) {
+            cancel_current_download_task(id, state->task_owner);
+        }
+    }
+    void cancel_current_download_task(const QString& id, const QString& owner) {
+        if (!client_ || owner != download_task_owner(client_, session_generation_,
+                store_.current_user_id(), store_.account_scope()) || !download_tasks().cancel(id, owner)) {
+            return;
+        }
+        for (auto* request : findChildren<QObject*>("attachmentDownloadRequest")) {
+            if (request->property("downloadTaskId").toString() == id
+                    && request->property("downloadTaskOwner").toString() == owner) {
+                request->setProperty("ordinaryDownloadKey", QVariant());
+            }
+        }
+        refresh_native_downloads_manager();
     }
     void refresh_native_downloads_manager() {
         download_registry()->notify();

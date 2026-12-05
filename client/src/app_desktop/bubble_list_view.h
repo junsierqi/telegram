@@ -51,6 +51,11 @@ struct NativeGifPreviewInfo {
     bool loaded=false;
 };
 
+struct NativeDocumentTransfer {
+    qint64 received_bytes = 0, total_bytes = -1;
+    bool operator==(const NativeDocumentTransfer&) const = default;
+};
+
 class BubbleMessageModel : public QAbstractListModel {
     Q_OBJECT
 public:
@@ -122,6 +127,9 @@ public:
         CallOutcomeRole,
         CallDurationRole,
         ScheduleRepeatPeriodRole,
+        DocumentDownloadingRole,
+        DocumentReceivedBytesRole,
+        DocumentTotalBytesRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -137,6 +145,7 @@ public:
     void setSearchHighlight(const QString& search_query,
                             const QString& focused_message_id);
     void set_document_availability(QSet<QString> attachments);
+    void set_document_transfers(QString peer, QHash<QString, NativeDocumentTransfer> transfers);
     // M148: cache of decoded image thumbnails keyed by attachment_id.
     // Replacing the cache emits dataChanged for every row whose attachment
     // appears in the new map so the delegate repaints with the new image.
@@ -175,6 +184,8 @@ private:
     QString search_query_;
     QString focused_message_id_;
     QSet<QString> available_documents_;
+    QString document_transfer_peer_;
+    QHash<QString, NativeDocumentTransfer> document_transfers_;
     QHash<QString, QPixmap> thumbnails_;  // M148
     QHash<QString,qint64> video_durations_;
     QHash<QString,NativeGifPreviewInfo> gif_infos_;
@@ -292,6 +303,9 @@ public:
     void setEmptyStateText(const QString& text);
     void setBusinessIntro(backend::BusinessIntroFields intro);
     void set_document_availability(QSet<QString> attachments) { model_->set_document_availability(std::move(attachments)); }
+    void set_document_transfers(QString peer, QHash<QString, NativeDocumentTransfer> transfers) {
+        model_->set_document_transfers(std::move(peer), std::move(transfers));
+    }
     void refresh();
     void setSearchHighlight(const QString& query,
                             const QString& focused_message_id);
@@ -316,6 +330,7 @@ signals:
     void messageSelectionChanged();
     void voicePlaybackRequested(const QString& message_id,qreal progress);
     void attachmentDownloadRequested(const QString& message_id);
+    void attachmentDownloadCancelRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
     void callRequested(const QString& message_id);
     void pollRequested(const QString& message_id);

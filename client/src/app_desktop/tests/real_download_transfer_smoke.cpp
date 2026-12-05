@@ -1,12 +1,14 @@
 #include "app_desktop/tests/real_download_transfer_smoke.h"
 
 #include "app_desktop/downloads/native_downloads_pane.h"
+#include "app_desktop/bubble_list_view.h"
 #include "backend/chat_backend.h"
 #include "downloads/download_preferences.h"
 #include "downloads/download_storage.h"
 
 #include <QApplication>
 #include <QDir>
+#include <QCursor>
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
@@ -73,6 +75,84 @@ std::string payload(int seed) {
     }
     return result;
 }
+QModelIndex document(BubbleListView* view, const QString& message) {
+    require(view, "The actual document timeline is missing");
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        const auto index = view->model()->index(row, 0);
+        if (index.data(BubbleMessageModel::MessageIdRole).toString() == message) {
+            return index;
+        }
+    }
+    throw std::runtime_error("The original document is missing from the actual timeline");
+}
+void click_document(BubbleListView* view, const QString& message, bool icon = true) {
+    view->scrollTo(document(view, message), QAbstractItemView::PositionAtCenter);
+    const auto index = document(view, message);
+    QStyleOptionViewItem option;
+    option.initFrom(view);
+    option.rect = view->visualRect(index);
+    const auto* delegate = qobject_cast<BubbleDelegate*>(view->itemDelegate());
+    require(delegate, "The actual document delegate is missing");
+    const auto card = delegate->attachmentCardRect(option, index);
+    require(card.width() > 60 && card.height() == 44, "The actual document control geometry is missing");
+    const auto point = card.topLeft() + QPoint(icon ? 22 : 65, 22);
+    require(view->viewport()->rect().contains(point), "The real document control is outside the viewport");
+    const QPointF global(view->viewport()->mapToGlobal(point));
+    QMouseEvent move(QEvent::MouseMove, QPointF(point), global, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &move);
+    if (index.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
+        require(view->viewport()->cursor().shape() == (icon ? Qt::PointingHandCursor : Qt::ArrowCursor),
+                "Loading document cursor did not match its icon-only Cancel hit area");
+    }
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &press);
+    QApplication::sendEvent(view->viewport(), &release);
+}
+void verify_document_projection_scope() {
+    DesktopChatStore store;
+    store.set_account_scope("document-scope-a");
+    store.set_current_user("alice");
+    backend::MessageResult value;
+    value.ok = true;
+    value.message_id = "document-message";
+    value.attachment_id = "document-attachment";
+    value.filename = "scope.bin";
+    value.mime_type = "application/octet-stream";
+    value.size_bytes = 131091;
+    value.sender_user_id = "alice";
+    for (const auto* peer : {"one", "two"}) {
+        store.ensure_local_conversation(peer, peer, {"alice", "bob"});
+        store.apply_sent_message(peer, value);
+    }
+    store.set_selected_conversation("one");
+    BubbleMessageModel model;
+    model.setDateSeparatorsEnabled(false);
+    model.setData(&store, "alice");
+    const auto row = [&] { return model.index(0, 0); };
+    const QHash<QString, NativeDocumentTransfer> progress{{"document-attachment", {65536, 131091}}};
+    model.set_document_transfers("one", progress);
+    require(row().data(BubbleMessageModel::DocumentDownloadingRole).toBool(), "The scoped transfer was not projected");
+    store.set_selected_conversation("two");
+    model.setData(&store, "alice");
+    require(!row().data(BubbleMessageModel::DocumentDownloadingRole).toBool(), "Peer change retained another peer's transfer");
+    model.set_document_transfers("one", progress);
+    require(!row().data(BubbleMessageModel::DocumentDownloadingRole).toBool(), "Foreign-peer projection became active");
+    model.set_document_transfers("two", progress);
+    store.set_account_scope("document-scope-b");
+    store.set_current_user("alice");
+    store.ensure_local_conversation("two", "two", {"alice", "bob"});
+    store.apply_sent_message("two", value);
+    store.set_selected_conversation("two");
+    model.setData(&store, "alice");
+    require(model.rowCount() == 1, "The replacement account document fixture is missing");
+    require(!row().data(BubbleMessageModel::DocumentDownloadingRole).toBool(), "Same-peer account change retained old transfer");
+    model.set_document_transfers("two", progress);
+    model.setData(&store, "bob");
+    require(!row().data(BubbleMessageModel::DocumentDownloadingRole).toBool(), "Actor change retained old transfer");
+    model.setData(nullptr, {});
+    require(model.rowCount() == 0, "Account removal retained old document rows");
+}
 void cancel(NativeDownloadsPane* pane, const QString& id) {
     require(pane && pane->isVisible(), "The actual native download pane is not visible");
     auto* list = pane->findChild<QListWidget*>("downloadHistoryList");
@@ -136,6 +216,7 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
                                                     "application/octet-stream", data_b);
     require(sent_a.ok && sent_b.ok && sent_a.attachment_id != sent_b.attachment_id,
             "The actual SDK could not upload the two original byte sequences");
+    verify_document_projection_scope();
     a.prepare_views();
     require(a.same_owner(), "Archive duplicated the provider/generation/cache or download registry/index");
     const auto index = a.index();
@@ -167,8 +248,10 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
     QPointer<NativeDownloadsPane> primary = a.open(false), archive = a.open(true);
     require(primary && archive, "The two actual download pages could not be opened");
     arm("cross-cancel", sent_a.attachment_id);
-    const auto first =
-        a.start(false, QString::fromStdString(sent_a.attachment_id), QString::fromStdString(sent_a.message_id), {});
+    a.close_manager(false);
+    click_document(a.timeline(false), QString::fromStdString(sent_a.message_id));
+    const auto first = current().id;
+    primary = a.open(false);
     require(!first.isEmpty() && entered("cross-cancel"), "The real second bounded response was not held");
     require(wait([&] {
                 const auto active = a.active();
@@ -187,8 +270,25 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
             "The in-flight transfer published output or completed history");
     snapshot("real-download-primary-pending", false);
     snapshot("real-download-archive-pending", true);
-    cancel(archive, first);
-    require(primary->tasks().isEmpty() && archive->tasks().isEmpty(),
+    a.close_manager(true);
+    const auto message_a = QString::fromStdString(sent_a.message_id);
+    const auto projected = [&](bool secondary) {
+        const auto row = document(a.timeline(secondary), message_a);
+        return row.data(BubbleMessageModel::DocumentDownloadingRole).toBool()
+            && row.data(BubbleMessageModel::DocumentReceivedBytesRole).toLongLong() == 65536
+            && row.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong() == 131091;
+    };
+    require(projected(false) && projected(true), "Both actual bubbles did not display the real shared byte progress");
+    click_document(a.timeline(true), message_a, false);
+    require(a.active().size() == 1 && projected(true), "Clicking loading document text cancelled or replaced the task");
+    snapshot("real-document-archive-progress", true);
+    click_document(a.timeline(true), message_a);
+    require(!document(a.timeline(false), message_a).data(BubbleMessageModel::DocumentDownloadingRole).toBool()
+                && !document(a.timeline(true), message_a).data(BubbleMessageModel::DocumentDownloadingRole).toBool(),
+            "Bubble Cancel did not clear both transfer projections");
+    snapshot("real-document-archive-cancelled", true);
+    archive = a.open(true);
+    require(primary->tasks().isEmpty() && archive && archive->tasks().isEmpty(),
             "Cross-window Cancel did not update both actual pages");
     release("cross-cancel");
     require(settled(task) && a.saved_count() == 0 && index->records().isEmpty(),
@@ -215,6 +315,15 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
     require(a.same_owner() && archive && archive->rows().size() == 1 && archive->rows().front().file.available,
             "Reopening archive lost shared history or duplicated the runtime");
     snapshot("real-download-archive-completed", true);
+    for (bool secondary : {false, true}) {
+        const auto row = document(a.timeline(secondary), message_a);
+        require(row.data(BubbleMessageModel::DocumentAvailableRole).toBool()
+                    && !row.data(BubbleMessageModel::DocumentDownloadingRole).toBool(),
+                "The committed document failed to replace transient progress with local availability");
+    }
+    a.close_manager(true);
+    snapshot("real-document-archive-completed", true);
+    archive = a.open(true);
     primary = a.open(false);
     arm("second-file", sent_b.attachment_id);
     a.start(false, QString::fromStdString(sent_b.attachment_id), QString::fromStdString(sent_b.message_id), {});
@@ -237,6 +346,9 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
     a.start(false, QString::fromStdString(sent_a.attachment_id), QString::fromStdString(sent_a.message_id), selected);
     require(entered("selected-cancel"), "Selected in-flight output was not held");
     const auto selected_task = current();
+    require(!document(a.timeline(true), message_a).data(BubbleMessageModel::DocumentDownloadingRole).toBool()
+                && document(a.timeline(true), message_a).data(BubbleMessageModel::DocumentAvailableRole).toBool(),
+            "Explicit Save As replaced an ordinary loaded bubble with transfer state");
     cancel(archive, selected_task.id);
     release("selected-cancel");
     require(settled(selected_task) && read(selected) == "selected sentinel" && a.saved_count() == 2 &&
@@ -312,7 +424,8 @@ void verify_real_download_transfers(const RealDownloadTransferSmokeActions& a) {
                                                          {"attachment_b", QString::fromStdString(sent_b.attachment_id)},
                                                          {"saved_callbacks", a.saved_count()},
                                                          {"index_records", int(reopened.records().size())},
-                                                         {"final_progress_cancelled", final_cancelled}});
+                                                         {"final_progress_cancelled", final_cancelled},
+                                                         {"bubble_progress_cancel_scope", true}});
     std::cout << "[ok] real Main shared root/archive queue/index, symmetric ordinary coalescing, native "
                  "in-flight/final-progress Cancel, retained view, original bytes/collisions, selected sentinel, late "
                  "action and retired-source cleanup\n";

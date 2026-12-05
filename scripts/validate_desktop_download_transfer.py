@@ -40,6 +40,9 @@ CAPTURES = (
     "real-download-primary-history",
     "real-download-archive-history",
     "real-download-before-final-cancel",
+    "real-document-archive-progress",
+    "real-document-archive-cancelled",
+    "real-document-archive-completed",
 )
 
 
@@ -206,6 +209,7 @@ def main() -> int:
     observed_result = json.loads((root / "real-download-result.json").read_text())
     assert observed_result["saved_callbacks"] == observed_result["index_records"] == 3
     assert observed_result["final_progress_cancelled"] is True
+    assert observed_result["bubble_progress_cancel_scope"] is True
     identifiers = {observed_result["attachment_a"], observed_result["attachment_b"]}
     ranges = [
         event
@@ -283,7 +287,7 @@ def main() -> int:
             "captures": captures,
             "validation_type": "real-product-path",
             "fixture_boundary": "Owned input group; timing-only hold of intact production response and explicit epoch/final-progress controller timing. No fabricated successful bytes or weakened authority.",
-            "acceptance_boundary": "One primary/retained archive ordinary transfer. Library/legacy transport, bubble-specific progress, inactive accounts/global/mobile/Wallet remain open. No global pixel/DPI/performance acceptance.",
+            "acceptance_boundary": "One primary/retained archive ordinary transfer with actual bubble start/progress/icon Cancel/loaded transition and scoped role fixtures. Library/legacy transport, inactive accounts/global/mobile/Wallet remain open. No global pixel/DPI/performance acceptance.",
         },
     )
     print(

@@ -102,3 +102,27 @@ Epoch/final-progress timing controls are explicit fixtures; there is one real
 login. This strengthens the overall workflow's existing immediate TCP-cancel
 check. Document-bubble active transfer presentation needs its own source-led
 audit; library/legacy and global acceptance boundaries above still apply.
+
+## Ordinary document bubble transfer projection
+
+Ordinary unthumbed document bubbles project the shared frontend registry's current
+account/actor/generation and selected peer tasks. Appended model roles carry actual
+received/total bytes; the controller supplies transient state and painting never
+reads local files or starts another transfer. Explicit Save As remains independent
+and keeps an already available ordinary document glyph. Peer/account/actor changes
+clear old projections; a peer key also rejects late projections for another chat.
+
+While loading, the file icon shows Cancel and a known-size radial with common-unit
+received/total text, following the pinned 7.4.4 document hit/status behavior. Only the
+44px icon cancels; loading filename/status clicks do not start or cancel another
+request. The shared cancellation helper checks the current owner, stops the existing
+request and refreshes both timelines and Downloads pages. Completion retains the
+existing guarded GUI file/index publication. Other media transfers are separate.
+
+The real native transfer validator clicks the actual root bubble to start, checks
+both timelines at65536/131091 bytes, clicks archive document text then its Cancel
+icon without an open archive Downloads page, and independently checks exact range
+requests, file sentinels and durable index. It also checks the loaded transition and
+Save As isolation. Separate model fixtures cover peer/account/actor scope. Timing
+fixtures hold intact production responses only. This is feature acceptance, not
+complete global UI, DPI, animation or performance certification.

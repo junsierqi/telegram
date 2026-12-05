@@ -14,11 +14,13 @@ class ChatBackend;
 }
 namespace telegram_like::client::app_desktop {
 class NativeDownloadsPane;
+class BubbleListView;
 struct RealDownloadTransferSmokeActions {
     QString output, peer;
     std::shared_ptr<backend::ChatBackend> provider;
     std::function<void()> prepare_views, reopen_archive, retire_owner;
     std::function<QWidget*(bool)> window;
+    std::function<BubbleListView*(bool)> timeline;
     std::function<NativeDownloadsPane*(bool)> open;
     std::function<void(bool)> close_manager, close_window;
     std::function<QString(bool, QString, QString, QString)> start;

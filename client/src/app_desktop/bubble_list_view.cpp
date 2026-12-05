@@ -269,6 +269,22 @@ QString native_document_elided_name(const QString& name,int width) {
     return metrics.horizontalAdvance(name)<=width?name:metrics.elidedText(name,Qt::ElideMiddle,width);
 }
 
+QString native_document_progress_text(qint64 received, qint64 total) {
+    if (total < 0) {
+        return QStringLiteral("Downloading...");
+    }
+    if (total >= 1024 * 1024) {
+        const auto tenths = [](qint64 bytes) {
+            constexpr qint64 unit = 1024 * 1024;
+            return QString::number(bytes / unit) + '.' + QString::number((bytes % unit) * 10 / unit);
+        };
+        return tenths(received) + " / " + tenths(total) + " MB";
+    }
+    const qint64 unit = total >= 1024 ? 1024 : 1;
+    return QString::number(received / unit) + " / " + QString::number(total / unit)
+        + (unit == 1024 ? " KB" : " B");
+}
+
 int native_document_status_width(qint64 bytes) {
     // Document::MaxStatusWidth reserves the real size and maximum download
     // text. This is geometry only; no fabricated progress is displayed.
@@ -619,9 +635,14 @@ BubbleMessageModel::BubbleMessageModel(QObject* parent)
 
 void BubbleMessageModel::setData(const DesktopChatStore* store,
                                  const std::string& current_user_id) {
+    const bool account_changed = store && account_scope_ != store->account_scope();
     if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); sticker_frames_.clear(); available_documents_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
     const auto next_conversation=store ? store->selected_conversation_id() : std::string();
     const bool entered=store_!=store || current_user_id_!=current_user_id || conversation_id_!=next_conversation;
+    if (entered || account_changed) {
+        document_transfer_peer_.clear();
+        document_transfers_.clear();
+    }
     if(entered) {unread_anchor_.clear();gif_frames_.clear();sticker_frames_.clear();available_documents_.clear();}
     unread_row_=-1;
     beginResetModel();
@@ -719,6 +740,19 @@ void BubbleMessageModel::set_document_availability(QSet<QString> attachments) {
     if(available_documents_==attachments)return;
     available_documents_=std::move(attachments);
     if(!messages_.empty())emit dataChanged(index(0),index(int(messages_.size())-1),{DocumentAvailableRole});
+}
+
+void BubbleMessageModel::set_document_transfers(QString peer,
+        QHash<QString, NativeDocumentTransfer> transfers) {
+    if (document_transfer_peer_ == peer && document_transfers_ == transfers) {
+        return;
+    }
+    document_transfer_peer_ = std::move(peer);
+    document_transfers_ = std::move(transfers);
+    if (!messages_.empty()) {
+        emit dataChanged(index(0), index(int(messages_.size()) - 1),
+                         {DocumentDownloadingRole, DocumentReceivedBytesRole, DocumentTotalBytesRole});
+    }
 }
 
 void BubbleMessageModel::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
@@ -968,6 +1002,20 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case AttachmentIdRole: return m.deleted ? QString() : QString::fromStdString(m.attachment_id);
         case AttachmentMimeRole: return m.deleted || media::is_sent_as_file(m.document_media)
                 ? QString() : QString::fromStdString(m.mime_type);
+        case DocumentDownloadingRole:
+        case DocumentReceivedBytesRole:
+        case DocumentTotalBytesRole: {
+            const auto found = document_transfers_.constFind(QString::fromStdString(m.attachment_id));
+            const bool active = !scheduled_mode_ && !m.deleted && native_document(index)
+                && document_transfer_peer_ == QString::fromStdString(conversation_id_)
+                && found != document_transfers_.cend();
+            if (role == DocumentDownloadingRole) {
+                return active;
+            }
+            return QVariant::fromValue<qlonglong>(active
+                ? (role == DocumentReceivedBytesRole ? found->received_bytes : found->total_bytes)
+                : (role == DocumentReceivedBytesRole ? 0 : -1));
+        }
         case DocumentAvailableRole:
             return !m.deleted && !m.attachment_id.empty()
                 && !m.inline_mime().starts_with("image/") && !m.inline_mime().starts_with("video/") && !m.inline_mime().starts_with("audio/")
@@ -1066,6 +1114,9 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {MatchRole,         "match"},
         {AttachmentIdRole,  "attachmentId"},
         {AttachmentMimeRole,"attachmentMime"}, {DocumentAvailableRole,"documentAvailable"},
+        {DocumentDownloadingRole, "documentDownloading"},
+        {DocumentReceivedBytesRole, "documentReceivedBytes"},
+        {DocumentTotalBytesRole, "documentTotalBytes"},
         {FilenameRole,      "filename"},
         {VideoDurationRole, "videoDuration"},
         {GifKindRole,"gifKind"},{GifActiveRole,"gifActive"},{GifLoadedRole,"gifLoaded"},{GifErrorRole,"gifError"},{MediaDimensionsRole,"mediaDimensions"},{AnimatedDocumentRole,"animatedDocument"},
@@ -1976,6 +2027,19 @@ void BubbleDelegate::paint(QPainter* painter,
         const QColor accent=outgoing && !failed ? QColor(palette_.own_accent_text) : QColor(palette_.primary); painter->setPen(Qt::NoPen); painter->setBrush(accent); painter->drawEllipse(circle);
         const bool playing=index.data(BubbleMessageModel::VoicePlayingRole).toBool();
         if(audio) { painter->setBrush(Qt::white); if(playing) { painter->drawRoundedRect(QRectF(circle.left()+15,circle.top()+13,5,18),1,1); painter->drawRoundedRect(QRectF(circle.left()+24,circle.top()+13,5,18),1,1); } else { QPainterPath play; play.moveTo(circle.left()+17,circle.top()+12); play.lineTo(circle.left()+31,circle.top()+22); play.lineTo(circle.left()+17,circle.top()+32); play.closeSubpath(); painter->drawPath(play); } }
+        else if (native_document(index) && index.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
+            desktop_assets::application_grayscale_icon(":/downloads/icons/file_cancel", Qt::white)
+                .paint(painter, circle.adjusted(6, 6, -6, -6));
+            const auto received = index.data(BubbleMessageModel::DocumentReceivedBytesRole).toLongLong();
+            const auto total = index.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong();
+            if (total >= 0) {
+                painter->setBrush(Qt::NoBrush);
+                painter->setPen(QPen(Qt::white, 1.6, Qt::SolidLine, Qt::RoundCap));
+                const auto fraction = total > 0 ? double(received) / double(total) : 1.0;
+                painter->drawArc(circle.adjusted(3, 3, -3, -3), 90 * 16,
+                                 -int(360 * 16 * std::clamp(fraction, 0.0, 1.0)));
+            }
+        }
         else if(native_document(index)&&index.data(BubbleMessageModel::DocumentAvailableRole).toBool())
             desktop_assets::application_grayscale_icon(":/application/documents/history_file_document",Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
         else desktop_assets::native_icon("download",32,Qt::white).paint(painter,circle.adjusted(6,6,-6,-6));
@@ -1988,6 +2052,10 @@ void BubbleDelegate::paint(QPainter* painter,
         }else painter->drawText(QRect(left,card.top()+4,card.right()-left,20),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(filename.isEmpty() ? QStringLiteral("Attachment") : filename,Qt::ElideRight,card.right()-left));
         painter->setPen(metaText); painter->setFont(base_font(13)); QString status;
         if(audio) { const qint64 seconds=(playing ? position : duration)/1000; status=duration>0 ? QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QLatin1Char('0')) : QStringLiteral("--:--"); }
+        else if (document && index.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
+            status = native_document_progress_text(index.data(BubbleMessageModel::DocumentReceivedBytesRole).toLongLong(),
+                                                   index.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong());
+        }
         else { status=document&&sizeBytes>=0?native_media_file_size(sizeBytes):sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
         const int reserve=layout.footerHeight==0 ? footer_info_width(index,bottom_info_text(formatTime(createdMs),QString(),edited,index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()),outgoing)+8 : 0; painter->drawText(QRect(left,card.top()+26,std::max(0,card.right()-left-reserve),18),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(status,Qt::ElideRight,std::max(0,card.right()-left-reserve)));
         y+=layout.fileCardHeight+documentTopMinus;
@@ -2649,7 +2717,13 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         option.rect = visualRect(idx);
         overAction = delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
-        overAction = overAction || delegate_->actionButtonRect(option, idx).contains(event->pos()) || delegate_->attachmentCardRect(option,idx).contains(event->pos()) || delegate_->photoRect(option,idx).contains(event->pos()) || delegate_->contactCardRect(option,idx).contains(event->pos()) || delegate_->call_card_rect(option,idx).contains(event->pos());
+        const auto card = delegate_->attachmentCardRect(option, idx);
+        const bool document_action = idx.data(BubbleMessageModel::DocumentDownloadingRole).toBool()
+            ? QRect(card.topLeft(), QSize(44, 44)).contains(event->pos()) : card.contains(event->pos());
+        overAction = overAction || document_action || delegate_->actionButtonRect(option, idx).contains(event->pos())
+            || delegate_->photoRect(option, idx).contains(event->pos())
+            || delegate_->contactCardRect(option, idx).contains(event->pos())
+            || delegate_->call_card_rect(option, idx).contains(event->pos());
     }
     if (overAction) {
         viewport()->setCursor(Qt::PointingHandCursor);
@@ -2742,6 +2816,13 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         }
         if(delegate_->photoRect(option,idx).contains(event->pos())) { emit attachmentDownloadRequested(model_->messageIdAt(idx.row())); event->accept(); return; }
         const auto media=delegate_->attachmentCardRect(option,idx);
+        if (media.contains(event->pos()) && idx.data(BubbleMessageModel::DocumentDownloadingRole).toBool()) {
+            if (QRect(media.topLeft(), QSize(44, 44)).contains(event->pos())) {
+                emit attachmentDownloadCancelRequested(model_->messageIdAt(idx.row()));
+            }
+            event->accept();
+            return;
+        }
         if(media.contains(event->pos())) { const auto id=model_->messageIdAt(idx.row()); if(idx.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/")) { const qreal progress=event->pos().x()<media.left()+56 ? -1.0 : std::clamp(qreal(event->pos().x()-media.left()-56)/std::max(1,media.width()-56),qreal(0),qreal(1)); emit voicePlaybackRequested(id,progress); } else emit attachmentDownloadRequested(id); event->accept(); return; }
         const QRect actionRect = delegate_->actionButtonRect(option, idx);
         if (actionRect.contains(event->pos())) {
