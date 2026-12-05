@@ -37,3 +37,10 @@ processes with independent SQLite reload. The owned archive workflow additionall
 checks rendered names on both native windows, real remote rename and alias add/remove.
 These checks do not establish a general global identity directory, official protocol,
 full desktop/service acceptance or native mobile UI acceptance.
+
+Ordinary real direct-user titles use the same canonical public identity below the
+actor's contact alias, so sidebar, chat header and profile agree after rename or
+alias removal. Saved Messages, preview peers, other peer kinds, deleted-account
+and missing-public-name fallbacks retain their established behavior. The native
+workflow opens both real direct profiles at each name/alias step and checks the
+rendered header, profile title and archived sidebar row before restoring selection.

@@ -16,6 +16,7 @@ struct UserNamesUiSmokeActions {
     std::function<void()> add_alias;
     std::function<void()> remove_alias;
     std::function<bool(const QString&)> rendered;
+    std::function<void(const QString&, const QString&)> verify_direct;
 };
 void verify_user_names_ui(const UserNamesUiSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

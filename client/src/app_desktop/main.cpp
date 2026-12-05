@@ -41976,7 +41976,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             name_actions.main_window = this;
             name_actions.archive_window = archive;
             name_actions.evidence = qstr(args_.smoke_save_dir);
-            name_actions.prepare = [this] { navigate_to_message("archive_ui_peer", "archive_ui_000"); };
+            name_actions.prepare = [this, &require] {
+                desktop_ui::DesktopConversation probe;
+                probe.conversation_id = "names_legacy_direct";
+                probe.peer_kind = "user";
+                probe.title = "Legacy peer";
+                probe.participant_user_ids = {store_.current_user_id(), "names_unknown_user"};
+                require(peer_display_title(probe) == "Legacy peer", "Missing public names broke the legacy title");
+                probe.user_display_names["names_unknown_user"] = "Public peer";
+                require(peer_display_title(probe) == "Public peer", "A public noncontact name was ignored");
+                probe.peer_kind = "group";
+                require(peer_display_title(probe) == "Legacy peer", "A public author replaced a group title");
+                probe.peer_kind = "channel";
+                require(peer_display_title(probe) == "Legacy peer", "A public author replaced a channel title");
+                probe.peer_kind = "user";
+                probe.participant_user_ids = {store_.current_user_id(), "u_deleted"};
+                probe.title = "Deleted Account";
+                probe.user_display_names["u_deleted"] = "Obsolete name";
+                require(peer_display_title(probe) == "Deleted Account", "A stale identity replaced the deleted label");
+                probe.participant_user_ids = {store_.current_user_id()};
+                require(peer_display_title(probe) == "Saved Messages", "A public name replaced Saved Messages");
+                navigate_to_message("archive_ui_peer", "archive_ui_000");
+            };
             name_actions.restore = [this, name_primary_selection, name_primary_composer] {
                 store_.set_selected_conversation(name_primary_selection);
                 conversation_->setText(qstr(name_primary_selection));
@@ -42018,6 +42039,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                 }
                 return true;
+            };
+            name_actions.verify_direct = [this, archive, &require, &wait](const QString& name, const QString& suffix) {
+                for (auto* view : {this, archive.data()}) {
+                    const auto peers = view->store_.conversation_view();
+                    const auto direct = std::find_if(peers.begin(), peers.end(), [view](const auto& peer) {
+                        return peer.peer_kind == "user" && view->peer_user_id_for(peer) == "u_bob";
+                    });
+                    require(direct != peers.end(), "The real direct conversation is missing");
+                    const auto direct_id = direct->conversation_id;
+                    const auto previous = view->store_.selected_conversation_id();
+                    const bool details_visible = view->details_panel_->isVisible();
+                    view->store_.set_selected_conversation(direct_id);
+                    view->conversation_->setText(qstr(direct_id));
+                    view->set_details_panel_visible(true);
+                    view->render_store();
+                    wait([view, name] {
+                        return view->chat_header_title_->text() == name &&
+                               view->detail_title_label_->text() == name;
+                    }, "The real direct header or profile retained a stale name");
+                    bool row_found = false;
+                    for (int row = 0; row < view->conversations_->count(); ++row) {
+                        const auto* item = view->conversations_->item(row);
+                        if (item->data(Qt::UserRole).toString() == qstr(direct_id)) {
+                            row_found = true;
+                            require(item->data(ChatTitleRole).toString() == name,
+                                    "The real direct sidebar retained a stale name");
+                        }
+                    }
+                    require(!view->account_owner_ || row_found, "The real archived direct row disappeared");
+                    require(
+                        view->grab().save(QDir(qstr(args_.smoke_save_dir))
+                                              .filePath(QString("real-direct-name-%1-%2.png")
+                                                            .arg(view->account_owner_ ? "archive" : "primary", suffix))),
+                        "Could not capture the real direct header and profile");
+                    view->set_details_panel_visible(details_visible);
+                    view->navigate_to_message(previous, "archive_ui_000");
+                }
             };
             desktop_ui::verify_user_names_ui(name_actions);
             std::cout << "[ok] real shared user names: public authors, live remote rename, child alias and owner removal\n";
@@ -50229,14 +50287,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return !store_.current_user_id().empty() && detail_peer_kind_for(conversation,{})==DetailPeerKind::User && peer_user_id_for(conversation)==qstr(store_.current_user_id());
     }
     QString peer_display_title(const desktop_ui::DesktopConversation& conversation) const {
-        const auto fallback=reference_title_for(conversation.conversation_id,conversation.title);
-        if(detail_peer_kind_for(conversation,fallback)!=DetailPeerKind::User) return fallback;
-        const auto id=peer_user_id_for(conversation); if(is_saved_messages_peer(conversation)) return QStringLiteral("Saved Messages");
-        const auto alias=sender_names_.value(id).trimmed(); if(alias.isEmpty()) return fallback;
-        const bool contact=client_ && desktop_ui::is_preview_backend(*client_)
-            ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id).contact
-            : client_ && contact_cache_owner_.lock()==client_ && contact_cache_loaded_ && contact_ids_.contains(id);
-        return contact ? alias : fallback;
+        const auto fallback = reference_title_for(conversation.conversation_id, conversation.title);
+        if (detail_peer_kind_for(conversation, fallback) != DetailPeerKind::User) {
+            return fallback;
+        }
+        const auto id = peer_user_id_for(conversation);
+        if (is_saved_messages_peer(conversation)) {
+            return QStringLiteral("Saved Messages");
+        }
+        const auto alias = sender_names_.value(id).trimmed();
+        const bool contact =
+            client_ && desktop_ui::is_preview_backend(*client_)
+                ? desktop_ui::preview_peer_details(*client_, conversation.conversation_id).contact
+                : client_ && contact_cache_owner_.lock() == client_ && contact_cache_loaded_ && contact_ids_.contains(id);
+        if (contact && !alias.isEmpty()) {
+            return alias;
+        }
+        if (client_ && !desktop_ui::is_preview_backend(*client_) && id != QStringLiteral("u_deleted")) {
+            const auto public_name = conversation.user_display_names.find(str(id));
+            if (public_name != conversation.user_display_names.end() && !qstr(public_name->second).trimmed().isEmpty()) {
+                return qstr(public_name->second);
+            }
+        }
+        return fallback;
     }
 
     QString peer_user_id_for(
