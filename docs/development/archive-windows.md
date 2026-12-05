@@ -62,3 +62,20 @@ The owned workflow checks both actual pages in light, dark and resized states,
 then real wrong/correct credentials, root-only keys, cache and retained-window
 behavior. Operating-system authentication and physical device/DPI acceptance
 remain separate; no unsupported biometric action is shown.
+
+## Shared downloads
+
+The archive receives the primary's frontend DownloadRegistry, retaining one task
+queue/stop-source table and one device-local history index. Both views receive
+guarded refresh notifications, coalesce an ordinary attachment request and may
+cancel its pending row. A hidden retained archive can finish a save; destroying
+an obsolete view stops only its requests. Late GUI completion retires the shared
+task even after that source view has gone, while provider/generation/actor/scope
+and stop guards still prevent stale file/history publication. Registry state does
+not replace the Python authority, canonical account model or sole cache owner.
+
+The real transfer validator separately checks in-flight/final-progress native
+Cancel and exact shared queue/history/file/SQLite/blob behavior, including
+retained view and owner retirement. Existing archive search, profile naming and
+passcode regressions remain required. External multi-process index writers,
+inactive accounts and global download/library/bubble acceptance are not implied.

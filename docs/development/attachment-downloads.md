@@ -74,3 +74,31 @@ captures `downloads-streaming-runtime.png` and clicks the actual row Cancel to
 check its stop source. These progress bytes are an explicit presentation fixture,
 not a successful fake network download. Real Qt tests separately reject malformed
 first ranges and mid-transfer server failures without whole-fetch fallback.
+
+The primary and its retained archive share one Qt frontend `DownloadRegistry`:
+existing transient DownloadTasks, one shared LocalDownloadIndex handle and
+QObject-guarded view subscriptions. Ordinary requests coalesce across these
+views; explicit Save As stays independent. Progress, cancellation and completed
+history refresh both views. Archive creation reuses the existing copied provider,
+session generation and canonical ChatStore; no extra backend/cache is created.
+The registry owns device-local metadata, not account permissions or Core state.
+
+Account replacement cancels the previous task owner; secondary retirement cancels
+only that view's requests. Application shutdown stops all. GUI completion retains
+the registry and removes its task even if the originating window was deleted.
+Views unsubscribe before their members retire. Deferred confirmed-delete jobs
+retain their index handle and check current index/owner context; private smoke
+fixture overrides remain isolated. This does not add cross-process index locking
+or inactive-account/background runtime support.
+
+`validate_desktop_download_transfer.py` launches the actual Main executable with
+an owned production TCP/SQLite/blob service. The dedicated UI test module uses
+real SDK uploads/ranges and actual native controls. A timing-only fixture holds
+an already authorized bounded reply intact; tests cover cross-view ordinary
+coalescing/Cancel, retained hidden view, exact collision/selected output, final
+GUI progress before commit, old completed action and source-view retirement.
+Independent file, local JSON, SQLite and blob checks certify the resulting data.
+Epoch/final-progress timing controls are explicit fixtures; there is one real
+login. This strengthens the overall workflow's existing immediate TCP-cancel
+check. Document-bubble active transfer presentation needs its own source-led
+audit; library/legacy and global acceptance boundaries above still apply.

@@ -11,10 +11,15 @@ struct DownloadTask {
     qint64 started_ms = 0;
     bool cancelled = false;
     qint64 received_bytes = 0, total_bytes = -1;
+    bool ordinary = false;
 };
 class DownloadTasks {
 public:
-    QString begin(QString owner, QString peer, QString attachment, QString name, qint64 started_ms);
+    QString begin(QString owner, QString peer, QString attachment, QString name, qint64 started_ms,
+                  bool ordinary = false);
+    std::optional<DownloadTask> ordinary_task(const QString& owner, const QString& peer,
+                                              const QString& attachment) const;
+    void cancel_owner(const QString& owner);
     QVector<DownloadTask> active(const QString& owner) const;
     std::optional<DownloadTask> task(const QString& id, const QString& owner) const;
     bool mayCommit(const QString& id, const QString& owner) const;

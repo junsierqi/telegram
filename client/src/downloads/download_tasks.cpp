@@ -3,15 +3,36 @@
 #include <limits>
 #include <utility>
 namespace telegram_like::client::downloads {
-QString DownloadTasks::begin(QString owner, QString peer, QString attachment, QString name, qint64 started) {
+QString DownloadTasks::begin(QString owner, QString peer, QString attachment, QString name, qint64 started,
+                             bool ordinary) {
     if (owner.isEmpty() || attachment.isEmpty() || name.isEmpty() || started < 0 ||
         next_ == std::numeric_limits<quint64>::max()) {
         return {};
     }
     const auto id = QString::number(++next_);
-    tasks_.insert(id, {id, std::move(owner), std::move(peer), std::move(attachment), std::move(name), started, false});
+    DownloadTask value{id, std::move(owner), std::move(peer), std::move(attachment), std::move(name), started};
+    value.ordinary = ordinary;
+    tasks_.insert(id, std::move(value));
     stops_.insert(id, std::stop_source());
     return id;
+}
+std::optional<DownloadTask> DownloadTasks::ordinary_task(const QString& owner, const QString& peer,
+                                                         const QString& attachment) const {
+    for (const auto& value : tasks_) {
+        if (value.owner == owner && value.peer == peer && value.attachment == attachment && value.ordinary &&
+            !value.cancelled) {
+            return value;
+        }
+    }
+    return {};
+}
+void DownloadTasks::cancel_owner(const QString& owner) {
+    for (auto& value : tasks_) {
+        if (value.owner == owner && !value.cancelled) {
+            value.cancelled = true;
+            stops_[value.id].request_stop();
+        }
+    }
 }
 std::optional<DownloadTask> DownloadTasks::task(const QString& id, const QString& owner) const {
     const auto i = tasks_.constFind(id);

@@ -181,6 +181,7 @@ target_sources(app_desktop PRIVATE
     app_desktop/tests/media_sheet_options_smoke.cpp app_desktop/tests/media_sheet_options_smoke.h
     app_desktop/tests/sticker_send_options_smoke.cpp app_desktop/tests/sticker_send_options_smoke.h
     app_desktop/tests/download_tasks_smoke.cpp app_desktop/tests/download_tasks_smoke.h
+    app_desktop/tests/real_download_transfer_smoke.cpp app_desktop/tests/real_download_transfer_smoke.h
     app_desktop/exports/native_export_panel.cpp app_desktop/exports/native_export_panel.h
     app_desktop/tests/export_settings_smoke.cpp app_desktop/tests/export_settings_smoke.h
     app_desktop/settings/account_inactivity_pane.h app_desktop/settings/account_inactivity_pane.cpp
