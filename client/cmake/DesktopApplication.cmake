@@ -131,6 +131,8 @@ qt_add_resources(app_desktop desktop_application_assets PREFIX "/application"
           ${TELEGRAM_SECURITY_ASSETS})
 find_package(Qt6 REQUIRED COMPONENTS Svg)
 target_sources(app_desktop PRIVATE
+    app_desktop/security/local_passcode_view.h app_desktop/security/local_passcode_view.cpp
+    app_desktop/tests/local_passcode_windows_smoke.h app_desktop/tests/local_passcode_windows_smoke.cpp
     app_desktop/archive/native_archive_header.cpp app_desktop/archive/native_archive_header.h
     app_desktop/archive/archive_search_controller.cpp app_desktop/archive/archive_search_controller.h
     app_desktop/tests/archive_search_ui_smoke.cpp app_desktop/tests/archive_search_ui_smoke.h

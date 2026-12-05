@@ -137,6 +137,7 @@ def main() -> int:
     assert match and match.group(1) == match.group(2) == args.expected_qt_version
     assert "[ok] real archive windows:" in log
     assert "[ok] real archive search UI:" in log
+    assert "[ok] real multiwindow passcode:" in log
     assert search_events.count("archive-ui-retry") == 2
     assert "archive-ui-unconfirmed" in search_events and "archive-ui-slow" in search_events
     restored = InMemoryState(db_file=str(database), seed_defaults=False)
@@ -145,7 +146,9 @@ def main() -> int:
     assert all(counts[text] == 1 for text in expected), {text: counts[text] for text in expected}
     for name in ("real-archive-window.png", "real-archive-primary.png",
                  "archive-search-cold-light.png", "archive-search-cold-dark.png",
-                 "archive-search-empty.png", "archive-search-error.png", "archive-header-restored.png"):
+                 "archive-search-empty.png", "archive-search-error.png", "archive-header-restored.png",
+                 "real-root-passcode-lock.png", "real-archive-passcode-lock.png",
+                 "real-archive-passcode-restored.png"):
         assert (evidence / name).stat().st_size > 1000
     (evidence / "result.json").write_text(json.dumps({
         "return_code": result.returncode,
@@ -154,7 +157,7 @@ def main() -> int:
         "delayed_ack": delayed.is_set(),
         "remote_push": received.is_set(),
         "archive_queries": search_events,
-        "boundary": "Active-account archive increment; inactive-account and lock-layer native parity remain open",
+        "boundary": "Active-account archive/search/local-window-lock increment; inactive-account runtime and full native geometry remain open",
     }, indent=2) + "\n", encoding="utf-8")
     print("[ok] Native archive window lifecycle, real shared-provider messaging and independent SQLite reload")
     return 0

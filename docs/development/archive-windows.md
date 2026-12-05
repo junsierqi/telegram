@@ -12,7 +12,7 @@ Closing the archive hides its visible window and retains one private view for pe
 
 ## Remaining acceptance
 
-This increment covers the active account. Pinned Telegram Desktop 7.4.4 retains separate account windows when the main account changes and presents a lock layer. The current client disconnects the old active account on switching; its archive is invalidated. Its existing primary lock flow closes owned secondary windows. Those lifetime/presentation differences remain required follow-up work; this is not complete separate-window or desktop UI acceptance. Archive-specific call/media and notification interaction still need dedicated real multiwindow acceptance beyond the existing primary-window regression. Other auxiliary push-driven pages, whole-page themes/DPI, mobile stage three and Wallet stage four remain in the overall acceptance queue.
+This increment covers the active account. Pinned Telegram Desktop 7.4.4 retains separate account windows when the main account changes and presents a lock layer. The current client disconnects the old active account on switching; its archive is invalidated. The account-window lock lifecycle is coordinated below, while inactive-account retention and complete native passcode geometry remain required follow-up work; this is not complete separate-window or desktop UI acceptance. Archive-specific call/media and notification interaction still need dedicated real multiwindow acceptance beyond the existing primary-window regression. Other auxiliary push-driven pages, whole-page themes/DPI, mobile stage three and Wallet stage four remain in the overall acceptance queue.
 
 ## Archive search service contract
 
@@ -34,3 +34,19 @@ including a cold history target, paging, transient failure retry, query replacem
 and rejection of a response without confirmed archive scope. Theme captures remain
 review evidence, not a claim of whole-client pixel parity. Inactive-account retention,
 lock presentation and overall desktop acceptance remain separate open work.
+
+## Device-local lock across account windows
+
+The root owns local passcode verification, the encryption key and cache. Retained
+archive windows own only lock presentation and transient input. Locking from either
+window hides and disables private content in all account windows while retaining
+their top-level visibility. A correct passcode restores all views; a window closed
+while locked stays closed. Query generations are cancelled and selection/drafts
+remain independent. Wrong credentials leave all views locked with one shared retry
+lifecycle. Reset/sign-out invalidate retained views through the existing owner.
+
+The owned native workflow uses real passcode settings, wrong and correct credential
+verification from the archive, root unlock with a hidden archive and encrypted
+cache reopening with the root key. This local device mechanism does not add Python
+session authority or a second provider, key owner or cache. Full native passcode
+geometry and operating-system authentication support remain separate acceptance.
