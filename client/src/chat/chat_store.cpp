@@ -23,6 +23,7 @@
 #include <random>
 #include <sstream>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <unordered_set>
 
@@ -1397,7 +1398,9 @@ bool ChatStore::load_from_file(const std::string& path, std::string* error) {
 
 bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     if (!in.good()) {
-        if (error) *error = "read_failed";
+        if (error) {
+            *error = "read_failed";
+        }
         return false;
     }
     std::ostringstream buffer;
@@ -1407,7 +1410,9 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     JsonParser parser(json);
     JsonValue root;
     if (!parser.parse(root) || !root.is_object()) {
-        if (error) *error = "invalid_json";
+        if (error) {
+            *error = "invalid_json";
+        }
         return false;
     }
 
@@ -1420,47 +1425,68 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     const auto& object = *root.as_object();
     const auto saved_scope = string_or_empty(object, "account_scope");
     if (!account_scope_.empty() && saved_scope != account_scope_) {
-        if (error) *error = "cache_scope_mismatch";
+        if (error) {
+            *error = "cache_scope_mismatch";
+        }
         return false;
     }
+    // Decode without changing the published model, including invisible deletion state.
+    ChatStore decoded;
+    decoded.deleted_message_ids_ = deleted_message_ids_;
+    decoded.local_message_counter_ = local_message_counter_;
+    decoded.selected_read_active_ = selected_read_active_;
     std::vector<Conversation> loaded;
     std::unordered_set<std::string> send_request_ids;
     const auto saved_user = string_or_empty(object, "current_user_id");
     const auto* conversations = find_member(object, "conversations");
     if (conversations && conversations->is_array()) {
         for (const auto& conv_value : *conversations->as_array()) {
-            if (!conv_value.is_object()) continue;
+            if (!conv_value.is_object()) {
+                continue;
+            }
             const auto& conv_object = *conv_value.as_object();
             Conversation conversation;
             conversation.conversation_id = string_or_empty(conv_object, "conversation_id");
-            if (conversation.conversation_id.empty()) continue;
+            if (conversation.conversation_id.empty()) {
+                continue;
+            }
             conversation.title = string_or_empty(conv_object, "title");
             conversation.peer_kind = string_or_empty(conv_object, "peer_kind");
             conversation.channel_username = string_or_empty(conv_object, "channel_username");
             conversation.channel_description = string_or_empty(conv_object, "channel_description");
             conversation.group_permissions = static_cast<int>(extract_size(conv_object, "group_permissions"));
-            conversation.group_member_tags = read_group_member_tags(conv_object).value_or(backend::GroupMemberTagSnapshot{});
+            conversation.group_member_tags =
+                read_group_member_tags(conv_object).value_or(backend::GroupMemberTagSnapshot{});
             conversation.auto_delete_seconds = static_cast<int>(extract_size(conv_object, "auto_delete_seconds"));
             conversation.avatar_attachment_id = string_or_empty(conv_object, "avatar_attachment_id");
             if (const auto* roles = find_member(conv_object, "roles"); roles && roles->is_object()) {
                 for (const auto& [user, role] : *roles->as_object()) {
-                    if (role.is_string()) conversation.roles.emplace(user, *role.as_string());
+                    if (role.is_string()) {
+                        conversation.roles.emplace(user, *role.as_string());
+                    }
                 }
             }
             conversation.unread_count = extract_size(conv_object, "unread_count");
             conversation.last_message_id = string_or_empty(conv_object, "last_message_id");
             conversation.sync_version = static_cast<int>(extract_size(conv_object, "sync_version"));
-            conversation.history_next_before_message_id = string_or_empty(conv_object, "history_next_before_message_id");
+            conversation.history_next_before_message_id =
+                string_or_empty(conv_object, "history_next_before_message_id");
             conversation.history_has_more = extract_bool(conv_object, "history_has_more");
             conversation.pinned = extract_bool(conv_object, "pinned");
             conversation.archived = extract_bool(conv_object, "archived");
             conversation.muted_until_ms = extract_number(conv_object, "muted_until_ms");
-            if(const auto* deleted=find_member(conv_object,"deleted_message_ids");deleted && deleted->is_array()) for(const auto& id:*deleted->as_array()) if(id.is_string() && !id.as_string()->empty()) deleted_message_ids_[conversation.conversation_id].insert(*id.as_string());
+            if (const auto* deleted = find_member(conv_object, "deleted_message_ids"); deleted && deleted->is_array()) {
+                for (const auto& id : *deleted->as_array()) {
+                    if (id.is_string() && !id.as_string()->empty()) {
+                        decoded.deleted_message_ids_[conversation.conversation_id].insert(*id.as_string());
+                    }
+                }
+            }
             const auto* markers = find_member(conv_object, "read_markers");
             if (markers && markers->is_object()) {
                 for (const auto& [user_id, marker_value] : *markers->as_object()) {
                     if (marker_value.is_string()) {
-                        conversation.read_markers.push_back(backend::ReadMarker {
+                        conversation.read_markers.push_back(backend::ReadMarker{
                             .user_id = user_id,
                             .last_read_message_id = *marker_value.as_string(),
                         });
@@ -1471,20 +1497,28 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             const auto* participants = find_member(conv_object, "participant_user_ids");
             if (participants && participants->is_array()) {
                 for (const auto& participant : *participants->as_array()) {
-                    if (participant.is_string()) conversation.participant_user_ids.push_back(*participant.as_string());
+                    if (participant.is_string()) {
+                        conversation.participant_user_ids.push_back(*participant.as_string());
+                    }
                 }
             }
 
             const auto* messages = find_member(conv_object, "messages");
             if (messages && messages->is_array()) {
                 for (const auto& msg_value : *messages->as_array()) {
-                    if (!msg_value.is_object()) continue;
+                    if (!msg_value.is_object()) {
+                        continue;
+                    }
                     const auto& msg_object = *msg_value.as_object();
                     Message message;
                     message.message_id = string_or_empty(msg_object, "message_id");
-                    if (message.message_id.empty()) continue;
+                    if (message.message_id.empty()) {
+                        continue;
+                    }
                     message.conversation_id = string_or_empty(msg_object, "conversation_id");
-                    if (message.conversation_id.empty()) message.conversation_id = conversation.conversation_id;
+                    if (message.conversation_id.empty()) {
+                        message.conversation_id = conversation.conversation_id;
+                    }
                     message.sender_user_id = string_or_empty(msg_object, "sender_user_id");
                     message.text = string_or_empty(msg_object, "text");
                     message.created_at_ms = extract_number(msg_object, "created_at_ms");
@@ -1501,9 +1535,11 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.preview_text = string_or_empty(msg_object, "preview_text");
                     message.reply_to_message_id = string_or_empty(msg_object, "reply_to_message_id");
                     message.story_reply_to_id = string_or_empty(msg_object, "story_reply_to_id");
-                    message.forwarded_from_conversation_id = string_or_empty(msg_object, "forwarded_from_conversation_id");
+                    message.forwarded_from_conversation_id =
+                        string_or_empty(msg_object, "forwarded_from_conversation_id");
                     message.forwarded_from_message_id = string_or_empty(msg_object, "forwarded_from_message_id");
-                    message.forwarded_from_sender_user_id = string_or_empty(msg_object, "forwarded_from_sender_user_id");
+                    message.forwarded_from_sender_user_id =
+                        string_or_empty(msg_object, "forwarded_from_sender_user_id");
                     message.forwarded_from_name = string_or_empty(msg_object, "forwarded_from_name");
                     message.reaction_summary = string_or_empty(msg_object, "reaction_summary");
                     message.pinned = extract_bool(msg_object, "pinned");
@@ -1540,10 +1576,11 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         message.send_request_id = *value;
                         if (!value->empty() && message.delivery_state == "pending") {
                             message.delivery_state = "failed";
-                            message.delivery_error = "Delivery was interrupted. Retry this message to check its status.";
+                            message.delivery_error =
+                                "Delivery was interrupted. Retry this message to check its status.";
                         }
                     }
-                    preserve_message_deletion(message);
+                    decoded.preserve_message_deletion(message);
                     conversation.messages.push_back(std::move(message));
                 }
             }
@@ -1554,25 +1591,27 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
         }
     }
 
-    conversations_ = std::move(loaded);
-    account_scope_ = saved_scope;
-    current_user_id_ = string_or_empty(object, "current_user_id");
+    decoded.conversations_ = std::move(loaded);
+    decoded.account_scope_ = saved_scope;
+    decoded.current_user_id_ = string_or_empty(object, "current_user_id");
     // Legacy snapshots carry local IDs but no allocator state. Recover only
     // representable numbers; opaque IDs remain unchanged and collision-checked.
-    for (const auto& conversation : conversations_) {
+    for (const auto& conversation : decoded.conversations_) {
         for (const auto& message : conversation.messages) {
-            recover_local_message_counter(local_message_counter_, message.message_id);
+            recover_local_message_counter(decoded.local_message_counter_, message.message_id);
         }
     }
-    for (const auto& entry : deleted_message_ids_) {
+    for (const auto& entry : decoded.deleted_message_ids_) {
         for (const auto& id : entry.second) {
-            recover_local_message_counter(local_message_counter_, id);
+            recover_local_message_counter(decoded.local_message_counter_, id);
         }
     }
-    selected_conversation_id_ = string_or_empty(object, "selected_conversation_id");
-    if (selected_conversation_id_.empty() && !conversations_.empty()) {
-        selected_conversation_id_ = conversations_.front().conversation_id;
+    decoded.selected_conversation_id_ = string_or_empty(object, "selected_conversation_id");
+    if (decoded.selected_conversation_id_.empty() && !decoded.conversations_.empty()) {
+        decoded.selected_conversation_id_ = decoded.conversations_.front().conversation_id;
     }
+    static_assert(std::is_nothrow_move_assignable_v<ChatStore>);
+    *this = std::move(decoded);
     return true;
 }
 

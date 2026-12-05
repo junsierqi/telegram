@@ -7,6 +7,8 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 namespace backend = telegram_like::client::backend;
@@ -64,6 +66,94 @@ backend::MessageResult acknowledgement(const chat::PendingTextSend& intent) {
     return result;
 }
 
+void cache_load_atomicity() {
+    const std::string prefix =
+        R"({"version":2,"account_scope":"owned-text-outbox","current_user_id":"u_alice","selected_conversation_id":"conv_alice_bob","conversations":[{"conversation_id":"conv_alice_bob",)";
+    const std::string invalid =
+        R"({"message_id":"local_50","sender_user_id":"u_alice","text":"Late invalid intent","delivery_state":"failed","send_request_id":"_invalid"})";
+    backend::MessageResult target;
+    target.ok = true;
+    target.message_id = "msg_survive";
+    target.conversation_id = peer;
+    target.sender_user_id = "u_bob";
+    target.text = "Keep authoritative body";
+    for (bool deleted_row : {false, true}) {
+        auto live = owned_store();
+        live.apply_sent_message(peer, target);
+        const auto local = live.add_pending_message(peer, "Keep existing local state");
+        live.apply_message_deleted(peer, "local_77");
+        live.set_selected_conversation(peer);
+        live.set_selected_read_active(false);
+        const auto before = snapshot(live);
+        auto baseline = live;
+        const auto* original_peer = live.selected_conversation();
+        const auto payload =
+            prefix +
+            (deleted_row ? R"("deleted_message_ids":[],"messages":[{"message_id":"msg_survive","deleted":true},)"
+                         : R"("deleted_message_ids":["msg_survive"],"messages":[)") +
+            invalid + "]}]}";
+        std::istringstream input(payload);
+        std::string error;
+        require(!live.load_from_stream(input, &error) && error == "invalid_text_send_intent",
+                "Malformed tombstone fixture did not reach late intent rejection");
+        require(snapshot(live) == before, "Rejected cache leaked deletion markers into current model");
+        require(live.account_scope() == "owned-text-outbox" && live.current_user_id() == "u_alice" &&
+                    live.selected_conversation_id() == peer && !live.selected_read_active() &&
+                    live.selected_conversation() == original_peer && message_count(live, local) == 1,
+                "Rejected cache changed identity/read/selection/borrowed data");
+        const auto replace_fixture = [](std::string value, const std::string& from, const std::string& to) {
+            const auto found = value.find(from);
+            require(found != value.npos, "Cache boundary fixture source absent");
+            value.replace(found, from.size(), to);
+            return value;
+        };
+        auto duplicate = replace_fixture(payload, "_invalid", "owned_duplicate");
+        const auto row = replace_fixture(invalid, "_invalid", "owned_duplicate");
+        const auto second = replace_fixture(row, "local_50", "local_51");
+        duplicate = replace_fixture(duplicate, row, row + "," + second);
+        auto foreign = replace_fixture(payload, "_invalid", "owned_foreign");
+        foreign = replace_fixture(foreign, R"("sender_user_id":"u_alice")", R"("sender_user_id":"u_bob")");
+        const auto bad_period = replace_fixture(payload, R"("send_request_id":"_invalid")",
+                                                R"("send_request_id":"owned_repeat","schedule_repeat_period":"bad")");
+        for (const auto& [bytes, expected_error] : std::vector<std::pair<std::string, std::string>>{
+                 {duplicate, "invalid_text_send_intent"},
+                 {foreign, "invalid_text_send_intent"},
+                 {bad_period, "invalid_schedule_repeat_period"},
+                 {replace_fixture(payload, "owned-text-outbox", "foreign-text-outbox"), "cache_scope_mismatch"},
+                 {payload.substr(0, payload.size() - 1), "invalid_json"}}) {
+            std::istringstream rejected(bytes);
+            error.clear();
+            require(!live.load_from_stream(rejected, &error) && error == expected_error && snapshot(live) == before,
+                    "Cache boundary rejection changed the complete published state");
+            require(live.selected_conversation() == original_peer && !live.selected_read_active(),
+                    "Cache boundary rejection invalidated borrowed data or reading state");
+        }
+        live.apply_sent_message(peer, target);
+        const auto& restored = live.selected_conversation()->messages.front();
+        require(!restored.deleted && restored.text == target.text,
+                "Rejected cache suppressed a later authoritative same-ID message");
+        require(live.add_pending_message(peer, "After rejection") ==
+                    baseline.add_pending_message(peer, "After rejection"),
+                "Rejected cache changed local ID allocation");
+        auto accepted = payload;
+        const std::string key = R"(,"send_request_id":"_invalid")";
+        const auto position = accepted.find(key);
+        require(position != accepted.npos, "Invalid fixture operation key absent");
+        accepted.erase(position, key.size());
+        std::istringstream valid(accepted);
+        require(live.load_from_stream(valid) && !live.selected_read_active(),
+                "Valid legacy cache failed or changed read state");
+        live.apply_sent_message(peer, target);
+        const auto deleted =
+            std::find_if(live.selected_conversation()->messages.begin(), live.selected_conversation()->messages.end(),
+                         [&](const auto& message) { return message.message_id == target.message_id; });
+        require(deleted != live.selected_conversation()->messages.end() && deleted->deleted && deleted->text.empty(),
+                "Accepted cache lost deletion/no-resurrection semantics");
+        require(live.add_pending_message(peer, "After accepted allocator recovery") == "local_78",
+                "Accepted cache lost previous deletion IDs or allocator recovery");
+    }
+    std::cout << "cache rejection preserves complete model and accepted tombstones/allocator/read state\n";
+}
 void unit_checks() {
     auto store = owned_store();
     backend::MessageSendOptions options{"msg_reply", true, 123456789, 86400};
@@ -266,6 +356,7 @@ void process_flow(const std::string& host, unsigned short port, const std::strin
 
 int main(int argc, char** argv) {
     try {
+        cache_load_atomicity();
         unit_checks();
         if (argc != 1) {
             require(argc == 6, "Expected host port phase cache credentials");

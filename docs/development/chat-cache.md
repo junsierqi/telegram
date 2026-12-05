@@ -140,3 +140,17 @@ send/retry; storage failure keeps the composer and does not transmit. An
 explicitly disabled cache has no restart guarantee. The portable outbox driver
 uses raw JSON only as a fixture; the native outbox driver opens the actual
 protected file and checks the restored operation against its owner/scope.
+
+
+Snapshot decoding stages deletion markers, decoded rows, identity/selection and
+allocator recovery in a temporary model. Existing scope and current-actor checks
+still use the caller's identity. Only existing tombstones, the allocator high-water
+mark and read-active flag are copied as decoding context; current message histories
+remain untouched. A nonthrowing move publishes the result after every row validates.
+
+A rejected late reliable-send intent must preserve the exact current snapshot and
+borrowed message storage, including invisible deletion markers. It must not hide
+a later valid authoritative message with the same ID. Successful loading continues
+to merge existing deletion protection and recover the allocator; deleted data stays
+deleted and read-active state is preserved. The portable text-outbox regression
+distinguishes both deletion-ID and deleted-row paths from valid accepted snapshots.
