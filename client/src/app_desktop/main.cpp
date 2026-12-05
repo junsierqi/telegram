@@ -164,6 +164,9 @@
 #ifdef Q_OS_WIN
 #include <QtCore/qt_windows.h>
 #endif
+#include "app_desktop/archive/native_archive_header.h"
+#include "app_desktop/archive/archive_search_controller.h"
+#include "app_desktop/tests/archive_search_ui_smoke.h"
 #include <QStandardPaths>
 #include <QButtonGroup>
 #include <QJsonArray>
@@ -3768,6 +3771,7 @@ enum ChatListRole {
     ChatTypingGroupRole,
     ChatTypingAllowedRole,
     ChatAvatarImageRole,
+    ChatArchiveSearchMessageRole,
 };
 
 enum DetailRowRole {
@@ -8668,8 +8672,10 @@ public:
         sidebar_layout->setContentsMargins(0, 0, 0, 0);
         sidebar_layout->setSpacing(0);
         auto* sidebar_search_wrap = new QWidget();
+        normal_sidebar_header_ = sidebar_search_wrap;
         sidebar_search_wrap->setObjectName("sidebarSearch");
         auto* sidebar_search_layout = new QHBoxLayout(sidebar_search_wrap);
+        normal_sidebar_search_layout_ = sidebar_search_layout;
         sidebar_search_layout->setContentsMargins(0, 0, 11, 0);
         sidebar_search_layout->setSpacing(2);
         auto* menu_btn = new NativeTopBarButton("menu");
@@ -8691,6 +8697,27 @@ public:
         sidebar_search_layout->addWidget(local_lock_button_);
         QObject::connect(local_lock_button_, &QToolButton::clicked, this, [this] { lock_local_desktop(); });
         sidebar_layout->addWidget(sidebar_search_wrap);
+        auto* archive_back = new NativeTopBarButton("back");
+        archive_back->setProperty("nativeHistoryBack", true);
+        archive_header_ = new desktop_ui::NativeArchiveHeader(
+            {archive_back, new NativeTopBarButton("more"), new NativeTopBarButton("sidebar_suggestion_close")},
+            bool(account_owner_), sidebar);
+        archive_header_->hide();
+        sidebar_layout->addWidget(archive_header_);
+        archive_header_->back_requested = [this] { set_sidebar_folder(SidebarFolder::All); };
+        archive_header_->menu_requested = [this] { show_archive_header_menu(); };
+        archive_header_->mode_changed = [this] {
+            if (archive_search_) {
+                if (archive_header_->searching()) archive_search_->set_query(chat_filter_->text());
+                else { archive_search_->cancel(); conversations_->setFocus(); }
+            }
+            schedule_archive_search_render();
+        };
+        archive_header_->selection_requested = [this](int direction) {
+            if (!conversations_->count()) return;
+            const int row = conversations_->currentRow();
+            conversations_->setCurrentRow(std::clamp(row < 0 ? 0 : row + direction, 0, conversations_->count() - 1));
+        };
         auto* folders_tabs = new QWidget();
         folders_tabs->setObjectName("sidebarFoldersTabs"); sidebar_folders_tabs_=folders_tabs;
         auto* folders_layout = new QHBoxLayout(folders_tabs);
@@ -10069,6 +10096,14 @@ public:
         QObject::connect(native_toast_fade_,&QPropertyAnimation::finished,this,[this] { if(native_toast_fade_->endValue().toReal()==0.) native_toast_->hide(); });
         native_toast_timer_=new QTimer(this); native_toast_timer_->setSingleShot(true);
         QObject::connect(native_toast_timer_,&QTimer::timeout,this,[this] { native_toast_fade_->stop(); native_toast_fade_->setDuration(1000); native_toast_fade_->setStartValue(native_toast_opacity_->opacity()); native_toast_fade_->setEndValue(0.); native_toast_fade_->start(); });
+        archive_search_ = new desktop_ui::ArchiveSearchController(this, [this] { return archive_search_context(); });
+        archive_search_->changed = [this] { schedule_archive_search_render(); };
+        archive_search_->scope_changed = [this] {
+            if (archive_header_active_) {
+                const QSignalBlocker block(chat_filter_);
+                chat_filter_->clear();
+            }
+        };
         contact_updates_ = new desktop_ui::ContactUpdatesController(
             this, [this] { return contact_update_context(); }, [this](const auto& result) { remember_contacts(result, true); });
         contact_updates_->scope_changed = [this] {
@@ -10406,9 +10441,31 @@ public:
         QObject::connect(advanced_poll_create_, &QPushButton::clicked, [this] { advanced_poll_create_action(); });
         QObject::connect(advanced_poll_vote_, &QPushButton::clicked, [this] { advanced_poll_action(true); });
         QObject::connect(advanced_poll_close_, &QPushButton::clicked, [this] { advanced_poll_action(false); });
-        QObject::connect(chat_filter_, &QLineEdit::textChanged, [this] { render_conversation_list(); });
+        QObject::connect(chat_filter_, &QLineEdit::textChanged, [this](const QString& text) {
+            if (archive_header_active_ && archive_header_->searching()) {
+                archive_search_->set_query(text);
+            } else {
+                render_conversation_list();
+            }
+        });
         QObject::connect(chat_filter_, &QLineEdit::returnPressed, [this] {
+            if (archive_header_active_ && archive_header_->searching()) {
+                if (!archive_search_->state().error.isEmpty()) {
+                    archive_search_->submit();
+                } else if (!archive_search_->state().loading && conversations_->currentItem()) {
+                    conversations_->itemActivated(conversations_->currentItem());
+                } else {
+                    archive_search_->submit();
+                }
+                return;
+            }
             show_search_results_dialog(chat_filter_->text().trimmed());
+        });
+        QObject::connect(conversations_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+            if (archive_header_active_ && archive_header_->searching() && value > 0 &&
+                value >= conversations_->verticalScrollBar()->maximum() - 32) {
+                archive_search_->load_more();
+            }
         });
         QObject::connect(message_search_, &QLineEdit::textChanged, [this] {
             current_search_index_ = -1;
@@ -10439,6 +10496,11 @@ public:
             if (item == nullptr) return;
             const auto conversation_id = str(item->data(Qt::UserRole).toString());
             if (conversation_id.empty()) return;
+            const auto search_message = item->data(ChatArchiveSearchMessageRole).toString();
+            if (!search_message.isEmpty()) {
+                navigate_to_message(conversation_id, search_message);
+                return;
+            }
             narrow_show_list_ = false;
             store_.set_selected_conversation(conversation_id);
             conversation_->setText(qstr(conversation_id));
@@ -10469,6 +10531,7 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if (archive_search_) archive_search_->cancel();
         if (account_sign_out_) account_sign_out_->cancel();
         if (reaction_settings_controller_) reaction_settings_controller_->reset();
         if (activity_notifications_) activity_notifications_->reset();
@@ -10538,7 +10601,10 @@ private:
         if(command=="StashMessage" && modal_host_) if(auto* files=dynamic_cast<NativeSendFilesDialog*>(modal_host_->activeDialog())) return files->stash();
         if(modal_host_ && modal_host_->depth()) return false;
         if(command=="Minimize") { showMinimized(); return true; }
-        if(command=="Search") { chat_filter_->setFocus(); chat_filter_->selectAll(); return true; }
+        if(command=="Search") {
+            if (archive_header_active_) begin_archive_search();
+            chat_filter_->setFocus(); chat_filter_->selectAll(); return true;
+        }
         if(command=="ShowContacts") { show_contacts_dialog(); return true; }
         if(command=="ChatSelf") { open_saved_messages_peer(); return true; }
         if(command=="ShowArchive") { set_sidebar_folder(SidebarFolder::Archived); return true; }
@@ -15190,6 +15256,10 @@ private:
             || type == "saved_messages_history_updated") {
             refresh_open_call_history();
         }
+        if (type == "conversation_updated" || type == "conversation_removed" || type == "message_deleted" ||
+            type == "conversation_history_updated" || type == "saved_messages_history_updated") {
+            refresh_archive_search_views();
+        }
         if(update) { save_cache(); render_store(); }
     }
 
@@ -16035,6 +16105,20 @@ private:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
         if(route_composer_drag(watched,event)) return true;
+        if (archive_header_active_ && (!modal_host_ || !modal_host_->depth()) &&
+            (watched == this || watched == conversations_ || watched == chat_filter_) &&
+            (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)) {
+            auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier &&
+                (archive_header_->searching() || !account_owner_)) {
+                if (event->type() == QEvent::KeyPress) {
+                    if (archive_header_->searching()) archive_header_->cancel_search();
+                    else set_sidebar_folder(SidebarFolder::All);
+                }
+                event->accept();
+                return true;
+            }
+        }
         if (watched == composer_ && event->type() == QEvent::KeyPress
             && quick_reply_suggestions_ && quick_reply_suggestions_->isVisible() && quick_reply_suggestions_->count()) {
             auto* key = static_cast<QKeyEvent*>(event);
@@ -16209,6 +16293,7 @@ protected:
         finish_voice_capture(false);
         if (account_owner_) {
             archive_window_open_ = false;
+            if (archive_search_) archive_search_->cancel();
             stop_voice_playback();
             if (modal_host_) {
                 modal_host_->dismissAll();
@@ -21965,6 +22050,12 @@ protected:
         const auto actor=store_.current_user_id(),scope=store_.account_scope();
         const auto current=[this,provider,generation,actor,scope] { return client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope; };
         QMenu menu(this); menu.setObjectName(fromDrawer ? "drawerArchiveContextMenu" : "archiveListContextMenu"); configure_telegram_menu(&menu);
+        auto* separate = menu.addAction(line_icon("new_window", 24, native_settings_muted_ink()),
+                                       "Open in New Window", [this, current] {
+            if (current()) { close_archive_drawer(); open_archive(true); }
+        });
+        separate->setObjectName("archiveOpenNewWindow");
+        menu.addSeparator();
         if(!archive_in_main_menu()) {
             const auto key=archive_preference_prefix()+"collapsed";
             const bool collapsed=QSettings().value(key,false).toBool();
@@ -41649,8 +41740,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             connect_for_direct_workflow_smoke();
             require(client_->set_conversation_mute("conv_alice_bob", -1).ok, "Could not mute the archive fixture");
             require(client_->set_conversation_archived("conv_alice_bob", true).ok, "Could not archive the real peer");
-            const auto sync = client_->conversation_sync();
+            auto sync = client_->conversation_sync();
             require(sync.ok, "Could not sync the archived peer");
+            const auto recent = client_->conversation_history_page("archive_ui_peer", {}, 60);
+            require(recent.ok && recent.conversations.size() == 1 && recent.conversations.front().has_more,
+                    "The real archive fixture did not provide a paged recent history");
+            for (auto& peer : sync.conversations) {
+                if (peer.conversation_id == "archive_ui_peer") {
+                    peer = recent.conversations.front();
+                }
+            }
             store_.apply_sync(sync);
             store_.set_selected_conversation({});
             conversation_->clear();
@@ -41665,8 +41764,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             open_archive(true);
             const auto archive = QPointer<DesktopWindow>(archive_window_);
             require(archive && archive->isWindow() && archive->isVisible() && archive->client_ == client_ &&
-                        !archive->tray_icon_ && !archive->activity_notifications_ &&
-                        !archive->incoming_calls_controller_,
+                        !archive->tray_icon_ && !archive->activity_notifications_ && !archive->incoming_calls_controller_,
                     "Separate archive duplicated the primary account/global owners");
             require(archive->device_->text() == device_->text() && archive->active_account_connection_ &&
                         active_account_connection_ &&
@@ -41694,8 +41792,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                           }),
                     "The real archive composer did not submit");
             archive->close();
-            require(!archive->isVisible() && !archive->archive_window_open_,
-                    "Close did not retire the visible archive");
+            require(!archive->isVisible() && !archive->archive_window_open_, "Close did not retire the visible archive");
             wait([&] { return sent; }, "Closing the archive lost its in-flight send acknowledgement");
             require(succeeded && occurrences("archive-window-pending-close") == 1,
                     "Closed archive send was failed or applied more than once");
@@ -41720,9 +41817,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     if (!peer) {
                         return false;
                     }
-                    const auto message =
-                        std::find_if(peer->messages.begin(), peer->messages.end(),
-                                     [](const auto& item) { return item.text == "archive-window-remote-push"; });
+                    const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [](const auto& item) {
+                        return item.text == "archive-window-remote-push";
+                    });
                     if (message == peer->messages.end()) {
                         return false;
                     }
@@ -41738,6 +41835,63 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "Archive render capture failed");
             require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("real-archive-primary.png")),
                     "Primary render capture failed");
+            desktop_ui::ArchiveSearchUiSmokeActions search_actions;
+            search_actions.main_window = this;
+            search_actions.archive_window = archive;
+            search_actions.main_header = archive_header_;
+            search_actions.archive_header = archive->archive_header_;
+            search_actions.controller = archive->archive_search_;
+            search_actions.input = archive->chat_filter_;
+            search_actions.list = archive->conversations_;
+            search_actions.message_role = ChatArchiveSearchMessageRole;
+            search_actions.evidence = qstr(args_.smoke_save_dir);
+            search_actions.show_main_archive = [this] { set_sidebar_folder(SidebarFolder::Archived); };
+            search_actions.open_archive_row_menu = [this] {
+                show_archive_context_menu(archive_folder_row_, archive_folder_row_->rect().center(), false);
+            };
+            search_actions.primary_unchanged = [this] { return store_.selected_conversation_id().empty(); };
+            search_actions.cold_loaded = [archive] {
+                for (const auto& peer : archive->store_.conversation_view()) {
+                    for (const auto& message : peer.messages) {
+                        if (message.message_id == "archive_ui_000") {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+            search_actions.cold_visible = [archive] {
+                if (archive->store_.selected_conversation_id() != "archive_ui_peer") {
+                    return false;
+                }
+                for (int row = 0; row < archive->messages_->model()->rowCount(); ++row) {
+                    if (archive->messages_->messageIdAtRow(row) == "archive_ui_000") {
+                        return archive->messages_->visualRect(archive->messages_->model()->index(row, 0))
+                            .intersects(archive->messages_->viewport()->rect());
+                    }
+                }
+                return false;
+            };
+            const auto original_theme = desktop_ui::design::active_theme_variant();
+            search_actions.set_dark = [this, archive, original_theme](bool dark) {
+                pending_variant_ =
+                    dark ? desktop_ui::design::ThemeVariant::Night : desktop_ui::design::ThemeVariant::Classic;
+                pending_dark_theme_ = dark;
+                apply_pending_theme();
+                archive->pending_variant_ = pending_variant_;
+                archive->pending_dark_theme_ = dark;
+                archive->apply_pending_theme();
+                qApp->processEvents();
+            };
+            desktop_ui::verify_archive_search_ui(search_actions);
+            pending_variant_ = original_theme;
+            pending_dark_theme_ = original_theme == desktop_ui::design::ThemeVariant::Night ||
+                                  original_theme == desktop_ui::design::ThemeVariant::Tinted;
+            apply_pending_theme();
+            archive->pending_variant_ = pending_variant_;
+            archive->pending_dark_theme_ = pending_dark_theme_;
+            archive->apply_pending_theme();
+            std::cout << "[ok] real archive search UI: scoped pages, cold navigation, retry and cancellation\n";
             archive->close();
             store_.set_selected_conversation("conv_alice_bob");
             conversation_->setText("conv_alice_bob");
@@ -41757,6 +41911,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(save_cache() && QFileInfo(qstr(active_cache_file_)).size() > 0,
                     "The account owner did not persist the shared model");
             open_archive(true);
+            archive->begin_archive_search();
+            archive->chat_filter_->setText("archive-ui-slow");
+            wait([&] { return archive->archive_search_->pending() > 0; },
+                 "The old account archive query did not start before replacement");
             user_->setText("bob");
             password_->setText("bob_pw");
             connect_for_direct_workflow_smoke();
@@ -41766,17 +41924,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(!archive, "Account replacement retained the old private archive object");
             open_archive(true);
             const auto bob_archive = QPointer<DesktopWindow>(archive_window_);
-            require(bob_archive && bob_archive->store_.current_user_id() == "u_bob",
-                    "The replacement account could not own its own archive");
+            require(bob_archive && bob_archive->store_.current_user_id() == "u_bob" &&
+                        bob_archive->archive_search_->state().query.isEmpty() &&
+                        bob_archive->archive_search_->state().results.empty() &&
+                        bob_archive->chat_filter_->text().isEmpty(),
+                    "The replacement account inherited an old archive query or could not own its archive");
             finish_local_sign_out();
-            require(!archive_window_ && !bob_archive->isVisible() && bob_archive->shutting_down_ &&
-                        !bob_archive->client_ && bob_archive->store_.current_user_id().empty(),
+            require(!archive_window_ && !bob_archive->isVisible() && bob_archive->shutting_down_ && !bob_archive->client_ &&
+                        bob_archive->store_.current_user_id().empty(),
                     "Sign-out left an operable old account view");
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             require(!bob_archive, "Sign-out retained the old private archive object");
-            std::cout
-                << "[ok] real archive windows: reuse, independent selection, shared send/push, pending-close ACK, "
-                   "primary connection, durable cache and sign-out invalidation\n";
+            std::cout << "[ok] real archive windows: reuse, independent selection, shared send/push, pending-close ACK, "
+                         "primary connection, durable cache and sign-out invalidation\n";
             QApplication::exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Archive windows workflow failed: " << error.what() << '\n';
@@ -52635,10 +52795,34 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_conversation_list() {
+        synchronize_archive_header();
         refresh_archive_entries();
         sync_typing_scope(); typing_state_.removeExpired(desktop_ui::native_typing_now()); typing_sidebar_has_actions_=false;
         const auto typingTimers=qScopeGuard([this] { sync_typing_timers(); });
         const QSignalBlocker selection_guard(conversations_);
+        const QSignalBlocker scroll_guard(conversations_->verticalScrollBar());
+        const bool archive_searching = archive_header_active_ && archive_header_->searching();
+        const bool preserve_search = archive_searching && archive_search_->state().query == archive_rendered_query_;
+        const int saved_search_scroll = conversations_->verticalScrollBar()->value();
+        const auto* selected_search_item = preserve_search ? conversations_->currentItem() : nullptr;
+        const auto saved_search_peer = selected_search_item ? selected_search_item->data(Qt::UserRole).toString() : QString();
+        const auto saved_search_message = selected_search_item ? selected_search_item->data(ChatArchiveSearchMessageRole).toString() : QString();
+        const auto restore_search = qScopeGuard([this, archive_searching, preserve_search, saved_search_scroll,
+                                                saved_search_peer, saved_search_message] {
+            if (!archive_searching) { archive_rendered_query_.clear(); return; }
+            archive_rendered_query_ = archive_search_->state().query;
+            if (preserve_search && !saved_search_message.isEmpty()) {
+                for (int row = 0; row < conversations_->count(); ++row) {
+                    auto* item = conversations_->item(row);
+                    if (item->data(Qt::UserRole).toString() == saved_search_peer &&
+                        item->data(ChatArchiveSearchMessageRole).toString() == saved_search_message) {
+                        conversations_->setCurrentRow(row);
+                        break;
+                    }
+                }
+            }
+            conversations_->verticalScrollBar()->setValue(preserve_search ? saved_search_scroll : 0);
+        });
         refresh_custom_folder_tabs();
         conversations_->clear();
         conversations_->setStatus({});
@@ -52664,6 +52848,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             banner->heightChanged=[index,list](int height) { if(!list || !index.isValid()) return; auto* item=list->item(index.row()); if(item && item->data(ChatBirthdaySuggestionRole).toBool() && item->sizeHint().height()!=height) item->setSizeHint(QSize(260,height)); };
             QObject::connect(banner,&QPushButton::clicked,this,[this] { show_suggest_birthday_dialog({}, {},true,true); });
             QObject::connect(banner->closeButton,&QToolButton::clicked,this,[this,birthdayKey] { QSettings().setValue(birthdayKey+"/dismissed",true); QTimer::singleShot(0,this,[this] { render_conversation_list(); }); });
+        }
+        if (archive_searching && !filter.empty()) {
+            render_archive_message_results();
+            return;
         }
         for (const auto& conversation : store_.filtered_conversations(filter)) {
             if (!conversation_matches_sidebar_folder(conversation)) continue;
@@ -52712,8 +52900,160 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (conversation.conversation_id == selected) selected_row = row;
             ++row;
         }
+        if (archive_header_active_ && archive_header_->searching()) {
+            render_archive_message_results();
+        }
         if (selected_row >= 0) {
             conversations_->setCurrentRow(selected_row);
+        }
+    }
+
+    desktop_ui::ArchiveSearchContext archive_search_context() const {
+        if (shutting_down_ || !logged_in_ || local_desktop_locked_) {
+            return {};
+        }
+        return {client_, store_.current_user_id(), store_.account_scope(), session_generation_};
+    }
+
+    void refresh_archive_search_views() {
+        if (account_owner_) {
+            account_owner_->refresh_archive_search_views();
+            return;
+        }
+        for (auto* view : {this, archive_window_.data()}) {
+            if (view && view->archive_search_ && view->archive_header_active_ && view->archive_header_->searching()) {
+                view->archive_search_->refresh();
+            }
+        }
+    }
+
+    void schedule_archive_search_render() {
+        if (shutting_down_ || archive_search_render_pending_) {
+            return;
+        }
+        archive_search_render_pending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            archive_search_render_pending_ = false;
+            if (!shutting_down_) {
+                render_conversation_list();
+            }
+        });
+    }
+
+    void synchronize_archive_header() {
+        if (!archive_header_ || !normal_sidebar_header_) {
+            return;
+        }
+        const bool active = logged_in_ && sidebar_folder_ == SidebarFolder::Archived && selected_native_folder_.isEmpty();
+        if (active && archive_search_) {
+            archive_search_->synchronize();
+        }
+        if (active != archive_header_active_) {
+            archive_header_active_ = active;
+            const QSignalBlocker block(chat_filter_);
+            chat_filter_->clear();
+            archive_header_->set_searching(false);
+            if (active) {
+                normal_sidebar_search_layout_->removeWidget(chat_filter_);
+                archive_header_->set_search_field(chat_filter_);
+                normal_sidebar_header_->hide();
+                archive_header_->show();
+            } else {
+                if (archive_search_) {
+                    archive_search_->cancel();
+                }
+                archive_header_->set_search_field(nullptr);
+                normal_sidebar_search_layout_->insertWidget(1, chat_filter_, 1);
+                chat_filter_->show();
+                archive_header_->hide();
+                normal_sidebar_header_->show();
+            }
+        }
+        if (active) {
+            QVector<desktop_assets::UnreadBadgeItem> items;
+            for (const auto& peer : store_.conversation_view()) {
+                if (!peer.archived) {
+                    items.push_back({quint64(peer.unread_count), peer.muted_until_ms, false});
+                }
+            }
+            QSettings preferences;
+            archive_header_->set_unread(desktop_assets::unread_badge_state(
+                items, preferences.value("notifications/Include muted chats in unread count", true).toBool(),
+                preferences.value("notifications/Count unread messages", true).toBool(),
+                QDateTime::currentMSecsSinceEpoch()));
+        }
+    }
+
+    void begin_archive_search() {
+        if (!archive_header_active_ || !archive_search_) {
+            return;
+        }
+        archive_search_->synchronize();
+        archive_header_->set_searching(true);
+        archive_search_->set_query(chat_filter_->text());
+        chat_filter_->setFocus();
+    }
+
+    void show_archive_header_menu() {
+        if (!archive_header_active_) {
+            return;
+        }
+        const auto context = archive_search_context();
+        const auto current = [this, context] { return context == archive_search_context() && archive_header_active_; };
+        QMenu menu(this);
+        menu.setObjectName("archiveHeaderMenu");
+        configure_telegram_menu(&menu);
+        auto* search = menu.addAction(line_icon("search", 24, native_settings_muted_ink()), "Search", [this, current] {
+            if (current()) {
+                begin_archive_search();
+            }
+        });
+        search->setObjectName("archiveHeaderSearch");
+        menu.addSeparator();
+        auto* settings = menu.addAction("Archive Settings", [this, current] {
+            if (current()) {
+                show_archive_settings_dialog();
+            }
+        });
+        settings->setObjectName("archiveHeaderSettings");
+        auto* hint = menu.addAction("How does it work?", [this, current] {
+            if (current()) {
+                show_archive_hint();
+            }
+        });
+        hint->setObjectName("archiveHeaderHint");
+        menu.exec(archive_header_->mapToGlobal(QPoint(archive_header_->width() - 6, 45)));
+    }
+
+    void render_archive_message_results() {
+        const auto& state = archive_search_->state();
+        for (const auto& result : state.results) {
+            const auto* peer = loaded_info_conversation(result.conversation_id);
+            if (!peer || !peer->archived) {
+                continue;
+            }
+            auto* item = new QListWidgetItem();
+            item->setSizeHint(QSize(tdstyle::kColumnMinimalWidthLeft, tdstyle::kDialogsRowHeight));
+            item->setData(Qt::UserRole, qstr(result.conversation_id));
+            item->setData(ChatArchiveSearchMessageRole, qstr(result.message_id));
+            item->setData(ChatTitleRole, peer_display_title(*peer));
+            item->setData(ChatSnippetRole, qstr(result.snippet));
+            item->setData(ChatTimeRole,
+                          QDateTime::fromMSecsSinceEpoch(result.created_at_ms).toLocalTime().toString("MMM d"));
+            item->setData(ChatAvatarSeedRole, qstr(peer_avatar_seed(*peer)));
+            item->setData(Qt::AccessibleTextRole, peer_display_title(*peer) + "\n" + qstr(result.snippet));
+            conversations_->addItem(item);
+        }
+        if (!state.error.isEmpty() && state.error != archive_search_error_shown_) {
+            archive_search_error_shown_ = state.error;
+            show_native_toast(state.error);
+        } else if (state.error.isEmpty()) {
+            archive_search_error_shown_.clear();
+        }
+        if (!conversations_->count() && !state.query.isEmpty()) {
+            conversations_->setStatus(state.loading            ? QString("Searching...")
+                                      : !state.error.isEmpty() ? QString("Press Enter to retry.")
+                                                               : QString("No results"));
         }
     }
 
@@ -52760,6 +53100,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         archive_window_.clear();
         view->archive_window_open_ = false;
         view->shutting_down_ = true;
+        if (view->archive_search_) view->archive_search_->cancel();
         ++view->session_generation_;
         view->finish_voice_capture(false);
         view->stop_voice_playback();
@@ -52794,6 +53135,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         archive_window_->showNormal();
         archive_window_->raise();
         archive_window_->activateWindow();
+        if (archive_window_->archive_header_->searching()) {
+            archive_window_->archive_search_->set_query(archive_window_->chat_filter_->text());
+        }
     }
 
     void set_sidebar_folder(SidebarFolder folder) {
@@ -58089,6 +58433,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 store_.apply_conversation_flags(
                     conversation_id, next_pinned, next_archived, next_muted_until_ms);
+                refresh_archive_search_views();
                 save_cache();
                 render_store();
                 statusBar()->showMessage("Chat state updated");
@@ -58798,6 +59143,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QJsonObject native_shortcut_strings_;
     QVector<QPointer<QAction>> native_shortcut_actions_;
     Args args_;
+    QPointer<desktop_ui::NativeArchiveHeader> archive_header_;
+    QPointer<desktop_ui::ArchiveSearchController> archive_search_;
+    QWidget* normal_sidebar_header_ = nullptr;
+    QHBoxLayout* normal_sidebar_search_layout_ = nullptr;
+    bool archive_header_active_ = false;
+    bool archive_search_render_pending_ = false;
+    QString archive_search_error_shown_;
+    QString archive_rendered_query_;
     QPointer<DesktopWindow> account_owner_;
     QPointer<DesktopWindow> archive_window_;
     bool archive_window_open_ = false;

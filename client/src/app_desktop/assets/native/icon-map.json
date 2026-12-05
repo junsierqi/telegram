@@ -268,5 +268,6 @@
   "viewer_title_restore": "mediaview/title_viewer_button_restore",
   "viewer_title_restore_shadow": "mediaview/title_viewer_shadow_restore",
   "viewer_shadow_top": "mediaview/shadow_top",
-  "viewer_shadow_bottom": "mediaview/shadow_bottom"
+  "viewer_shadow_bottom": "mediaview/shadow_bottom",
+  "new_window": "menu/new_window"
 }

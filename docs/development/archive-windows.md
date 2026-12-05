@@ -18,4 +18,19 @@ This increment covers the active account. Pinned Telegram Desktop 7.4.4 retains 
 
 The existing `message_search_request` accepts optional `archived_only`. Absent or false preserves global/conversation search behavior. True restricts the authenticated user's archive membership before pagination, alongside existing conversation visibility, per-user hidden history, deleted-message and scheduled-message exclusion. Nonboolean values return `invalid_input_payload`; archive membership never grants access to another user's private peer. Existing response fields and result order/offset semantics are unchanged. Only a successful archive-scoped response additionally confirms `archived_only: true`, using a typed response subclass; legacy unfiltered responses retain their original shape.
 
-`client_core` preserves the existing `search_messages` API and adds the named `search_archived_messages` operation. Providers without that capability return `unsupported_provider`; the project SDK sends the optional true field and retains the legacy payload for old callers. Missing, false or mistyped scope confirmation produces an empty failed `archive_search_unavailable` result, preventing an older server that ignores the optional filter from silently returning global results. The owned portable probe and Python validator exercise real TCP, different actors, pagination and independent service-process/SQLite restart. This contract is a prerequisite for native inline archive header/search integration, which remains required immediately next; it does not establish completed search UI or whole-page parity.
+`client_core` preserves the existing `search_messages` API and adds the named `search_archived_messages` operation. Providers without that capability return `unsupported_provider`; the project SDK sends the optional true field and retains the legacy payload for old callers. Missing, false or mistyped scope confirmation produces an empty failed `archive_search_unavailable` result, preventing an older server that ignores the optional filter from silently returning global results. The owned portable probe and Python validator exercise real TCP, different actors, pagination and independent service-process/SQLite restart. This contract backs the native inline archive header/search integration below; it does not establish whole-client UI or service acceptance.
+
+## Native archive header and inline search
+
+The main archive has a Back button; a separate archive root does not. The three-dot
+header menu offers Search, Archive Settings and How does it work. Search reuses the
+sidebar input and renders scoped message pages inline. Archive-scoped search excludes the local peer-filter section, matching
+`SearchState::filterChatsList()` in the pinned source. One Escape clears the query;
+a second Escape restores the title. The archive row also exposes Open in New Window
+using the unchanged 7.4.4 native mask at all three asset scales.
+
+`validate_archive_windows.py` exercises this path over owned TCP/SQLite data,
+including a cold history target, paging, transient failure retry, query replacement
+and rejection of a response without confirmed archive scope. Theme captures remain
+review evidence, not a claim of whole-client pixel parity. Inactive-account retention,
+lock presentation and overall desktop acceptance remain separate open work.

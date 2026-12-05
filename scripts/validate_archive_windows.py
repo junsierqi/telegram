@@ -19,7 +19,7 @@ sys.path.insert(0, str(REPO))
 from scripts.validate_connection_resume import Peer, send
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
-from server.server.state import InMemoryState
+from server.server.state import ConversationRecord, InMemoryState
 
 
 def main() -> int:
@@ -35,7 +35,27 @@ def main() -> int:
     evidence.mkdir(parents=True, exist_ok=False)
     database = evidence / "service.sqlite3"
     app = ServerApplication(db_file=str(database))
+    # These are input records; the desktop still uses production search/history APIs.
+    tokens = "archive-ui-token archive-ui-retry archive-ui-slow archive-ui-unconfirmed"
+    for identifier, archived in (("archive_ui_outside", False), ("archive_ui_peer", True)):
+        app.state.conversations[identifier] = ConversationRecord(
+            conversation_id=identifier,
+            participant_user_ids=["u_alice", "u_bob"],
+            title="Archived search" if archived else "Outside archive",
+            peer_kind="group",
+            roles={"u_alice": "owner", "u_bob": "member"},
+            messages=[{
+                "message_id": f"archive_ui_{index:03}" if archived else f"outside_{index:03}",
+                "sender_user_id": "u_bob",
+                "text": (tokens if index < 25 else "Older conversation history") + f" {index:03}",
+                "created_at_ms": 1700000000000 + index * 1000,
+            } for index in range(90)],
+        )
+        if archived:
+            app.state.archived_conversations.setdefault("u_alice", set()).add(identifier)
     dispatch = app.dispatch
+    search_events: list[str] = []
+    retry_failed = threading.Event()
     delayed = threading.Event()
 
     def delayed_dispatch(message, *, business_replies=None):
@@ -43,6 +63,20 @@ def main() -> int:
         if message.get("payload", {}).get("text") == "archive-window-pending-close":
             delayed.set()
             time.sleep(0.35)
+        payload = message.get("payload", {})
+        if payload.get("archived_only") is True:
+            query = payload.get("query", "")
+            search_events.append(query)
+            if query == "archive-ui-slow":
+                time.sleep(0.4)
+            elif query == "archive-ui-retry" and not retry_failed.is_set():
+                retry_failed.set()
+                # Negative fixture: preserve the actual envelope and surface a failed RPC.
+                response = dict(response)
+                response["type"] = "error"
+                response["payload"] = {"code": "TEMPORARY_UNAVAILABLE", "message": "Retry archive search"}
+            elif query == "archive-ui-unconfirmed":
+                response["payload"].pop("archived_only", None)
         return response
 
     server = ThreadedControlPlaneServer(("127.0.0.1", 0), app)
@@ -102,11 +136,16 @@ def main() -> int:
     match = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", log)
     assert match and match.group(1) == match.group(2) == args.expected_qt_version
     assert "[ok] real archive windows:" in log
+    assert "[ok] real archive search UI:" in log
+    assert search_events.count("archive-ui-retry") == 2
+    assert "archive-ui-unconfirmed" in search_events and "archive-ui-slow" in search_events
     restored = InMemoryState(db_file=str(database), seed_defaults=False)
     expected = ("archive-window-pending-close", "archive-window-remote-push", "archive-window-primary-continues")
     counts = Counter(row["text"] for row in restored.conversations["conv_alice_bob"].messages)
     assert all(counts[text] == 1 for text in expected), {text: counts[text] for text in expected}
-    for name in ("real-archive-window.png", "real-archive-primary.png"):
+    for name in ("real-archive-window.png", "real-archive-primary.png",
+                 "archive-search-cold-light.png", "archive-search-cold-dark.png",
+                 "archive-search-empty.png", "archive-search-error.png", "archive-header-restored.png"):
         assert (evidence / name).stat().st_size > 1000
     (evidence / "result.json").write_text(json.dumps({
         "return_code": result.returncode,
@@ -114,6 +153,7 @@ def main() -> int:
         "persisted_messages": {text: counts[text] for text in expected},
         "delayed_ack": delayed.is_set(),
         "remote_push": received.is_set(),
+        "archive_queries": search_events,
         "boundary": "Active-account archive increment; inactive-account and lock-layer native parity remain open",
     }, indent=2) + "\n", encoding="utf-8")
     print("[ok] Native archive window lifecycle, real shared-provider messaging and independent SQLite reload")

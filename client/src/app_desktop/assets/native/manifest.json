@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 788,
+  "asset_count": 791,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -14858,6 +14858,60 @@
       "source_evidence": "media/view/media_view.style navigation24px, title44x32px; original shadow layers retained.",
       "handling_decision": "Original PNG bytes/canvas/alpha unchanged; left navigation mirrors the original right mask at paint time.",
       "implementation_target": "client/src/app_desktop/assets/native/icons/mediaview/title_viewer_shadow_restore@3x.png"
+    },
+    {
+      "path": "icons/menu/new_window.png",
+      "sha256": "61f29e2a31db3d7490d368e1f4311e0e202448da059450cea52fccd8887896b9",
+      "bytes": 549,
+      "pixel_size": [
+        24,
+        24
+      ],
+      "scale": 1,
+      "source": "Telegram/Resources/icons/menu/new_window.png",
+      "id": "A-native-icons-menu-new-window-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "Telegram Desktop bf4f714036f21c750d535dab199c811b3f9bfdd4 Telegram/Resources/icons/menu/new_window.png",
+      "handling_decision": "Reuse exact pinned grayscale coverage mask at native scale; tint through the existing runtime icon renderer.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/new_window.png"
+    },
+    {
+      "path": "icons/menu/new_window@2x.png",
+      "sha256": "c34beb8bdf6b40c22c3c0ffe2abf27e2d0fb0628404ea7b81f1f6531f2afc522",
+      "bytes": 864,
+      "pixel_size": [
+        48,
+        48
+      ],
+      "scale": 2,
+      "source": "Telegram/Resources/icons/menu/new_window@2x.png",
+      "id": "A-native-icons-menu-new-window-2x-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "Telegram Desktop bf4f714036f21c750d535dab199c811b3f9bfdd4 Telegram/Resources/icons/menu/new_window@2x.png",
+      "handling_decision": "Reuse exact pinned grayscale coverage mask at native scale; tint through the existing runtime icon renderer.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/new_window@2x.png"
+    },
+    {
+      "path": "icons/menu/new_window@3x.png",
+      "sha256": "b4b5c6572d2d0002e1bf2b3cf91bf84ea6cbf439615e4c9e33965f6970944fa7",
+      "bytes": 1284,
+      "pixel_size": [
+        72,
+        72
+      ],
+      "scale": 3,
+      "source": "Telegram/Resources/icons/menu/new_window@3x.png",
+      "id": "A-native-icons-menu-new-window-3x-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "Telegram Desktop bf4f714036f21c750d535dab199c811b3f9bfdd4 Telegram/Resources/icons/menu/new_window@3x.png",
+      "handling_decision": "Reuse exact pinned grayscale coverage mask at native scale; tint through the existing runtime icon renderer.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/menu/new_window@3x.png"
     }
   ],
   "missing_variants": [],
