@@ -1,6 +1,7 @@
 #include "app_desktop/tests/retained_accounts_smoke.h"
 
 #include "app_desktop/accounts/account_registry.h"
+#include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_local_passcode.h"
 
 #include <QAction>
@@ -18,7 +19,9 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QPointer>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QStatusBar>
 #include <QThread>
 #include <QWidget>
@@ -106,6 +109,17 @@ const chat::Conversation* conversation(const chat::ChatStore& store, const std::
         }
     }
     return nullptr;
+}
+
+std::string read_marker(const std::shared_ptr<AccountRuntime>& runtime, const std::string& peer_id) {
+    if (const auto* peer = conversation(runtime->session()->store(), peer_id)) {
+        for (const auto& marker : peer->read_markers) {
+            if (marker.user_id == runtime->session()->authentication().user_id) {
+                return marker.last_read_message_id;
+            }
+        }
+    }
+    return {};
 }
 } // namespace
 
@@ -276,6 +290,21 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     require(before, "Inactive Alice shared conversation missing");
     const auto unread = before->unread_count;
     actions.select_peer("conv_alice_bob");
+    if (scenario.startsWith("auto-read")) {
+        std::string seed;
+        for (const auto& message : conversation(bob->session()->store(), "conv_alice_bob")->messages) {
+            if (!message.scheduled && !message.deleted && message.sender_user_id == "u_alice") {
+                seed = message.message_id;
+            }
+        }
+        require(!seed.empty(), "The automatic-read baseline has no incoming Bob message");
+        actions.focus();
+        actions.select_peer("conv_alice_bob");
+        require(wait_for([&] {
+            return actions.host->isActiveWindow() && bob->reads_idle()
+                && read_marker(bob, "conv_alice_bob") == seed;
+        }), "Actually visible Bob history did not reach its real automatic read acknowledgement");
+    }
     if (scenario == "badge") {
         const auto* selected = conversation(actions.store(), "conv_alice_bob");
         require(selected && !selected->last_message_id.empty(), "Badge setup has no canonical Bob read target");
@@ -306,6 +335,173 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario.startsWith("auto-read")) {
+        const auto wait_ack = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& target) {
+            require(wait_for([&] {
+                return runtime->reads_idle() && read_marker(runtime, "conv_alice_bob") == target;
+            }), "Automatic visible read did not settle its owning canonical session");
+        };
+        if (scenario == "auto-read-visibility") {
+            const auto unseen = [&](const std::string& target) {
+                require(wait_for([&] {
+                    const auto* peer = conversation(bob->session()->store(), "conv_alice_bob");
+                    return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                        return message.message_id == target;
+                    });
+                }), "The actual unseen ordinary message did not arrive");
+                QElapsedTimer settle;
+                settle.start();
+                wait_for([&] { return settle.elapsed() >= 350; }, 700);
+                require(bob->reads_idle() && read_marker(bob, "conv_alice_bob") != target,
+                        "A hidden, scrolled, minimized, locked or scheduled view acknowledged unseen history");
+            };
+            const auto send = [&](const std::string& text) {
+                const auto result = alice_provider->send_message("conv_alice_bob", text);
+                require(result.ok, "The owned visibility sender could not deliver an actual message");
+                return result.message_id;
+            };
+            mark("runtime-auto-hidden-arm");
+            actions.host->hide();
+            qApp->processEvents();
+            std::string hidden;
+            for (int index = 0; index < 45; ++index) {
+                hidden = send("Runtime hidden ordinary " + std::to_string(index));
+                // Exercise the real limiter at its supported sustained rate.
+                QThread::msleep(220);
+                qApp->processEvents();
+            }
+            unseen(hidden);
+            mark("runtime-auto-hidden-release");
+            actions.focus();
+            actions.select_peer("conv_alice_bob");
+            actions.timeline()->scrollToBottom();
+            wait_ack(bob, hidden);
+
+            auto* scroll = actions.timeline()->verticalScrollBar();
+            require(wait_for([&] { return scroll->maximum() > 0; }), "The old-history fixture did not overflow");
+            scroll->setValue(0);
+            qApp->processEvents();
+            mark("runtime-auto-scroll-arm");
+            const auto scrolled = send("Runtime scrolled ordinary unread");
+            unseen(scrolled);
+            require(scroll->value() < scroll->maximum() - 2, "Incoming data unexpectedly moved old-history scrolling");
+            mark("runtime-auto-scroll-release");
+            actions.timeline()->scrollToBottom();
+            wait_ack(bob, scrolled);
+
+            mark("runtime-auto-minimized-arm");
+            actions.host->showMinimized();
+            require(wait_for([&] { return actions.host->isMinimized(); }), "The actual window did not minimize");
+            const auto minimized = send("Runtime minimized ordinary unread");
+            unseen(minimized);
+            mark("runtime-auto-minimized-release");
+            actions.focus();
+            actions.select_peer("conv_alice_bob");
+            actions.timeline()->scrollToBottom();
+            wait_ack(bob, minimized);
+
+            actions.lock_fixture();
+            require(wait_for([&] { return actions.locked(); }), "The actual local lock did not activate");
+            mark("runtime-auto-locked-arm");
+            const auto locked = send("Runtime locked ordinary unread");
+            unseen(locked);
+            auto* password = actions.host->findChild<QLineEdit*>("localUnlockPasscode");
+            auto* submit = actions.host->findChild<QPushButton*>("localUnlockSubmit");
+            require(password && submit && password->isVisible(), "The actual local unlock form is unavailable");
+            mark("runtime-auto-locked-release");
+            password->setText("Owned-runtime-154");
+            submit->click();
+            require(wait_for([&] { return !actions.locked(); }), "The actual local passcode did not unlock");
+            actions.focus();
+            actions.select_peer("conv_alice_bob");
+            actions.timeline()->scrollToBottom();
+            wait_ack(bob, locked);
+
+            const auto scheduled_id = config["scheduled_message_id"].toString();
+            auto* scheduled = actions.host->findChild<QToolButton*>("composerScheduled");
+            require(!scheduled_id.isEmpty() && scheduled
+                        && wait_for([&] { return scheduled->isVisible(); }),
+                    "The owned scheduled-history entry is unavailable");
+            scheduled->click();
+            require(wait_for([&] {
+                auto* model = actions.timeline()->model();
+                return !model->match(model->index(0, 0), BubbleMessageModel::MessageIdRole,
+                                     scheduled_id, 1, Qt::MatchExactly).isEmpty();
+            }), "The actual scheduled pane did not show its owned entry");
+            mark("runtime-auto-scheduled-arm");
+            const auto queued = send("Runtime scheduled-view ordinary unread");
+            unseen(queued);
+            mark("runtime-auto-scheduled-release");
+            actions.leave_scheduled();
+            actions.focus();
+            actions.timeline()->scrollToBottom();
+            wait_ack(bob, queued);
+            capture("runtime-after-auto-read-visibility");
+        } else {
+            click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                    "The actual automatic-read account did not activate");
+            actions.focus();
+            const auto* target = conversation(alice->session()->store(), "conv_alice_bob");
+            require(target && target->unread_count == unread + 1, "The unseen automatic-read target was cleared early");
+            const auto target_id = target->last_message_id;
+            mark("runtime-auto-read-arm");
+            QPointer<QWidget> archive;
+            if (scenario == "auto-read-archive") {
+                archive = actions.open_archive_peer("conv_alice_bob");
+                require(archive && wait_for([&] { return archive->isVisible() && archive->isActiveWindow(); }),
+                        "The actual Archive window did not become readable");
+            } else {
+                actions.select_peer("conv_alice_bob");
+                actions.timeline()->scrollToBottom();
+            }
+            if (scenario == "auto-read-switch") {
+                require(wait_for([&] { return QFile::exists(folder.filePath("runtime-auto-reply-held")); }),
+                        "The automatic read did not reach its actual persisted reply");
+                actions.select_peer("runtime_private_alice");
+                click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+                require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+                        "The actual account did not switch while a visible read was pending");
+                actions.focus();
+                actions.select_peer("conv_alice_bob");
+                actions.set_text("Runtime unread after automatic read");
+                actions.send();
+                require(wait_for([&] {
+                    const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+                    return peer && peer->unread_count == 1 && std::any_of(peer->messages.begin(), peer->messages.end(),
+                        [](const auto& message) { return message.text == "Runtime unread after automatic read"; });
+                }), "The inactive account did not receive the actual newer unread before the old reply");
+                mark("runtime-auto-reply-release");
+                wait_ack(alice, target_id);
+                require(conversation(alice->session()->store(), "conv_alice_bob")->unread_count == 1
+                            && actions.user() == "u_bob" && actions.client() == bob_provider,
+                        "Old automatic read completion erased newer unread or changed the visible account");
+                capture("runtime-after-auto-read-switch");
+            } else {
+                wait_ack(alice, target_id);
+                require(conversation(alice->session()->store(), "conv_alice_bob")->unread_count == 0,
+                        "Actual visible automatic read did not clear the acknowledged ordinary inbox");
+                if (scenario == "auto-read-retry") {
+                    require(QFile::exists(folder.filePath("runtime-auto-read-failed")),
+                            "The actual durable write failure was not exercised");
+                }
+                if (scenario == "auto-read-archive") {
+                    require(archive && archive->isVisible(), "Archive closed before read acceptance");
+                    require(archive->grab().save(folder.filePath("runtime-after-auto-read-archive.png")),
+                            "The actual Archive read image could not be retained");
+                    archive->close();
+                    require(wait_for([&] { return !archive || !archive->isVisible(); }), "Archive did not close");
+                    actions.focus();
+                } else {
+                    capture(QStringLiteral("runtime-after-") + scenario);
+                }
+                actions.select_peer("runtime_private_alice");
+                click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+                require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+                        "The automatic read replaced the retained Bob provider on return");
+            }
+        }
+    }
     if (scenario == "remote-read") {
         mark("runtime-other-read-arm");
         require(wait_for([&] {

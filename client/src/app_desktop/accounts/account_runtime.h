@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_desktop/accounts/authentication_controller.h"
+#include "sync/read_acknowledgement_queue.h"
 
 #include <QHash>
 #include <QObject>
@@ -9,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include <vector>
+
+class QTimer;
 
 namespace telegram_like::client::app_desktop {
 
@@ -34,6 +37,7 @@ public:
     AccountRuntimeView view;
     const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
     bool drafts_idle() const noexcept { return !draft_worker_active_ && pending_drafts_.isEmpty(); }
+    bool reads_idle() const { return !read_worker_active_ && !reads_.has_pending(); }
 
 private:
     friend class AccountRuntimes;
@@ -48,6 +52,9 @@ private:
     QHash<QString, backend::ConversationDraft> desired_drafts_;
     QHash<QString, backend::ConversationDraft> pending_drafts_;
     bool draft_worker_active_ = false;
+    sync::ReadAcknowledgementQueue reads_;
+    bool read_worker_active_ = false;
+    QTimer* read_retry_timer_ = nullptr;
 };
 
 struct RetainedAccountUi {
@@ -65,6 +72,7 @@ public:
     std::function<void(std::shared_ptr<AccountRuntime>, const std::string&, const std::string&)> push;
     std::function<void(const QString&, AccountRetirement)> retired;
     std::function<void(std::shared_ptr<AccountRuntime>)> draft_error;
+    std::function<void(std::shared_ptr<AccountRuntime>)> read_settled;
 
     std::shared_ptr<AccountRuntime> adopt(const QString& key, const AccountActivation& activation,
         chat::ChatStore canonical_view, std::unique_ptr<PreparedAccountSession>& prepared);
@@ -78,6 +86,8 @@ public:
     void clear(AccountRetirement reason = AccountRetirement::Shutdown);
     bool queue_drafts(const std::shared_ptr<backend::ChatBackend>& provider,
                       const QHash<QString, backend::ConversationDraft>& drafts);
+    bool queue_read(const std::shared_ptr<backend::ChatBackend>& provider,
+                    const std::string& conversation_id, const std::string& message_id);
     bool prepare_activation(const QString& key, RetainedAccountUi ui);
     void cancel_activation();
     bool activating() const noexcept { return activating_; }
@@ -86,6 +96,7 @@ private:
     void receive(const std::shared_ptr<AccountRuntime>& runtime,
                  const std::string& type, const std::string& envelope);
     void drain_drafts(const std::shared_ptr<AccountRuntime>& runtime);
+    void drain_reads(const std::shared_ptr<AccountRuntime>& runtime);
     void continue_activation(const QString& key, RetainedAccountUi ui);
     QHash<QString, std::shared_ptr<AccountRuntime>> accounts_;
     QString active_;

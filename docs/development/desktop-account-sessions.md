@@ -253,3 +253,18 @@ read/new-message replies, portable SDK/Core and TCP/SQLite tests, plus independe
 actual/index full regression remain the acceptance gate. OS notifications/calls,
 other desktop functionality/full-page UI and service/provider completeness,
 native mobile3 and Wallet4 remain open.
+
+## Visible-history read ownership
+
+Each retained AccountRuntime owns a Qt-free ReadAcknowledgementQueue and a Qt
+worker/timer adapter. Main and Archive submit only actual visible ordinary
+history targets. AccountSession validates scope and authoritative unread state
+before settlement. Switching accounts does not transfer pending reads; retiring
+an account invalidates its callbacks. Repeated paints do not bypass backoff.
+Service persistence, not local selected-row suppression, establishes a read.
+
+Stale-context integration fixtures must isolate deliberately invalid UI scopes
+from the retained account graph. Keep the original view in the scope guard,
+mutate a detached copy, then move the original view back. Restoring a deep copy
+changes graph identity and can invalidate the retained runtime for later tests.
+The workflow checks the restored runtime and shared conversation graph.

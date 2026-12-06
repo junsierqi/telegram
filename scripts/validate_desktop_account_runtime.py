@@ -13,6 +13,7 @@ import threading
 import time
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -30,7 +31,9 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race", "logout", "inactive-revoke",
+    parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race",
+                        "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
+                        "auto-read-visibility", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -49,6 +52,16 @@ def main() -> int:
     )
     if args.case == "archive-old-send":
         app.state.archived_conversations.setdefault("u_alice", set()).add("runtime_private_alice")
+    scheduled_message_id = ""
+    if args.case == "auto-read-archive":
+        app.state.archived_conversations.setdefault("u_alice", set()).add("conv_alice_bob")
+        app.state.account_settings.setdefault("u_alice", {})["unarchive_policy"] = "none"
+    if args.case == "auto-read-visibility":
+        scheduled = app.chat_service.send_message(
+            conversation_id="conv_alice_bob", sender_user_id="u_bob",
+            text="Owned scheduled read exclusion", scheduled_at_ms=int(time.time() * 1000) + 86400000,
+        )
+        scheduled_message_id = scheduled.message_id
     app.state.users["u_bob"].email = "runtime-bob@example.test"
     app.state.save_runtime_state()
     dispatch = app.dispatch
@@ -63,10 +76,82 @@ def main() -> int:
     original_read_target = ""
     release_read_reply = threading.Event()
     fixture_credentials: set[str] = set()
+    read_operations: list[dict] = []
+    failure_proof: dict = {}
+    failure_claimed = False
+    failed_reads = 0
+    original_mark_read = app.chat_service.mark_read
+
+    def controlled_mark_read(*arguments, **options):
+        nonlocal failure_claimed, failed_reads
+        eligible = (args.case == "auto-read-retry" and phase == "prepare"
+                    and options.get("reader_user_id") == "u_alice"
+                    and options.get("conversation_id") == "conv_alice_bob"
+                    and (root / "runtime-auto-read-arm").exists())
+        with event_lock:
+            claimed = eligible and not failure_claimed
+            if claimed:
+                failure_claimed = True
+        if not claimed:
+            return original_mark_read(*arguments, **options)
+        peer = app.state.conversations["conv_alice_bob"]
+        before_markers = dict(peer.read_markers)
+        before = app.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+        thread = threading.get_ident()
+        save = app.state.save_runtime_state
+        triggered = False
+
+        def refuse_owned_write(*save_arguments, **save_options):
+            nonlocal triggered, failed_reads
+            if threading.get_ident() == thread and not triggered:
+                triggered = True
+                failed_reads += 1
+                raise OSError("Owned automatic-read durable-write interruption")
+            return save(*save_arguments, **save_options)
+
+        with patch.object(app.state, "save_runtime_state", refuse_owned_write):
+            try:
+                return original_mark_read(*arguments, **options)
+            finally:
+                if triggered:
+                    after = app.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+                    assert peer.read_markers == before_markers and before == after
+                    failure_proof.update({
+                        "before_marker": before.last_read_message_id, "after_marker": after.last_read_message_id,
+                        "before_count": before.unread_count, "after_count": after.unread_count,
+                        "before_version": before.version, "after_version": after.version,
+                    })
+                    (root / "runtime-auto-read-failed").write_text("ready", encoding="utf-8")
+
+    app.chat_service.mark_read = controlled_mark_read
 
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
+        blocked = [name for name in ("hidden", "scroll", "minimized", "locked", "scheduled")
+                   if (root / f"runtime-auto-{name}-arm").exists()
+                   and not (root / f"runtime-auto-{name}-release").exists()]
         response = dispatch(message, **options)
+        if message.get("type") == "message_read":
+            with event_lock:
+                read_operations.append({
+                    "actor": message.get("actor_user_id", ""),
+                    "conversation_id": message.get("payload", {}).get("conversation_id", ""),
+                    "message_id": message.get("payload", {}).get("message_id", ""),
+                    "success": response.get("type") == "message_read_update",
+                    "unseen_contexts": blocked,
+                })
+        if (args.case == "auto-read-switch" and phase == "prepare"
+                and message.get("type") == "message_read" and message.get("actor_user_id") == "u_alice"
+                and (root / "runtime-auto-read-arm").exists()
+                and not (root / "runtime-auto-reply-held").exists()):
+            assert response["type"] == "message_read_update" and response["unread_state"]["unread_count"] == 0
+            (root / "runtime-auto-reply-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-auto-reply-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native did not release the real automatic-read reply after account switch")
         if (message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime native Bob message"
                 and response.get("type") == "message_deliver"):
@@ -225,7 +310,8 @@ def main() -> int:
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect") else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
-                    json.dumps({"phase": phase, "case": args.case}), encoding="utf-8"
+                    json.dumps({"phase": phase, "case": args.case,
+                                "scheduled_message_id": scheduled_message_id}), encoding="utf-8"
                 )
                 result = subprocess.run(
                     [str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
@@ -269,6 +355,9 @@ def main() -> int:
             remote.join(timeout=6)
             server.shutdown()
             serving.join(timeout=5)
+            (root / "read-operations.json").write_text(json.dumps({
+                "operations": read_operations, "failed_reads": failed_reads, "failure_proof": failure_proof,
+            }, indent=2) + "\n", encoding="utf-8")
             (root / "operation-counts.json").write_text(
                 json.dumps(counts, indent=2) + "\n", encoding="utf-8"
             )
@@ -297,6 +386,40 @@ def main() -> int:
             newer = [message for peer in durable.state.conversations.values() for message in peer.messages
                      if message.get("text") == "Runtime unread after read request"]
             assert len(newer) == 1 and newer[0]["sender_user_id"] == "u_bob"
+    if args.case.startswith("auto-read"):
+        own_reads = [row for row in read_operations if row["actor"] == "u_alice"]
+        bob_reads = [row for row in read_operations if row["actor"] == "u_bob"]
+        assert bob_reads and all(row["success"] and not row["unseen_contexts"] for row in bob_reads)
+        alice_state = durable.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+        bob_state = durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob")
+        assert bob_state and bob_state.unread_count == 0
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        if args.case == "auto-read-visibility":
+            assert not own_reads and alice_state and alice_state.unread_count == 1
+            assert len(bob_reads) == 6, bob_reads
+            assert all((root / f"runtime-auto-{name}-arm").exists()
+                       and (root / f"runtime-auto-{name}-release").exists()
+                       for name in ("hidden", "scroll", "minimized", "locked", "scheduled"))
+            incoming = [row for row in durable.state.conversations["conv_alice_bob"].messages
+                        if row.get("text", "").startswith("Runtime hidden ordinary ")]
+            assert len(incoming) == 45 and all(row["sender_user_id"] == "u_alice" for row in incoming)
+        else:
+            assert own_reads and all(row["message_id"] == original_read_target for row in own_reads)
+            assert durable.state.conversations["conv_alice_bob"].read_markers["u_alice"] == original_read_target
+            assert alice_state and alice_state.unread_count == (1 if args.case == "auto-read-switch" else 0)
+            if args.case == "auto-read-archive":
+                assert "conv_alice_bob" in durable.state.archived_conversations.get("u_alice", set())
+            if args.case == "auto-read-retry":
+                assert failed_reads == 1 and len(own_reads) == 2 and not own_reads[0]["success"]
+                assert own_reads[1]["success"] and failure_proof["before_count"] == failure_proof["after_count"] == 1
+                assert failure_proof["before_marker"] == failure_proof["after_marker"]
+                assert failure_proof["before_version"] == failure_proof["after_version"]
+            else:
+                assert len(own_reads) == 1 and own_reads[0]["success"] and failed_reads == 0
+            if args.case == "auto-read-switch":
+                newer = [row for row in durable.state.conversations["conv_alice_bob"].messages
+                         if row.get("text") == "Runtime unread after automatic read"]
+                assert len(newer) == 1 and newer[0]["sender_user_id"] == "u_bob"
     if args.case == "badge":
         badge_messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                           if message.get("text") == "Runtime second badge message"]

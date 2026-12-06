@@ -91,7 +91,22 @@ with a competing membership worker, in addition to real TCP workflows.
 
 The aggregate badge fixture establishes Bob's seeded inbox baseline through the
 actual desktop read command and checks the durable marker/count independently.
-Opening a selected chat currently suppresses its local badge without persisting
-an automatic read; automatic visible-history acknowledgement remains a separate
-required desktop/service workflow. A foreign receipt must not erase that real
-server unread merely to satisfy a zero-total test expectation.
+Ordinary visible-history acknowledgements use a per-account portable queue.
+The desktop observes the latest incoming message only in an active visible
+ordinary Main or Archive timeline at its loaded bottom. Hidden, minimized,
+locked, scrolled older history and scheduled-message views cannot authorize a
+new read. Synthetic local badge fixtures cannot authorize a network request.
+
+The queue coalesces paints and targets, keeps one request in flight, retries
+transient failures with bounded backoff and rejects replies from forgotten
+conversation epochs. An already observed read may finish after switching away;
+its response settles only its owning account. The service owns the durable
+marker and unread count. Older authoritative responses cannot clear newer unread
+state. Pending queue intent is in memory; it is not a durable service receipt.
+
+The local loaded-tail guard excludes a known missing cached tail. The synced
+conversation descriptor has no separate remote history-head field, so this does
+not establish complete remote history coverage. No wire field is invented.
+Validation must check real request records and SQLite, including write rollback,
+retry and late replies. The separately retained intermittent configured animation
+preview failure remains open; this workflow does not claim to repair it.

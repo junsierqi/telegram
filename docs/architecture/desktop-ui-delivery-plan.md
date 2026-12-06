@@ -1010,3 +1010,20 @@ read/new-message replies, portable SDK/Core and TCP/SQLite tests, plus independe
 actual/index full regression remain the acceptance gate. OS notifications/calls,
 other desktop functionality/full-page UI and service/provider completeness,
 native mobile3 and Wallet4 remain open.
+
+## TASK-160: ordinary visible-history acknowledgement
+
+Implement the visible ordinary Main/Archive read workflow through client_core,
+the owning desktop account runtime and the existing Python durable read API.
+Reference: pinned Telegram Desktop 7.4.4 history read eligibility and coalescing.
+Acceptance requires actual-window requests and SQLite checks for ordinary reads,
+archive reads, retry after durable write failure, late replies after switching,
+and exclusion while hidden, minimized, locked, scrolled or viewing scheduled
+messages. Portable checks alone do not accept desktop wiring or full UI parity.
+The retained intermittent configured animation preview failure remains open.
+
+Full-page offscreen integration uses an explicit 1920x1080 logical desktop at
+DPR 1. Qt's default 800x800 offscreen screen activates the production narrow
+layout during asynchronous rendering and cannot validate a visible third
+column. Explicit narrow-window scenarios retain their own resize assertions.
+Native Windows interaction checks remain a separate acceptance surface.

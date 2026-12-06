@@ -1,17 +1,37 @@
 #include "app_desktop/accounts/account_runtime.h"
 
+#include "transport/json_value.h"
+
 #include <QPointer>
 #include <QTimer>
+#include <QVariant>
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <utility>
 
 namespace telegram_like::client::app_desktop {
+namespace {
+long long read_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+bool retryable_read_error(const std::string& code) {
+    return code != "bad_response" && code != "unsupported_provider" && code != "unknown_message_type"
+        && code != "unknown_message" && code != "unknown_conversation"
+        && code != "conversation_access_denied" && code != "invalid_session" && code != "stale_account";
+}
+} // namespace
 
 AccountRuntime::AccountRuntime(std::shared_ptr<accounts::AccountSession> session,
         AccountConnection connection, std::string identifier)
     : session_(std::move(session)), connection_(std::move(connection)),
-      identifier_(std::move(identifier)), events_(this) {}
+      identifier_(std::move(identifier)), events_(this) {
+    read_retry_timer_ = new QTimer(this);
+    read_retry_timer_->setSingleShot(true);
+    read_retry_timer_->setObjectName("accountReadRetry");
+}
 
 AccountRuntime::~AccountRuntime() {
     events_.invalidate();
@@ -25,6 +45,7 @@ AccountRuntimes::~AccountRuntimes() {
     push = {};
     retired = {};
     draft_error = {};
+    read_settled = {};
     clear();
 }
 
@@ -96,6 +117,12 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
     accounts_.insert(key, runtime);
     const QPointer<AccountRuntimes> owner(this);
     const std::weak_ptr<AccountRuntime> weak(runtime);
+    QObject::connect(runtime->read_retry_timer_, &QTimer::timeout, this, [owner, weak] {
+        if (const auto entry = weak.lock(); owner && entry
+                && owner->find(QString::fromStdString(entry->session()->key())) == entry) {
+            owner->drain_reads(entry);
+        }
+    });
     const auto forward = [owner, weak](const std::string& type, const std::string& envelope) {
         if (const auto entry = weak.lock(); owner && entry) {
             owner->receive(entry, type, envelope);
@@ -120,11 +147,31 @@ void AccountRuntimes::receive(const std::shared_ptr<AccountRuntime>& runtime,
     if (find(key) != runtime || !runtime->session()->accepts_push(type, envelope)) {
         return;
     }
+    const QPointer<AccountRuntimes> owner(this);
     const auto handler = push;
     if (handler) {
         handler(runtime, type, envelope);
     } else {
         runtime->session()->apply_background_push(type, envelope);
+    }
+    if (!owner || owner->find(key) != runtime) {
+        return;
+    }
+    if (type == "conversation_access_revoked" || type == "conversation_history_updated"
+            || type == "saved_messages_history_updated") {
+        transport::JsonValue value;
+        if (transport::JsonParser(envelope).parse(value) && value.is_object()) {
+            const auto* payload = transport::find_member(*value.as_object(), "payload");
+            const auto peer = payload && payload->is_object()
+                ? transport::string_or_empty(*payload->as_object(), "conversation_id") : std::string();
+            const auto& peers = runtime->session()->store().conversation_view();
+            if (!peer.empty() && std::none_of(peers.begin(), peers.end(), [&](const auto& current) {
+                    return current.conversation_id == peer;
+                })) {
+                runtime->reads_.forget(peer);
+                owner->drain_reads(runtime);
+            }
+        }
     }
 }
 
@@ -151,6 +198,9 @@ void AccountRuntimes::erase(const QString& key, AccountRetirement reason) {
         return;
     }
     runtime->events_.invalidate();
+    runtime->read_retry_timer_->stop();
+    runtime->reads_ = {};
+    runtime->read_worker_active_ = false;
     runtime->session()->retire();
     if (active_ == key) {
         active_.clear();
@@ -224,6 +274,78 @@ void AccountRuntimes::drain_drafts(const std::shared_ptr<AccountRuntime>& runtim
             }
             if (owner && owner->find(QString::fromStdString(entry->session()->key())) == entry) {
                 owner->drain_drafts(entry);
+            }
+        });
+    });
+}
+
+bool AccountRuntimes::queue_read(const std::shared_ptr<backend::ChatBackend>& provider,
+        const std::string& conversation_id, const std::string& message_id) {
+    const auto runtime = find(provider);
+    if (!runtime || !runtime->session()->valid() || message_id.empty()
+            || runtime->session()->read_target(conversation_id) != message_id) {
+        return false;
+    }
+    const bool queued = runtime->reads_.observe(conversation_id, message_id, read_now_ms());
+    drain_reads(runtime);
+    return queued;
+}
+
+void AccountRuntimes::drain_reads(const std::shared_ptr<AccountRuntime>& runtime) {
+    if (runtime->read_worker_active_) {
+        return;
+    }
+    runtime->read_retry_timer_->stop();
+    if (!runtime->reads_.has_pending()) {
+        return;
+    }
+    const auto session = runtime->session();
+    if (!session->valid()) {
+        if (!session->provider()->is_connected()) {
+            runtime->read_retry_timer_->start(1000);
+        }
+        return;
+    }
+    const auto now = read_now_ms();
+    const auto attempt = runtime->reads_.begin(now);
+    if (!attempt) {
+        if (const auto due = runtime->reads_.next_due_ms()) {
+            runtime->read_retry_timer_->start(int((std::clamp)(*due - now, 1LL, 30000LL)));
+        }
+        return;
+    }
+    runtime->read_worker_active_ = true;
+    const auto provider = session->provider();
+    const auto scope = session->store().account_scope();
+    const auto token = runtime->events_.capture();
+    const QPointer<AccountRuntimes> owner(this);
+    const std::weak_ptr<AccountRuntime> weak(runtime);
+    runtime->events_.run([owner, weak, token, provider, scope, attempt = *attempt] {
+        backend::ConversationReadResult result;
+        try {
+            result = provider->mark_read_with_state(attempt.conversation_id, attempt.message_id);
+        } catch (...) {
+            result.ok = false;
+            result.unread_state.reset();
+            result.error_code = "transport_error";
+        }
+        async::QtRequestContext::post(token, [owner, weak, scope, attempt, result = std::move(result)] {
+            const auto entry = weak.lock();
+            if (!owner || !entry || owner->find(QString::fromStdString(entry->session()->key())) != entry) {
+                return;
+            }
+            entry->read_worker_active_ = false;
+            const bool current = entry->reads_.accepts(attempt);
+            const bool accepted = current && entry->session()->settle_read(scope, attempt.conversation_id, result);
+            const auto error = result.ok && !accepted ? std::string("stale_account") : result.error_code;
+            entry->reads_.complete(attempt, accepted, retryable_read_error(error), read_now_ms());
+            entry->setProperty("readSyncError", accepted ? QString() : QString::fromStdString(error));
+            const auto notify = owner->read_settled;
+            if (accepted && notify) {
+                notify(entry);
+            }
+            if (owner && owner->find(QString::fromStdString(entry->session()->key())) == entry) {
+                owner->drain_reads(entry);
             }
         });
     });

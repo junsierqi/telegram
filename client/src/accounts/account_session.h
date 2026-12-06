@@ -25,6 +25,11 @@ public:
     chat::ChatStore& store() noexcept { return store_; }
     const chat::ChatStore& store() const noexcept { return store_; }
     chat::ChatStore fork_view();
+    // Visibility belongs to the frontend; these helpers retain account ownership.
+    bool inbox_tail_loaded(const std::string& conversation_id) const;
+    std::string read_target(const std::string& conversation_id) const;
+    bool settle_read(const std::string& scope, const std::string& conversation_id,
+                     const backend::ConversationReadResult& result);
     bool settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
                           const backend::MessageResult& result);
     bool valid() const;

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <iostream>
 #include <mutex>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -100,8 +101,48 @@ void verify_authoritative_unread(const std::string& host, unsigned short port) {
     const auto authoritative = snapshot(*desktop, "unread-confirm-origin");
     require(peer(authoritative, id).unread_count == 1,
             "Real canonical unread differs from the durable service snapshot");
+    require(session->inbox_tail_loaded(id) && session->read_target(id) == later.message_id,
+            "Portable visible-read target lost the actual incoming tail");
+    require(!session->settle_read("foreign-origin", id, read)
+                && peer(session->store(), id).unread_count == 1,
+            "A foreign account scope settled a read");
+    auto foreign = read;
+    foreign.unread_state->user_id = sender->user_id();
+    require(!session->settle_read("unread-core-origin", id, foreign),
+            "Another actor's read state was accepted");
+    auto malformed = read;
+    malformed.unread_state->unread_count = -1;
+    require(!session->settle_read("unread-core-origin", id, malformed),
+            "Malformed successful read state was accepted");
+    require(session->settle_read("unread-core-origin", id, read)
+                && peer(session->store(), id).unread_count == 1
+                && session->read_target(id) == later.message_id,
+            "An older acknowledged operation erased or retried newer unread");
+    std::ostringstream encoded;
+    require(session->store().save_to_stream(encoded), "The negative cached-tail fixture could not serialize");
+    auto gapped = encoded.str();
+    const auto expected = std::string("\"last_message_id\":\"") + later.message_id + "\"";
+    const auto position = gapped.find(expected);
+    require(position != std::string::npos && gapped.find(expected, position + 1) == std::string::npos,
+            "The cached-tail fixture did not identify one actual peer");
+    gapped.replace(position, expected.size(), "\"last_message_id\":\"owned-unloaded-newer-tail\"");
+    std::istringstream cached(gapped);
+    require(session->store().load_from_stream(cached), "The negative cached-tail fixture could not load");
+    require(!session->inbox_tail_loaded(id) && session->read_target(id).empty(),
+            "An unloaded newer tail authorized automatic read");
+    const auto restored = desktop->conversation_sync();
+    require(restored.ok, "The real target baseline could not be restored");
+    session->store().apply_sync(restored);
+    require(session->inbox_tail_loaded(id) && session->read_target(id) == later.message_id,
+            "The real loaded tail was not restored after the negative fixture");
+    const auto acknowledged = desktop->mark_read_with_state(id, later.message_id);
+    require(acknowledged.ok && session->settle_read("unread-core-origin", id, acknowledged)
+                && peer(session->store(), id).unread_count == 0 && session->read_target(id).empty(),
+            "Actual typed read did not settle the owning canonical session");
     require(other->end_current_session().ok && sender->end_current_session().ok
                 && desktop->end_current_session().ok, "Owned unread credential cleanup failed");
+    require(session->retire() && !session->settle_read("unread-core-origin", id, acknowledged),
+            "A retired account accepted an old read acknowledgement");
     desktop->set_push_handler({});
     desktop->disconnect();
     sender->disconnect();

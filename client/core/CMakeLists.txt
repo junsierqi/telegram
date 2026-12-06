@@ -10,6 +10,8 @@ add_library(client_core STATIC
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/accounts/account_session.h"
     "${core_sources}/accounts/account_session.cpp"
+    "${core_sources}/sync/read_acknowledgement_queue.cpp"
+    "${core_sources}/sync/read_acknowledgement_queue.h"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
     "${core_sources}/transfers/attachment_download.h"
@@ -133,6 +135,9 @@ target_link_libraries(push_subscriptions_test PRIVATE client_core)
 add_executable(archive_search_test "${core_sources}/transport/archive_search_test.cpp")
 
 target_link_libraries(archive_search_test PRIVATE client_core)
+
+add_executable(read_acknowledgement_queue_test "${core_sources}/sync/read_acknowledgement_queue_test.cpp")
+target_link_libraries(read_acknowledgement_queue_test PRIVATE client_core)
 
 add_executable(account_session_test "${core_sources}/accounts/account_session_test.cpp")
 target_link_libraries(account_session_test PRIVATE client_core)

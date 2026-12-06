@@ -3,9 +3,20 @@
 #include "transport/json_value.h"
 #include "transport/control_plane_client.h"
 
+#include <algorithm>
+#include <iterator>
 #include <utility>
 
 namespace telegram_like::client::accounts {
+namespace {
+const chat::Conversation* find_conversation(const chat::ChatStore& store, const std::string& id) {
+    const auto& peers = store.conversation_view();
+    const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+        return peer.conversation_id == id;
+    });
+    return found == peers.end() ? nullptr : &*found;
+}
+} // namespace
 
 std::shared_ptr<AccountSession> AccountSession::adopt(std::string key,
         std::shared_ptr<backend::ChatBackend> provider, backend::LoginResult authentication,
@@ -42,6 +53,59 @@ bool AccountSession::binding_matches() const {
 bool AccountSession::valid() const {
     return !retired_ && binding_matches() && provider_->is_connected()
         && store_.current_user_id() == authentication_.user_id;
+}
+
+bool AccountSession::inbox_tail_loaded(const std::string& conversation_id) const {
+    const auto* peer = find_conversation(store_, conversation_id);
+    return peer && (peer->last_message_id.empty()
+        || std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+            return message.message_id == peer->last_message_id;
+        }));
+}
+
+std::string AccountSession::read_target(const std::string& conversation_id) const {
+    if (!valid() || !inbox_tail_loaded(conversation_id)) {
+        return {};
+    }
+    const auto* peer = find_conversation(store_, conversation_id);
+    const auto incoming = std::find_if(peer->messages.rbegin(), peer->messages.rend(), [&](const auto& message) {
+        return !message.scheduled && !message.deleted && !message.message_id.empty()
+            && message.sender_user_id != authentication_.user_id && !message.message_id.starts_with("local_")
+            && message.delivery_state != "pending" && message.delivery_state != "failed";
+    });
+    if (incoming == peer->messages.rend()) {
+        return {};
+    }
+    for (const auto& marker : peer->read_markers) {
+        if (marker.user_id == authentication_.user_id
+                && std::any_of(std::prev(incoming.base()), peer->messages.end(), [&](const auto& message) {
+                    return message.message_id == marker.last_read_message_id;
+                })) {
+            return {};
+        }
+    }
+    return incoming->message_id;
+}
+
+bool AccountSession::settle_read(const std::string& scope, const std::string& conversation_id,
+        const backend::ConversationReadResult& result) {
+    if (!valid() || store_.account_scope() != scope || conversation_id.empty() || !result.ok
+            || result.conversation_id != conversation_id || result.last_read_message_id.empty()
+            || !find_conversation(store_, conversation_id)) {
+        return false;
+    }
+    if (result.unread_state) {
+        const auto& state = *result.unread_state;
+        if (state.user_id != authentication_.user_id || state.conversation_id != conversation_id
+                || state.unread_count < 0 || state.version < 0) {
+            return false;
+        }
+        // A newer canonical state can already cover this successful operation.
+        store_.apply_unread_state(state);
+    } else if (store_.last_history_message_id(conversation_id) == result.last_read_message_id) {
+        store_.mark_conversation_read(conversation_id, result.last_read_message_id);
+    }
+    return true;
 }
 
 bool AccountSession::settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,

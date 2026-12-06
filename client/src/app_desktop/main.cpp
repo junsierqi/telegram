@@ -15050,6 +15050,9 @@ private:
     }
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
+        if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
+            setProperty("staleMediaPush", qstr(type));
+        }
         if (activity_notifications_) {
             if (type == "message_deleted") {
                 const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
@@ -15322,7 +15325,15 @@ private:
             type == "conversation_history_updated" || type == "saved_messages_history_updated") {
             refresh_archive_search_views();
         }
-        if(update) { save_cache(); render_store(); }
+        if (update) {
+            save_cache();
+            if (type == "message_read_update") {
+                refresh_read_presentations();
+                refresh_account_unread_badges();
+            } else {
+                render_store();
+            }
+        }
     }
 
     void handle_typing_pulse_push(const std::string& envelope) {
@@ -15560,6 +15571,21 @@ private:
                 if (owner && !owner->shutting_down_ && owner->client_ == runtime->session()->provider()) {
                     owner->statusBar()->showMessage("Could not sync draft.", 3500);
                 }
+            };
+            account_runtimes_->read_settled = [owner](const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
+                if (!owner || owner->shutting_down_ || !owner->account_runtimes_
+                        || owner->account_runtimes_->find(runtime->session()->provider()) != runtime) {
+                    return;
+                }
+                if (!owner->local_desktop_locked_) {
+                    if (owner->client_ == runtime->session()->provider()) {
+                        owner->save_cache();
+                        owner->refresh_read_presentations();
+                    } else {
+                        owner->save_inactive_account_cache(runtime);
+                    }
+                }
+                owner->refresh_account_unread_badges();
             };
             account_runtimes_->retired = [owner](const QString& key, desktop_ui::AccountRetirement reason) {
                 if (owner && reason != desktop_ui::AccountRetirement::TransportReplacement) {
@@ -16644,24 +16670,71 @@ protected:
         return QMainWindow::eventFilter(watched, event);
     }
 
-    void refresh_selected_read_visibility(std::optional<bool> activeHint = std::nullopt) {
+    void refresh_read_presentations() {
+        if (account_owner_) {
+            account_owner_->refresh_read_presentations();
+            return;
+        }
+        if (local_desktop_locked_) {
+            return;
+        }
+        for (auto* view : {this, archive_window_.data()}) {
+            if (!view || view->shutting_down_ || view->local_desktop_locked_) {
+                continue;
+            }
+            // Read receipts change status and counts, not profile/media navigation.
+            view->messages_->setStore(&view->store_, view->store_.current_user_id());
+            view->messages_->refresh();
+            view->render_conversation_list();
+        }
+    }
+
+    void refresh_selected_read_visibility(std::optional<bool> active_hint = std::nullopt) {
         const bool fixture = args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke;
-        const bool windowReadable = (fixture && !account_owner_) || (isVisible() && !isMinimized()
-            && activeHint.value_or(isActiveWindow()) && messages_ && messages_->isVisible());
-        const bool atBottom = !messages_ || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum()-2;
-        const bool readable = !local_desktop_locked_ && windowReadable && atBottom;
+        const bool actual_window_readable = isVisible() && !isMinimized()
+            && active_hint.value_or(isActiveWindow()) && messages_ && messages_->isVisible();
+        const bool window_readable = (fixture && !account_owner_) || actual_window_readable;
+        const bool at_bottom = !messages_
+            || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum() - 2;
+        auto* owner = account_owner_ ? account_owner_.data() : this;
+        const auto runtime = owner->account_runtimes_ ? owner->account_runtimes_->find(client_) : nullptr;
+        const auto peer = store_.selected_conversation_id();
+        const bool tail_loaded = !runtime || runtime->session()->inbox_tail_loaded(peer);
+        const bool readable = !local_desktop_locked_ && !owner->local_desktop_locked_
+            && window_readable && at_bottom && !scheduled_history_active() && tail_loaded;
+        // Synthetic local reading in preview tests cannot authorize a network read.
+        // The actual ordinary tail must already be laid out in the visible view.
+        if (readable && actual_window_readable && logged_in_ && runtime && runtime->session()->valid()
+                && store_.account_scope() == runtime->session()->store().account_scope()
+                && store_.current_user_id() == runtime->session()->authentication().user_id) {
+            const auto tail = store_.last_history_message_id(peer);
+            const auto* model = messages_->model();
+            const auto rows = model->match(model->index(0, 0), desktop_ui::BubbleMessageModel::MessageIdRole,
+                                           qstr(tail), 1, Qt::MatchExactly);
+            if (!tail.empty() && !rows.isEmpty()
+                    && messages_->visualRect(rows.front()).intersects(messages_->viewport()->rect())) {
+                const auto target = runtime->session()->read_target(peer);
+                if (!target.empty()) {
+                    owner->account_runtimes_->queue_read(client_, peer, target);
+                }
+            }
+        }
         if (activity_notifications_) activity_notifications_->mark_visible();
         if (store_.selected_read_active() == readable) return;
         store_.set_selected_read_active(readable);
         if (account_owner_) {
-            account_owner_->queue_account_views_refresh();
+            account_owner_->refresh_read_presentations();
         }
         update_tray_unread_icon();
         if (readable && !read_visibility_render_pending_) {
             read_visibility_render_pending_ = true;
             QTimer::singleShot(0, this, [this] {
                 read_visibility_render_pending_ = false;
-                render_store();
+                if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
+                    std::cerr << "[stale-media] selected-read visibility timer\n";
+                }
+                refresh_read_presentations();
+                refresh_account_unread_badges();
             });
         }
     }
@@ -43320,6 +43393,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.text = [this] { return composer_->text(); };
             actions.send = [this] { send_->click(); };
             actions.timeline = [this] { return messages_; };
+            actions.focus = [this] {
+                showNormal();
+                raise();
+                activate_smoke_window();
+            };
+            actions.leave_scheduled = [this] { narrow_back_->click(); };
+            actions.open_archive_peer = [this](QString peer) -> QWidget* {
+                open_archive(true);
+                if (!archive_window_) {
+                    throw std::runtime_error("The actual independent archive window did not open");
+                }
+                auto* archive = archive_window_.data();
+                archive->store_.set_selected_conversation(str(peer));
+                archive->conversation_->setText(peer);
+                archive->render_store();
+                archive->activate_smoke_window();
+                return archive;
+            };
             actions.send_from_archive = [this](QString peer, QString text) {
                 open_archive(true);
                 if (!archive_window_) {
@@ -44224,7 +44315,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             conversation_->setText(qstr(store_.selected_conversation_id()));
             render_store();
         };
+        // The fixture deliberately forges local ownership and account contexts.
+        // Keep those projections separate from the live retained account graph.
+        auto retained_view = std::move(store_);
+        store_ = retained_view;
+        auto restore_view = qScopeGuard([this, &retained_view] { store_ = std::move(retained_view); });
         desktop_ui::verify_owned_conversations(actions);
+        store_ = std::move(retained_view);
+        restore_view.dismiss();
+        const auto actual = client_->conversation_sync();
+        if (!actual.ok) {
+            throw std::runtime_error("Creator fixture could not restore its real account synchronization");
+        }
+        store_.apply_sync(actual);
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+        if (!runtime || !runtime->session()->valid()
+                || &runtime->session()->store().conversation_view() != &store_.conversation_view()) {
+            throw std::runtime_error("Creator fixture lost its retained canonical account graph");
+        }
+        render_store();
     }
 
     void run_ui_workflow_smoke() {
@@ -45285,10 +45394,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 };
                 {
                     const auto [page, list] = open_personal();
-                    const auto saved_store = store_;
+                    // Mutate a detached UI fixture, preserving the retained canonical graph.
+                    auto saved_store = std::move(store_);
+                    store_ = saved_store;
                     const auto saved_hours_state = business_hours_state_;
                     auto restore_context = qScopeGuard([&] {
-                        store_ = saved_store;
+                        store_ = std::move(saved_store);
                         business_hours_state_ = saved_hours_state;
                     });
                     const auto hours_before = client_->business_hours();
@@ -45311,9 +45422,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(wait_for([&] { return !interrupted_hours->saving; }),
                             "a stale business hours response left its request permanently busy");
                     require(!client_->personal_channel().channel, "an old-account personal channel picker changed server state");
-                    store_ = saved_store;
+                    store_ = std::move(saved_store);
                     business_hours_state_ = saved_hours_state;
                     restore_context.dismiss();
+                    const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                    require(runtime && runtime->session()->valid()
+                                && &runtime->session()->store().conversation_view() == &store_.conversation_view(),
+                            "personal channel cancellation fixture lost its canonical account graph");
                     const auto hours_after = client_->business_hours();
                     require(hours_after.ok && hours_after.schedule.revision == hours_before.schedule.revision
                                 && hours_after.schedule.timezone == hours_before.schedule.timezone
@@ -45397,11 +45512,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 conversation_->setText("conv_alice_bob");
                 render_store();
                 show_chat_info_dialog();
-                require(wait_for([&] {
+                const bool peer_channel_ready = wait_for([&] {
                     return detail_project_personal_channel_->isVisible()
                         && detail_project_personal_channel_->channel().conversation_id == ownedId
                         && detail_project_personal_channel_->has_avatar_photo();
-                }), "peer profile did not render its actual personal channel and portrait");
+                });
+                if (!peer_channel_ready) {
+                    std::cerr << "[peer-personal-channel] visible=" << detail_project_personal_channel_->isVisible()
+                        << " hidden=" << detail_project_personal_channel_->isHidden()
+                        << " channel=" << detail_project_personal_channel_->channel().conversation_id
+                        << " photo=" << detail_project_personal_channel_->has_avatar_photo()
+                        << " peer=" << right_info_peer_id() << " selected=" << store_.selected_conversation_id()
+                        << " context=" << info_context_valid() << " request=" << peer_business_hours_request_
+                        << " requested_peer=" << peer_business_hours_conversation_ << '\n';
+                    if (!args_.smoke_save_dir.empty()) {
+                        details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("peer-personal-channel-failed.png"));
+                    }
+                }
+                require(peer_channel_ready, "peer profile did not render its actual personal channel and portrait");
                 if (!args_.smoke_save_dir.empty()) {
                     require(details_panel_->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("peer-personal-channel.png")),
                             "peer personal channel profile render was not saved");
@@ -45580,6 +45708,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             require(!group_id.empty() && group_id != "conv_alice_bob", "created group not selected");
             std::cout << "[ok ] group name/Next/member selection/Create uses real backend\n";
 
+            setProperty("traceStaleMedia", true);
             store_.set_selected_conversation("conv_slow");
             conversation_->setText("conv_slow");
             render_store();
@@ -45590,8 +45719,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             detail_links_list_->clear();
             new QListWidgetItem("selected peer sentinel", detail_links_list_);
             settle(900);
+            if (detail_links_list_->count() != 1 || detail_links_list_->item(0)->text() != "selected peer sentinel") {
+                QStringList rows;
+                for (int index = 0; index < detail_links_list_->count(); ++index) {
+                    rows.push_back(detail_links_list_->item(index)->text());
+                }
+                std::cerr << "[stale-media] failed peer=" << right_info_peer_id()
+                    << " selected=" << store_.selected_conversation_id()
+                    << " rows=" << rows.join(" | ").toStdString() << '\n';
+            }
             require(detail_links_list_->count() == 1 && detail_links_list_->item(0)->text() == "selected peer sentinel", "late media response overwrote selected peer");
             std::cout << "[ok ] delayed former-peer media response ignored\n";
+            setProperty("traceStaleMedia", false);
 
             store_.set_selected_conversation("conv_slow");
             conversation_->setText("conv_slow");
@@ -45630,8 +45769,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 require(old_list && old_add && old_list->count() == 0,
                     "the delayed Contacts account-switch fixture was not ready");
-                const auto saved_store = store_;
-                const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                auto saved_store = std::move(store_);
+                store_ = saved_store;
+                const auto restore_store = qScopeGuard([this, &saved_store] { store_ = std::move(saved_store); });
                 store_.set_account_scope("contacts-stale-account");
                 settle(900);
                 require(old_list->count() == 0,
@@ -45640,6 +45780,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(!first_top_level("addContactModal"),
                     "the previous account's Contacts dialog opened an add-contact editor");
                 old_contacts->reject();
+            }
+            {
+                const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                require(runtime && runtime->session()->valid()
+                            && &runtime->session()->store().conversation_view() == &store_.conversation_view(),
+                        "Stale account fixture lost its canonical account graph");
             }
             std::cout << "[ok ] Contacts rejected a delayed account response and stale add action\n";
             {
@@ -46048,8 +46194,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     require(peers && dial && wait_for([&] { return peers->count() > 0; }),
                         "the real call picker did not load contacts for the account guard check");
                     peers->item(0)->setSelected(true);
-                    const auto saved_store = store_;
-                    const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                    auto saved_store = std::move(store_);
+                    store_ = saved_store;
+                    const auto restore_store = qScopeGuard([this, &saved_store] { store_ = std::move(saved_store); });
                     store_.set_account_scope("calls-stale-account");
                     dial->click();
                     qApp->processEvents();
@@ -46075,13 +46222,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* cancelClear = qobject_cast<QDialog*>(clearPage);
                 require(cancelClear, "Clear All was missing its cancelable confirmation");
                 {
-                    const auto saved_store = store_;
-                    const auto restore_store = qScopeGuard([this, saved_store] { store_ = saved_store; });
+                    auto saved_store = std::move(store_);
+                    store_ = saved_store;
+                    const auto restore_store = qScopeGuard([this, &saved_store] { store_ = std::move(saved_store); });
                     store_.set_account_scope("calls-stale-confirmation");
                     clearPage->findChild<QPushButton*>("callsClearConfirm")->click();
                     const auto preserved = client_->list_call_history({}, 20);
                     require(preserved.ok && preserved.entries.size() == 3 && cancelClear->isVisible(),
                         "a previous account's confirmation deleted the live call history");
+                }
+                {
+                    const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                    require(runtime && runtime->session()->valid()
+                                && &runtime->session()->store().conversation_view() == &store_.conversation_view(),
+                            "Stale account fixture lost its canonical account graph");
                 }
                 std::cout << "[ok ] Calls rejected stale-account dialing and history deletion\n";
                 cancelClear->reject();
@@ -52645,7 +52799,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QMetaObject::invokeMethod(qApp, [this, client, conversation, kind, offset, request_generation, view_generation, window_guard, result] {
                 if (!window_guard || client_ != client || right_info_peer_id() != conversation || !info_context_valid()
                     || media_request_generations_.value(kind) != request_generation
-                    || media_view_generation_ != view_generation || right_info_mode_ != RightInfoMode::Media) return;
+                    || media_view_generation_ != view_generation || right_info_mode_ != RightInfoMode::Media) {
+                    if (window_guard && args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
+                        std::cerr << "[stale-media] rejected response peer=" << conversation
+                            << " current=" << right_info_peer_id() << '\n';
+                    }
+                    return;
+                }
+                if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
+                    std::cerr << "[stale-media] accepted response peer=" << conversation << '\n';
+                }
                 if (!result.ok) {
                     statusBar()->showMessage(
                         "Shared media load failed: "
@@ -53783,6 +53946,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+        if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
+            std::cerr << "[stale-media] render peer=" << store_.selected_conversation_id()
+                << " push=" << property("staleMediaPush").toString().toStdString()
+                << " read_timer=" << read_visibility_render_pending_
+                << " links=" << detail_links_list_->count() << '\n';
+        }
         if (!account_owner_ && logged_in_ && client_ && uses_project_backend()) {
             activity_notification_controller();
         } else if (activity_notifications_) {

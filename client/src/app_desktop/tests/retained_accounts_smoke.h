@@ -18,6 +18,9 @@ struct RetainedAccountsSmokeActions {
     std::function<void()> open_add_account;
     std::function<void()> open_settings;
     std::function<void()> lock_fixture;
+    std::function<void()> focus;
+    std::function<void()> leave_scheduled;
+    std::function<QWidget*(QString)> open_archive_peer;
     std::function<QWidget*()> open_drawer;
     std::function<QDialog*()> login;
     std::function<QDialog*()> active_dialog;

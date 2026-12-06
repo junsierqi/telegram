@@ -304,6 +304,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
 
     contact_context = threading.local()
     contact_frames: list[tuple[str, str, str, tuple[str, ...]]] = []
+    profile_frames: list[dict[str, object]] = []
     unscoped_contact_reads: list[str] = []
     dispatch = app.dispatch
 
@@ -315,6 +316,14 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             response = dispatch(message, **kwargs)
         finally:
             contact_context.reads = previous
+        if message.get("type") == "peer_profile_details_request":
+            payload = response.get("payload", {})
+            profile_frames.append({
+                "conversation_id": message.get("payload", {}).get("conversation_id", ""),
+                "response_type": response.get("type", ""),
+                "personal_channel": payload.get("personal_channel"),
+                "avatar_attachment_id": payload.get("avatar_attachment_id", ""),
+            })
         contact_frames.append((
             str(message.get("actor_user_id", "")),
             str(response.get("type", "")),
@@ -393,7 +402,12 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 "short_name": "desktop_animated_stickers", "attachment_ids": animated_sources,
             })
             assert published["type"] == "sticker_set_publish_response", published["payload"]
-        with tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp:
+        screen_root = REPO / "artifacts"
+        screen_root.mkdir(exist_ok=True)
+        with (
+            tempfile.TemporaryDirectory(prefix="telegram-ui-workflows-") as tmp,
+            tempfile.TemporaryDirectory(prefix="offscreen-desktop-", dir=screen_root) as screen_tmp,
+        ):
             preferences = Path(tmp) / "Telegram-like"
             preferences.mkdir()
             (preferences / "app_desktop_workflow_test.ini").write_text(
@@ -408,6 +422,16 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             env["TELEGRAM_WORKFLOW_CONFERENCE_PEER"] = summary_guest
             env.setdefault("QT_QPA_PLATFORM", "offscreen")
             if env["QT_QPA_PLATFORM"] == "offscreen":
+                screen_config = Path(screen_tmp) / "screens.json"
+                screen_config.write_text(json.dumps({"screens": [{
+                    "name": "Desktop acceptance", "width": 1920, "height": 1080,
+                    "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1,
+                }]}), encoding="utf-8")
+                # A relative path avoids the Windows drive colon in QPA parameters.
+                env["QT_QPA_PLATFORM"] = (
+                    "offscreen:configfile=" + screen_config.relative_to(REPO).as_posix()
+                )
+            if env["QT_QPA_PLATFORM"].split(":", 1)[0] == "offscreen":
                 env["QT_SCALE_FACTOR"] = "1"
                 env.pop("QT_SCREEN_SCALE_FACTORS", None)
             qt_bin = args.qt_bin or Path("C:/Qt/6.11.0/msvc2022_64/bin")
@@ -442,9 +466,13 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             qt_verified = not args.expected_qt_version or bool(qt_match and qt_match.group(1) == qt_match.group(2) == args.expected_qt_version)
             if args.evidence_dir:
                 args.evidence_dir.mkdir(parents=True, exist_ok=True)
+                (args.evidence_dir / "peer-profile-responses.json").write_text(
+                    json.dumps(profile_frames, indent=2) + "\n", encoding="utf-8"
+                )
                 for name in ("real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
-                         "owned-groups-runtime.png", "owned-channels-runtime.png"):
+                         "owned-groups-runtime.png", "owned-channels-runtime.png",
+                         "configured-animation-failed.png", "peer-personal-channel-failed.png"):
                     source = Path(tmp) / name
                     if source.is_file():
                         shutil.copy2(source, args.evidence_dir / name)
@@ -633,7 +661,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 assert call_admission
                 received_render = (Path(tmp) / "real-received-call-link.png").read_bytes()
                 assert received_render.startswith(b"\x89PNG\r\n\x1a\n")
-                if env["QT_QPA_PLATFORM"] == "offscreen":
+                if env["QT_QPA_PLATFORM"].split(":", 1)[0] == "offscreen":
                     width, height = struct.unpack(">II", received_render[16:24])
                     assert width == 364 and height >= 200, (width, height)
                 assert conference_create_attempts == [False, False, True, False, False, True, True, True], conference_create_attempts
