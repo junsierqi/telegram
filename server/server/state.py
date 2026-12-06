@@ -408,6 +408,7 @@ class InMemoryState:
         self.pinned_conversations: dict[str, set[str]] = {}
         self.archived_conversations: dict[str, set[str]] = {}
         self.conversation_preference_versions: dict[tuple[str, str], int] = {}
+        self.conversation_unread_marks: dict[str, set[str]] = {}
         self.history_views: dict[tuple[str, str], ConversationHistoryView] = {}
         self._load_runtime_state()
 
@@ -517,6 +518,10 @@ class InMemoryState:
             "push_tokens": [asdict(token) for token in self.push_tokens],
             "drafts": [asdict(draft) for draft in self.drafts.values()],
             "conversation_flags": self._conversation_flag_rows(),
+            "conversation_unread_marks": [
+                {"user_id": owner, "conversation_id": peer}
+                for owner, peers in self.conversation_unread_marks.items() for peer in sorted(peers)
+            ],
             "conversation_preference_versions": [
                 {"user_id": owner, "conversation_id": peer, "version": version}
                 for (owner, peer), version in self.conversation_preference_versions.items()
@@ -734,6 +739,9 @@ class InMemoryState:
             if type(version) is not int or not 0 <= version <= 2147483647:
                 raise ValueError("Invalid conversation preference version")
             self.conversation_preference_versions[(entry["user_id"], entry["conversation_id"])] = version
+        self.conversation_unread_marks = {}
+        for entry in payload.get("conversation_unread_marks", []):
+            self.conversation_unread_marks.setdefault(entry["user_id"], set()).add(entry["conversation_id"])
         self.pinned_conversations = {}
         self.archived_conversations = {}
         flags = {"pinned": self.pinned_conversations, "archived": self.archived_conversations}
@@ -840,6 +848,10 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS conversation_mutes (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, muted_until_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS drafts (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, text TEXT NOT NULL, reply_to_message_id TEXT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (user_id, conversation_id));
             CREATE TABLE IF NOT EXISTS conversation_flags (user_id TEXT NOT NULL, conversation_id TEXT NOT NULL, flag TEXT NOT NULL, CHECK (flag IN ('pinned', 'archived')), PRIMARY KEY (user_id, conversation_id, flag));
+            CREATE TABLE IF NOT EXISTS conversation_unread_marks (
+                user_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+                PRIMARY KEY (user_id, conversation_id)
+            );
             CREATE TABLE IF NOT EXISTS conversation_preference_versions (
                 user_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
                 version BIGINT NOT NULL CHECK (version >= 0 AND version <= 2147483647),
@@ -964,7 +976,7 @@ class InMemoryState:
             conn.execute("INSERT OR IGNORE INTO runtime_snapshots (snapshot_key) VALUES ('main')")
             for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
                           "contacts", "attachments", "notification_tones", "blocked_users", "conversation_mutes",
-                          "drafts", "conversation_flags", "conversation_preference_versions", "contact_aliases", "contact_notes",
+                          "drafts", "conversation_flags", "conversation_unread_marks", "conversation_preference_versions", "contact_aliases", "contact_notes",
                           "conversation_reports", "account_settings", "account_features", "gif_libraries",
                           "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens",
                           "message_send_receipts"):
@@ -1035,6 +1047,10 @@ class InMemoryState:
             conn.executemany(
                 "INSERT INTO conversation_flags (user_id, conversation_id, flag) VALUES (?, ?, ?)",
                 [(row["user_id"], row["conversation_id"], row["flag"]) for row in self._conversation_flag_rows()],
+            )
+            conn.executemany(
+                "INSERT INTO conversation_unread_marks VALUES (?, ?)",
+                [(owner, peer) for owner, peers in self.conversation_unread_marks.items() for peer in peers],
             )
             conn.executemany(
                 "INSERT INTO conversation_preference_versions VALUES (?, ?, ?)",
@@ -1355,6 +1371,10 @@ class InMemoryState:
             payload["conversation_flags"] = [
                 dict(zip(('user_id', 'conversation_id', 'flag'), row))
                 for row in conn.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
+            ]
+            payload["conversation_unread_marks"] = [
+                dict(zip(("user_id", "conversation_id"), row))
+                for row in conn.execute("SELECT user_id, conversation_id FROM conversation_unread_marks")
             ]
             payload["conversation_preference_versions"] = [
                 dict(zip(("user_id", "conversation_id", "version"), row))

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 35
+POSTGRES_SCHEMA_VERSION = 36
 
 
 class PostgresStateRepository:
@@ -174,6 +174,14 @@ class PostgresStateRepository:
                     """
                 )
                 cur.execute("ALTER TABLE drafts ADD COLUMN IF NOT EXISTS formatting JSONB")
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS conversation_unread_marks (
+                        user_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+                        PRIMARY KEY (user_id, conversation_id)
+                    )
+                    """
+                )
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS conversation_preference_versions (
@@ -494,6 +502,11 @@ class PostgresStateRepository:
                     """INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting)
                     VALUES (%(user_id)s, %(conversation_id)s, %(text)s, %(reply_to_message_id)s, %(updated_at_ms)s, %(formatting)s::jsonb)""",
                     [{**draft, "formatting": json.dumps(draft.get("formatting"))} for draft in payload.get("drafts", [])],
+                )
+                cur.execute("DELETE FROM conversation_unread_marks")
+                cur.executemany(
+                    "INSERT INTO conversation_unread_marks (user_id, conversation_id) "
+                    "VALUES (%(user_id)s, %(conversation_id)s)", payload.get("conversation_unread_marks", []),
                 )
                 cur.execute("DELETE FROM conversation_preference_versions")
                 cur.executemany(
@@ -931,6 +944,8 @@ class PostgresStateRepository:
                           for row in cur.fetchall()]
                 cur.execute("SELECT user_id, conversation_id, flag FROM conversation_flags")
                 conversation_flags = [dict(zip(('user_id', 'conversation_id', 'flag'), row)) for row in cur.fetchall()]
+                cur.execute("SELECT user_id, conversation_id FROM conversation_unread_marks")
+                unread_marks = [dict(zip(("user_id", "conversation_id"), row)) for row in cur.fetchall()]
                 cur.execute("SELECT user_id, conversation_id, version FROM conversation_preference_versions")
                 preference_versions = [
                     dict(zip(("user_id", "conversation_id", "version"), row))
@@ -1007,6 +1022,7 @@ class PostgresStateRepository:
                     "history_views": history_views,
                     "conversation_flags": conversation_flags,
                     "conversation_preference_versions": preference_versions,
+                    "conversation_unread_marks": unread_marks,
                     "drafts": drafts,
                     "blocked_users": blocked,
                     "conversation_mutes": mutes,

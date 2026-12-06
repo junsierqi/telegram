@@ -34,6 +34,13 @@ std::optional<backend::ConversationPreferencesState> parse_conversation_preferen
     if (!pinned || !archived || !mute || !version || result.conversation_id.empty() || result.user_id.empty()) {
         return std::nullopt;
     }
+    if (const auto* mark = find_member(*state, "unread_mark")) {
+        const auto* unread_mark = std::get_if<bool>(&mark->storage);
+        if (!unread_mark) {
+            return std::nullopt;
+        }
+        result.unread_mark = *unread_mark;
+    }
     result.pinned = *pinned;
     result.archived = *archived;
     result.muted_until_ms = *mute;

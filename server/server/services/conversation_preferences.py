@@ -44,6 +44,7 @@ def preference_snapshot(
             user_id=user_id,
             pinned=conversation_id in state.pinned_conversations.get(user_id, ()),
             archived=conversation_id in state.archived_conversations.get(user_id, ()),
+            unread_mark=conversation_id in state.conversation_unread_marks.get(user_id, ()),
             muted_until_ms=mute.muted_until_ms if mute is not None else 0,
             version=state.conversation_preference_versions.get((user_id, conversation_id), 0),
         )

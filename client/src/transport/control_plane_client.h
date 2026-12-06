@@ -87,6 +87,7 @@ public:
             .attachment_send_options = true,
             .account_inactivity = true,
             .message_batch_delete = true,
+            .unread_mark = true,
         };
     }
 
@@ -414,6 +415,7 @@ public:
                                                     bool pinned);
     [[nodiscard]] AckResult set_conversation_archived(const std::string& conversation_id,
                                                       bool archived);
+    [[nodiscard]] AckResult set_conversation_unread_mark(const std::string& conversation_id, bool unread_mark) override;
     [[nodiscard]] AckResult update_profile_avatar(const std::string& attachment_id);
     [[nodiscard]] backend::PersonalChannelResult personal_channel() override;
     [[nodiscard]] backend::PersonalChannelResult update_personal_channel(const std::string& conversation_id,

@@ -914,7 +914,7 @@ backend::ConversationUnreadState ChatStore::capture_unread_state(const Conversat
 
 backend::ConversationPreferencesState ChatStore::capture_preferences_state(const Conversation& conversation) const {
     return {conversation.conversation_id, account_data().current_user_id, conversation.pinned,
-        conversation.archived, conversation.muted_until_ms, conversation.preference_version};
+        conversation.archived, conversation.muted_until_ms, conversation.preference_version, conversation.unread_mark};
 }
 
 bool ChatStore::merge_preference_state(Conversation& conversation, const backend::ConversationPreferencesState& state) {
@@ -926,19 +926,24 @@ bool ChatStore::merge_preference_state(Conversation& conversation, const backend
     }
     if (state.version == conversation.preference_version && state.version > 0
             && (state.pinned != conversation.pinned || state.archived != conversation.archived
-                || state.muted_until_ms != conversation.muted_until_ms)) {
+                || state.muted_until_ms != conversation.muted_until_ms
+                || (state.unread_mark && *state.unread_mark != conversation.unread_mark))) {
         return false;
     }
     conversation.pinned = state.pinned;
     conversation.archived = state.archived;
     conversation.muted_until_ms = state.muted_until_ms;
     conversation.preference_version = state.version;
+    if (state.unread_mark) {
+        conversation.unread_mark = *state.unread_mark;
+    }
     return true;
 }
 
 void ChatStore::merge_preferences(Conversation& conversation, const backend::SyncedConversation& source, bool fresh) {
     if (fresh) {
         conversation.preference_version = 0;
+        conversation.unread_mark = false;
     }
     if (source.preferences_state) {
         merge_preference_state(conversation, *source.preferences_state);
@@ -1505,6 +1510,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         out << ",\"unread_count\":" << conversation.unread_count;
         out << ",\"unread_state_version\":" << conversation.unread_state_version;
         out << ",\"preference_version\":" << conversation.preference_version;
+        out << ",\"unread_mark\":" << (conversation.unread_mark ? "true" : "false");
         out << ",\"last_message_id\":";
         write_string(out, conversation.last_message_id);
         out << ",\"sync_version\":" << conversation.sync_version;
@@ -1746,6 +1752,16 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     return false;
                 }
                 conversation.preference_version = *version;
+            }
+            if (const auto* mark = find_member(conv_object, "unread_mark")) {
+                const auto* value = std::get_if<bool>(&mark->storage);
+                if (!value) {
+                    if (error) {
+                        *error = "Invalid cached unread reminder";
+                    }
+                    return false;
+                }
+                conversation.unread_mark = *value;
             }
             conversation.history_next_before_message_id =
                 string_or_empty(conv_object, "history_next_before_message_id");

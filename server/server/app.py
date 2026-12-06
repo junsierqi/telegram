@@ -157,6 +157,8 @@ from .protocol import (
     DraftClearRequestPayload,
     DraftClearResponsePayload,
     ConversationPinToggleRequestPayload,
+    ConversationUnreadMarkUpdateRequestPayload,
+    ConversationUnreadMarkUpdateResponsePayload,
     ConversationPinToggleResponsePayload,
     ConversationArchiveToggleRequestPayload,
     ConversationArchiveToggleResponsePayload,
@@ -2711,6 +2713,7 @@ class ServerApplication:
         if message_type == MessageType.MESSAGE_READ:
             try:
                 assert isinstance(payload, MessageReadRequestPayload)
+                previous_preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
                 update = self.chat_service.mark_read(
                     conversation_id=payload.conversation_id,
                     reader_user_id=session.user_id,
@@ -2725,12 +2728,19 @@ class ServerApplication:
                     payload=update,
                     correlation_id=f"push_read_{payload.conversation_id}_{session.user_id}",
                 )
+                preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                if (preferences is not None and (previous_preferences is None
+                        or preferences.version != previous_preferences.version)):
+                    self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                        payload.conversation_id, preferences.archived, preferences.muted_until_ms,
+                    ))
                 return make_response(
                     MessageType.MESSAGE_READ_UPDATE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     payload=update,
+                    preferences_state=preferences,
                     unread_state=self.chat_service.conversation_unread_state(
                         payload.conversation_id, session.user_id,
                     ),
@@ -4288,6 +4298,29 @@ class ServerApplication:
                     cleared=removed,
                 ),
             ).to_dict()
+
+        if message_type == MessageType.CONVERSATION_UNREAD_MARK_UPDATE_REQUEST:
+            try:
+                assert isinstance(payload, ConversationUnreadMarkUpdateRequestPayload)
+                preferences, changed = self.chat_service.set_unread_mark(
+                    payload.conversation_id, session.user_id, payload.unread_mark,
+                )
+                if changed:
+                    self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                        payload.conversation_id, preferences.archived, preferences.muted_until_ms,
+                    ))
+                return make_response(
+                    MessageType.CONVERSATION_UNREAD_MARK_UPDATE_RESPONSE,
+                    correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id,
+                    payload=ConversationUnreadMarkUpdateResponsePayload(
+                        payload.conversation_id, preferences.unread_mark,
+                    ), preferences_state=preferences,
+                ).to_dict()
+            except ServiceError as error:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=error,
+                )
 
         if message_type == MessageType.CONVERSATION_PIN_TOGGLE_REQUEST:
             try:

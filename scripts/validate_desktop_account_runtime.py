@@ -33,7 +33,7 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
-                        "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "logout", "inactive-revoke",
+                        "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -140,7 +140,26 @@ def main() -> int:
                     "message_id": message.get("payload", {}).get("message_id", ""),
                     "success": response.get("type") == "message_read_update",
                     "unseen_contexts": blocked,
+                    "manual_bulk": phase == "prepare" and (root / "runtime-unread-bulk-arm").exists()
+                    and not (root / "runtime-unread-bulk-done").exists(),
                 })
+        if (args.case == "unread-mark-race" and phase == "prepare"
+                and message.get("type") == "conversation_unread_mark_update_request"
+                and message.get("session_id") == desktop_credentials.get("u_bob")
+                and message.get("payload", {}).get("unread_mark") is True
+                and (root / "runtime-unread-arm").exists()
+                and not (root / "runtime-unread-reply-held").exists()):
+            assert response["type"] == "conversation_unread_mark_update_response"
+            assert response["preferences_state"]["unread_mark"]
+            (root / "runtime-unread-reply-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-unread-reply-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native did not release actual manual mark ACK after switching")
+            assert (root / "runtime-unread-reply-release").exists()
+            flag_ack_released.set()
         if (args.case == "preferences-race" and phase == "prepare"
                 and message.get("type") == "conversation_pin_toggle_request"
                 and message.get("session_id") == desktop_credentials.get("u_bob")
@@ -215,7 +234,7 @@ def main() -> int:
                 and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
             (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
-        if ((args.case == "switch" or args.case.startswith("preferences"))
+        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark")))
                 and phase == "restart" and message.get("type") == "session_info_request"
                 and message.get("actor_user_id") == "u_alice"):
             (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
@@ -263,6 +282,38 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case in ("unread-mark", "unread-mark-race"):
+                try:
+                    marker = "runtime-unread-reply-held" if args.case == "unread-mark-race" else "runtime-unread-arm"
+                    deadline = time.monotonic() + 90
+                    while not (root / marker).exists():
+                        if stopped.wait(.005):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native manual unread controller readiness missing")
+                    with Peer(server.server_address) as controller:
+                        controller.login("bob" if args.case == "unread-mark-race" else "alice")
+                        fixture_credentials.add(controller.credential)
+                        assert controller.credential not in desktop_credentials.values()
+                        if args.case == "unread-mark":
+                            receipt = controller.request(MessageType.MESSAGE_READ, {
+                                "conversation_id": "conv_alice_bob", "message_id": original_read_target,
+                            })
+                            assert receipt["type"] == "message_read_update"
+                            assert receipt["unread_state"]["unread_count"] == 0
+                        response = controller.request(MessageType.CONVERSATION_UNREAD_MARK_UPDATE_REQUEST, {
+                            "conversation_id": "conv_alice_bob", "unread_mark": args.case == "unread-mark",
+                        })
+                        assert response["type"] == "conversation_unread_mark_update_response"
+                        assert response["preferences_state"]["user_id"] == controller.actor
+                        (root / "runtime-unread-controller.json").write_text(
+                            json.dumps(response["preferences_state"], indent=2) + "\n", encoding="utf-8")
+                        ended = controller.request(MessageType.SESSION_END_REQUEST, {})
+                        assert ended["type"] == "session_end_response"
+                    (root / "runtime-unread-done").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                return
             if args.case.startswith("preferences"):
                 try:
                     marker = ("runtime-preferences-reply-held" if args.case == "preferences-race"
@@ -363,9 +414,17 @@ def main() -> int:
         remote.start()
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
-                          or args.case.startswith("preferences") else ("prepare",)):
+                          or args.case.startswith(("preferences", "unread-mark")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
+                                "unread_mark_states": [
+                                    {"user_id": user, "conversation_id": peer,
+                                     "unread_mark": peer in app.state.conversation_unread_marks.get(user, ()),
+                                     "preference_version": app.state.conversation_preference_versions.get((user, peer), 0)}
+                                    for user in ("u_alice", "u_bob")
+                                    for peer in ("conv_alice_bob", "runtime_private_alice")
+                                    if user in app.state.conversations[peer].participant_user_ids
+                                ],
                                 "scheduled_message_id": scheduled_message_id,
                                 "preference_versions": {
                                     user: app.state.conversation_preference_versions.get((user, "conv_alice_bob"), 0)
@@ -391,7 +450,7 @@ def main() -> int:
                 if phase == "prepare":
                     expected_logins = 3 if (args.case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
-                    ) or args.case.startswith("preferences")) else 2
+                    ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
@@ -437,6 +496,34 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case.startswith("unread-mark"):
+        native = json.loads((root / "runtime-unread-native.json").read_text(encoding="utf-8"))
+        actor, peer = native["actor"], native["conversation_id"]
+        expected_mark = args.case != "unread-mark-race"
+        assert native["unread_count"] == 0 and native["unread_mark"] is expected_mark
+        assert native["final_version"] == native["initial_version"] + (
+            2 if args.case == "unread-mark-race" else 3 if args.case == "unread-mark" else 5
+        )
+        assert durable.state.conversation_preference_versions[(actor, peer)] == native["final_version"]
+        assert (peer in durable.state.conversation_unread_marks.get(actor, ())) is expected_mark
+        assert durable.chat_service.conversation_unread_state(peer, actor).unread_count == 0
+        assert durable.state.conversations[peer].read_markers.get(actor, "") == native["read_marker"]
+        expected_rows = {(actor, peer)} if expected_mark else set()
+        actual_rows = {(owner, conversation) for owner, peers in durable.state.conversation_unread_marks.items()
+                       for conversation in peers}
+        assert actual_rows == expected_rows, "Manual unread state crossed owners or retained a cleared mark"
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        assert len(fixture_credentials) == (1 if args.case in ("unread-mark", "unread-mark-race") else 0)
+        assert not fixture_credentials & set(durable.state.sessions)
+        if args.case == "unread-mark-race":
+            assert flag_ack_released.is_set()
+        if args.case == "unread-mark-archive":
+            assert not any(row["manual_bulk"] for row in read_operations), "Marked-only bulk clear invented a read receipt"
+            assert (root / "runtime-unread-bulk-arm").exists() and (root / "runtime-unread-bulk-done").exists()
+        if args.case == "unread-mark-empty":
+            assert actor == "u_alice" and peer == "runtime_private_alice"
+            assert not durable.state.conversations[peer].messages and not native["read_marker"]
+        assert (root / "runtime-menu-conversationQuickMenu-Mark-as-unread.png").stat().st_size > 1000
     if args.case.startswith("preferences"):
         assert len(fixture_credentials) == 1 and not (fixture_credentials & set(durable.state.sessions))
         assert set(durable.state.sessions) == set(desktop_credentials.values())
@@ -509,7 +596,7 @@ def main() -> int:
         assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
         assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case == "switch" or args.case.startswith("preferences"):
+    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark")):
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
@@ -525,12 +612,14 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith("preferences"):
+    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark")):
         captures += ("runtime-restarted-bob",)
         if args.case.startswith("preferences"):
             captures += ("runtime-remote-" + args.case, "runtime-after-" + args.case)
             if args.case != "preferences-race":
                 captures += ("runtime-preferences-archive",)
+        if args.case.startswith("unread-mark"):
+            captures += ("runtime-after-" + args.case,)
         if args.case == "startup-adopt-disconnect":
             captures += ("runtime-adoption-recovered-alice",)
     elif args.case == "logout":
@@ -545,11 +634,12 @@ def main() -> int:
         "native_captures": len(captures), "durable_messages": len(messages),
         "owned_read_controller_ended": args.case in ("remote-read", "read-race"),
         "owned_preference_controller_ended": args.case.startswith("preferences"),
+        "owned_manual_mark_controller_ended": args.case in ("unread-mark", "unread-mark-race"),
         "restart_boundary": (
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
-            if args.case == "switch" or args.case.startswith("preferences") else "No restart in this scenario."
+            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark")) else "No restart in this scenario."
         ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")

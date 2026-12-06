@@ -1044,3 +1044,28 @@ passing targeted workflows does not accept it or full desktop/Python/provider
 completion. Inactive OS notifications/calls, marked-unread, background/offline and
 remaining functionality/full-page work stay active. Native Android/iOS use the
 shared service in stage three; Wallet stays in stage four.
+
+## TASK-165: manual unread reminders
+
+Complete the confirmed list-menu Mark as unread function through an independent
+Python durable reminder, ordered private preference state, Qt-free Core/SDK and
+actual Main/Archive projections. Preserve actual message counts and receipts.
+Cover zero-message history, private inactive owner/cache, old read/mark ACKs,
+explicit visible chat activation, mark-only Archive bulk clear and cold recovery.
+
+Actual/index native light/dark frames and real service/portable/account regressions
+remain required before this node is accepted. Preview/other unsupported adapters,
+inactive OS notices/calls, remaining menus/full pages/provider completeness,
+native mobile3 and Wallet4 stay separately tracked; external Qt/PostgreSQL limits
+remain explicit.
+
+TASK-165 current acceptance: independent working-tree/index Qt 6.11.3 builds,
+56 targeted native workflow commands, 24 service runs and Qt-free Core/SDK checks
+passed. After inspecting affected light/dark actual-window frames, both sources
+also passed the full required-native-audio desktop/service workflow, 130/130 each,
+with clean process exits. The initial overall command omitted its required audio
+fault-fixture switch; its failures remain recorded as an execution error.
+Earlier Qt-only intermittent WASAPI shutdown evidence remains a regression risk,
+not a diagnosed product fix. Full pixel/provider/server completion, inactive OS
+notices/calls, remaining list menus, PostgreSQL runtime, native mobile3 and Wallet4
+remain outside this bounded acceptance. Continue the next confirmed feature.

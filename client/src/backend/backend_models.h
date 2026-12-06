@@ -388,6 +388,7 @@ struct ConversationPreferencesState {
     bool archived = false;
     long long muted_until_ms = 0;
     int version = 0;
+    std::optional<bool> unread_mark;
 };
 
 struct SyncedConversation {

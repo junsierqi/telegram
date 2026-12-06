@@ -104,6 +104,62 @@ void verify_preferences(const std::string& host, unsigned short port) {
     require(peer(session->store(), "conv_alice_bob").muted_until_ms == -1
                 && peer(session->store(), "conv_alice_bob").sync_version == before,
             "Preference delta changed unrelated message cursor");
+    require(desktop->capabilities().unread_mark, "Actual project backend did not advertise manual reminder support");
+    const auto last = session->store().last_history_message_id("conv_alice_bob");
+    const auto baseline_read = desktop->mark_read_with_state("conv_alice_bob", last);
+    require(session->settle_read(scope, "conv_alice_bob", baseline_read)
+                && peer(session->store(), "conv_alice_bob").unread_count == 0,
+            "Actual SDK reminder baseline did not reach real count zero");
+    const auto baseline_delta = desktop->conversation_sync_since(session->store().sync_cursors());
+    require(baseline_delta.ok, "Reminder baseline message delta failed");
+    session->store().apply_incremental_sync(baseline_delta);
+    const auto manual_cursor = session->store().sync_cursors();
+    const auto manual = other->set_conversation_unread_mark("conv_alice_bob", true);
+    require(manual.ok && manual.preferences_state && manual.preferences_state->unread_mark.value_or(false),
+            "Actual SDK manual mark omitted typed bool");
+    const auto manual_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!peer(session->store(), "conv_alice_bob").unread_mark
+            && std::chrono::steady_clock::now() < manual_deadline) {
+        std::vector<std::pair<std::string, std::string>> events;
+        {
+            std::lock_guard lock(inbox->mutex);
+            events.swap(inbox->events);
+        }
+        for (const auto& event : events) {
+            session->apply_background_push(event.first, event.second);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(peer(session->store(), "conv_alice_bob").unread_mark
+                && peer(session->store(), "conv_alice_bob").unread_count == 0,
+            "Actual other-device reminder push was lost or fabricated unread messages");
+    const auto manual_delta = desktop->conversation_sync_since(manual_cursor);
+    require(manual_delta.ok, "Actual SDK manual missed sync failed");
+    const auto manual_peer = std::find_if(manual_delta.conversations.begin(), manual_delta.conversations.end(),
+        [](const auto& value) { return value.conversation_id == "conv_alice_bob"; });
+    require(manual_peer != manual_delta.conversations.end() && manual_peer->preferences_state
+                && manual_peer->preferences_state->unread_mark.value_or(false)
+                && manual_peer->messages.empty() && manual_peer->changes.empty() && !manual_peer->full_snapshot,
+            "Manual preference delta replayed history or omitted its independent flag");
+    const auto old_read = desktop->mark_read_with_state("conv_alice_bob", last);
+    require(old_read.ok && old_read.preferences_state && old_read.preferences_state->unread_mark == false,
+            "Actual read of an already-read marker did not clear reminder");
+    const auto newer_mark = other->set_conversation_unread_mark("conv_alice_bob", true);
+    require(session->settle_preferences(scope, "conv_alice_bob", newer_mark)
+                && session->settle_read(scope, "conv_alice_bob", old_read)
+                && peer(session->store(), "conv_alice_bob").unread_mark,
+            "Old real read ACK cleared a newer manual reminder");
+    const auto old_clear = other->set_conversation_unread_mark("conv_alice_bob", false);
+    const auto newest_mark = other->set_conversation_unread_mark("conv_alice_bob", true);
+    require(session->settle_preferences(scope, "conv_alice_bob", newest_mark)
+                && session->settle_preferences(scope, "conv_alice_bob", old_clear)
+                && peer(session->store(), "conv_alice_bob").unread_mark,
+            "Old real flag ACK cleared newer reminder state");
+    const auto cleanup_mark = other->set_conversation_unread_mark("conv_alice_bob", false);
+    require(session->settle_preferences(scope, "conv_alice_bob", cleanup_mark)
+                && !peer(session->store(), "conv_alice_bob").unread_mark,
+            "Actual SDK manual reminder cleanup failed");
+    std::cout << "[ok] real SDK/private manual mark, zero actual unread, missed delta and old read/mark ACK ordering\n";
     require(session->retire() && !session->settle_preferences(scope, "conv_alice_bob", mute),
             "Retired account accepted a preference completion");
     require(other->set_conversation_pinned("conv_alice_bob", false).ok

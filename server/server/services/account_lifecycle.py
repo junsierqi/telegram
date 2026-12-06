@@ -43,7 +43,7 @@ _DAY_MS = 24 * _HOUR_MS
 _DELETION_FIELDS = (
     "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
     "blocked_users", "conversation_mutes", "drafts", "history_views", "conversation_preference_versions",
-    "pinned_conversations", "archived_conversations", "account_settings",
+    "pinned_conversations", "archived_conversations", "conversation_unread_marks", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "notification_tones", "conferences", "conference_rooms",
@@ -532,6 +532,7 @@ class AccountLifecycleService:
                 state.conversation_preference_versions.pop(key, None)
         state.pinned_conversations.pop(user_id, None)
         state.archived_conversations.pop(user_id, None)
+        state.conversation_unread_marks.pop(user_id, None)
 
         state.account_settings.pop(user_id, None)
         for photo_id, photo in list(state.avatar_blobs.items()):

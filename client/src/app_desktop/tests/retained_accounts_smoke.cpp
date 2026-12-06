@@ -16,6 +16,7 @@
 #include <QSettings>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -235,6 +236,17 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 const auto* peer = runtime ? conversation(runtime->session()->store(), "conv_alice_bob") : nullptr;
                 require(peer && peer->preference_version == expected[QString::fromStdString(user)].toInt(),
                         "Restarted accepted account lost its durable preference watermark");
+            }
+        }
+        if (scenario.startsWith("unread-mark")) {
+            for (const auto& value : config["unread_mark_states"].toArray()) {
+                const auto expected = value.toObject();
+                const auto runtime = actions.runtime(expected["user_id"].toString().toStdString());
+                const auto* peer = runtime ? conversation(runtime->session()->store(),
+                    expected["conversation_id"].toString().toStdString()) : nullptr;
+                require(peer && peer->unread_mark == expected["unread_mark"].toBool()
+                            && peer->preference_version == expected["preference_version"].toInt(),
+                        "Cold recovery lost an accepted account's durable manual unread state");
             }
         }
         const auto unread = before->unread_count;
@@ -511,6 +523,166 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         "The automatic read replaced the retained Bob provider on return");
             }
         }
+    }
+    if (scenario.startsWith("unread-mark")) {
+        const bool race = scenario == "unread-mark-race";
+        const bool archive_case = scenario == "unread-mark-archive";
+        const bool empty = scenario == "unread-mark-empty";
+        const auto activate = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& user) {
+            click_saved_account(actions, QString::fromStdString(runtime->session()->key()));
+            require(wait_for([&] { return actions.user() == user && actions.canonical_shared(); }),
+                    "Manual unread workflow did not activate its existing account row");
+        };
+        const auto baseline_finished = actions.host->property("accountReadFinished").toInt();
+        const auto last = bob->session()->store().last_history_message_id("conv_alice_bob");
+        require(!last.empty(), "Manual unread fixture has no actual Bob read baseline");
+        actions.mark_read("conv_alice_bob", QString::fromStdString(last));
+        require(wait_for([&] {
+            return actions.host->property("accountReadFinished").toInt() == baseline_finished + 1;
+        }) && actions.host->property("accountReadAccepted").toBool()
+            && conversation(bob->session()->store(), "conv_alice_bob")->unread_count == 0,
+            "Actual manual unread baseline did not reach a successful real read");
+        const auto target = empty ? alice : bob;
+        const auto uid = empty ? std::string("u_alice") : std::string("u_bob");
+        const auto peer_id = empty ? std::string("runtime_private_alice") : std::string("conv_alice_bob");
+        if (empty) {
+            activate(alice, "u_alice");
+            actions.select_peer(QString::fromStdString(peer_id));
+        }
+        const auto current = [&] { return conversation(target->session()->store(), peer_id); };
+        require(current() && current()->unread_count == 0 && !current()->unread_mark,
+                "Manual reminder baseline is not an actual read or empty conversation");
+        const auto version = current()->preference_version;
+        const auto marker = read_marker(target, peer_id);
+        const auto badge = actions.unread_count();
+        const auto folder_count = actions.unread_folder_count();
+        const auto finished = actions.host->property("accountFlagFinished").toInt();
+        QWidget* archive = nullptr;
+        if (archive_case) {
+            actions.flag_menu(nullptr, QString::fromStdString(peer_id), "Archive chat");
+            require(wait_for([&] { return current()->archived && current()->preference_version == version + 1; }),
+                    "Manual reminder Archive baseline failed");
+            archive = actions.open_archive_peer(QString::fromStdString(peer_id));
+            require(archive && archive->isVisible(), "Actual manual reminder Archive target is unavailable");
+        }
+        if (race) mark("runtime-unread-arm");
+        actions.flag_menu(archive, QString::fromStdString(peer_id), "Mark as unread");
+        if (!race) {
+            require(wait_for([&] {
+                return current()->unread_mark && current()->unread_count == 0
+                    && current()->preference_version == version + (archive_case ? 2 : 1);
+            }), "Actual mark-as-unread menu failed or invented an unread message");
+        }
+        if (race) {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-unread-reply-held")); }),
+                    "Actual manual mark ACK did not reach its persisted barrier");
+            require(wait_for([&] {
+                return QFile::exists(folder.filePath("runtime-unread-done"))
+                    && !current()->unread_mark && current()->preference_version == version + 2;
+            }), "Newer real manual clear did not arrive before the old mark ACK");
+            activate(alice, "u_alice");
+            mark("runtime-unread-reply-release");
+            require(wait_for([&] {
+                return actions.host->property("accountFlagFinished").toInt() == finished + 1;
+            }) && actions.host->property("accountFlagAccepted").toBool()
+                && !current()->unread_mark && current()->preference_version == version + 2
+                && actions.user() == "u_alice" && actions.client() == alice_provider,
+                "Old manual mark ACK changed newer state or the selected account");
+        } else {
+            require(actions.unread_count() == badge + 1 && read_marker(target, peer_id) == marker,
+                    "Manual reminder badge doubled count or rewound a read receipt");
+            require(wait_for([&] {
+                const auto shown = actions.list_unread_mark(archive, QString::fromStdString(peer_id));
+                return shown && *shown;
+            }), "Actual row model omitted the manual unread dot");
+            if (!archive_case) {
+                require(actions.unread_folder_count() == folder_count + 1,
+                        "Actual Unread filter count omitted a marked-only conversation");
+            }
+            if (archive_case) {
+                require(archive->grab().save(folder.filePath("runtime-unread-marked-archive.png")),
+                        "Actual manual Archive frame capture failed");
+                mark("runtime-unread-bulk-arm");
+                actions.read_archive(archive);
+                require(wait_for([&] {
+                    return !current()->unread_mark && current()->preference_version == version + 3;
+                }), "Actual Archive bulk read did not clear a marked-only conversation");
+                mark("runtime-unread-bulk-done");
+                require(current()->unread_count == 0 && read_marker(target, peer_id) == marker,
+                        "Archive marked-only clear invented a message or read receipt");
+                actions.flag_menu(archive, QString::fromStdString(peer_id), "Unarchive chat");
+                require(wait_for([&] { return !current()->archived && current()->preference_version == version + 4; }),
+                        "Manual reminder Archive cleanup failed");
+                archive->close();
+                actions.focus();
+                actions.select_peer(QString::fromStdString(peer_id));
+            } else {
+                capture("runtime-unread-marked-row");
+                actions.flag_menu(nullptr, QString::fromStdString(peer_id), "Mark as read");
+                require(wait_for([&] {
+                    return !current()->unread_mark && current()->preference_version == version + 2;
+                }), "Actual mark-as-read menu did not clear the independent reminder");
+            }
+            if (empty) {
+                actions.flag_menu(nullptr, QString::fromStdString(peer_id), "Mark as unread");
+                require(wait_for([&] { return current()->unread_mark && current()->preference_version == version + 3; }),
+                        "Empty reminder could not be set again");
+                actions.focus();
+                require(wait_for([&] { return actions.host->isActiveWindow(); }), "Empty reminder window did not activate");
+                actions.open_peer(nullptr, QString::fromStdString(peer_id));
+                require(wait_for([&] { return !current()->unread_mark && current()->preference_version == version + 4; }),
+                        "Actual visible empty chat activation did not clear its reminder");
+                require(current()->messages.empty() && read_marker(target, peer_id).empty(),
+                        "Opening a marked empty chat fabricated message history or a receipt");
+            } else if (!archive_case) {
+                mark("runtime-unread-arm");
+                require(wait_for([&] {
+                    const auto* remote = conversation(alice->session()->store(), "conv_alice_bob");
+                    return QFile::exists(folder.filePath("runtime-unread-done")) && remote
+                        && remote->unread_mark && remote->unread_count == 0;
+                }), "Actual other-device mark did not update the inactive canonical account");
+                require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                        "Inactive manual mark switched the selected account");
+                require(wait_for([&] {
+                    const auto cached = actions.cached("u_alice");
+                    const auto* remote = cached ? conversation(*cached, "conv_alice_bob") : nullptr;
+                    return remote && remote->unread_mark && remote->unread_count == 0;
+                }), "Inactive manual reminder did not reach its private cache");
+                activate(alice, "u_alice");
+                actions.focus();
+                require(wait_for([&] { return actions.host->isActiveWindow(); }), "Manual reminder window did not activate");
+                const auto remote_marker = read_marker(alice, "conv_alice_bob");
+                actions.open_peer(nullptr, "conv_alice_bob");
+                require(wait_for([&] {
+                    return !conversation(alice->session()->store(), "conv_alice_bob")->unread_mark;
+                }) && read_marker(alice, "conv_alice_bob") == remote_marker,
+                    "Actual chat-row activation rewound receipts or retained the manual reminder");
+                activate(bob, "u_bob");
+                actions.select_peer(QString::fromStdString(peer_id));
+            }
+            actions.flag_menu(nullptr, QString::fromStdString(peer_id), "Mark as unread");
+            require(wait_for([&] {
+                return current()->unread_mark && current()->preference_version == version
+                    + (empty || archive_case ? 5 : 3);
+            }), "Final manual reminder did not settle for cold recovery");
+        }
+        require(current()->unread_count == 0 && read_marker(target, peer_id) == marker,
+                "Manual reminder workflow changed actual unread messages or read receipt");
+        require(wait_for([&] {
+            const auto cached = actions.cached(uid);
+            const auto* peer = cached ? conversation(*cached, peer_id) : nullptr;
+            return peer && peer->unread_mark == !race && peer->preference_version == current()->preference_version;
+        }), "Final manual reminder was not saved under its owning account");
+        QSaveFile proof(folder.filePath("runtime-unread-native.json"));
+        const auto bytes = QJsonDocument(QJsonObject{{"actor", QString::fromStdString(uid)},
+            {"conversation_id", QString::fromStdString(peer_id)}, {"initial_version", version},
+            {"final_version", current()->preference_version}, {"unread_count", int(current()->unread_count)},
+            {"unread_mark", current()->unread_mark}, {"read_marker", QString::fromStdString(marker)}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+                "Actual manual unread proof was not published");
+        if (actions.user() != "u_bob") activate(bob, "u_bob");
+        actions.select_peer("conv_alice_bob");
+        capture("runtime-after-" + scenario);
     }
     if (scenario.startsWith("preferences")) {
         const bool race = scenario == "preferences-race";

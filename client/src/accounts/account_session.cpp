@@ -100,8 +100,13 @@ bool AccountSession::settle_read(const std::string& scope, const std::string& co
                 || state.unread_count < 0 || state.version < 0) {
             return false;
         }
-        // A newer canonical state can already cover this successful operation.
-        store_.apply_unread_state(state);
+    }
+    if (result.preferences_state && !settle_preferences(scope, conversation_id, result)) {
+        return false;
+    }
+    if (result.unread_state) {
+        // Independent preference ordering also preserves a newer manual mark.
+        store_.apply_unread_state(*result.unread_state);
     } else if (store_.last_history_message_id(conversation_id) == result.last_read_message_id) {
         store_.mark_conversation_read(conversation_id, result.last_read_message_id);
     }

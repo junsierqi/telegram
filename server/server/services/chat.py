@@ -27,6 +27,7 @@ from ..protocol import (
     ConversationChangeDescriptor,
     ConversationDescriptor,
     ConversationUnreadStatePayload,
+    ConversationPreferencesStatePayload,
     ConversationPreferencesChangedPayload,
     ErrorCode,
     GroupPolicyPayload,
@@ -68,7 +69,9 @@ from ..state import (
 )
 from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
 from .archive import ArchiveService
-from .conversation_preferences import preference_version
+from .conversation_preferences import (
+    advance_preference_version, preference_snapshot, preference_version, restore_preference_version,
+)
 from .document_media import validate_document_media
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
@@ -2601,7 +2604,9 @@ class ChatService:
     def clear_saved_messages(self, conversation_id: str, actor: str, remove: bool) -> SavedMessagesHistoryUpdatedPayload:
         if type(remove) is not bool:
             raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
-        with self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock:
+        # Other whole-state saves must wait until removal commits or rolls back.
+        with (self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock,
+              self._state.persistence_guard()):
             conversation = self._require_participant(conversation_id, actor)
             if conversation.effective_peer_kind != "user" or conversation.participant_user_ids != [actor]:
                 raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
@@ -2616,7 +2621,8 @@ class ChatService:
             records = (self._state.drafts, self._state.conversation_mutes,
                        self._state.conversation_preference_versions)
             previous = [mapping.get(queue_key) for mapping in records]
-            flags = (self._state.pinned_conversations, self._state.archived_conversations)
+            flags = (self._state.pinned_conversations, self._state.archived_conversations,
+                     self._state.conversation_unread_marks)
             previous_flags = [set(mapping[actor]) if actor in mapping else None for mapping in flags]
             if remove:
                 self._state.conversations.pop(conversation_id)
@@ -2733,7 +2739,9 @@ class ChatService:
                        ) -> tuple[list[str], SavedMessagesHistoryUpdatedPayload]:
         if confirmed is not True:
             raise ServiceError(ErrorCode.CHANNEL_DELETE_CONFIRMATION_REQUIRED)
-        with self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock:
+        # Other whole-state saves must wait until removal commits or rolls back.
+        with (self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock,
+              self._state.persistence_guard()):
             channel = self._require_participant(conversation_id, actor)
             if channel.effective_peer_kind != "channel" or self._role_of(channel, actor) != "owner":
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
@@ -2752,7 +2760,8 @@ class ChatService:
                     records.pop(key)
                 removed_records.append((records, removed))
             flag_owners = []
-            for flags in (self._state.pinned_conversations, self._state.archived_conversations):
+            for flags in (self._state.pinned_conversations, self._state.archived_conversations,
+                          self._state.conversation_unread_marks):
                 for user_id, peers in flags.items():
                     if conversation_id in peers:
                         peers.remove(conversation_id)
@@ -3941,6 +3950,43 @@ class ChatService:
             and message["message_id"] not in hidden
         )
 
+    def set_unread_mark(
+        self, conversation_id: str, user_id: str, unread_mark: bool,
+    ) -> tuple[ConversationPreferencesStatePayload, bool]:
+        if type(unread_mark) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with (self._membership_lock, self._delivery_lock,
+              self._state.conversation_preferences_lock, self._state.persistence_guard()):
+            self._require_participant(conversation_id, user_id)
+            if not self.conversation_visible(user_id, conversation_id):
+                raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
+            previous = self._state.conversation_unread_marks.get(user_id)
+            changed = (conversation_id in (previous or ())) != unread_mark
+            if changed:
+                previous_version = self._state.conversation_preference_versions.get((user_id, conversation_id))
+                remaining = set(previous or ())
+                if unread_mark:
+                    remaining.add(conversation_id)
+                else:
+                    remaining.discard(conversation_id)
+                if remaining:
+                    self._state.conversation_unread_marks[user_id] = remaining
+                else:
+                    self._state.conversation_unread_marks.pop(user_id, None)
+                try:
+                    advance_preference_version(self._state, user_id, conversation_id)
+                    self._state.save_runtime_state()
+                except Exception:  # noqa: BLE001 - restore every staged domain before a durable error
+                    if previous is None:
+                        self._state.conversation_unread_marks.pop(user_id, None)
+                    else:
+                        self._state.conversation_unread_marks[user_id] = previous
+                    restore_preference_version(self._state, user_id, conversation_id, previous_version)
+                    raise ServiceError(ErrorCode.UNKNOWN, "Could not save the unread reminder. Try again.") from None
+            preferences = preference_snapshot(self._state, user_id, conversation_id)
+            assert preferences is not None
+            return preferences, changed
+
     def mark_read(
         self,
         *,
@@ -3949,7 +3995,8 @@ class ChatService:
         message_id: str,
         now_ms: int | None = None,
     ) -> MessageReadUpdatePayload:
-        with self._membership_lock, self._delivery_lock:
+        with (self._membership_lock, self._delivery_lock,
+              self._state.conversation_preferences_lock, self._state.persistence_guard()):
             conversation = self._require_participant(conversation_id, reader_user_id)
             history = self._visible_history(conversation, reader_user_id)
             index_by_id = {message["message_id"]: i for i, message in enumerate(history)}
@@ -3959,23 +4006,37 @@ class ChatService:
             current_idx = index_by_id.get(current, -1)
             new_idx = index_by_id[message_id]
             effective_id = message_id if current is None or new_idx > current_idx else current
-            if effective_id != current:
+            previous_marks = self._state.conversation_unread_marks.get(reader_user_id)
+            marked = conversation_id in (previous_marks or ())
+            if effective_id != current or marked:
                 changes, version = list(conversation.changes), conversation.change_seq
+                previous_preference_version = self._state.conversation_preference_versions.get(
+                    (reader_user_id, conversation_id),
+                )
                 stamped = []
-                if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2:
-                    timestamp = self._now_ms() if now_ms is None else now_ms
-                    for message in history[current_idx + 1:new_idx + 1]:
-                        if (message["sender_user_id"] != reader_user_id and not message.get("deleted")
-                                and not message.get("private_read_at_ms")
-                                and message.get("created_at_ms", 0) > timestamp - PRIVATE_READ_TIME_WINDOW_MS):
-                            message["private_read_at_ms"] = timestamp
-                            stamped.append(message)
-                conversation.read_markers[reader_user_id] = effective_id
-                self._record_change(conversation, kind="read_marker", reader_user_id=reader_user_id,
-                                    last_read_message_id=effective_id)
                 try:
+                    if effective_id != current:
+                        if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2:
+                            timestamp = self._now_ms() if now_ms is None else now_ms
+                            for message in history[current_idx + 1:new_idx + 1]:
+                                if (message["sender_user_id"] != reader_user_id and not message.get("deleted")
+                                        and not message.get("private_read_at_ms")
+                                        and message.get("created_at_ms", 0) > timestamp - PRIVATE_READ_TIME_WINDOW_MS):
+                                    message["private_read_at_ms"] = timestamp
+                                    stamped.append(message)
+                        conversation.read_markers[reader_user_id] = effective_id
+                        self._record_change(conversation, kind="read_marker", reader_user_id=reader_user_id,
+                                            last_read_message_id=effective_id)
+                    if marked:
+                        remaining = set(previous_marks)
+                        remaining.discard(conversation_id)
+                        if remaining:
+                            self._state.conversation_unread_marks[reader_user_id] = remaining
+                        else:
+                            self._state.conversation_unread_marks.pop(reader_user_id, None)
+                        advance_preference_version(self._state, reader_user_id, conversation_id)
                     self._state.save_runtime_state()
-                except Exception:
+                except Exception:  # noqa: BLE001 - restore every staged domain before a durable error
                     conversation.changes, conversation.change_seq = changes, version
                     if current is None:
                         conversation.read_markers.pop(reader_user_id, None)
@@ -3983,6 +4044,13 @@ class ChatService:
                         conversation.read_markers[reader_user_id] = current
                     for message in stamped:
                         message.pop("private_read_at_ms", None)
+                    if previous_marks is None:
+                        self._state.conversation_unread_marks.pop(reader_user_id, None)
+                    else:
+                        self._state.conversation_unread_marks[reader_user_id] = previous_marks
+                    restore_preference_version(
+                        self._state, reader_user_id, conversation_id, previous_preference_version,
+                    )
                     raise ServiceError(ErrorCode.UNKNOWN, "The read receipt could not be saved.") from None
         return MessageReadUpdatePayload(
             conversation_id=conversation_id,

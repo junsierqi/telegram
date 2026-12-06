@@ -1,7 +1,7 @@
 # Ordered conversation preferences
 
-Pin, archive and mute are private account preferences. Python authorizes and
-persists them; `client_core` validates and projects accepted state without Qt.
+Pin, archive, mute and manual unread marks are private account preferences.
+Python authorizes and persists them; `client_core` validates and projects accepted state without Qt.
 Main, Archive and retained inactive accounts share their owning canonical model.
 This contract does not grant membership or turn a local cache into authority.
 
@@ -18,7 +18,8 @@ an optional top-level `preferences_state` object:
   "pinned": true,
   "archived": false,
   "muted_until_ms": -1,
-  "version": 2
+  "version": 2,
+  "unread_mark": false
 }
 ```
 
@@ -33,6 +34,9 @@ A preference version belongs to one user and conversation. It is independent
 of message history and unread-state versions. Changing pin/archive/mute must
 not acknowledge missed messages, clear unread counts or advance their cursors.
 Other participants never receive the owner's private preference snapshot.
+Manual unread marks are reminders, independent of actual unread messages and
+receipts. Their optional canonical field preserves legacy metadata compatibility;
+a new mark-update ACK must contain it. See [manual unread](manual-unread.md).
 
 ## Transactions and persistence
 
@@ -54,8 +58,8 @@ not acceptance of the entire service lock graph.
 
 JSON and normalized SQLite/PostgreSQL tables preserve preference versions.
 Existing stores without the new rows start at zero. PostgreSQL schema version
-35 creates the additive table. Account deletion and the existing saved-chat or
-channel removal paths include applicable version rows in their cleanup and
+35 creates the revision table; version 36 adds independent manual reminder rows.
+Account deletion and the existing saved-chat or channel removal paths include applicable version rows in their cleanup and
 rollback. Membership visibility and rejoin policy remain service-owned.
 
 Mute values retain their absolute deadline semantics: zero is unmuted and
@@ -113,8 +117,13 @@ Working tree and full-index candidate require independent
 checks and current affected frames. Layout/resource changes are not implied.
 
 These checks do not accept whole desktop pixel parity, inactive OS notices/calls,
-marked-unread, unrelated whole-graph replacement, every provider/service, native
-Android/iOS or Wallet. The independently reproduced Qt 6.11.3/Windows WASAPI
-shutdown wait still blocks unmodified full native-audio clean-exit/postvisual
-acceptance; original failures remain recorded. PostgreSQL runtime proof must name
-an isolated local fixture or remain explicitly unverified.
+unrelated whole-graph replacement, every provider/service, native Android/iOS or
+Wallet. Manual unread reminders have additional requirements and evidence in
+[their contract](manual-unread.md).
+
+The earlier independently reproduced Qt 6.11.3/Windows WASAPI shutdown wait
+remains an intermittent regression risk. TASK-165's current working tree and
+independent index candidate completed the full native-audio postvisual workflow
+with 130/130 scenarios and normal exits each; those passing runs do not establish
+the intermittent issue's root cause or resolution. PostgreSQL runtime proof must
+name an isolated local fixture or remain explicitly unverified.

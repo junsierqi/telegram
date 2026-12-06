@@ -1610,6 +1610,17 @@ backend::ConversationReadResult ControlPlaneClient::mark_read_with_state(
             return result;
         }
     }
+    if (!valid_conversation_preferences_state(envelope)) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.preferences_state = parse_conversation_preferences_state(envelope);
+    if (result.preferences_state && (result.preferences_state->user_id != expected_user
+            || result.preferences_state->conversation_id != conversation_id)) {
+        result.error_code = "bad_response";
+        result.preferences_state.reset();
+        return result;
+    }
     result.ok = true;
     result.conversation_id = conversation_id;
     result.last_read_message_id = string_or_empty(*payload, "last_read_message_id");
@@ -4712,6 +4723,21 @@ AckResult ControlPlaneClient::set_conversation_archived(const std::string& conve
     const auto actor = user_id();
     return parse_conversation_preferences_ack(send_and_wait("conversation_archive_toggle_request", payload),
         "conversation_archive_toggle_response", conversation_id, actor);
+}
+
+AckResult ControlPlaneClient::set_conversation_unread_mark(const std::string& conversation_id,
+                                                      bool unread_mark) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"unread_mark\":" + (unread_mark ? "true" : "false") + "}";
+    const auto actor = user_id();
+    auto result = parse_conversation_preferences_ack(send_and_wait("conversation_unread_mark_update_request", payload),
+        "conversation_unread_mark_update_response", conversation_id, actor);
+    if (result.ok && (!result.preferences_state || !result.preferences_state->unread_mark.has_value())) {
+        result.ok = false;
+        result.preferences_state.reset();
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 AckResult ControlPlaneClient::update_profile_avatar(const std::string& attachment_id) {

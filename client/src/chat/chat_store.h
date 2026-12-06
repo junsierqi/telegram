@@ -79,6 +79,7 @@ struct Conversation {
     int sync_version {0};
     int unread_state_version {0};
     int preference_version {0};
+    bool unread_mark {false};
     std::string history_next_before_message_id;
     bool history_has_more {false};
     bool pinned {false};

@@ -255,7 +255,13 @@ GIF integration regression note: one concurrent run failed to load Business Hour
 
 `scripts/validate_conversation_flag_transactions.py` 使用真实 TCP、JSON/SQLite 重载和受控写入失败，验证置顶、取消置顶、归档、取消归档、重试、账号隔离，以及并发读取和全量保存的隔离。它不代表置顶顺序、数量上限、跨设备事件或全部服务事务已完成；PostgreSQL 的本项运行验收仍需单独执行。
 
-桌面整体回归还保留 Qt 6.11.3/Windows 音频退出阻塞：已在不包含业务代码的 `QApplication`/`QMediaDevices` 最小程序中复现 WASAPI 格式探测线程池退出等待。普通完整回归的干净退出和截图复查后的最终整体回归尚未通过，不因专项检查通过而视为完成。
+Earlier full desktop regression reproduced an intermittent Qt 6.11.3/Windows
+WASAPI format-probe thread-pool exit wait in a minimal QApplication/QMediaDevices
+program. For TASK-165, the current working tree and independent index candidate
+both passed 130/130 full native-audio desktop/service scenarios after affected
+light/dark frame inspection, with normal process exits. These passing runs do
+not identify or fix that earlier intermittent Qt issue; retain its probe and
+failed-run evidence and continue checking shutdown during later regressions.
 
 
 通话结果写入会嵌套执行归档规则，因此通话历史事务必须先获取会话偏好锁，再获取账号设置锁和持久化保护。调用方可能已持有通话锁；随后按成员、投递、会话偏好、账号设置、持久化的顺序获取锁。不得在持有持久化锁后再等待置顶或归档操作占用的偏好锁。现有事务验证器通过真实外层通话历史保护、嵌套归档处理和并发置顶/归档，检查两个工作线程均完成，并保留旧顺序互锁的失败证据；这不表示整个服务的锁图已全面验收。
@@ -266,3 +272,19 @@ GIF integration regression note: one concurrent run failed to load Business Hour
 置顶、归档、静音通过本人专属的 `preferences_state`、独立版本和增量偏好游标同步；不会用一次置顶更新代替消息或已读同步。旧接口和载荷字段保留，失败或无变化的操作不推进版本。自动归档与触发它的消息一同保存或回滚，账号及相应会话清理包含偏好版本记录。SQLite/JSON 与 PostgreSQL codec 均维护新增记录，PostgreSQL 版本为 35；实际运行验收必须注明存储夹具，不能由源码推断已经通过。
 
 共享 C++ 核心负责严格解码、归属、顺序与缓存，桌面负责当前窗口展示；非当前账号的更新进入其私有缓存。完整字段、旧提供方边界、消息游标隔离、并发锁顺序和验收命令见 [会话偏好契约](../development/conversation-preferences.md)。桌面菜单、归档、迟到回复和重启仍须分别验证，不能仅凭服务端成功认定整页 UI 已完成。
+
+## Manual unread reminders
+
+The account-private `unread_mark` is independent of actual unread messages and
+read receipts. Python stores it in `conversation_unread_marks`, with the existing
+private preference revision and missed-sync cursor. Read clearing, account
+deletion, Saved Messages removal and channel deletion save or roll back the mark
+with their owning state. PostgreSQL schema 36 adds the table; runtime acceptance
+still requires an isolated PostgreSQL fixture.
+
+The desktop projects canonical state into menu actions, marked-only dots, Unread
+filters, Archive and aggregate badges. Preview and other unsupported adapters
+leave the new operation disabled. The real Qt/Core/TCP/JSON/SQLite workflows and
+their boundaries are described in [manual unread reminders](../development/manual-unread.md).
+Targeted checks do not establish complete desktop/service/provider parity,
+inactive OS notices/calls, native mobile clients or Wallet.

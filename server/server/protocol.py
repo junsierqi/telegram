@@ -672,6 +672,8 @@ class MessageType(StrEnum):
     DRAFT_CLEAR_REQUEST = "draft_clear_request"
     DRAFT_CLEAR_RESPONSE = "draft_clear_response"
     # M100 pinned + archived chats (per-user)
+    CONVERSATION_UNREAD_MARK_UPDATE_REQUEST = "conversation_unread_mark_update_request"
+    CONVERSATION_UNREAD_MARK_UPDATE_RESPONSE = "conversation_unread_mark_update_response"
     CONVERSATION_PIN_TOGGLE_REQUEST = "conversation_pin_toggle_request"
     CONVERSATION_PIN_TOGGLE_RESPONSE = "conversation_pin_toggle_response"
     CONVERSATION_ARCHIVE_TOGGLE_REQUEST = "conversation_archive_toggle_request"
@@ -820,6 +822,7 @@ class ConversationPreferencesStatePayload:
     archived: bool
     muted_until_ms: int
     version: int
+    unread_mark: bool = False
 
 
 @dataclass(slots=True)
@@ -2578,6 +2581,18 @@ class DraftClearResponsePayload:
 # ---- M100 pinned + archived chats (per-user) ----
 
 @dataclass(slots=True)
+class ConversationUnreadMarkUpdateRequestPayload:
+    conversation_id: str
+    unread_mark: bool
+
+
+@dataclass(slots=True)
+class ConversationUnreadMarkUpdateResponsePayload:
+    conversation_id: str
+    unread_mark: bool
+
+
+@dataclass(slots=True)
 class ConversationPinToggleRequestPayload:
     """Toggle the per-user pinned flag for a conversation. `pinned=true`
     pins, `pinned=false` unpins. Pinning is a per-user preference — bob
@@ -3596,6 +3611,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return {}
     if message_type == MessageType.DRAFT_CLEAR_REQUEST:
         return DraftClearRequestPayload(conversation_id=payload.get("conversation_id", ""))
+    if message_type == MessageType.CONVERSATION_UNREAD_MARK_UPDATE_REQUEST:
+        if (not isinstance(payload, dict) or not isinstance(payload.get("conversation_id"), str)
+                or not payload["conversation_id"] or type(payload.get("unread_mark")) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return ConversationUnreadMarkUpdateRequestPayload(
+            conversation_id=payload["conversation_id"], unread_mark=payload["unread_mark"],
+        )
     if message_type == MessageType.CONVERSATION_PIN_TOGGLE_REQUEST:
         value = payload.get("pinned", False)
         if type(value) is not bool:
