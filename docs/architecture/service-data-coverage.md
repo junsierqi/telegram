@@ -247,3 +247,12 @@ Qt 6.11.3 的隔离截图已通过现有 35 个状态的采集检查。严格比
 桌面代理设置已在浅色及深色 150% 缩放下验证连接模式互斥、保存后立即在列表显示地址和删除入口，以及删除后恢复系统模式。代理配置仍只保存为设备偏好，实际代理连接待实现。
 
 GIF integration regression note: one concurrent run failed to load Business Hours. A diagnostic run returned a Premium schedule and 555 time zones; the original runner then passed 105/105 serially. No cause was established and no timeout was changed. The failed and successful logs are retained under artifacts/gif-library-*.
+
+
+## 会话置顶与归档的失败事务
+
+置顶和归档按用户分别保存。修改时先持有会话偏好锁，再进入现有持久化保护；保存失败会在释放锁前恢复原集合，并返回已有结构化错误，允许重试。读取同样经过偏好锁；其他全量保存不能把失败操作的暂存值写入磁盘。重复提交相同状态不再触发写盘。
+
+`scripts/validate_conversation_flag_transactions.py` 使用真实 TCP、JSON/SQLite 重载和受控写入失败，验证置顶、取消置顶、归档、取消归档、重试、账号隔离，以及并发读取和全量保存的隔离。它不代表置顶顺序、数量上限、跨设备事件或全部服务事务已完成；PostgreSQL 的本项运行验收仍需单独执行。
+
+桌面整体回归还保留 Qt 6.11.3/Windows 音频退出阻塞：已在不包含业务代码的 `QApplication`/`QMediaDevices` 最小程序中复现 WASAPI 格式探测线程池退出等待。普通完整回归的干净退出和截图复查后的最终整体回归尚未通过，不因专项检查通过而视为完成。

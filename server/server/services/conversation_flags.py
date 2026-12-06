@@ -6,8 +6,8 @@ how alice sees that same conversation. Pinned ordering on the client is
 the client's job — the server just persists which ids the user has
 pinned/archived.
 
-Both flags are independent: a chat can be pinned-and-archived, or
-either, or neither. Telegram's UI hides archived chats by default but
+Both flags are independent: a chat can be pinned, archived, both, or
+neither. Telegram's UI hides archived chats by default but
 still lists them in a separate "Archived" folder; mirroring that is the
 client's choice.
 """
@@ -30,29 +30,42 @@ class ConversationFlagsService:
         the user isn't a participant — pinning a conversation you can't
         read is meaningless and would leak existence."""
         self._guard(user_id, conversation_id)
-        with self._lock:
-            bag = self._state.pinned_conversations.setdefault(user_id, set())
+        with self._lock, self._state.persistence_guard():
+            previous = self._state.pinned_conversations.get(user_id)
+            bag = set(previous or ())
             if pinned:
                 bag.add(conversation_id)
             else:
                 bag.discard(conversation_id)
-                # Drop empty buckets so JSON snapshot stays compact.
-                if not bag:
+            if bag == (previous or set()):
+                return pinned
+            if bag:
+                self._state.pinned_conversations[user_id] = bag
+            else:
+                self._state.pinned_conversations.pop(user_id, None)
+            try:
+                self._state.save_runtime_state()
+            except Exception:  # noqa: BLE001 - restore staged data for every storage failure
+                if previous is None:
                     self._state.pinned_conversations.pop(user_id, None)
-        self._state.save_runtime_state()
+                else:
+                    self._state.pinned_conversations[user_id] = previous
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save pinned chats. Try again.") from None
         return pinned
 
     def is_pinned(self, user_id: str, conversation_id: str) -> bool:
-        return conversation_id in self._state.pinned_conversations.get(user_id, set())
+        with self._lock:
+            return conversation_id in self._state.pinned_conversations.get(user_id, set())
 
     def list_pinned(self, user_id: str) -> set[str]:
-        return set(self._state.pinned_conversations.get(user_id, set()))
+        with self._lock:
+            return set(self._state.pinned_conversations.get(user_id, set()))
 
     # ---- archived ----------------------------------------------------
 
     def set_archived(self, user_id: str, conversation_id: str, archived: bool) -> bool:
         self._guard(user_id, conversation_id)
-        with self._lock:
+        with self._lock, self._state.persistence_guard():
             previous = self._state.archived_conversations.get(user_id)
             bag = set(previous or ())
             if archived:
@@ -76,10 +89,12 @@ class ConversationFlagsService:
         return archived
 
     def is_archived(self, user_id: str, conversation_id: str) -> bool:
-        return conversation_id in self._state.archived_conversations.get(user_id, set())
+        with self._lock:
+            return conversation_id in self._state.archived_conversations.get(user_id, set())
 
     def list_archived(self, user_id: str) -> set[str]:
-        return set(self._state.archived_conversations.get(user_id, set()))
+        with self._lock:
+            return set(self._state.archived_conversations.get(user_id, set()))
 
     # ---- helpers -----------------------------------------------------
 
