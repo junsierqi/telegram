@@ -214,6 +214,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(before, "Unvisited account did not receive its own authorized synchronization");
         const auto unread = before->unread_count;
         actions.select_peer("conv_alice_bob");
+        const auto badge_before = actions.unread_count();
         actions.set_text("Runtime startup unseen Alice message");
         actions.send();
         require(wait_for([&] {
@@ -223,6 +224,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                     return message.text == "Runtime startup unseen Alice message" && message.sender_user_id == "u_bob";
                 });
         }), "Unvisited saved account missed its actual incoming push or unread increment");
+        require(actions.unread_count() == badge_before + 1,
+                "Recovered inactive unread did not contribute once to the account badge");
         require(actions.user() == "u_bob" && actions.client() == bob && actions.canonical_shared()
                     && !alice->session()->store().selected_read_active(),
                 "Background recovery or incoming push changed the selected desktop account");
@@ -272,6 +275,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     require(before, "Inactive Alice shared conversation missing");
     const auto unread = before->unread_count;
     actions.select_peer("conv_alice_bob");
+    const auto badge_before = actions.unread_count();
     actions.set_text("Runtime native Bob message");
     actions.send();
     require(wait_for([&] {
@@ -286,6 +290,48 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         }
         return false;
     }), "Inactive canonical account did not receive the real push and unread increment");
+    require(actions.unread_count() == badge_before + 1,
+            "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "badge") {
+        require(badge_before == unread, "Owned badge fixture contains unrelated unread data");
+        actions.set_text("Runtime second badge message");
+        actions.send();
+        require(wait_for([&] {
+            const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+            return peer && peer->unread_count == unread + 2;
+        }), "Second real inactive message did not reach the canonical unread model");
+        require(actions.unread_count() == badge_before + 2
+                    && actions.host->windowTitle().endsWith(QString("(%1)").arg(badge_before + 2)),
+                "Account badge/title lost a real unread message or counted the active model twice");
+        QSettings prefs;
+        prefs.setValue("notifications/Count unread messages", false);
+        actions.refresh_unread();
+        require(actions.unread_count() == 1 && actions.host->windowTitle().endsWith("(1)"),
+                "Unread-chat preference counted messages instead of distinct chats");
+        prefs.setValue("notifications/Count unread messages", true);
+        actions.refresh_unread();
+        require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                "Computing a background badge switched the visible account");
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                "Actual account row did not activate Alice for the read command");
+        const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+        require(peer && peer->unread_count == unread + 2,
+                "Account activation cleared an unselected chat before the read command");
+        const auto read_target = peer->last_message_id;
+        actions.mark_read("conv_alice_bob", QString::fromStdString(read_target));
+        require(wait_for([&] {
+            const auto* updated = conversation(alice->session()->store(), "conv_alice_bob");
+            return updated && updated->unread_count == 0 && actions.unread_count() == 0
+                && std::any_of(updated->read_markers.begin(), updated->read_markers.end(), [&](const auto& marker) {
+                    return marker.user_id == "u_alice" && marker.last_read_message_id == read_target;
+                }) && !actions.host->windowTitle().contains('(');
+        }), "Actual desktop read command did not confirm and clear the aggregate badge");
+        click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+                "Returning after the read command replaced Bob's accepted provider");
+        capture("runtime-after-badge");
+    }
     actions.set_text("Bob isolated retained draft");
     capture("runtime-bob-background-unread");
 
@@ -470,6 +516,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             require(wait_for([&] { return !actions.locked(); }), "Actual passcode unlock failed");
         }
         assert_alice_row_removed();
+        require(actions.unread_count() == 0,
+                "Retired inactive account retained a stale aggregate unread badge");
         if (scenario == "inactive-delete") {
             require(!QFile::exists(QString::fromStdString(alice->view.cache_file)),
                     "Deleted inactive account cache was not removed");

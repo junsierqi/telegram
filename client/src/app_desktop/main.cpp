@@ -15565,6 +15565,13 @@ private:
                 if (owner && reason != desktop_ui::AccountRetirement::TransportReplacement) {
                     owner->account_text_drafts_.remove(key);
                 }
+                if (owner && !owner->shutting_down_) {
+                    QTimer::singleShot(0, owner, [owner] {
+                        if (owner && !owner->shutting_down_) {
+                            owner->refresh_account_unread_badges();
+                        }
+                    });
+                }
                 if (owner && reason == desktop_ui::AccountRetirement::AccountRemoval
                         && owner->saved_account_selection_ == key) {
                     const auto generation = owner->session_generation_;
@@ -15618,6 +15625,7 @@ private:
                     owner->apply_frontend_push(type, envelope);
                 } else {
                     session->apply_background_push(type, envelope);
+                    owner->refresh_account_unread_badges();
                     static const QSet<QString> durable_events{
                         "message_deliver", "message_edited", "message_deleted", "message_read_update",
                         "message_reaction_updated", "message_pin_updated", "conversation_updated",
@@ -15968,6 +15976,7 @@ private:
                 found->cache_scope = runtime->session()->store().account_scope();
                 // Preserve the selected account. Background recovery is not UI activation.
                 owner->write_saved_accounts(updated);
+                owner->refresh_account_unread_badges();
                 if (owner->saved_account_selection_ == key) {
                     owner->restore_saved_account(key);
                 }
@@ -16670,15 +16679,42 @@ protected:
     }
 
     desktop_assets::UnreadBadgeState tray_unread_state() const {
+        if (account_owner_) {
+            return account_owner_->tray_unread_state();
+        }
         QVector<desktop_assets::UnreadBadgeItem> items;
-        if (!store_.current_user_id().empty())
-            for (const auto &peer : store_.conversation_view())
-                items.push_back({quint64(peer.unread_count), peer.muted_until_ms, false});
+        const auto append = [&](const auto& store) {
+            if (!store.current_user_id().empty()) {
+                for (const auto& peer : store.conversation_view()) {
+                    items.push_back({quint64(peer.unread_count), peer.muted_until_ms, false});
+                }
+            }
+        };
+        append(store_);
+        if (account_runtimes_) {
+            for (const auto& runtime : account_runtimes_->all()) {
+                const auto session = runtime->session();
+                if (session->provider() != client_ && session->valid()) {
+                    append(session->store());
+                }
+            }
+        }
         QSettings prefs;
         return desktop_assets::unread_badge_state(
             items, prefs.value("notifications/Include muted chats in unread count", true).toBool(),
             prefs.value("notifications/Count unread messages", true).toBool(),
             QDateTime::currentMSecsSinceEpoch());
+    }
+    void refresh_account_unread_badges() {
+        if (account_owner_) {
+            account_owner_->refresh_account_unread_badges();
+            return;
+        }
+        update_tray_unread_icon();
+        refresh_native_window_title();
+        if (archive_window_) {
+            archive_window_->refresh_native_window_title();
+        }
     }
     void update_tray_unread_icon(bool force = false) {
         if (!tray_icon_)
@@ -16701,7 +16737,7 @@ protected:
         tray_badge_timer_ = new QTimer(this);
         tray_badge_timer_->setObjectName("trayUnreadTimer");
         tray_badge_timer_->setInterval(1000);
-        QObject::connect(tray_badge_timer_, &QTimer::timeout, this, [this] { update_tray_unread_icon(); });
+        QObject::connect(tray_badge_timer_, &QTimer::timeout, this, [this] { refresh_account_unread_badges(); });
     }
     void changeEvent(QEvent *event) override {
         QMainWindow::changeEvent(event);
@@ -26307,7 +26343,7 @@ protected:
             if(!icon.isEmpty()) { row->setIcon(line_icon(icon,24,native_settings_muted_ink())); row->setFixedHeight(40); row->setProperty("nativeSettingsIcon",icon); row->setProperty("nativeSettingsIconTone","muted"); }
             row->toggleButton()->setChecked(QSettings().value(key,true).toBool()); row->setEnabled(available);
             if(!available) row->setToolTip("This preference is not supported by your account service yet.");
-            QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[this,key](bool checked) { QSettings().setValue(key,checked); if(key=="notifications/Include muted chats in unread count" || key=="notifications/Count unread messages") update_tray_unread_icon(true); }); body->addWidget(row); return row->toggleButton();
+            QObject::connect(row->toggleButton(),&QPushButton::toggled,row,[this,key](bool checked) { QSettings().setValue(key,checked); if(key=="notifications/Include muted chats in unread count" || key=="notifications/Count unread messages") refresh_account_unread_badges(); }); body->addWidget(row); return row->toggleButton();
         };
         sheet.body->addSpacing(14); title(sheet.body,"Global settings");
         auto* desktop=toggle(sheet.body,"Desktop notifications","notifications/Desktop notifications","notifications");
@@ -43260,6 +43296,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.canonical_shared = [this] {
                 const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
                 return runtime && &runtime->session()->store().conversation_view() == &store_.conversation_view();
+            };
+            actions.unread_count = [this] { return std::uint64_t(tray_unread_state().count); };
+            actions.refresh_unread = [this] { refresh_account_unread_badges(); };
+            actions.mark_read = [this](QString peer, QString message) {
+                run_mark_conversation_read(str(peer), str(message));
             };
             actions.select_peer = [this](QString peer) {
                 store_.set_selected_conversation(str(peer));

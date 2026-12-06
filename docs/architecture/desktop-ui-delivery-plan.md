@@ -977,3 +977,19 @@ full bootstrap is recorded separately rather than replaying a stale snapshot ove
 buffered messages. Strict pending-ID/owner/migration/no-resend checks remain.
 Aggregate account badges/notifications/calls, remaining global functional and
 visual acceptance, service/provider completeness, mobile3 and Wallet4 remain open.
+
+### Aggregate account unread badges (TASK-158)
+
+Tray and total title counts derive from the active canonical view plus other valid
+retained account sessions, excluding the current provider from the inactive loop.
+An archive window delegates to its root; the shared account model is never counted
+twice. Existing unread-message/chat and muted-counter preferences and native icon
+rendering remain in use. Background pushes, recovery and retirement refresh titles
+and tray without switching accounts or changing selected read state.
+
+The Python service remains authoritative for unread/read and persistence. This
+feature reuses existing message/read/sync APIs; it adds no endpoint or durable
+client counter. Inactive OS notifications/calls, marked-unread functionality,
+remaining full-page desktop/service/provider acceptance, mobile3 and Wallet4 remain
+separate work. Actual/index native delivery/read/removal/restart and durable tests
+must pass before accepting this node.

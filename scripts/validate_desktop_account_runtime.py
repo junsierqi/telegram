@@ -30,7 +30,7 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "logout", "inactive-revoke",
+    parser.add_argument("--case", choices=("switch", "badge", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -235,6 +235,12 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "badge":
+        badge_messages = [message for peer in durable.state.conversations.values() for message in peer.messages
+                          if message.get("text") == "Runtime second badge message"]
+        assert len(badge_messages) == 1 and badge_messages[0]["sender_user_id"] == "u_bob"
+        assert durable.state.conversations["conv_alice_bob"].read_markers["u_alice"] == badge_messages[0]["message_id"]
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
     if args.case == "switch":
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
