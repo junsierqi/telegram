@@ -232,6 +232,7 @@ from .services.account_lifecycle import AccountLifecycleService
 from .services.block_mute import BlockMuteService
 from .services.drafts import DraftsService
 from .services.conversation_flags import ConversationFlagsService
+from .services.conversation_preferences import preference_snapshot
 from .services.chat_folders import ChatFoldersService
 from .services.archive import ArchiveService
 from .services.polls import PollsService
@@ -1999,7 +2000,7 @@ class ServerApplication:
             )
             incremental = (
                 payload.conversation_ids is not None or payload.cursors or payload.versions
-                or payload.history_limits or payload.before_message_ids
+                or payload.history_limits or payload.before_message_ids or payload.preference_versions
             )
             try:
                 conversations = self.chat_service.sync_for_user_since(
@@ -2008,6 +2009,7 @@ class ServerApplication:
                     payload.versions,
                     payload.history_limits,
                     payload.before_message_ids,
+                    preference_versions=payload.preference_versions,
                     **scope,
                 )
             except ServiceError as error:
@@ -2026,7 +2028,7 @@ class ServerApplication:
                     conversations=conversations,
                     sync_mode="delta" if incremental else "snapshot",
                     removed_conversation_ids=sorted(
-                        cid for cid in set(payload.cursors) | set(payload.versions)
+                        cid for cid in set(payload.cursors) | set(payload.versions) | set(payload.preference_versions)
                         if (payload.conversation_ids is None or cid in payload.conversation_ids)
                         and not self.chat_service.conversation_visible(session.user_id, cid)
                     ),
@@ -4184,14 +4186,22 @@ class ServerApplication:
         if message_type == MessageType.CONVERSATION_MUTE_UPDATE_REQUEST:
             try:
                 assert isinstance(payload, ConversationMuteUpdateRequestPayload)
-                stored = self.block_mute_service.set_mute(
-                    session.user_id, payload.conversation_id, payload.muted_until_ms,
-                )
+                with self.state.conversation_preferences_lock:
+                    previous = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                    stored = self.block_mute_service.set_mute(
+                        session.user_id, payload.conversation_id, payload.muted_until_ms,
+                    )
+                    preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                if preferences is not None and (previous is None or preferences.version != previous.version):
+                    self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                        payload.conversation_id, preferences.archived, preferences.muted_until_ms,
+                    ))
                 return make_response(
                     MessageType.CONVERSATION_MUTE_UPDATE_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
+                    preferences_state=preferences,
                     payload=ConversationMuteUpdateResponsePayload(
                         conversation_id=payload.conversation_id,
                         muted_until_ms=stored,
@@ -4282,14 +4292,22 @@ class ServerApplication:
         if message_type == MessageType.CONVERSATION_PIN_TOGGLE_REQUEST:
             try:
                 assert isinstance(payload, ConversationPinToggleRequestPayload)
-                stored = self.conversation_flags_service.set_pinned(
-                    session.user_id, payload.conversation_id, payload.pinned,
-                )
+                with self.state.conversation_preferences_lock:
+                    previous = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                    stored = self.conversation_flags_service.set_pinned(
+                        session.user_id, payload.conversation_id, payload.pinned,
+                    )
+                    preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                if preferences is not None and (previous is None or preferences.version != previous.version):
+                    self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                        payload.conversation_id, preferences.archived, preferences.muted_until_ms,
+                    ))
                 return make_response(
                     MessageType.CONVERSATION_PIN_TOGGLE_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
+                    preferences_state=preferences,
                     payload=ConversationPinToggleResponsePayload(
                         conversation_id=payload.conversation_id, pinned=stored,
                     ),
@@ -4305,14 +4323,22 @@ class ServerApplication:
         if message_type == MessageType.CONVERSATION_ARCHIVE_TOGGLE_REQUEST:
             try:
                 assert isinstance(payload, ConversationArchiveToggleRequestPayload)
-                stored = self.conversation_flags_service.set_archived(
-                    session.user_id, payload.conversation_id, payload.archived,
-                )
+                with self.state.conversation_preferences_lock:
+                    previous = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                    stored = self.conversation_flags_service.set_archived(
+                        session.user_id, payload.conversation_id, payload.archived,
+                    )
+                    preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                if preferences is not None and (previous is None or preferences.version != previous.version):
+                    self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                        payload.conversation_id, preferences.archived, preferences.muted_until_ms,
+                    ))
                 return make_response(
                     MessageType.CONVERSATION_ARCHIVE_TOGGLE_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
+                    preferences_state=preferences,
                     payload=ConversationArchiveToggleResponsePayload(
                         conversation_id=payload.conversation_id, archived=stored,
                     ),
@@ -4600,9 +4626,14 @@ class ServerApplication:
             descriptor.changes = [change for change in descriptor.changes if change.message_id not in hidden
                                   and change.last_read_message_id not in hidden]
             descriptor.read_markers = {uid: mid for uid, mid in descriptor.read_markers.items() if mid not in hidden}
-        descriptor.pinned = self.conversation_flags_service.is_pinned(user_id, conversation_id)
-        descriptor.archived = self.conversation_flags_service.is_archived(user_id, conversation_id)
-        descriptor.muted_until_ms = self.block_mute_service.get_mute(user_id, conversation_id)
+        with self.state.conversation_preferences_lock:
+            self.block_mute_service.get_mute(user_id, conversation_id)
+            preferences = preference_snapshot(self.state, user_id, conversation_id)
+            descriptor.preferences_state = preferences
+            if preferences is not None:
+                descriptor.pinned = preferences.pinned
+                descriptor.archived = preferences.archived
+                descriptor.muted_until_ms = preferences.muted_until_ms
 
     def _fanout_to_conversation(
         self,
@@ -4739,6 +4770,11 @@ class ServerApplication:
                     explanation_photo_id=poll.explanation_photo_id if poll.closed else "",
                     option_order=self.polls_service.option_order(payload.message_id, user_id, len(poll.options))
                     if poll.shuffle_options and user_id != payload.sender_user_id else None))
+            preferences_state = None
+            if message_type == MessageType.CONVERSATION_PREFERENCES_CHANGED:
+                preferences_state = preference_snapshot(self.state, user_id, conversation_id)
+                if preferences_state is None:
+                    continue
             unread_state = None
             if isinstance(conversation_id, str) and conversation_id:
                 try:
@@ -4787,6 +4823,7 @@ class ServerApplication:
                     sequence=0,
                     payload=session_payload,
                     unread_state=unread_state,
+                    preferences_state=preferences_state,
                 ).to_dict()
                 if self.connection_registry.push(session.session_id, envelope):
                     delivered_to.append(session.session_id)

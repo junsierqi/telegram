@@ -6,6 +6,7 @@ from typing import Iterator
 
 from ..protocol import ArchiveSettingsResponsePayload, ConversationPreferencesChangedPayload, ErrorCode, ServiceError
 from ..state import ConversationMuteEntry, ConversationRecord, InMemoryState
+from .conversation_preferences import advance_preference_version, restore_preference_version
 
 
 _POLICIES = ("any_unmuted", "not_in_folders_unmuted", "none")
@@ -51,7 +52,8 @@ class ArchiveService:
         conversation_id = conversation.conversation_id
         changes = {}
         snapshots = {}
-        with self._state.conversation_preferences_lock:
+        with (self._state.conversation_preferences_lock, self._state.contacts_lock,
+              self._state.account_settings_lock, self._state.persistence_guard()):
             try:
                 recipients = conversation.participant_user_ids if invited_user_ids is None else invited_user_ids
                 for user in recipients:
@@ -65,16 +67,18 @@ class ArchiveService:
                     )
                     if value == (archived, mute):
                         continue
-                    snapshots[user] = (archived, entry)
+                    snapshots[user] = (archived, entry, self._state.conversation_preference_versions.get((user, conversation_id)))
                     self._set_archived(user, conversation_id, value[0])
                     if value[1] != mute:
                         self._state.conversation_mutes[(user, conversation_id)] = ConversationMuteEntry(
                             user_id=user, conversation_id=conversation_id, muted_until_ms=value[1],
                         )
+                    advance_preference_version(self._state, user, conversation_id)
                     changes[user] = ConversationPreferencesChangedPayload(conversation_id, value[0], value[1])
                 yield changes
             except Exception:
-                for user, (archived, entry) in snapshots.items():
+                for user, (archived, entry, previous_version) in snapshots.items():
+                    restore_preference_version(self._state, user, conversation_id, previous_version)
                     self._set_archived(user, conversation_id, archived)
                     if entry is None:
                         self._state.conversation_mutes.pop((user, conversation_id), None)

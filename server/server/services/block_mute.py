@@ -21,6 +21,10 @@ from typing import Callable, Optional
 
 from ..protocol import ErrorCode, ServiceError
 from ..state import BlockedUserEntry, ConversationMuteEntry, InMemoryState
+from .conversation_preferences import (
+    advance_preference_version,
+    restore_preference_version,
+)
 
 
 class BlockMuteService:
@@ -97,6 +101,8 @@ class BlockMuteService:
             N  -> muted until ms-epoch N (clipped to >= now if in past)
         Returns the persisted muted_until_ms.
         """
+        if type(muted_until_ms) is not int or not -9007199254740991 <= muted_until_ms <= 9007199254740991:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         if not conversation_id:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         conversation = self._state.conversations.get(conversation_id)
@@ -104,9 +110,12 @@ class BlockMuteService:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         if user_id not in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-        with self._state.conversation_preferences_lock:
+        with self._state.conversation_preferences_lock, self._state.persistence_guard():
             key = (user_id, conversation_id)
             previous = self._state.conversation_mutes.get(key)
+            previous_version = self._state.conversation_preference_versions.get(key)
+            if (previous.muted_until_ms if previous is not None else 0) == muted_until_ms:
+                return muted_until_ms
             if muted_until_ms == 0:
                 self._state.conversation_mutes.pop(key, None)
                 stored = 0
@@ -118,12 +127,14 @@ class BlockMuteService:
                     muted_until_ms=stored,
                 )
             try:
+                advance_preference_version(self._state, user_id, conversation_id)
                 self._state.save_runtime_state()
             except Exception:
                 if previous is None:
                     self._state.conversation_mutes.pop(key, None)
                 else:
                     self._state.conversation_mutes[key] = previous
+                restore_preference_version(self._state, user_id, conversation_id, previous_version)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save notifications for this chat. Try again.") from None
         return stored
 

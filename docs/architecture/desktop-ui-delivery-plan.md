@@ -1027,3 +1027,20 @@ DPR 1. Qt's default 800x800 offscreen screen activates the production narrow
 layout during asynchronous rendering and cannot validate a visible third
 column. Explicit narrow-window scenarios retain their own resize assertions.
 Native Windows interaction checks remain a separate acceptance surface.
+
+
+## TASK-163: live and missed conversation preferences
+
+Complete one owner-scoped pin/archive/mute workflow through Python durable
+revision/ACK/events/sync, strict Qt-free Core merge/cache and retained desktop
+Main/Archive presentation. Keep preference cursors independent of message/read
+cursors. Native cases cover inactive update/cache, real menu mutations, late ACK
+after switching, independent Archive, absolute mute expiry and saved restart;
+service/SDK tests cover privacy, rollback/no-op, metadata-only recovery and cleanup.
+Actual worktree/index builds and regression remain independent acceptance gates.
+
+The known Qt 6.11.3 WASAPI clean-exit/postvisual overall dependency is retained;
+passing targeted workflows does not accept it or full desktop/Python/provider
+completion. Inactive OS notifications/calls, marked-unread, background/offline and
+remaining functionality/full-page work stay active. Native Android/iOS use the
+shared service in stage three; Wallet stays in stage four.

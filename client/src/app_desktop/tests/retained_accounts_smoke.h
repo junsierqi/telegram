@@ -32,6 +32,8 @@ struct RetainedAccountsSmokeActions {
     std::function<std::uint64_t()> unread_count;
     std::function<void()> refresh_unread;
     std::function<void(QString, QString)> mark_read;
+    std::function<void(QWidget*, QString, QString)> flag_menu;
+    std::function<std::optional<bool>(QString)> list_muted;
     std::function<std::shared_ptr<AccountRuntime>(const std::string&)> runtime;
     std::function<const chat::ChatStore&()> store;
     std::function<void(QString)> select_peer;

@@ -33,7 +33,7 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
-                        "auto-read-visibility", "logout", "inactive-revoke",
+                        "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -78,6 +78,7 @@ def main() -> int:
     fixture_credentials: set[str] = set()
     read_operations: list[dict] = []
     failure_proof: dict = {}
+    flag_ack_released = threading.Event()
     failure_claimed = False
     failed_reads = 0
     original_mark_read = app.chat_service.mark_read
@@ -140,6 +141,22 @@ def main() -> int:
                     "success": response.get("type") == "message_read_update",
                     "unseen_contexts": blocked,
                 })
+        if (args.case == "preferences-race" and phase == "prepare"
+                and message.get("type") == "conversation_pin_toggle_request"
+                and message.get("session_id") == desktop_credentials.get("u_bob")
+                and (root / "runtime-preferences-arm").exists()
+                and not (root / "runtime-preferences-reply-held").exists()):
+            assert response["type"] == "conversation_pin_toggle_response"
+            assert response["preferences_state"]["pinned"]
+            (root / "runtime-preferences-reply-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-preferences-reply-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native did not release the real menu flag ACK after switching")
+            assert (root / "runtime-preferences-reply-release").exists()
+            flag_ack_released.set()
         if (args.case == "auto-read-switch" and phase == "prepare"
                 and message.get("type") == "message_read" and message.get("actor_user_id") == "u_alice"
                 and (root / "runtime-auto-read-arm").exists()
@@ -198,7 +215,8 @@ def main() -> int:
                 and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
             (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
-        if (args.case == "switch" and phase == "restart" and message.get("type") == "session_info_request"
+        if ((args.case == "switch" or args.case.startswith("preferences"))
+                and phase == "restart" and message.get("type") == "session_info_request"
                 and message.get("actor_user_id") == "u_alice"):
             (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
             deadline = time.monotonic() + 2.5
@@ -245,6 +263,42 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case.startswith("preferences"):
+                try:
+                    marker = ("runtime-preferences-reply-held" if args.case == "preferences-race"
+                              else "runtime-preferences-arm")
+                    deadline = time.monotonic() + 90
+                    while not (root / marker).exists():
+                        if stopped.wait(.005):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native preference controller readiness missing")
+                    with Peer(server.server_address) as controller:
+                        controller.login("alice" if args.case in ("preferences", "preferences-expiry") else "bob")
+                        fixture_credentials.add(controller.credential)
+                        assert controller.credential not in desktop_credentials.values()
+                        if args.case == "preferences-race":
+                            operations = [(MessageType.CONVERSATION_PIN_TOGGLE_REQUEST, {"pinned": False})]
+                        else:
+                            operations = [
+                                (MessageType.CONVERSATION_PIN_TOGGLE_REQUEST, {"pinned": True}),
+                                (MessageType.CONVERSATION_MUTE_UPDATE_REQUEST, {
+                                    "muted_until_ms": int(time.time() * 1000) + 1000
+                                    if args.case == "preferences-expiry" else -1,
+                                }),
+                            ]
+                        for kind, values in operations:
+                            response = controller.request(kind, {"conversation_id": "conv_alice_bob", **values})
+                            assert response["type"] != "error", response
+                            assert response["preferences_state"]["user_id"] == controller.actor
+                        (root / "runtime-preferences-controller.json").write_text(
+                            json.dumps(response["preferences_state"], indent=2) + "\n", encoding="utf-8")
+                        ended = controller.request(MessageType.SESSION_END_REQUEST, {})
+                        assert ended["type"] == "session_end_response"
+                    (root / "runtime-preferences-done").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                return
             if args.case in ("remote-read", "read-race"):
                 try:
                     marker = "runtime-other-read-arm" if args.case == "remote-read" else "runtime-read-reply-held"
@@ -308,10 +362,15 @@ def main() -> int:
         remote = threading.Thread(target=remote_control, daemon=True)
         remote.start()
         try:
-            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect") else ("prepare",)):
+            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
+                          or args.case.startswith("preferences") else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
-                                "scheduled_message_id": scheduled_message_id}), encoding="utf-8"
+                                "scheduled_message_id": scheduled_message_id,
+                                "preference_versions": {
+                                    user: app.state.conversation_preference_versions.get((user, "conv_alice_bob"), 0)
+                                    for user in ("u_alice", "u_bob")
+                                }}), encoding="utf-8"
                 )
                 result = subprocess.run(
                     [str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
@@ -330,7 +389,9 @@ def main() -> int:
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
                 if phase == "prepare":
-                    expected_logins = 3 if args.case in ("inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race") else 2
+                    expected_logins = 3 if (args.case in (
+                        "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
+                    ) or args.case.startswith("preferences")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
@@ -376,6 +437,25 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case.startswith("preferences"):
+        assert len(fixture_credentials) == 1 and not (fixture_credentials & set(durable.state.sessions))
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        native = json.loads((root / "runtime-preferences-native.json").read_text(encoding="utf-8"))
+        remote_state = json.loads((root / "runtime-preferences-controller.json").read_text(encoding="utf-8"))
+        actor = "u_alice" if args.case in ("preferences", "preferences-expiry") else "u_bob"
+        assert native["actor"] == remote_state["user_id"] == actor
+        assert native["remote_version"] == remote_state["version"]
+        assert durable.state.conversation_preference_versions[(actor, "conv_alice_bob")] == native["final_version"]
+        assert native["final_version"] == native["initial_version"] + (2 if args.case == "preferences-race" else
+                                                                 7 if args.case == "preferences-expiry" else 6)
+        assert not native["pinned"] and not native["archived"] and native["muted_until_ms"] == 0
+        assert not durable.conversation_flags_service.is_pinned(actor, "conv_alice_bob")
+        assert not durable.conversation_flags_service.is_archived(actor, "conv_alice_bob")
+        assert durable.block_mute_service.get_mute(actor, "conv_alice_bob") == 0
+        other = "u_bob" if actor == "u_alice" else "u_alice"
+        assert durable.state.conversation_preference_versions.get((other, "conv_alice_bob"), 0) == 0
+        if args.case == "preferences-race":
+            assert flag_ack_released.is_set(), "Original successful pin response did not leave its owned barrier"
     if args.case in ("remote-read", "read-race"):
         assert len(fixture_credentials) == 1 and not (fixture_credentials & set(durable.state.sessions))
         assert set(durable.state.sessions) == set(desktop_credentials.values())
@@ -429,7 +509,7 @@ def main() -> int:
         assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
         assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case == "switch":
+    if args.case == "switch" or args.case.startswith("preferences"):
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
@@ -445,8 +525,12 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case in ("switch", "startup-adopt-disconnect"):
+    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith("preferences"):
         captures += ("runtime-restarted-bob",)
+        if args.case.startswith("preferences"):
+            captures += ("runtime-remote-" + args.case, "runtime-after-" + args.case)
+            if args.case != "preferences-race":
+                captures += ("runtime-preferences-archive",)
         if args.case == "startup-adopt-disconnect":
             captures += ("runtime-adoption-recovered-alice",)
     elif args.case == "logout":
@@ -460,11 +544,12 @@ def main() -> int:
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
         "native_captures": len(captures), "durable_messages": len(messages),
         "owned_read_controller_ended": args.case in ("remote-read", "read-race"),
+        "owned_preference_controller_ended": args.case.startswith("preferences"),
         "restart_boundary": (
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
-            if args.case == "switch" else "No restart in this scenario."
+            if args.case == "switch" or args.case.startswith("preferences") else "No restart in this scenario."
         ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")

@@ -12,6 +12,7 @@
 
 #include "transport/json_value.h"
 #include "transport/conversation_unread_state.h"
+#include "transport/conversation_preferences_state.h"
 #include "shared/protocol/message_types.h"
 
 #include <algorithm>
@@ -254,7 +255,27 @@ AckResult parse_ack_response(const std::optional<std::string>& response,
         fill_ack_error(result, *payload_obj);
         return result;
     }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || !valid_conversation_preferences_state(*root.as_object())) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.preferences_state = parse_conversation_preferences_state(*root.as_object());
     result.ok = true;
+    return result;
+}
+
+AckResult parse_conversation_preferences_ack(const std::optional<std::string>& response,
+        std::string_view expected_type, const std::string& conversation_id, const std::string& actor) {
+    auto result = parse_ack_response(response, expected_type);
+    if (result.ok && result.preferences_state
+            && (result.preferences_state->conversation_id != conversation_id
+                || result.preferences_state->user_id != actor)) {
+        result.ok = false;
+        result.preferences_state.reset();
+        result.error_code = "bad_response";
+    }
     return result;
 }
 
@@ -276,9 +297,16 @@ std::optional<JsonObject> parse_payload(const std::string& line) {
     return *payload->as_object();
 }
 
-SyncedConversation parse_conversation_descriptor(const JsonObject& object) {
+std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject& object) {
+    if (!valid_conversation_preferences_state(object)) {
+        return std::nullopt;
+    }
     SyncedConversation c;
+    c.preferences_state = parse_conversation_preferences_state(object);
     c.conversation_id = extract_string(object, "conversation_id");
+    if (c.preferences_state && c.preferences_state->conversation_id != c.conversation_id) {
+        return std::nullopt;
+    }
     c.peer_kind = extract_string(object, "peer_kind");
     c.full_snapshot = extract_bool(object, "full_snapshot");
     c.title = extract_string(object, "title");
@@ -798,8 +826,16 @@ SyncResult ControlPlaneClient::conversation_sync_since(
             first_version = false;
             payload += quote(cursor.conversation_id) + ":" + std::to_string(cursor.version);
         }
+        payload += "},\"preference_versions\":{";
+        bool first_preference = true;
+        for (const auto& cursor : cursors) {
+            if (cursor.conversation_id.empty()) continue;
+            if (!first_preference) payload += ",";
+            first_preference = false;
+            payload += quote(cursor.conversation_id) + ":" + std::to_string(cursor.preference_version);
+        }
         payload += "}}";
-        if (first && first_version) payload = "{}";
+        if (first && first_version && first_preference) payload = "{}";
     }
     auto response = send_and_wait("conversation_sync", payload);
     if (!response) {
@@ -830,7 +866,13 @@ SyncResult ControlPlaneClient::conversation_sync_since(
     }
     for (const auto& conv_val : *convs->as_array()) {
         if (!conv_val.is_object()) continue;
-        result.conversations.push_back(parse_conversation_descriptor(*conv_val.as_object()));
+        auto conversation = parse_conversation_descriptor(*conv_val.as_object());
+        if (!conversation) {
+            result.error_code = "bad_response";
+            result.conversations.clear();
+            return result;
+        }
+        result.conversations.push_back(std::move(*conversation));
     }
     result.ok = true;
     return result;
@@ -882,7 +924,13 @@ SyncResult ControlPlaneClient::conversation_history_page(const std::string& conv
             result.conversations.clear();
             return result;
         }
-        result.conversations.push_back(parse_conversation_descriptor(object));
+        auto conversation = parse_conversation_descriptor(object);
+        if (!conversation) {
+            result.error_code = "bad_response";
+            result.conversations.clear();
+            return result;
+        }
+        result.conversations.push_back(std::move(*conversation));
     }
     if (result.conversations.empty()) {
         result.error_code = "unknown_conversation";
@@ -2434,8 +2482,13 @@ ConversationActionResult parse_conversation_action_response(const std::string& r
         result.error_message = extract_string(*payload_obj, "message");
         return result;
     }
+    auto conversation = parse_conversation_descriptor(*payload_obj);
+    if (!conversation) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.conversation = std::move(*conversation);
     result.ok = true;
-    result.conversation = parse_conversation_descriptor(*payload_obj);
     return result;
 }
 }
@@ -2640,7 +2693,11 @@ backend::RedeemConversationInviteResult ControlPlaneClient::redeem_conversation_
         result.pending = status == "pending";
         if (!result.pending && status == "joined") {
             const auto* descriptor = find_member(*payload, "conversation");
-            if (descriptor && descriptor->is_object()) result.conversation = parse_conversation_descriptor(*descriptor->as_object());
+            if (descriptor && descriptor->is_object()) {
+                if (auto conversation = parse_conversation_descriptor(*descriptor->as_object())) {
+                    result.conversation = std::move(*conversation);
+                }
+            }
         }
         if (!result.pending && result.conversation.conversation_id.empty()) {
             result.ok = false;
@@ -4584,8 +4641,9 @@ AckResult ControlPlaneClient::set_conversation_mute(const std::string& conversat
                                                     long long muted_until_ms) {
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"muted_until_ms\":" + std::to_string(muted_until_ms) + "}";
-    return parse_ack_response(send_and_wait("conversation_mute_update_request", payload),
-                              "conversation_mute_update_response");
+    const auto actor = user_id();
+    return parse_conversation_preferences_ack(send_and_wait("conversation_mute_update_request", payload),
+        "conversation_mute_update_response", conversation_id, actor);
 }
 
 backend::DraftListResult ControlPlaneClient::list_drafts() {
@@ -4642,16 +4700,18 @@ AckResult ControlPlaneClient::set_conversation_pinned(const std::string& convers
                                                       bool pinned) {
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"pinned\":" + (pinned ? "true" : "false") + "}";
-    return parse_ack_response(send_and_wait("conversation_pin_toggle_request", payload),
-                              "conversation_pin_toggle_response");
+    const auto actor = user_id();
+    return parse_conversation_preferences_ack(send_and_wait("conversation_pin_toggle_request", payload),
+        "conversation_pin_toggle_response", conversation_id, actor);
 }
 
 AckResult ControlPlaneClient::set_conversation_archived(const std::string& conversation_id,
                                                         bool archived) {
     const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
         + ",\"archived\":" + (archived ? "true" : "false") + "}";
-    return parse_ack_response(send_and_wait("conversation_archive_toggle_request", payload),
-                              "conversation_archive_toggle_response");
+    const auto actor = user_id();
+    return parse_conversation_preferences_ack(send_and_wait("conversation_archive_toggle_request", payload),
+        "conversation_archive_toggle_response", conversation_id, actor);
 }
 
 AckResult ControlPlaneClient::update_profile_avatar(const std::string& attachment_id) {
@@ -6178,8 +6238,12 @@ backend::ScheduledMessagesResult parse_scheduled_messages_event(const std::strin
         return result;
     }
     auto conversation = parse_conversation_descriptor(*payload);
-    result.conversation_id = std::move(conversation.conversation_id);
-    result.messages = std::move(conversation.messages);
+    if (!conversation) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.conversation_id = std::move(conversation->conversation_id);
+    result.messages = std::move(conversation->messages);
     result.revision = extract_number(*payload, "revision");
     result.ok = !result.conversation_id.empty();
     if (!result.ok) result.error_code = "bad_response";

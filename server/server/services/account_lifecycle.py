@@ -42,7 +42,7 @@ _HOUR_MS = 3_600_000
 _DAY_MS = 24 * _HOUR_MS
 _DELETION_FIELDS = (
     "users", "sessions", "devices", "push_tokens", "contacts", "conversations",
-    "blocked_users", "conversation_mutes", "drafts", "history_views",
+    "blocked_users", "conversation_mutes", "drafts", "history_views", "conversation_preference_versions",
     "pinned_conversations", "archived_conversations", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
     "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
@@ -527,6 +527,9 @@ class AccountLifecycleService:
         for key in list(state.history_views):
             if key[0] == user_id:
                 state.history_views.pop(key, None)
+        for key in list(state.conversation_preference_versions):
+            if key[0] == user_id:
+                state.conversation_preference_versions.pop(key, None)
         state.pinned_conversations.pop(user_id, None)
         state.archived_conversations.pop(user_id, None)
 

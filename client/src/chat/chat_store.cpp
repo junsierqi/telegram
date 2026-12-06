@@ -8,6 +8,7 @@
 #include "transport/checklist_codec.h"
 #include "transport/json_value.h"
 #include "transport/conversation_unread_state.h"
+#include "transport/conversation_preferences_state.h"
 #include "transport/document_media_codec.h"
 #include "transport/schedule_codec.h"
 
@@ -475,9 +476,7 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.unread_state_version = (std::max)(0, source.version);
         conversation.history_next_before_message_id = source.next_before_message_id;
         conversation.history_has_more = source.has_more;
-        conversation.pinned = source.pinned;
-        conversation.archived = source.archived;
-        conversation.muted_until_ms = source.muted_until_ms;
+        merge_preferences(conversation, source, true);
         for (const auto& message : source.messages) {
             auto incoming=message_from_synced(source.conversation_id,message); preserve_message_deletion(incoming); conversation.messages.push_back(std::move(incoming));
         }
@@ -514,6 +513,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
         const auto previous_unread = capture_unread_state(conversation);
+        const auto previous_preferences = capture_preferences_state(conversation);
         const auto pending = source.full_snapshot
             ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
         if (source.full_snapshot) {
@@ -523,6 +523,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
             conversation.conversation_id = source.conversation_id;
             conversation.user_display_names = std::move(previous_names);
             conversation.user_names_version = previous_names_version;
+            merge_preference_state(conversation, previous_preferences);
         }
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
@@ -546,9 +547,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
             conversation.history_next_before_message_id = source.next_before_message_id;
             conversation.history_has_more = source.has_more;
         }
-        conversation.pinned = source.pinned;
-        conversation.archived = source.archived;
-        conversation.muted_until_ms = source.muted_until_ms;
+        merge_preferences(conversation, source, false);
         for (const auto& message : source.messages) {
             upsert_message(message_from_synced(source.conversation_id, message), false);
         }
@@ -625,9 +624,7 @@ void ChatStore::apply_history_page(const backend::SyncResult& sync) {
         }
         conversation.history_next_before_message_id = source.next_before_message_id;
         conversation.history_has_more = source.has_more;
-        conversation.pinned = source.pinned;
-        conversation.archived = source.archived;
-        conversation.muted_until_ms = source.muted_until_ms;
+        merge_preferences(conversation, source, false);
         for (auto it = source.messages.rbegin(); it != source.messages.rend(); ++it) {
             const auto exists = std::find_if(
                 conversation.messages.begin(),
@@ -915,6 +912,51 @@ backend::ConversationUnreadState ChatStore::capture_unread_state(const Conversat
     return result;
 }
 
+backend::ConversationPreferencesState ChatStore::capture_preferences_state(const Conversation& conversation) const {
+    return {conversation.conversation_id, account_data().current_user_id, conversation.pinned,
+        conversation.archived, conversation.muted_until_ms, conversation.preference_version};
+}
+
+bool ChatStore::merge_preference_state(Conversation& conversation, const backend::ConversationPreferencesState& state) {
+    if (state.user_id.empty() || state.user_id != account_data().current_user_id
+            || state.conversation_id.empty() || state.conversation_id != conversation.conversation_id
+            || state.version < 0 || state.version < conversation.preference_version
+            || state.muted_until_ms < -9007199254740991LL || state.muted_until_ms > 9007199254740991LL) {
+        return false;
+    }
+    if (state.version == conversation.preference_version && state.version > 0
+            && (state.pinned != conversation.pinned || state.archived != conversation.archived
+                || state.muted_until_ms != conversation.muted_until_ms)) {
+        return false;
+    }
+    conversation.pinned = state.pinned;
+    conversation.archived = state.archived;
+    conversation.muted_until_ms = state.muted_until_ms;
+    conversation.preference_version = state.version;
+    return true;
+}
+
+void ChatStore::merge_preferences(Conversation& conversation, const backend::SyncedConversation& source, bool fresh) {
+    if (fresh) {
+        conversation.preference_version = 0;
+    }
+    if (source.preferences_state) {
+        merge_preference_state(conversation, *source.preferences_state);
+    } else if (conversation.preference_version == 0) {
+        conversation.pinned = source.pinned;
+        conversation.archived = source.archived;
+        conversation.muted_until_ms = source.muted_until_ms;
+    }
+}
+
+bool ChatStore::apply_preferences_state(const backend::ConversationPreferencesState& state) {
+    auto& peers = account_data().conversations;
+    const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+        return peer.conversation_id == state.conversation_id;
+    });
+    return found != peers.end() && merge_preference_state(*found, state);
+}
+
 bool ChatStore::apply_unread_state(const backend::ConversationUnreadState& state) {
     if (state.user_id.empty() || state.user_id != account_data().current_user_id
             || state.conversation_id.empty() || state.unread_count < 0 || state.version < 0) {
@@ -942,6 +984,41 @@ bool ChatStore::apply_unread_state(const backend::ConversationUnreadState& state
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    if (type == "conversation_preferences_changed") {
+        JsonValue root;
+        if (!JsonParser(envelope_json).parse(root) || !root.is_object()
+                || !transport::valid_conversation_preferences_state(*root.as_object())) {
+            return;
+        }
+        const auto id = extract_payload_string(envelope_json, "conversation_id");
+        if (const auto state = transport::parse_conversation_preferences_state(*root.as_object())) {
+            if (state->conversation_id == id) {
+                apply_preferences_state(*state);
+            }
+            return;
+        }
+        const auto* payload_value = find_member(*root.as_object(), "payload");
+        const auto* payload = payload_value ? payload_value->as_object() : nullptr;
+        if (!payload) {
+            return;
+        }
+        const auto* archived_value = find_member(*payload, "archived");
+        const auto* mute_value = find_member(*payload, "muted_until_ms");
+        const auto* archived = archived_value ? std::get_if<bool>(&archived_value->storage) : nullptr;
+        const auto* mute = mute_value ? std::get_if<double>(&mute_value->storage) : nullptr;
+        if (!archived || !mute || !std::isfinite(*mute) || std::floor(*mute) != *mute
+                || *mute < -9007199254740991.0 || *mute > 9007199254740991.0) {
+            return;
+        }
+        for (auto& peer : account_data().conversations) {
+            if (peer.conversation_id == id && peer.preference_version == 0) {
+                peer.archived = *archived;
+                peer.muted_until_ms = static_cast<long long>(*mute);
+                break;
+            }
+        }
+        return;
+    }
     std::optional<backend::ConversationUnreadState> state;
     std::optional<backend::ConversationUnreadState> previous;
     JsonValue root;
@@ -1360,6 +1437,7 @@ std::vector<backend::SyncCursor> ChatStore::sync_cursors() const {
                 .conversation_id = conversation.conversation_id,
                 .last_message_id = conversation.last_message_id,
                 .version = conversation.sync_version,
+                .preference_version = conversation.preference_version,
             });
         }
     }
@@ -1426,6 +1504,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         write_string(out, conversation.title);
         out << ",\"unread_count\":" << conversation.unread_count;
         out << ",\"unread_state_version\":" << conversation.unread_state_version;
+        out << ",\"preference_version\":" << conversation.preference_version;
         out << ",\"last_message_id\":";
         write_string(out, conversation.last_message_id);
         out << ",\"sync_version\":" << conversation.sync_version;
@@ -1657,6 +1736,16 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     return false;
                 }
                 conversation.unread_state_version = *version;
+            }
+            if (find_member(conv_object, "preference_version")) {
+                const auto version = read_nonnegative_version(conv_object, "preference_version");
+                if (!version) {
+                    if (error) {
+                        *error = "Invalid cached conversation preference version";
+                    }
+                    return false;
+                }
+                conversation.preference_version = *version;
             }
             conversation.history_next_before_message_id =
                 string_or_empty(conv_object, "history_next_before_message_id");

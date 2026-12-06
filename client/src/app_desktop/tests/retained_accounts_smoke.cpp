@@ -11,6 +11,7 @@
 #include <QToolButton>
 #include <QDialog>
 #include <QDir>
+#include <QDateTime>
 #include <QEvent>
 #include <QSettings>
 #include <QElapsedTimer>
@@ -227,6 +228,15 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         const auto bob = actions.client();
         const auto* before = conversation(alice->session()->store(), "conv_alice_bob");
         require(before, "Unvisited account did not receive its own authorized synchronization");
+        if (scenario.startsWith("preferences")) {
+            const auto expected = config["preference_versions"].toObject();
+            for (const auto& user : {std::string("u_alice"), std::string("u_bob")}) {
+                const auto runtime = actions.runtime(user);
+                const auto* peer = runtime ? conversation(runtime->session()->store(), "conv_alice_bob") : nullptr;
+                require(peer && peer->preference_version == expected[QString::fromStdString(user)].toInt(),
+                        "Restarted accepted account lost its durable preference watermark");
+            }
+        }
         const auto unread = before->unread_count;
         actions.select_peer("conv_alice_bob");
         const auto badge_before = actions.unread_count();
@@ -501,6 +511,119 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         "The automatic read replaced the retained Bob provider on return");
             }
         }
+    }
+    if (scenario.startsWith("preferences")) {
+        const bool race = scenario == "preferences-race";
+        const bool archive_case = scenario == "preferences-archive";
+        const bool expiry = scenario == "preferences-expiry";
+        const int local_offset = expiry ? 1 : 0;
+        const auto target = race || archive_case ? bob : alice;
+        const auto uid = race || archive_case ? std::string("u_bob") : std::string("u_alice");
+        const auto activate = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& user) {
+            click_saved_account(actions, QString::fromStdString(runtime->session()->key()));
+            require(wait_for([&] { return actions.user() == user && actions.canonical_shared(); }),
+                    "Preference workflow did not activate its existing account row");
+        };
+        const auto current = [&]() -> const chat::Conversation* {
+            return conversation(target->session()->store(), "conv_alice_bob");
+        };
+        const auto initial_version = current()->preference_version;
+        QWidget* archive = nullptr;
+        if (archive_case) {
+            actions.flag_menu(nullptr, "conv_alice_bob", "Archive chat");
+            require(wait_for([&] { return current()->archived && current()->preference_version == initial_version + 1; }),
+                    "Actual main menu archive did not settle canonical state");
+            archive = actions.open_archive_peer("conv_alice_bob");
+            require(archive && archive->isVisible(), "Preference workflow archive is not visible");
+        }
+        const auto finished = actions.host->property("accountFlagFinished").toInt();
+        mark("runtime-preferences-arm");
+        if (race) {
+            actions.flag_menu(nullptr, "conv_alice_bob", "Pin chat");
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-preferences-reply-held")); }),
+                    "Actual menu pin did not reach its persisted reply barrier");
+        }
+        const auto remote_version = initial_version + (archive_case ? 3 : 2);
+        require(wait_for([&] {
+            const auto* peer = current();
+            return QFile::exists(folder.filePath("runtime-preferences-done")) && peer
+                && peer->preference_version == remote_version
+                && peer->pinned == !race && (race || (expiry ? peer->muted_until_ms > 0 : peer->muted_until_ms == -1));
+        }), "Actual remote preference event did not update its owning canonical account");
+        if (race) {
+            activate(alice, "u_alice");
+            mark("runtime-preferences-reply-release");
+            require(wait_for([&] {
+                return actions.host->property("accountFlagFinished").toInt() == finished + 1;
+            }), "Old menu acknowledgement did not complete after actual account switch");
+            require(actions.host->property("accountFlagAccepted").toBool()
+                        && !current()->pinned && current()->preference_version == remote_version
+                        && actions.user() == "u_alice" && actions.client() == alice_provider,
+                    "Late menu ACK was lost, reversed newer state or changed the active account");
+        } else if (!archive_case) {
+            require(actions.user() == "u_bob" && actions.client() == bob_provider
+                        && conversation(alice->session()->store(), "conv_alice_bob")->unread_count == unread + 1
+                        && !conversation(actions.store(), "conv_alice_bob")->pinned,
+                    "Inactive preference update switched accounts, marked unseen history read or changed Bob");
+        }
+        require(wait_for([&] {
+            const auto cached = actions.cached(uid);
+            const auto* peer = cached ? conversation(*cached, "conv_alice_bob") : nullptr;
+            return peer && peer->preference_version == remote_version && peer->pinned == !race;
+        }), "Real remote preferences did not reach the owning private cache");
+        const auto remote_mute = current()->muted_until_ms;
+        capture("runtime-remote-" + scenario);
+        if (!race) {
+            if (!archive_case) {
+                activate(alice, "u_alice");
+                actions.select_peer("conv_alice_bob");
+                if (expiry) {
+                    require(remote_mute > 0 && wait_for([&] {
+                        return QDateTime::currentMSecsSinceEpoch() > remote_mute;
+                    }, 5000), "Actual absolute mute deadline did not expire");
+                    require(wait_for([&] {
+                        const auto muted = actions.list_muted("conv_alice_bob");
+                        return muted && !*muted;
+                    }, 3000), "Actual chat list retained muted presentation after its absolute deadline");
+                    capture("runtime-preferences-expired-list");
+                    actions.flag_menu(nullptr, "conv_alice_bob", "Mute chat");
+                    require(wait_for([&] {
+                        return current()->muted_until_ms == -1
+                            && current()->preference_version == initial_version + 3;
+                    }), "Expired mute menu did not offer the real mute action");
+                }
+                actions.flag_menu(nullptr, "conv_alice_bob", "Archive chat");
+                require(wait_for([&] { return current()->archived; }), "Actual local archive action failed");
+                archive = actions.open_archive_peer("conv_alice_bob");
+            }
+            require(archive && archive->isVisible(), "Actual archive preference target disappeared");
+            actions.flag_menu(archive, "conv_alice_bob", "Unarchive chat");
+            require(wait_for([&] { return !current()->archived && current()->preference_version == initial_version + 4 + local_offset; }),
+                    "Actual archive menu did not preserve pin/mute while unarchiving");
+            require(archive->grab().save(folder.filePath("runtime-preferences-archive.png")),
+                    "Archive preference evidence failed");
+            archive->close();
+            actions.focus();
+            actions.select_peer("conv_alice_bob");
+            actions.flag_menu(nullptr, "conv_alice_bob", "Unpin chat");
+            require(wait_for([&] { return !current()->pinned; }), "Actual unpin menu action failed");
+            actions.flag_menu(nullptr, "conv_alice_bob", "Unmute chat");
+            require(wait_for([&] {
+                return current()->muted_until_ms == 0 && current()->preference_version == initial_version + 6 + local_offset;
+            }), "Actual unmute menu action did not preserve canonical flags");
+        }
+        QSaveFile proof(folder.filePath("runtime-preferences-native.json"));
+        const auto bytes = QJsonDocument(QJsonObject{{"actor", QString::fromStdString(uid)},
+            {"initial_version", initial_version}, {"remote_version", remote_version},
+            {"final_version", current()->preference_version}, {"pinned", current()->pinned},
+            {"archived", current()->archived}, {"muted_until_ms", double(current()->muted_until_ms)}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+                "Native canonical preference proof was not published");
+        if (actions.user() != "u_bob") {
+            activate(bob, "u_bob");
+        }
+        actions.select_peer("conv_alice_bob");
+        capture("runtime-after-" + scenario);
     }
     if (scenario == "remote-read") {
         mark("runtime-other-read-arm");

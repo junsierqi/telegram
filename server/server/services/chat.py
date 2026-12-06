@@ -68,6 +68,7 @@ from ..state import (
 )
 from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
 from .archive import ArchiveService
+from .conversation_preferences import preference_version
 from .document_media import validate_document_media
 from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
@@ -211,10 +212,10 @@ class ChatService:
     def call_history_mutation(self) -> Iterator[None]:
         # Signaling may own calls_lock before entering here. Chat paths never
         # acquire calls_lock after these locks, avoiding an inverted order.
-        # Nested archive work needs preferences before settings and persistence,
-        # matching concurrent flag mutations rather than reversing their locks.
+        # Nested archive work reads contact policy as well as preferences. Take
+        # these domains before persistence, matching their ordinary mutations.
         with (self._membership_lock, self._delivery_lock,
-              self._state.conversation_preferences_lock,
+              self._state.conversation_preferences_lock, self._state.contacts_lock,
               self._state.account_settings_lock, self._state.persistence_guard()):
             yield
 
@@ -692,8 +693,10 @@ class ChatService:
         before_message_ids: dict[str, str] | None = None,
         *,
         conversation_ids: list[str] | None = None,
+        preference_versions: dict[str, int] | None = None,
     ) -> list[ConversationDescriptor]:
         versions = versions or {}
+        preference_versions = preference_versions or {}
         history_limits = history_limits or {}
         before_message_ids = before_message_ids or {}
         selected = None
@@ -737,7 +740,9 @@ class ChatService:
             changes = self._changes_after(conversation, version)
             if messages is None or changes is None:
                 conversations.append(self._descriptor(conversation, viewer_user_id=user_id))
-            elif messages or changes:
+            elif (messages or changes
+                  or preference_versions.get(conversation.conversation_id, 0)
+                  != preference_version(self._state, user_id, conversation.conversation_id)):
                 conversations.append(
                     self._descriptor(conversation, viewer_user_id=user_id, messages=messages, changes=changes)
                 )
@@ -2608,7 +2613,8 @@ class ChatService:
                                    if attachment.conversation_id == conversation_id)
             old_history = conversation.messages, conversation.read_markers, conversation.changes, conversation.change_seq
             queue_key = (actor, conversation_id)
-            records = (self._state.drafts, self._state.conversation_mutes)
+            records = (self._state.drafts, self._state.conversation_mutes,
+                       self._state.conversation_preference_versions)
             previous = [mapping.get(queue_key) for mapping in records]
             flags = (self._state.pinned_conversations, self._state.archived_conversations)
             previous_flags = [set(mapping[actor]) if actor in mapping else None for mapping in flags]
@@ -2735,6 +2741,7 @@ class ChatService:
             keyed_records = (
                 (self._state.drafts, lambda key, _: key[1] == conversation_id),
                 (self._state.conversation_mutes, lambda key, _: key[1] == conversation_id),
+                (self._state.conversation_preference_versions, lambda key, _: key[1] == conversation_id),
                 (self._state.history_views, lambda key, _: key[1] == conversation_id),
                 (self._state.avatar_blobs, lambda _, photo: photo.conversation_id == conversation_id),
             )

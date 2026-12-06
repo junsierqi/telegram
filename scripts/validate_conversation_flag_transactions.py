@@ -195,7 +195,65 @@ def check_call_history_lock_order(flag: str) -> None:
     assert stored_flags(app)[flag], "Concurrent flag mutation did not finish"
 
 
+def check_call_history_contact_lock_order() -> None:
+    app = ServerApplication()
+    if "u_bob" not in app.state.contacts.get("u_alice", ()):
+        app.contacts_service.add(owner_user_id="u_alice", target_user_id="u_bob")
+    domain = ObservedLock(app.state.contacts_lock, "call-contact-reader")
+    staged = threading.Event()
+    call_finished = threading.Event()
+    contact_finished = threading.Event()
+    errors: list[str] = []
+    original_save = app.state.save_runtime_state
+
+    def controlled_save() -> None:
+        if threading.current_thread().name == "contact-policy-writer":
+            staged.set()
+            assert domain.attempted.wait(2), "Call history did not contend for contact policy"
+        original_save()
+
+    def change_contact() -> None:
+        try:
+            app.contacts_service.edit(
+                owner_user_id="u_alice", target_user_id="u_bob", display_name="Owned policy contact",
+            )
+            contact_finished.set()
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            errors.append(type(error).__name__ + ": " + str(error))
+
+    def call_history() -> None:
+        try:
+            assert staged.wait(2), "Contact mutation did not reach its owned save barrier"
+            with (
+                app.chat_service.call_history_mutation(),
+                app.archive_service.incoming_message(
+                    app.state.conversations[CONVERSATION_ID], "u_bob", first=False, now_ms=1,
+                ),
+            ):
+                app.state.save_runtime_state()
+            call_finished.set()
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            errors.append(type(error).__name__ + ": " + str(error))
+
+    with (
+        patch.object(app.state, "contacts_lock", domain),
+        patch.object(app.contacts_service, "_lock", domain),
+        patch.object(app.state, "save_runtime_state", side_effect=controlled_save),
+    ):
+        contact = threading.Thread(target=change_contact, name="contact-policy-writer", daemon=True)
+        call = threading.Thread(target=call_history, name="call-contact-reader", daemon=True)
+        contact.start()
+        call.start()
+        contact.join(timeout=2.5)
+        call.join(timeout=.5)
+        assert not call.is_alive() and not contact.is_alive(), "Call archive/contact policy lock-order cycle"
+        assert call_finished.is_set() and contact_finished.is_set() and not errors, errors
+        assert domain.blocked.is_set(), "Fixture did not establish real contact-domain contention"
+
+
 def main() -> int:
+    check_call_history_contact_lock_order()
+    print("[ok] fixture-only real call/archive versus contact save/presence policy lock order", flush=True)
     for flag in FLAGS:
         check_call_history_lock_order(flag)
     print("[ok] fixture-only production call-history/archive guard versus concurrent pin/archive", flush=True)

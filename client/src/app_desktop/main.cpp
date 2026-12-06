@@ -8981,7 +8981,7 @@ public:
         center_layout->addWidget(channel_compose_action_);
         QObject::connect(channel_compose_action_,&QPushButton::clicked,this,[this] {
             const auto* peer=store_.selected_conversation(); if(!peer || peer->peer_kind!="channel") return;
-            run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Mute,peer->pinned,peer->archived,peer->muted_until_ms==0 ? -1 : 0);
+            run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Mute,peer->pinned,peer->archived,conversation_muted(peer->muted_until_ms) ? 0 : -1);
         });
         inline_gif_timer_=new QTimer(this);inline_gif_timer_->setInterval(100);
         const QPointer<DesktopWindow> sticker_owner(this);
@@ -15211,12 +15211,13 @@ private:
             return;
         }
         if (type == "conversation_preferences_changed") {
-            const auto value = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
-            const auto id = str(value.value("conversation_id").toString());
-            const auto* peer = loaded_info_conversation(id);
-            if (!peer || !value.value("archived").isBool() || !value.value("muted_until_ms").isDouble()) return;
-            store_.apply_conversation_flags(id, peer->pinned, value.value("archived").toBool(), value.value("muted_until_ms").toInteger());
-            if (update) { save_cache(); render_store(); }
+            store_.apply_push(type, envelope);
+            if (update) {
+                refresh_archive_search_views();
+                save_cache();
+                render_store();
+                refresh_account_unread_badges();
+            }
             return;
         }
         if (type == "call_history_changed") { refresh_open_call_history(); return; }
@@ -15657,7 +15658,7 @@ private:
                         "message_reaction_updated", "message_pin_updated", "conversation_updated",
                         "conversation_access_revoked", "conversation_history_updated",
                         "saved_messages_history_updated", "checklist_updated", "poll_updated",
-                        "scheduled_messages_response"
+                        "scheduled_messages_response", "conversation_preferences_changed"
                     };
                     if (durable_events.contains(qstr(type)) && !runtime->property("cacheWritePending").toBool()) {
                         runtime->setProperty("cacheWritePending", true);
@@ -43384,6 +43385,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             actions.mark_read = [this](QString peer, QString message) {
                 run_mark_conversation_read(str(peer), str(message));
             };
+            actions.list_muted = [this](QString peer) -> std::optional<bool> {
+                for (int row = 0; row < conversations_->count(); ++row) {
+                    const auto* item = conversations_->item(row);
+                    if (item->data(Qt::UserRole).toString() == peer) {
+                        return item->data(ChatMutedRole).toBool();
+                    }
+                }
+                return std::nullopt;
+            };
+            actions.flag_menu = [this](QWidget* target, QString peer, QString label) {
+                auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
+                if (!window) {
+                    throw std::runtime_error("Owned conversation menu target is unavailable");
+                }
+                const QPointer<DesktopWindow> guard(window);
+                const auto selected = std::make_shared<bool>(false);
+                QTimer timeout;
+                timeout.setSingleShot(true);
+                QObject::connect(&timeout, &QTimer::timeout, window, [guard] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (guard && menu && menu->parentWidget() == guard
+                            && menu->objectName() == "conversationQuickMenu") {
+                        menu->close();
+                    }
+                });
+                QTimer::singleShot(0, window, [guard, label, selected] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!guard || !menu || menu->parentWidget() != guard
+                            || menu->objectName() != "conversationQuickMenu") {
+                        return;
+                    }
+                    QAction* found = nullptr;
+                    for (auto* action : menu->actions()) {
+                        if (action->isEnabled() && action->text().remove('&') == label) {
+                            found = action;
+                            break;
+                        }
+                    }
+                    menu->close();
+                    if (found) {
+                        *selected = true;
+                        found->trigger();
+                    }
+                });
+                timeout.start(1500);
+                window->show_conversation_quick_menu(str(peer),
+                    window->conversations_->viewport()->mapToGlobal(QPoint(20, 20)));
+                timeout.stop();
+                if (!*selected) {
+                    throw std::runtime_error("Actual conversation menu action was not selected");
+                }
+            };
             actions.select_peer = [this](QString peer) {
                 store_.set_selected_conversation(str(peer));
                 conversation_->setText(peer);
@@ -53480,7 +53533,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(composer_wrap_) composer_wrap_->setVisible(selected && !read_only && !(voice_recording_bar_ && voice_recording_bar_->isVisible()));
         if(channel_compose_action_) {
             channel_compose_action_->setVisible(read_only && conversation->peer_kind=="channel");
-            channel_compose_action_->setText(selected && conversation->muted_until_ms!=0 ? "UNMUTE" : "MUTE");
+            channel_compose_action_->setText(selected && conversation_muted(conversation->muted_until_ms) ? "UNMUTE" : "MUTE");
         }
         if(read_only) { composer_reply_bar_->hide(); composer_status_label_->hide(); }
         if(!selected) {
@@ -54122,6 +54175,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_conversation_list() {
+        const auto mute_expiry = qScopeGuard([this] { schedule_conversation_mute_expiry(); });
         synchronize_archive_header();
         refresh_archive_entries();
         sync_typing_scope(); typing_state_.removeExpired(desktop_ui::native_typing_now()); typing_sidebar_has_actions_=false;
@@ -54214,7 +54268,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(client_) item->setData(ChatAvatarImageRole,desktop_ui::preview_peer_photo(*client_,store_.current_user_id(),peer_avatar_seed(conversation)));
             item->setData(ChatSavedMessagesRole,is_saved_messages_peer(conversation));
             item->setData(ChatPinnedRole,conversation.pinned);
-            item->setData(ChatMutedRole,conversation.muted_until_ms!=0);
+            item->setData(ChatMutedRole, conversation_muted(conversation.muted_until_ms));
             // Unread mention/reaction/poll flags require explicit provider metadata.
             item->setData(ChatMentionRole,false); item->setData(ChatReactionRole,false); item->setData(ChatPollRole,false);
             item->setData(ChatDeliveryRole,historyLast!=conversation.messages.rend() && historyLast->sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,historyLast->message_id)) : QString());
@@ -60060,6 +60114,39 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         });
     }
 
+    static bool conversation_muted(long long muted_until_ms) {
+        return muted_until_ms < 0 || muted_until_ms > QDateTime::currentMSecsSinceEpoch();
+    }
+
+    void schedule_conversation_mute_expiry() {
+        if (!conversation_mute_timer_) {
+            conversation_mute_timer_ = new QTimer(this);
+            conversation_mute_timer_->setObjectName("conversationMuteExpiryTimer");
+            conversation_mute_timer_->setSingleShot(true);
+            QObject::connect(conversation_mute_timer_, &QTimer::timeout, this, [this] {
+                if (!shutting_down_ && logged_in_ && !local_desktop_locked_) {
+                    render_conversation_list();
+                    update_chat_header();
+                    update_details_profile_panel();
+                }
+            });
+        }
+        conversation_mute_timer_->stop();
+        if (shutting_down_ || !logged_in_ || local_desktop_locked_) {
+            return;
+        }
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        long long next = 0;
+        for (const auto& peer : store_.conversation_view()) {
+            if (peer.muted_until_ms > now && (!next || peer.muted_until_ms < next)) {
+                next = peer.muted_until_ms;
+            }
+        }
+        if (next) {
+            conversation_mute_timer_->start(static_cast<int>(std::min(next - now, 2147483647LL)));
+        }
+    }
+
     void conversation_flag_snapshot(const std::string& conversation_id,
                                     bool& pinned,
                                     bool& archived,
@@ -60069,52 +60156,116 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             pinned = conversation.pinned;
             archived = conversation.archived;
             muted_until_ms = conversation.muted_until_ms;
+            if (muted_until_ms > 0 && muted_until_ms <= QDateTime::currentMSecsSinceEpoch()) {
+                muted_until_ms = 0;
+            }
             return;
         }
     }
 
     void run_conversation_flag_action(const std::string& conversation_id,
-                                      ConversationFlagOp op,
-                                      bool next_pinned,
-                                      bool next_archived,
-                                      long long next_muted_until_ms) {
-        if (conversation_id.empty()) return;
+            ConversationFlagOp op, bool next_pinned, bool next_archived, long long next_muted_until_ms) {
+        if (conversation_id.empty()) {
+            return;
+        }
         if (!client_) {
             statusBar()->showMessage("Connect before updating chat state", 2400);
             return;
         }
-        auto client = client_; const auto generation=session_generation_;
+        const auto client = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const QPointer<DesktopWindow> owner = account_owner_ ? account_owner_ : QPointer<DesktopWindow>(this);
+        const auto runtime = account_runtimes().find(client);
+        const std::weak_ptr<desktop_ui::AccountRuntime> weak(runtime);
+        const bool had_runtime = bool(runtime);
         statusBar()->showMessage("Updating chat state...");
-        std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, conversation_id, op,
+        std::thread([window_guard = QPointer<DesktopWindow>(this), owner, weak, had_runtime,
+                     client, generation, actor, scope, conversation_id, op,
                      next_pinned, next_archived, next_muted_until_ms] {
-            telegram_like::client::transport::AckResult result;
-            switch (op) {
-            case ConversationFlagOp::Pin:
-                result = client->set_conversation_pinned(conversation_id, next_pinned);
-                break;
-            case ConversationFlagOp::Archive:
-                result = client->set_conversation_archived(conversation_id, next_archived);
-                break;
-            case ConversationFlagOp::Mute:
-                result = client->set_conversation_mute(conversation_id, next_muted_until_ms);
-                break;
+            backend::AckResult result;
+            try {
+                switch (op) {
+                case ConversationFlagOp::Pin:
+                    result = client->set_conversation_pinned(conversation_id, next_pinned);
+                    break;
+                case ConversationFlagOp::Archive:
+                    result = client->set_conversation_archived(conversation_id, next_archived);
+                    break;
+                case ConversationFlagOp::Mute:
+                    result = client->set_conversation_mute(conversation_id, next_muted_until_ms);
+                    break;
+                }
+            } catch (...) {
+                result.error_code = "transport_error";
             }
-            QMetaObject::invokeMethod(qApp, [this, conversation_id, result,
-                                             next_pinned, next_archived, next_muted_until_ms, window_guard, client, generation] {
-                if (!window_guard || client_ != client || session_generation_!=generation) return;
-                if (shutting_down_) return;
-                if (!result.ok) {
-                    statusBar()->showMessage("Chat state update failed");
-                    append_line("[error] chat state update failed: "
-                                + qstr(result.error_code + " " + result.error_message));
+            QMetaObject::invokeMethod(qApp, [window_guard, owner, weak, had_runtime, client,
+                    generation, actor, scope, conversation_id, result = std::move(result),
+                    next_pinned, next_archived, next_muted_until_ms] {
+                const auto finished = qScopeGuard([window_guard] {
+                    if (window_guard && window_guard->args_.ui_account_runtime_smoke) {
+                        window_guard->setProperty("accountFlagFinished",
+                            window_guard->property("accountFlagFinished").toInt() + 1);
+                    }
+                });
+                if (!owner || owner->shutting_down_) {
                     return;
                 }
-                store_.apply_conversation_flags(
-                    conversation_id, next_pinned, next_archived, next_muted_until_ms);
-                refresh_archive_search_views();
-                save_cache();
-                render_store();
-                statusBar()->showMessage("Chat state updated");
+                bool settled = false;
+                const auto entry = weak.lock();
+                if (entry && owner->account_runtimes().find(client) == entry) {
+                    settled = entry->session()->settle_preferences(scope, conversation_id, result);
+                    if (settled && !owner->local_desktop_locked_) {
+                        if (owner->client_ == client && owner->store_.account_scope() == scope
+                                && &owner->store_.conversation_view() == &entry->session()->store().conversation_view()) {
+                            owner->refresh_archive_search_views();
+                            owner->save_cache();
+                            owner->render_store();
+                        } else {
+                            owner->save_inactive_account_cache(entry);
+                        }
+                        owner->refresh_account_unread_badges();
+                    }
+                }
+                if (window_guard && window_guard->args_.ui_account_runtime_smoke) {
+                    window_guard->setProperty("accountFlagAccepted", settled);
+                }
+                if (!window_guard || window_guard->shutting_down_ || window_guard->local_desktop_locked_
+                        || window_guard->client_ != client || window_guard->session_generation_ != generation
+                        || window_guard->store_.current_user_id() != actor || window_guard->store_.account_scope() != scope) {
+                    return;
+                }
+                if (!result.ok) {
+                    window_guard->statusBar()->showMessage("Chat state update failed");
+                    window_guard->append_line("[error] chat state update failed: "
+                        + qstr(result.error_code + " " + result.error_message));
+                    return;
+                }
+                if (result.preferences_state) {
+                    if (!had_runtime) {
+                        const auto& state = *result.preferences_state;
+                        if (state.user_id != actor || state.conversation_id != conversation_id) {
+                            return;
+                        }
+                        window_guard->store_.apply_preferences_state(state);
+                        settled = window_guard->loaded_info_conversation(conversation_id) != nullptr;
+                    }
+                    if (!settled) {
+                        return;
+                    }
+                } else {
+                    const auto* peer = window_guard->loaded_info_conversation(conversation_id);
+                    if (!peer || peer->preference_version != 0) {
+                        return;
+                    }
+                    window_guard->store_.apply_conversation_flags(
+                        conversation_id, next_pinned, next_archived, next_muted_until_ms);
+                }
+                window_guard->refresh_archive_search_views();
+                window_guard->save_cache();
+                window_guard->render_store();
+                window_guard->statusBar()->showMessage("Chat state updated");
             }, Qt::QueuedConnection);
         }).detach();
     }
@@ -60756,6 +60907,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     VoiceCapture* voice_capture_=nullptr;
     QWidget* composer_wrap_=nullptr;
     QPushButton* channel_compose_action_=nullptr;
+    QTimer* conversation_mute_timer_ = nullptr;
     QWidget* voice_recording_bar_=nullptr;
     QLabel* voice_time_=nullptr;
     VoiceWaveform* voice_waveform_=nullptr;

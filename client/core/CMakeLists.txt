@@ -36,6 +36,8 @@ add_library(client_core STATIC
     "${core_sources}/transport/json_value.cpp"
     "${core_sources}/transport/conversation_unread_state.h"
     "${core_sources}/transport/conversation_unread_state.cpp"
+    "${core_sources}/transport/conversation_preferences_state.h"
+    "${core_sources}/transport/conversation_preferences_state.cpp"
     "${core_sources}/transport/request_messages.cpp"
     "${core_sources}/transport/response_messages.cpp"
     "${core_sources}/transport/session_gateway_client.cpp"
@@ -138,6 +140,10 @@ target_link_libraries(archive_search_test PRIVATE client_core)
 
 add_executable(read_acknowledgement_queue_test "${core_sources}/sync/read_acknowledgement_queue_test.cpp")
 target_link_libraries(read_acknowledgement_queue_test PRIVATE client_core)
+
+add_executable(conversation_preferences_test "${core_sources}/chat/conversation_preferences_test.cpp")
+
+target_link_libraries(conversation_preferences_test PRIVATE client_core)
 
 add_executable(account_session_test "${core_sources}/accounts/account_session_test.cpp")
 target_link_libraries(account_session_test PRIVATE client_core)

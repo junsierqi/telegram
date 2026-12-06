@@ -813,6 +813,16 @@ class RequestMessage:
 
 
 @dataclass(slots=True)
+class ConversationPreferencesStatePayload:
+    conversation_id: str
+    user_id: str
+    pinned: bool
+    archived: bool
+    muted_until_ms: int
+    version: int
+
+
+@dataclass(slots=True)
 class ConversationUnreadStatePayload:
     conversation_id: str
     user_id: str
@@ -826,6 +836,7 @@ class ResponseMessage:
     envelope: Envelope
     payload: Any
     unread_state: ConversationUnreadStatePayload | None = None
+    preferences_state: ConversationPreferencesStatePayload | None = None
 
     def to_dict(self) -> dict[str, Any]:
         if hasattr(self.payload, "__dataclass_fields__"):
@@ -835,6 +846,8 @@ class ResponseMessage:
         result = {**self.envelope.to_dict(), "payload": payload}
         if self.unread_state is not None:
             result["unread_state"] = asdict(self.unread_state)
+        if self.preferences_state is not None:
+            result["preferences_state"] = asdict(self.preferences_state)
         return result
 
 
@@ -1718,6 +1731,7 @@ class ConversationDescriptor:
     group_member_tags: dict[str, str] = field(default_factory=dict)
     group_member_tag_revision: int = 0
     user_display_names: dict[str, str] = field(default_factory=dict)
+    preferences_state: ConversationPreferencesStatePayload | None = None
 
 
 @dataclass(slots=True)
@@ -2070,6 +2084,7 @@ class ConversationSyncRequestPayload:
     history_limits: dict[str, int] = field(default_factory=dict)
     before_message_ids: dict[str, str] = field(default_factory=dict)
     conversation_ids: list[str] | None = None
+    preference_versions: dict[str, int] = field(default_factory=dict)
 
 
 def conversation_scope_ids(value: object) -> list[str]:
@@ -3256,6 +3271,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             limit=int(payload.get("limit", 20)),
         )
     if message_type == MessageType.CONVERSATION_SYNC:
+        preference_versions = payload.get("preference_versions", {})
+        if (not isinstance(preference_versions, dict)
+                or any(not isinstance(key, str) or not key or type(value) is not int
+                       or not 0 <= value <= 2147483647
+                       for key, value in preference_versions.items())):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         raw_cursors = payload.get("cursors", {})
         cursors = raw_cursors if isinstance(raw_cursors, dict) else {}
         raw_versions = payload.get("versions", {})
@@ -3265,6 +3286,7 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         raw_before_message_ids = payload.get("before_message_ids", {})
         before_message_ids = raw_before_message_ids if isinstance(raw_before_message_ids, dict) else {}
         return ConversationSyncRequestPayload(
+            preference_versions=dict(preference_versions),
             cursors={str(key): str(value) for key, value in cursors.items() if str(value)},
             versions={
                 str(key): int(value)
@@ -3556,9 +3578,12 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.BLOCKED_USERS_LIST_REQUEST:
         return {}
     if message_type == MessageType.CONVERSATION_MUTE_UPDATE_REQUEST:
+        value = payload.get("muted_until_ms", 0)
+        if type(value) is not int or not -9007199254740991 <= value <= 9007199254740991:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return ConversationMuteUpdateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
-            muted_until_ms=int(payload.get("muted_until_ms", 0)),
+            muted_until_ms=value,
         )
     if message_type in (MessageType.DRAFT_SAVE_REQUEST, MessageType.FORMATTED_DRAFT_SAVE_REQUEST):
         return DraftSaveRequestPayload(
@@ -3572,14 +3597,20 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
     if message_type == MessageType.DRAFT_CLEAR_REQUEST:
         return DraftClearRequestPayload(conversation_id=payload.get("conversation_id", ""))
     if message_type == MessageType.CONVERSATION_PIN_TOGGLE_REQUEST:
+        value = payload.get("pinned", False)
+        if type(value) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return ConversationPinToggleRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
-            pinned=bool(payload.get("pinned", False)),
+            pinned=value,
         )
     if message_type == MessageType.CONVERSATION_ARCHIVE_TOGGLE_REQUEST:
+        value = payload.get("archived", False)
+        if type(value) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return ConversationArchiveToggleRequestPayload(
             conversation_id=payload.get("conversation_id", ""),
-            archived=bool(payload.get("archived", False)),
+            archived=value,
         )
     if message_type == MessageType.PROFILE_AVATAR_UPDATE_REQUEST:
         return ProfileAvatarUpdateRequestPayload(
@@ -3697,6 +3728,7 @@ def make_response(
     sequence: int = 1,
     payload: dict[str, Any] | None = None,
     unread_state: ConversationUnreadStatePayload | None = None,
+    preferences_state: ConversationPreferencesStatePayload | None = None,
 ) -> ResponseMessage:
     return ResponseMessage(
         envelope=Envelope(
@@ -3708,4 +3740,5 @@ def make_response(
         ),
         payload={} if payload is None else payload,
         unread_state=unread_state,
+        preferences_state=preferences_state,
     )

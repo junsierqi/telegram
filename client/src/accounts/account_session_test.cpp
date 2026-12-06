@@ -36,6 +36,85 @@ const chat::Conversation& peer(const chat::ChatStore& store, const std::string& 
     require(found != peers.end(), "The expected authoritative peer is missing");
     return *found;
 }
+void verify_preferences(const std::string& host, unsigned short port) {
+    auto desktop = backend::make_backend("project");
+    auto other = backend::make_backend("project");
+    auto bob = backend::make_backend("project");
+    require(desktop->connect(host, port) && other->connect(host, port) && bob->connect(host, port),
+            "Preference SDK connections failed");
+    const auto auth = desktop->login("alice", "alice_pw", "preferences-core-desktop");
+    require(auth.ok && other->login("alice", "alice_pw", "preferences-core-other").ok
+                && bob->login("bob", "bob_pw", "preferences-core-bob").ok,
+            "Preference SDK authentication failed");
+    auto session = accounts::AccountSession::adopt("preferences-core", desktop, auth,
+        snapshot(*desktop, "preferences-owner"));
+    require(session && bob->profile_get().ok, "Preference SDK session unavailable");
+    struct Inbox {
+        std::mutex mutex;
+        std::vector<std::pair<std::string, std::string>> events;
+    };
+    auto inbox = std::make_shared<Inbox>();
+    desktop->set_push_handler([inbox](const std::string& type, const std::string& envelope) {
+        std::lock_guard lock(inbox->mutex);
+        inbox->events.emplace_back(type, envelope);
+    });
+    const auto scope = session->store().account_scope();
+    const auto before = peer(session->store(), "conv_alice_bob").sync_version;
+    const auto pin = other->set_conversation_pinned("conv_alice_bob", true);
+    require(pin.ok && pin.preferences_state && pin.preferences_state->user_id == auth.user_id,
+            "Actual pin ACK omitted actor-private typed state");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!peer(session->store(), "conv_alice_bob").pinned && std::chrono::steady_clock::now() < deadline) {
+        std::vector<std::pair<std::string, std::string>> events;
+        {
+            std::lock_guard lock(inbox->mutex);
+            events.swap(inbox->events);
+        }
+        for (const auto& event : events) {
+            session->apply_background_push(event.first, event.second);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(peer(session->store(), "conv_alice_bob").pinned, "Actual other-device push did not update retained Core");
+    const auto archive = other->set_conversation_archived("conv_alice_bob", true);
+    require(archive.ok && archive.preferences_state
+                && archive.preferences_state->version > pin.preferences_state->version,
+            "Actual archive ACK did not advance preference state");
+    require(!session->settle_preferences("foreign-scope", "conv_alice_bob", archive)
+                && session->settle_preferences(scope, "conv_alice_bob", archive)
+                && session->settle_preferences(scope, "conv_alice_bob", pin)
+                && peer(session->store(), "conv_alice_bob").archived,
+            "Foreign scope or old real ACK reversed newer retained preferences");
+    auto foreign = archive;
+    foreign.preferences_state->user_id = "u_bob";
+    require(!session->settle_preferences(scope, "conv_alice_bob", foreign), "Foreign actor settled preferences");
+    const auto cursors = session->store().sync_cursors();
+    const auto mute = other->set_conversation_mute("conv_alice_bob", -1);
+    require(mute.ok && mute.preferences_state, "Actual mute ACK omitted typed state");
+    const auto delta = desktop->conversation_sync_since(cursors);
+    require(delta.ok, "Actual preference delta failed");
+    const auto changed = std::find_if(delta.conversations.begin(), delta.conversations.end(), [](const auto& value) {
+        return value.conversation_id == "conv_alice_bob";
+    });
+    require(changed != delta.conversations.end() && changed->preferences_state
+                && changed->preferences_state->version == mute.preferences_state->version
+                && changed->messages.empty() && changed->changes.empty() && !changed->full_snapshot,
+            "Missed preference delta replayed message history or lost its independent state");
+    session->store().apply_incremental_sync(delta);
+    require(peer(session->store(), "conv_alice_bob").muted_until_ms == -1
+                && peer(session->store(), "conv_alice_bob").sync_version == before,
+            "Preference delta changed unrelated message cursor");
+    require(session->retire() && !session->settle_preferences(scope, "conv_alice_bob", mute),
+            "Retired account accepted a preference completion");
+    require(other->set_conversation_pinned("conv_alice_bob", false).ok
+                && other->set_conversation_archived("conv_alice_bob", false).ok
+                && other->set_conversation_mute("conv_alice_bob", 0).ok,
+            "Actual preference SDK cleanup failed");
+    other->disconnect();
+    bob->disconnect();
+    std::cout << "[ok] real SDK/private preference push, scoped old ACK and independent missed delta\n";
+}
+
 void verify_authoritative_unread(const std::string& host, unsigned short port) {
     auto desktop = backend::make_backend("project");
     auto sender = backend::make_backend("project");
@@ -288,6 +367,7 @@ int main(int argc, char** argv) {
         require(argc == 3, "Expected owned host and port");
         run(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         verify_authoritative_unread(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
+        verify_preferences(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

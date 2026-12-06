@@ -15,6 +15,10 @@ from __future__ import annotations
 
 from ..protocol import ErrorCode, ServiceError
 from ..state import InMemoryState
+from .conversation_preferences import (
+    advance_preference_version,
+    restore_preference_version,
+)
 
 
 class ConversationFlagsService:
@@ -29,9 +33,12 @@ class ConversationFlagsService:
         for ids that don't exist; raises CONVERSATION_ACCESS_DENIED if
         the user isn't a participant — pinning a conversation you can't
         read is meaningless and would leak existence."""
+        if type(pinned) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         self._guard(user_id, conversation_id)
         with self._lock, self._state.persistence_guard():
             previous = self._state.pinned_conversations.get(user_id)
+            previous_version = self._state.conversation_preference_versions.get((user_id, conversation_id))
             bag = set(previous or ())
             if pinned:
                 bag.add(conversation_id)
@@ -44,12 +51,14 @@ class ConversationFlagsService:
             else:
                 self._state.pinned_conversations.pop(user_id, None)
             try:
+                advance_preference_version(self._state, user_id, conversation_id)
                 self._state.save_runtime_state()
             except Exception:  # noqa: BLE001 - restore staged data for every storage failure
                 if previous is None:
                     self._state.pinned_conversations.pop(user_id, None)
                 else:
                     self._state.pinned_conversations[user_id] = previous
+                restore_preference_version(self._state, user_id, conversation_id, previous_version)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save pinned chats. Try again.") from None
         return pinned
 
@@ -64,9 +73,12 @@ class ConversationFlagsService:
     # ---- archived ----------------------------------------------------
 
     def set_archived(self, user_id: str, conversation_id: str, archived: bool) -> bool:
+        if type(archived) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         self._guard(user_id, conversation_id)
         with self._lock, self._state.persistence_guard():
             previous = self._state.archived_conversations.get(user_id)
+            previous_version = self._state.conversation_preference_versions.get((user_id, conversation_id))
             bag = set(previous or ())
             if archived:
                 bag.add(conversation_id)
@@ -79,12 +91,14 @@ class ConversationFlagsService:
             else:
                 self._state.archived_conversations.pop(user_id, None)
             try:
+                advance_preference_version(self._state, user_id, conversation_id)
                 self._state.save_runtime_state()
             except Exception:
                 if previous is None:
                     self._state.archived_conversations.pop(user_id, None)
                 else:
                     self._state.archived_conversations[user_id] = previous
+                restore_preference_version(self._state, user_id, conversation_id, previous_version)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not save your archive. Try again.") from None
         return archived
 

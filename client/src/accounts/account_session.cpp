@@ -108,6 +108,22 @@ bool AccountSession::settle_read(const std::string& scope, const std::string& co
     return true;
 }
 
+bool AccountSession::settle_preferences(const std::string& scope, const std::string& conversation_id,
+        const backend::AckResult& result) {
+    if (!valid() || store_.account_scope() != scope || !result.ok || !result.preferences_state
+            || !find_conversation(store_, conversation_id)) {
+        return false;
+    }
+    const auto& state = *result.preferences_state;
+    if (state.user_id != authentication_.user_id || state.conversation_id != conversation_id
+            || state.version < 0 || state.muted_until_ms < -9007199254740991LL
+            || state.muted_until_ms > 9007199254740991LL) {
+        return false;
+    }
+    store_.apply_preferences_state(state);
+    return true;
+}
+
 bool AccountSession::settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
         const backend::MessageResult& result) {
     if (!valid() || store_.account_scope() != scope || intent.sender_user_id != authentication_.user_id) {

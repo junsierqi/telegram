@@ -381,6 +381,15 @@ struct GroupMemberTagSnapshot {
     std::map<std::string, std::string> tags;
 };
 
+struct ConversationPreferencesState {
+    std::string conversation_id;
+    std::string user_id;
+    bool pinned = false;
+    bool archived = false;
+    long long muted_until_ms = 0;
+    int version = 0;
+};
+
 struct SyncedConversation {
     std::string conversation_id;
     std::string title;
@@ -405,6 +414,7 @@ struct SyncedConversation {
     std::string avatar_attachment_id;
     std::optional<GroupMemberTagSnapshot> group_member_tags;
     std::optional<std::map<std::string, std::string>> user_display_names;
+    std::optional<ConversationPreferencesState> preferences_state;
 };
 
 struct SyncResult {
@@ -437,6 +447,7 @@ struct SyncCursor {
     std::string conversation_id;
     std::string last_message_id;
     int version {0};
+    int preference_version {0};
 };
 
 struct ContactNote {
@@ -582,6 +593,7 @@ struct AckResult {
     bool ok {false};
     std::string error_code;
     std::string error_message;
+    std::optional<ConversationPreferencesState> preferences_state;
 };
 
 struct ConversationUnreadState {
