@@ -211,7 +211,10 @@ class ChatService:
     def call_history_mutation(self) -> Iterator[None]:
         # Signaling may own calls_lock before entering here. Chat paths never
         # acquire calls_lock after these locks, avoiding an inverted order.
+        # Nested archive work needs preferences before settings and persistence,
+        # matching concurrent flag mutations rather than reversing their locks.
         with (self._membership_lock, self._delivery_lock,
+              self._state.conversation_preferences_lock,
               self._state.account_settings_lock, self._state.persistence_guard()):
             yield
 

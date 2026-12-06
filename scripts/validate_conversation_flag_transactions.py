@@ -151,7 +151,54 @@ def check_publication(storage: dict[str, str], flag: str, desired: bool) -> None
     assert stored_flags(ServerApplication(**storage)) == before, "Competing snapshot persisted failed flag"
 
 
+def check_call_history_lock_order(flag: str) -> None:
+    app = ServerApplication()
+    domain = ObservedLock(app.state.conversation_preferences_lock, "flag-contender")
+    entered = threading.Event()
+    call_finished = threading.Event()
+    flag_finished = threading.Event()
+    errors: list[str] = []
+    service = app.conversation_flags_service
+    setter = service.set_pinned if flag == "pinned" else service.set_archived
+
+    def call_history() -> None:
+        try:
+            with app.chat_service.call_history_mutation():
+                entered.set()
+                assert domain.attempted.wait(2), "Preference contender did not enter"
+                with app.archive_service.incoming_message(
+                    app.state.conversations[CONVERSATION_ID], "u_bob", first=False, now_ms=1,
+                ):
+                    app.state.save_runtime_state()
+            call_finished.set()
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            errors.append(type(error).__name__ + ": " + str(error))
+
+    def change_flag() -> None:
+        try:
+            assert entered.wait(2), "Call history did not enter its production guard"
+            setter("u_alice", CONVERSATION_ID, True)
+            flag_finished.set()
+        except (AssertionError, RuntimeError, ValueError, OSError) as error:
+            errors.append(type(error).__name__ + ": " + str(error))
+
+    with patch.object(app.state, "conversation_preferences_lock", domain), patch.object(service, "_lock", domain):
+        call = threading.Thread(target=call_history, name="call-history-owner", daemon=True)
+        mutation = threading.Thread(target=change_flag, name="flag-contender", daemon=True)
+        call.start()
+        mutation.start()
+        call.join(timeout=2.5)
+        mutation.join(timeout=.5)
+        assert not call.is_alive() and not mutation.is_alive(), "Call history/preferences lock-order cycle"
+        assert call_finished.is_set() and flag_finished.is_set() and not errors, errors
+        assert domain.blocked.is_set(), "Call history did not own preference domain before persistence"
+    assert stored_flags(app)[flag], "Concurrent flag mutation did not finish"
+
+
 def main() -> int:
+    for flag in FLAGS:
+        check_call_history_lock_order(flag)
+    print("[ok] fixture-only production call-history/archive guard versus concurrent pin/archive", flush=True)
     with tempfile.TemporaryDirectory(prefix="conversation-flag-transactions-") as directory:
         for name, storage in (
             ("JSON", {"state_file": str(Path(directory) / "state.json")}),
