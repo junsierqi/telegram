@@ -1,0 +1,180 @@
+#include "accounts/account_session.h"
+
+#include <algorithm>
+#include <chrono>
+#include <iostream>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+
+namespace {
+namespace accounts = telegram_like::client::accounts;
+namespace backend = telegram_like::client::backend;
+namespace chat = telegram_like::client::chat;
+
+void require(bool value, const char* message) {
+    if (!value) {
+        throw std::runtime_error(message);
+    }
+}
+chat::ChatStore snapshot(backend::ChatBackend& provider, const std::string& scope) {
+    auto sync = provider.conversation_sync();
+    require(sync.ok, "The actual account snapshot is unavailable");
+    chat::ChatStore result;
+    result.set_account_scope(scope);
+    result.set_current_user(provider.user_id());
+    result.apply_sync(sync);
+    return result;
+}
+const chat::Conversation& peer(const chat::ChatStore& store, const std::string& id) {
+    const auto& peers = store.conversation_view();
+    const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& value) {
+        return value.conversation_id == id;
+    });
+    require(found != peers.end(), "The expected authoritative peer is missing");
+    return *found;
+}
+void run(const std::string& host, unsigned short port) {
+    auto alice = backend::make_backend("project"), bob = backend::make_backend("project");
+    require(alice && bob && alice->connect(host, port) && bob->connect(host, port),
+            "The two owned account connections failed");
+    const auto auth_a = alice->login("alice", "alice_pw", "runtime-core-alice");
+    const auto auth_b = bob->login("bob", "bob_pw", "runtime-core-bob");
+    require(auth_a.ok && auth_b.ok, "The actual accounts could not authenticate");
+    const auto group = bob->create_group({auth_a.user_id}, "Runtime owned group", std::nullopt);
+    require(group.ok, "The actual membership fixture could not create its owned group");
+    auto root_a = snapshot(*alice, "runtime-origin/alice");
+    auto root_b = snapshot(*bob, "runtime-origin/bob");
+    auto a = accounts::AccountSession::adopt("origin/alice", alice, auth_a, root_a.fork_view());
+    auto b = accounts::AccountSession::adopt("origin/bob", bob, auth_b, root_b.fork_view());
+    require(a && b && a->valid() && b->valid(), "Accepted account adoption failed");
+    require(!accounts::AccountSession::adopt({}, alice, auth_a, root_a.fork_view()),
+            "An empty account key was accepted");
+    require(!accounts::AccountSession::adopt("foreign", alice, auth_b, root_a.fork_view()),
+            "A foreign credential was accepted for another provider");
+    auto wrong_actor = auth_a;
+    wrong_actor.user_id = auth_b.user_id;
+    require(!accounts::AccountSession::adopt("wrong-actor", alice, wrong_actor, root_a.fork_view()),
+            "A mismatched authoritative actor was accepted");
+    auto wrong_store = root_b.fork_view();
+    require(!accounts::AccountSession::adopt("wrong-store", alice, auth_a, std::move(wrong_store)),
+            "Another account's canonical store was adopted");
+    require(a->store().selected_conversation_id().empty() && !a->store().selected_read_active(),
+            "The background canonical view reads a visible conversation");
+    root_a = chat::ChatStore{};
+    require(a->store().current_user_id() == auth_a.user_id && !a->store().conversation_view().empty(),
+            "Detaching the active view destroyed the retained canonical account");
+
+    struct Event { std::string type, envelope; };
+    struct Inbox { std::mutex mutex; std::vector<Event> events; };
+    const auto inbox = std::make_shared<Inbox>();
+    alice->set_push_handler([inbox](const std::string& type, const std::string& envelope) {
+        std::lock_guard lock(inbox->mutex);
+        inbox->events.push_back({type, envelope});
+    });
+    const auto initial_unread = peer(a->store(), "conv_alice_bob").unread_count;
+    const auto sent = bob->send_message("conv_alice_bob", "Real inactive account session delivery");
+    require(sent.ok, "The other real account could not send a message");
+    std::string delivered;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (delivered.empty() && std::chrono::steady_clock::now() < deadline) {
+        std::vector<Event> events;
+        {
+            std::lock_guard lock(inbox->mutex);
+            events.swap(inbox->events);
+        }
+        for (const auto& event : events) {
+            if (event.type == "message_deliver" && event.envelope.find(sent.message_id) != std::string::npos) {
+                delivered = event.envelope;
+            }
+            a->apply_background_push(event.type, event.envelope);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(!delivered.empty(), "The retained actual connection missed its inactive server push");
+    const auto& received = peer(a->store(), "conv_alice_bob");
+    require(received.unread_count == initial_unread + 1
+                && std::count_if(received.messages.begin(), received.messages.end(), [&](const auto& message) {
+                    return message.message_id == sent.message_id;
+                }) == 1,
+            "The retained canonical account lost or prematurely read its real incoming message");
+    auto forged = delivered;
+    const auto position = forged.find(auth_a.session_id);
+    require(position != std::string::npos, "The actual push omitted its accepted credential binding");
+    forged.replace(position, auth_a.session_id.size(), "foreign-owned-fixture-session");
+    require(!a->accepts_push("message_deliver", forged)
+                && !b->accepts_push("message_deliver", delivered)
+                && !a->accepts_push("message_edited", delivered)
+                && !a->accepts_push("message_deliver", "{"),
+            "A foreign, malformed or mismatched account push was accepted");
+    require(bob->remove_conversation_participant(group.conversation.conversation_id, auth_a.user_id).ok,
+            "The actual group owner could not revoke its member");
+    const auto revoked = [&] {
+        const auto& peers = a->store().conversation_view();
+        return std::none_of(peers.begin(), peers.end(), [&](const auto& value) {
+            return value.conversation_id == group.conversation.conversation_id;
+        });
+    };
+    const auto revoke_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!revoked() && std::chrono::steady_clock::now() < revoke_deadline) {
+        std::vector<Event> events;
+        {
+            std::lock_guard lock(inbox->mutex);
+            events.swap(inbox->events);
+        }
+        for (const auto& event : events) {
+            a->apply_background_push(event.type, event.envelope);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(revoked(), "An inactive account retained a server-revoked conversation");
+    require(peer(b->store(), group.conversation.conversation_id).conversation_id
+                == group.conversation.conversation_id,
+            "An account revocation removed another account's authoritative conversation");
+    auto returned = a->fork_view();
+    require(returned.current_user_id() == auth_a.user_id
+                && peer(returned, "conv_alice_bob").unread_count == initial_unread + 1,
+            "Returning to the retained account lost its canonical state");
+    require(alice->profile_get().ok && bob->profile_get().ok, "Retaining a view disconnected an account");
+    const auto local = a->store().add_pending_text_send("conv_alice_bob", "Retained portable completion");
+    const auto intent = a->store().pending_text_send("conv_alice_bob", local);
+    require(intent.has_value(), "The owned portable text intent is missing");
+    const auto acknowledgement = alice->send_text_once(intent->conversation_id, intent->text, intent->request_id,
+                                                       intent->options, intent->formatting);
+    require(acknowledgement.ok, "The actual retained text send failed");
+    require(!a->settle_text_send("foreign-origin", *intent, acknowledgement)
+                && !b->settle_text_send(b->store().account_scope(), *intent, acknowledgement),
+            "A foreign scope or account accepted a text completion");
+    auto foreign_result = acknowledgement;
+    foreign_result.request_id = "foreign-owned-operation";
+    require(!a->settle_text_send(a->store().account_scope(), *intent, foreign_result),
+            "A different operation replaced the retained pending intent");
+    require(a->settle_text_send(a->store().account_scope(), *intent, acknowledgement)
+                && !a->store().pending_text_send(intent->conversation_id, local)
+                && !a->settle_text_send(a->store().account_scope(), *intent, acknowledgement),
+            "Retained text completion was lost or applied more than once");
+    alice->disconnect();
+    require(alice->connect(host, port), "The owned rebound-provider fixture could not reconnect");
+    const auto rebound = alice->login("bob", "bob_pw", "runtime-core-rebound");
+    require(rebound.ok && !a->valid(), "A provider rebound to another actor kept the old runtime valid");
+    require(a->retire() && alice->is_connected() && alice->profile_get().ok,
+            "Retiring a stale owner disconnected another bound identity");
+    require(!a->accepts_push("message_deliver", delivered), "A retired account still accepts queued events");
+    require(b->retire() && !bob->is_connected() && alice->profile_get().ok,
+            "Retiring one account stopped a different account transport");
+    alice->disconnect();
+    std::cout << "[ok] portable accepted account identity/canonical views, real inactive delivery/unread, "
+                 "foreign queued-event isolation and selective transport retirement\n";
+}
+} // namespace
+int main(int argc, char** argv) {
+    try {
+        require(argc == 3, "Expected owned host and port");
+        run(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

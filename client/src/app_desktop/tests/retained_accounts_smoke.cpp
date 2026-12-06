@@ -1,0 +1,382 @@
+#include "app_desktop/tests/retained_accounts_smoke.h"
+
+#include <QAction>
+#include <QApplication>
+#include <QMenu>
+#include <QTimer>
+#include <QToolButton>
+#include <QDialog>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSaveFile>
+#include <QThread>
+#include <QWidget>
+#include <iostream>
+#include <stdexcept>
+
+namespace telegram_like::client::app_desktop {
+namespace {
+void require(bool value, const char* message) {
+    if (!value) {
+        throw std::runtime_error(message);
+    }
+}
+bool wait_for(const std::function<bool()>& ready, int timeout_ms = 15000) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!ready() && timer.elapsed() < timeout_ms) {
+        qApp->processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(5);
+    }
+    return ready();
+}
+void add_bob(const RetainedAccountsSmokeActions& actions) {
+    actions.open_add_account();
+    require(wait_for([&] { return actions.login() != nullptr; }), "Actual Add Account did not open sign-in");
+    auto* login = actions.login();
+    auto* start = login->findChild<QPushButton*>("primary");
+    auto* identifier = login->findChild<QLineEdit*>("loginAccountUsername");
+    auto* password = login->findChild<QLineEdit*>("loginAccountPassword");
+    auto* next = login->findChild<QPushButton*>("loginAccountNext");
+    require(start && identifier && password && next, "Actual secondary sign-in controls missing");
+    start->click();
+    require(wait_for([&] { return identifier->isVisible() && next->isVisible(); }),
+            "Actual secondary account form did not become visible");
+    identifier->setText("runtime-bob@example.test");
+    password->setText("bob_pw");
+    next->click();
+}
+
+const chat::Conversation* conversation(const chat::ChatStore& store, const std::string& id) {
+    for (const auto& peer : store.conversation_view()) {
+        if (peer.conversation_id == id) {
+            return &peer;
+        }
+    }
+    return nullptr;
+}
+} // namespace
+
+void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
+    std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << '\n';
+    const QDir folder(actions.evidence);
+    QFile input(folder.filePath("account-runtime-input.json"));
+    require(input.open(QIODevice::ReadOnly), "Owned runtime scenario input missing");
+    const auto config = QJsonDocument::fromJson(input.readAll()).object();
+    const auto scenario = config["case"].toString("switch");
+    const bool old_send = scenario == "old-send" || scenario == "old-send-newer-draft"
+        || scenario == "archive-old-send";
+    const auto mark = [&](const QString& name) {
+        QSaveFile file(folder.filePath(name));
+        require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5 && file.commit(),
+                "Account runtime coordination marker failed");
+    };
+    const auto capture = [&](const QString& name) {
+        // Account/header transitions must finish before a full-page evidence capture.
+        // Every held response is released before reaching this helper.
+        QElapsedTimer settle;
+        settle.start();
+        wait_for([&] { return settle.elapsed() >= 350; }, 600);
+        require(actions.host->grab().save(folder.filePath(name + ".png")), "Runtime screenshot failed");
+    };
+    if (config["phase"].toString() == "restart") {
+        actions.restore();
+        require(wait_for([&] { return actions.logged_in() && actions.user() == "u_bob"; }),
+                "Restart did not recover the last accepted account");
+        require(actions.canonical_shared() && actions.runtime("u_bob"),
+                "Recovered active account did not own the canonical model");
+        capture("runtime-restarted-bob");
+        return;
+    }
+    actions.primary_sign_in();
+    require(wait_for([&] { return actions.logged_in() && actions.user() == "u_alice"; }),
+            "Primary runtime did not authenticate");
+    auto alice = actions.runtime("u_alice");
+    require(alice && actions.canonical_shared(), "Primary canonical account runtime missing");
+    const auto alice_provider = actions.client();
+    const auto alice_session = alice_provider->session_id();
+    actions.select_peer("runtime_private_alice");
+    actions.set_text("Alice private retained draft");
+    capture("runtime-alice-draft");
+    if (old_send) {
+        mark("runtime-old-send-arm");
+        if (scenario == "archive-old-send") {
+            actions.send_from_archive("runtime_private_alice", "Runtime pending Alice private message");
+        } else {
+            actions.set_text("Runtime pending Alice private message");
+            actions.send();
+        }
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-old-send-entered")); }),
+                "Actual private send did not reach the real persisted response barrier");
+        if (scenario == "old-send-newer-draft") {
+            actions.set_text("Alice newer draft during in-flight send");
+        }
+    }
+
+    add_bob(actions);
+    require(wait_for([&] { return actions.logged_in() && actions.user() == "u_bob"; }),
+            "Secondary account did not activate");
+    if (old_send) {
+        // Release before screenshot encoding, keeping the SDK deadline unchanged.
+        mark("runtime-old-send-release");
+    }
+    auto bob = actions.runtime("u_bob");
+    const auto bob_provider = actions.client();
+    const auto bob_session = bob_provider->session_id();
+    require(bob && actions.runtime("u_alice") == alice && alice->session()->valid()
+                && alice_provider != bob_provider && actions.canonical_shared(),
+            "Adding an account retired the previous live provider or canonical model");
+    require(!conversation(actions.store(), "runtime_private_alice"), "Private Alice peer leaked into Bob");
+    const auto* before = conversation(alice->session()->store(), "conv_alice_bob");
+    require(before, "Inactive Alice shared conversation missing");
+    const auto unread = before->unread_count;
+    actions.select_peer("conv_alice_bob");
+    actions.set_text("Runtime native Bob message");
+    actions.send();
+    require(wait_for([&] {
+        const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+        if (!peer || peer->unread_count != unread + 1) {
+            return false;
+        }
+        for (const auto& message : peer->messages) {
+            if (message.text == "Runtime native Bob message" && message.sender_user_id == "u_bob") {
+                return true;
+            }
+        }
+        return false;
+    }), "Inactive canonical account did not receive the real push and unread increment");
+    actions.set_text("Bob isolated retained draft");
+    capture("runtime-bob-background-unread");
+
+    const auto click_account = [&](const std::shared_ptr<AccountRuntime>& runtime) {
+        auto* drawer = actions.open_drawer();
+        require(drawer, "Actual account drawer missing");
+        QPushButton* target = nullptr;
+        const auto key = QString::fromStdString(runtime->session()->key());
+        require(wait_for([&] {
+            for (auto* button : drawer->findChildren<QPushButton*>()) {
+                if (button->property("savedAccountKey").toString() == key && button->isVisible()
+                        && actions.host->rect().contains(button->mapTo(actions.host, button->rect().center()))) {
+                    target = button;
+                    return true;
+                }
+            }
+            return false;
+        }), "Actual retained account row is not visible");
+        target->click();
+    };
+    const auto switch_to = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& uid) {
+        click_account(runtime);
+        require(wait_for([&] { return actions.logged_in() && actions.user() == uid; }),
+                "Actual retained drawer row did not activate its account");
+        require(actions.canonical_shared(), "Returning account detached from its canonical model");
+    };
+    switch_to(alice, "u_alice");
+    require(actions.client() == alice_provider && alice_provider->session_id() == alice_session,
+            "Returning to Alice created another provider or credential");
+    actions.select_peer("runtime_private_alice");
+    if (old_send) {
+        const auto* peer = conversation(actions.store(), "runtime_private_alice");
+        require(peer, "Returning private conversation was lost");
+        std::size_t matching = 0;
+        for (const auto& message : peer->messages) {
+            if (message.text == "Runtime pending Alice private message") {
+                ++matching;
+                require(!message.message_id.starts_with("local_") && message.sender_user_id == "u_alice",
+                        "Returning account kept a stale pending local send after authoritative refresh");
+            }
+        }
+        const auto expected = scenario == "old-send-newer-draft"
+            ? QStringLiteral("Alice newer draft during in-flight send")
+            : scenario == "archive-old-send" ? QStringLiteral("Alice private retained draft") : QString();
+        require(matching == 1 && actions.text() == expected,
+                "Returning account duplicated its old send, restored submitted text or cleared a newer draft");
+    } else {
+        require(actions.text() == "Alice private retained draft", "Alice text draft was not retained");
+    }
+    require(!alice->view.cache_file.empty() && !bob->view.cache_file.empty()
+                && alice->view.cache_file != bob->view.cache_file,
+            "Accepted accounts did not use separate cache paths");
+    const auto saved_alice = actions.cached("u_alice");
+    const auto saved_bob = actions.cached("u_bob");
+    require(saved_alice && saved_bob && conversation(*saved_alice, "runtime_private_alice")
+                && !conversation(*saved_bob, "runtime_private_alice"),
+            "Durable account caches crossed owners or failed to load");
+    capture("runtime-alice-returned");
+    actions.set_text("");
+    switch_to(bob, "u_bob");
+    actions.select_peer("conv_alice_bob");
+    require(actions.text() == "Bob isolated retained draft", "Bob text draft was replaced by Alice's");
+    switch_to(alice, "u_alice");
+    actions.select_peer("runtime_private_alice");
+    require(actions.text().isEmpty(), "Cleared draft resurrected after queued server synchronization");
+    switch_to(bob, "u_bob");
+    require(actions.client() == bob_provider && bob_provider->session_id() == bob_session
+                && alice->session()->valid() && bob->session()->valid(),
+            "Ordinary switching replaced or disconnected an accepted provider");
+    capture("runtime-bob-returned");
+    const auto assert_alice_row_removed = [&] {
+        auto* drawer = actions.open_drawer();
+        const auto key = QString::fromStdString(alice->session()->key());
+        for (auto* row : drawer->findChildren<QPushButton*>()) {
+            require(row->property("savedAccountKey").toString() != key,
+                    "Retired inactive account is still present in the actual drawer");
+        }
+    };
+    if (scenario == "duplicate-inactive") {
+        switch_to(alice, "u_alice");
+        add_bob(actions);
+        require(wait_for([&] {
+            auto* page = actions.login();
+            return page && page->property("secondarySignInError").toString() == "account_already_active";
+        }), "An already live inactive account was not rejected by the actual sign-in form");
+        require(actions.user() == "u_alice" && actions.client() == alice_provider
+                    && actions.runtime("u_bob") == bob && bob->session()->valid()
+                    && bob_provider->session_id() == bob_session,
+                "Rejected duplicate sign-in replaced an accepted provider or current account");
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-duplicate-cleaned")); }),
+                "Rejected new duplicate credential was not ended by the actual cleanup path");
+        capture("runtime-after-duplicate-inactive");
+        actions.login()->reject();
+    } else if (scenario == "cancel-switch") {
+        mark("runtime-cancel-arm");
+        click_account(alice);
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-cancel-entered")); }),
+                "Retained activation did not reach the real response barrier");
+        require(actions.host->property("accountRecoveryWorking").toBool()
+                    && actions.user() == "u_bob", "Pending activation changed the visible account");
+        auto* drawer = actions.open_drawer();
+        auto* current = drawer->findChild<QPushButton*>("drawerAccountCurrent");
+        require(current && wait_for([&] { return current->isVisible(); }),
+                "Actual current account cancellation row missing");
+        current->click();
+        mark("runtime-cancel-release");
+        QElapsedTimer drain;
+        drain.start();
+        wait_for([&] { return drain.elapsed() >= 300; }, 500);
+        require(!actions.host->property("accountRecoveryWorking").toBool()
+                    && actions.logged_in() && actions.user() == "u_bob"
+                    && actions.client() == bob_provider && alice->session()->valid(),
+                "Cancelled old activation changed the current account or retired its target");
+        switch_to(alice, "u_alice");
+        switch_to(bob, "u_bob");
+        capture("runtime-after-cancel-switch");
+    } else if (scenario == "logout") {
+        actions.open_settings();
+        auto* settings = actions.active_dialog();
+        auto* more = settings ? settings->findChild<QToolButton*>("settingsMore") : nullptr;
+        require(more, "Actual settings More control missing");
+        bool selected = false;
+        bool confirmed = false;
+        QTimer::singleShot(0, actions.host, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) {
+                return;
+            }
+            QAction* logout = nullptr;
+            for (auto* action : menu->actions()) {
+                if (action->text().remove('&').compare("Log out", Qt::CaseInsensitive) == 0) {
+                    logout = action;
+                }
+            }
+            menu->close();
+            if (!logout) {
+                return;
+            }
+            selected = true;
+            QTimer::singleShot(0, actions.host, [&] {
+                auto* question = actions.active_dialog();
+                if (!question || question == settings) {
+                    return;
+                }
+                for (auto* button : question->findChildren<QPushButton*>()) {
+                    if (button->text().remove('&').compare("Log out", Qt::CaseInsensitive) == 0) {
+                        confirmed = true;
+                        button->click();
+                        return;
+                    }
+                }
+                question->reject();
+            });
+            logout->trigger();
+        });
+        more->click();
+        require(selected && confirmed, "Actual logout action/confirmation was not used");
+        require(wait_for([&] { return actions.logged_in() && actions.user() == "u_alice"; }),
+                "Logging out Bob did not return to the live Alice account");
+        require(actions.client() == alice_provider && alice_provider->session_id() == alice_session
+                    && !actions.runtime("u_bob") && !bob_provider->is_connected(),
+                "Logging out Bob retired or replaced Alice's authorization");
+        capture("runtime-after-bob-logout");
+    } else if (scenario == "inactive-revoke" || scenario == "inactive-delete" || scenario == "locked-revoke") {
+        if (scenario == "locked-revoke") {
+            actions.lock_fixture();
+            require(actions.locked(), "Actual local passcode lock did not activate");
+        }
+        mark("runtime-remote-ready");
+        require(wait_for([&] { return !actions.runtime("u_alice"); }),
+                "Remote inactive account termination did not retire its runtime");
+        require(actions.logged_in() && actions.user() == "u_bob" && actions.client() == bob_provider
+                    && bob->session()->valid() && !alice_provider->is_connected(),
+                "Remote Alice termination changed the active Bob account");
+        if (scenario == "locked-revoke") {
+            require(actions.locked(), "Inactive termination unexpectedly unlocked the desktop");
+            auto* passcode_input = actions.host->findChild<QLineEdit*>("localUnlockPasscode");
+            auto* submit = actions.host->findChild<QPushButton*>("localUnlockSubmit");
+            require(passcode_input && submit && passcode_input->isVisible(), "Actual unlock controls missing");
+            passcode_input->setText("Owned-runtime-154");
+            submit->click();
+            require(wait_for([&] { return !actions.locked(); }), "Actual passcode unlock failed");
+        }
+        assert_alice_row_removed();
+        if (scenario == "inactive-delete") {
+            require(!QFile::exists(QString::fromStdString(alice->view.cache_file)),
+                    "Deleted inactive account cache was not removed");
+            require(actions.cached("u_bob").has_value(), "Inactive deletion removed Bob's cache");
+        }
+        capture("runtime-after-" + scenario);
+    } else if (scenario == "reset") {
+        actions.lock_fixture();
+        require(actions.locked(), "Reset test did not open the actual lock page");
+        auto* reset = actions.host->findChild<QPushButton*>("resetLocalPasscode");
+        require(reset && reset->isVisible(), "Actual forgotten-passcode reset control missing");
+        bool confirmed = false;
+        QTimer::singleShot(0, actions.host, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) {
+                dialog = actions.active_dialog();
+            }
+            if (!dialog) {
+                return;
+            }
+            for (auto* button : dialog->findChildren<QPushButton*>()) {
+                if (button->text().remove('&').compare("Reset", Qt::CaseInsensitive) == 0) {
+                    confirmed = true;
+                    button->click();
+                    return;
+                }
+            }
+            dialog->reject();
+        });
+        reset->click();
+        require(confirmed && wait_for([&] { return !actions.locked() && !actions.logged_in(); }),
+                "Actual forgotten-passcode reset was not confirmed");
+        require(!actions.runtime("u_alice") && !actions.runtime("u_bob")
+                    && !alice_provider->is_connected() && !bob_provider->is_connected()
+                    && !QFile::exists(folder.filePath("accounts.dat")),
+                "Local reset kept an account runtime, connection or unreadable saved catalogue");
+        capture("runtime-after-local-reset");
+    }
+    QSaveFile result(folder.filePath("account-runtime-result.json"));
+    const auto bytes = QJsonDocument(QJsonObject{{"retained_accounts", 2}, {"background_unread_delta", 1},
+        {"provider_identity_preserved", true}, {"draft_clear_preserved", true},
+        {"canonical_models_shared", true}, {"private_cache_isolated", true}}).toJson();
+    require(result.open(QIODevice::WriteOnly) && result.write(bytes) == bytes.size() && result.commit(),
+            "Owned account runtime result could not be written");
+}
+} // namespace telegram_like::client::app_desktop

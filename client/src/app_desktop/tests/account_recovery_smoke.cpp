@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFontMetrics>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -486,8 +487,16 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
             auto* unlock = page->findChild<QPushButton*>("localUnlockSubmit");
             auto* reset = page->findChild<QPushButton*>("resetLocalPasscode");
             require(input && unlock && reset, "Actual unlock controls missing");
-            require(unlock->height() == 34 && reset->height() == 34,
-                    "Native passcode action text is clipped by undersized button geometry");
+            unlock->ensurePolished();
+            reset->ensurePolished();
+            const QFontMetrics submit_metrics(unlock->font());
+            const QFontMetrics footer_metrics(reset->font());
+            require(input->width() == 225 && input->height() == 61
+                        && unlock->width() == 225 && unlock->height() == 42
+                        && unlock->height() >= submit_metrics.height()
+                        && reset->height() == footer_metrics.height()
+                        && reset->width() >= footer_metrics.horizontalAdvance(reset->text()),
+                    "Native passcode geometry or font-sized action text differs from the accepted lock page");
             input->setText("Owned-passcode-112");
             unlock->click();
         }
@@ -624,6 +633,18 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                                                       [](const auto& account) { return account.user_id == "u_bob"; });
                     require(old_bob != previous->accounts.end(), "Original remembered Bob credential was missing");
                     const auto old_bob_session = old_bob->session_id;
+                    QFile disconnect_ready(folder.filePath("credential-replacement-disconnect-ready"));
+                    require(disconnect_ready.open(QIODevice::WriteOnly) && disconnect_ready.write("ready") == 5,
+                            "Owned inactive transport-loss fixture could not be requested");
+                    disconnect_ready.close();
+                    require(wait_for([&] {
+                        return QFile::exists(folder.filePath("credential-replacement-disconnected"));
+                    }), "Owned inactive transport-loss fixture did not finish");
+                    // Let the real SDK socket reader observe the completed FIN.
+                    // A still-live provider would reject the duplicate sign-in below.
+                    QElapsedTimer transport_settle;
+                    transport_settle.start();
+                    wait_for([&] { return transport_settle.elapsed() >= 150; });
                     DeletionBlocker blocker(vault.fileName());
                     actions.open_add_account();
                     submit_account_form(actions.login(), "recovery-bob@example.test", "bob_pw");

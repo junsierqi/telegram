@@ -5,20 +5,23 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from scripts.validate_connection_resume import local_server
 from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import ErrorCode, ServiceError
 
 CASES = (
@@ -77,9 +80,41 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         app = ServerApplication(**storage)
         app.state.users["u_bob"].email = "recovery-bob@example.test"
         app.state.save_runtime_state()
+        connection_context = threading.local()
+        replacement_connection: socket.socket | None = None
+        replacement_disconnected = threading.Event()
+
+        @contextmanager
+        def tracked_server() -> Iterator[tuple[str, int]]:
+            with ThreadedControlPlaneServer(("127.0.0.1", 0), app) as server:
+                original_handler = server.RequestHandlerClass
+
+                def track_connection(
+                    connection: socket.socket, client_address: tuple[str, int],
+                    owner: ThreadedControlPlaneServer,
+                ) -> None:
+                    connection_context.connection = connection
+                    try:
+                        original_handler(connection, client_address, owner)
+                    finally:
+                        if connection is replacement_connection:
+                            replacement_disconnected.set()
+                        del connection_context.connection
+
+                server.RequestHandlerClass = track_connection
+                serving = threading.Thread(target=server.serve_forever, daemon=True)
+                serving.start()
+                try:
+                    yield server.server_address
+                finally:
+                    server.shutdown()
+                    serving.join(timeout=5)
+                    assert not serving.is_alive(), "Owned recovery service did not stop"
+
         current_phase = "seed"
         failed_sync = False
         recoveries = 0
+        recoveries_by_actor: dict[str, int] = {}
         versions: list[tuple[str, str]] = []
         feedback_observations: list[dict] = []
         ended: list[str] = []
@@ -123,6 +158,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
 
         def dispatch(message, **options):
             nonlocal failed_sync, recoveries, held_session, pending_send_count, pending_fault_injected
+            nonlocal replacement_connection
             operation = str(message.get("type", ""))
             operation_counts[operation] = operation_counts.get(operation, 0) + 1
             if (scenario in CACHE_CASES and message.get("type") == "message_send"
@@ -142,6 +178,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                         return observe_response(operation, dispatch_original(message, **options))
             if message.get("type") == "session_info_request":
                 recoveries += 1
+                actor = message.get("actor_user_id", "")
+                recoveries_by_actor[actor] = recoveries_by_actor.get(actor, 0) + 1
+                if current_phase == "credential-save-failure" and actor == "u_bob":
+                    replacement_connection = connection_context.connection
             if (current_phase == "failed-switch" and message.get("type") == "conversation_sync"
                     and message.get("actor_user_id") == "u_alice"):
                 failed_sync = True
@@ -161,7 +201,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             return response
 
         app.dispatch = dispatch
-        with local_server(app) as address:
+        with tracked_server() as address:
             def launch(phase: str) -> None:
                 nonlocal current_phase, held_until_cancellation, pending_reply_held_until_capture
                 current_phase = phase
@@ -220,6 +260,23 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                                 assert app.auth_service.resolve_session(held_session).user_id == "u_alice"
                             assert not ended, "Cancelling restore revoked an existing saved credential"
                             (capture / "account-recovery-cancel-checked").write_text("ready", encoding="utf-8")
+                        if phase == "credential-save-failure":
+                            deadline = time.monotonic() + 35
+                            ready = capture / "credential-replacement-disconnect-ready"
+                            while not ready.exists():
+                                assert child.poll() is None and time.monotonic() < deadline, "Replacement fixture was not ready"
+                                time.sleep(.005)
+                            assert replacement_connection is not None
+                            # Transport-loss fixture only: preserve the old remote
+                            # authorization and encrypted catalogue for replacement.
+                            replacement_connection.shutdown(socket.SHUT_RDWR)
+                            # Release native replacement after FIN. Waiting for the
+                            # server read handler here is circular on Windows: the
+                            # SDK retires its old socket during the replacement.
+                            with app._access_state():
+                                old_bob = next(token for token, saved in initial.items() if saved.user_id == "u_bob")
+                                assert app.auth_service.resolve_session(old_bob).user_id == "u_bob"
+                            (capture / "credential-replacement-disconnected").write_text("ready", encoding="utf-8")
                         code = child.wait(timeout=110)
                     finally:
                         if scenario in CACHE_CASES and phase == "seed":
@@ -346,8 +403,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 assert len(added) == 1 and set(initial) <= set(remaining) and not ended
                 assert remaining[next(iter(added))].user_id == "u_alice" and recoveries == 0
             elif scenario == "credential-save-failure":
+                assert replacement_disconnected.wait(5), "Replaced inactive SDK connection did not close"
                 assert set(remaining) == set(initial) and len(ended) == 1 and ended[0] not in initial
-                assert recoveries == 3, "Replacement logout did not resume the preserved Alice credential"
+                assert recoveries == 2, "Replacement logout did not reuse the retained Alice provider"
+                assert recoveries_by_actor == {"u_bob": 1, "u_alice": 1}
             else:
                 assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
             if scenario in CACHE_CASES:
@@ -360,7 +419,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             if scenario in ("success", "locked", "reset-write-failure"):
                 assert len(remaining) == 1 and len(ended) == 1
                 assert all(session.user_id == "u_bob" for session in remaining.values())
-                assert recoveries == 3
+                # Startup Bob and first Alice selection resume once each.
+                # Returning to the already visited Bob keeps its live provider.
+                assert recoveries == 2
+                assert recoveries_by_actor == {"u_bob": 1, "u_alice": 1}
             elif scenario in ("failed-switch", "cancel-switch"):
                 assert set(remaining) == set(initial) and not ended
                 assert failed_sync == (scenario == "failed-switch")
@@ -384,6 +446,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         (evidence / "verification.json").write_text(json.dumps({
             "case": scenario, "theme": theme, "validation_type": "actual-native/SDK/TCP/SQLite/Windows-DPAPI",
             "source_sha256": hashes, "binary_sha256": binary_hash, "recoveries": recoveries,
+            "recoveries_by_actor": recoveries_by_actor,
             "new_credentials_during_recovery": 0, "ended_credentials": len(ended),
             "native_lifecycle_feedback_checked": True,
             "registering_adapter_probe_is_fixture_only": True,
@@ -394,6 +457,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             "credentials_added_after_local_reset": int(scenario == "reset"),
             "replacement_write_failure_retired_locally": scenario == "credential-save-failure",
             "credential_write_failure_visible": scenario == "credential-save-failure",
+            "inactive_transport_loss_fixture": replacement_disconnected.is_set(),
             "cache_io_enabled": scenario in CACHE_CASES,
             "first_authenticated_cache_protected": scenario in CACHE_CASES,
             "first_authenticated_cache_before_secondary_login": scenario in CACHE_CASES,

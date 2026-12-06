@@ -1,0 +1,40 @@
+#pragma once
+
+#include "app_desktop/accounts/account_runtime.h"
+
+#include <QString>
+#include <functional>
+#include <optional>
+
+class QWidget;
+class QDialog;
+namespace telegram_like::client::app_desktop {
+class BubbleListView;
+struct RetainedAccountsSmokeActions {
+    QWidget* host = nullptr;
+    QString evidence;
+    std::function<void()> primary_sign_in;
+    std::function<void()> restore;
+    std::function<void()> open_add_account;
+    std::function<void()> open_settings;
+    std::function<void()> lock_fixture;
+    std::function<QWidget*()> open_drawer;
+    std::function<QDialog*()> login;
+    std::function<QDialog*()> active_dialog;
+    std::function<std::shared_ptr<backend::ChatBackend>()> client;
+    std::function<std::string()> user;
+    std::function<bool()> locked;
+    std::function<bool()> logged_in;
+    std::function<bool()> canonical_shared;
+    std::function<std::shared_ptr<AccountRuntime>(const std::string&)> runtime;
+    std::function<const chat::ChatStore&()> store;
+    std::function<void(QString)> select_peer;
+    std::function<void(QString)> set_text;
+    std::function<QString()> text;
+    std::function<void()> send;
+    std::function<void(QString, QString)> send_from_archive;
+    std::function<BubbleListView*()> timeline;
+    std::function<std::optional<chat::ChatStore>(const std::string&)> cached;
+};
+void verify_retained_accounts(const RetainedAccountsSmokeActions& actions);
+} // namespace telegram_like::client::app_desktop

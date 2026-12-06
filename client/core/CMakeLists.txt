@@ -8,6 +8,8 @@ set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 add_library(client_core STATIC
     "${core_sources}/app/application.cpp"
     "${core_sources}/app/app_shell.cpp"
+    "${core_sources}/accounts/account_session.h"
+    "${core_sources}/accounts/account_session.cpp"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
     "${core_sources}/transfers/attachment_download.h"
@@ -129,6 +131,9 @@ target_link_libraries(push_subscriptions_test PRIVATE client_core)
 add_executable(archive_search_test "${core_sources}/transport/archive_search_test.cpp")
 
 target_link_libraries(archive_search_test PRIVATE client_core)
+
+add_executable(account_session_test "${core_sources}/accounts/account_session_test.cpp")
+target_link_libraries(account_session_test PRIVATE client_core)
 
 add_executable(user_names_test "${core_sources}/chat/user_names_test.cpp")
 target_link_libraries(user_names_test PRIVATE client_core)

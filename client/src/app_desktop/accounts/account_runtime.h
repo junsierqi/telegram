@@ -1,0 +1,95 @@
+#pragma once
+
+#include "app_desktop/accounts/authentication_controller.h"
+
+#include <QHash>
+#include <QObject>
+#include <QString>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace telegram_like::client::app_desktop {
+
+struct AccountRuntimeView {
+    std::string selected_peer;
+    std::string cache_file;
+    QString cache_owner;
+    bool cache_write_blocked = false;
+};
+
+enum class AccountRetirement { AccountRemoval, TransportReplacement, CapacityEviction, Shutdown };
+
+class AccountRuntimes;
+class AccountRuntime final : public QObject {
+public:
+    ~AccountRuntime() override;
+    const std::shared_ptr<accounts::AccountSession>& session() const noexcept { return session_; }
+    const AccountConnection& connection() const noexcept { return connection_; }
+    const std::string& identifier() const noexcept { return identifier_; }
+    AccountRuntimeView view;
+    const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
+    bool drafts_idle() const noexcept { return !draft_worker_active_ && pending_drafts_.isEmpty(); }
+
+private:
+    friend class AccountRuntimes;
+    AccountRuntime(std::shared_ptr<accounts::AccountSession> session, AccountConnection connection,
+                   std::string identifier);
+    std::shared_ptr<accounts::AccountSession> session_;
+    AccountConnection connection_;
+    std::string identifier_;
+    std::unique_ptr<PreparedAccountSession> prepared_;
+    async::QtRequestContext events_;
+    std::uint64_t last_used_ = 0;
+    QHash<QString, backend::ConversationDraft> desired_drafts_;
+    QHash<QString, backend::ConversationDraft> pending_drafts_;
+    bool draft_worker_active_ = false;
+};
+
+struct RetainedAccountUi {
+    std::function<bool()> current;
+    std::function<void(const AccountSignInProgress&)> changed;
+    std::function<void(AccountActivation)> ready;
+};
+
+// Qt marshalling and retained view activation only. The portable session owns
+// account data/provider identity; Python still authorizes every operation.
+class AccountRuntimes final : public QObject {
+public:
+    explicit AccountRuntimes(QObject* parent = nullptr);
+    ~AccountRuntimes() override;
+    std::function<void(std::shared_ptr<AccountRuntime>, const std::string&, const std::string&)> push;
+    std::function<void(const QString&, AccountRetirement)> retired;
+    std::function<void(std::shared_ptr<AccountRuntime>)> draft_error;
+
+    std::shared_ptr<AccountRuntime> adopt(const QString& key, const AccountActivation& activation,
+        chat::ChatStore canonical_view, std::unique_ptr<PreparedAccountSession>& prepared);
+    std::shared_ptr<AccountRuntime> find(const QString& key) const;
+    std::shared_ptr<AccountRuntime> find(const std::shared_ptr<backend::ChatBackend>& provider) const;
+    std::vector<std::shared_ptr<AccountRuntime>> all() const;
+    bool dispatch(const std::shared_ptr<backend::ChatBackend>& provider,
+                  const std::string& type, const std::string& envelope);
+    void set_active(const QString& key);
+    void erase(const QString& key, AccountRetirement reason = AccountRetirement::AccountRemoval);
+    void clear(AccountRetirement reason = AccountRetirement::Shutdown);
+    bool queue_drafts(const std::shared_ptr<backend::ChatBackend>& provider,
+                      const QHash<QString, backend::ConversationDraft>& drafts);
+    bool prepare_activation(const QString& key, RetainedAccountUi ui);
+    void cancel_activation();
+    bool activating() const noexcept { return activating_; }
+
+private:
+    void receive(const std::shared_ptr<AccountRuntime>& runtime,
+                 const std::string& type, const std::string& envelope);
+    void drain_drafts(const std::shared_ptr<AccountRuntime>& runtime);
+    void continue_activation(const QString& key, RetainedAccountUi ui);
+    QHash<QString, std::shared_ptr<AccountRuntime>> accounts_;
+    QString active_;
+    QString activation_target_;
+    std::uint64_t sequence_ = 0;
+    bool activating_ = false;
+    async::QtRequestContext activation_requests_;
+};
+
+} // namespace telegram_like::client::app_desktop

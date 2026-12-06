@@ -1,0 +1,354 @@
+#include "app_desktop/accounts/account_runtime.h"
+
+#include <QPointer>
+#include <QTimer>
+#include <algorithm>
+#include <exception>
+#include <utility>
+
+namespace telegram_like::client::app_desktop {
+
+AccountRuntime::AccountRuntime(std::shared_ptr<accounts::AccountSession> session,
+        AccountConnection connection, std::string identifier)
+    : session_(std::move(session)), connection_(std::move(connection)),
+      identifier_(std::move(identifier)), events_(this) {}
+
+AccountRuntime::~AccountRuntime() {
+    events_.invalidate();
+    prepared_.reset();
+    session_->retire();
+}
+
+AccountRuntimes::AccountRuntimes(QObject* parent) : QObject(parent), activation_requests_(this) {}
+AccountRuntimes::~AccountRuntimes() {
+    activation_requests_.invalidate();
+    push = {};
+    retired = {};
+    draft_error = {};
+    clear();
+}
+
+std::shared_ptr<AccountRuntime> AccountRuntimes::find(const QString& key) const {
+    return accounts_.value(key);
+}
+std::shared_ptr<AccountRuntime> AccountRuntimes::find(
+        const std::shared_ptr<backend::ChatBackend>& provider) const {
+    for (const auto& runtime : accounts_) {
+        if (runtime->session()->provider() == provider) {
+            return runtime;
+        }
+    }
+    return {};
+}
+std::vector<std::shared_ptr<AccountRuntime>> AccountRuntimes::all() const {
+    std::vector<std::shared_ptr<AccountRuntime>> result;
+    result.reserve(accounts_.size());
+    for (const auto& runtime : accounts_) {
+        result.push_back(runtime);
+    }
+    std::sort(result.begin(), result.end(), [](const auto& left, const auto& right) {
+        return left->last_used_ > right->last_used_;
+    });
+    return result;
+}
+
+std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
+        const AccountActivation& activation, chat::ChatStore canonical_view,
+        std::unique_ptr<PreparedAccountSession>& prepared) {
+    if (const auto existing = find(key);
+            existing && existing->session()->provider() == activation.provider
+            && existing->session()->authentication().session_id == activation.authentication.session_id
+            && activation.provider->session_id() == activation.authentication.session_id
+            && activation.provider->user_id() == activation.authentication.user_id
+            && canonical_view.current_user_id() == activation.authentication.user_id
+            && !canonical_view.account_scope().empty()) {
+        canonical_view.set_selected_read_active(false);
+        canonical_view.set_selected_conversation({});
+        existing->session()->store() = std::move(canonical_view);
+        return existing;
+    }
+    if (const auto existing = find(activation.provider);
+            existing && QString::fromStdString(existing->session()->key()) != key) {
+        return {};
+    }
+    auto session = accounts::AccountSession::adopt(key.toStdString(), activation.provider,
+                                                  activation.authentication, std::move(canonical_view));
+    if (!session) {
+        return {};
+    }
+    erase(key, AccountRetirement::TransportReplacement);
+    constexpr qsizetype maximum_live_accounts = 16;
+    if (accounts_.size() >= maximum_live_accounts) {
+        auto oldest = accounts_.end();
+        for (auto current = accounts_.begin(); current != accounts_.end(); ++current) {
+            if (current.key() != active_ && (oldest == accounts_.end()
+                    || current.value()->last_used_ < oldest.value()->last_used_)) {
+                oldest = current;
+            }
+        }
+        if (oldest != accounts_.end()) {
+            erase(oldest.key(), AccountRetirement::CapacityEviction);
+        }
+    }
+    auto runtime = std::shared_ptr<AccountRuntime>(new AccountRuntime(std::move(session),
+        activation.connection, activation.identifier));
+    runtime->last_used_ = ++sequence_;
+    accounts_.insert(key, runtime);
+    const QPointer<AccountRuntimes> owner(this);
+    const std::weak_ptr<AccountRuntime> weak(runtime);
+    const auto forward = [owner, weak](const std::string& type, const std::string& envelope) {
+        if (const auto entry = weak.lock(); owner && entry) {
+            owner->receive(entry, type, envelope);
+        }
+    };
+    if (prepared && prepared->provider() == activation.provider) {
+        runtime->prepared_ = std::move(prepared);
+        runtime->prepared_->accept(forward);
+    } else {
+        const auto token = runtime->events_.capture();
+        activation.provider->set_push_handler([token, forward](const std::string& type,
+                                                               const std::string& envelope) {
+            async::QtRequestContext::post(token, [forward, type, envelope] { forward(type, envelope); });
+        });
+    }
+    return runtime;
+}
+
+void AccountRuntimes::receive(const std::shared_ptr<AccountRuntime>& runtime,
+        const std::string& type, const std::string& envelope) {
+    const auto key = QString::fromStdString(runtime->session()->key());
+    if (find(key) != runtime || !runtime->session()->accepts_push(type, envelope)) {
+        return;
+    }
+    const auto handler = push;
+    if (handler) {
+        handler(runtime, type, envelope);
+    } else {
+        runtime->session()->apply_background_push(type, envelope);
+    }
+}
+
+bool AccountRuntimes::dispatch(const std::shared_ptr<backend::ChatBackend>& provider,
+        const std::string& type, const std::string& envelope) {
+    if (const auto runtime = find(provider)) {
+        receive(runtime, type, envelope);
+        return true;
+    }
+    return false;
+}
+void AccountRuntimes::set_active(const QString& key) {
+    active_ = key;
+    if (const auto runtime = find(key)) {
+        runtime->last_used_ = ++sequence_;
+    }
+}
+void AccountRuntimes::erase(const QString& key, AccountRetirement reason) {
+    if (activation_target_ == key) {
+        cancel_activation();
+    }
+    const auto runtime = accounts_.take(key);
+    if (!runtime) {
+        return;
+    }
+    runtime->events_.invalidate();
+    runtime->session()->retire();
+    if (active_ == key) {
+        active_.clear();
+    }
+    const auto notify = retired;
+    if (notify) {
+        notify(key, reason);
+    }
+}
+void AccountRuntimes::clear(AccountRetirement reason) {
+    cancel_activation();
+    const auto keys = accounts_.keys();
+    for (const auto& key : keys) {
+        erase(key, reason);
+    }
+}
+void AccountRuntimes::cancel_activation() {
+    activation_requests_.next_generation();
+    activation_target_.clear();
+    activating_ = false;
+}
+
+bool AccountRuntimes::queue_drafts(const std::shared_ptr<backend::ChatBackend>& provider,
+        const QHash<QString, backend::ConversationDraft>& drafts) {
+    const auto runtime = find(provider);
+    if (!runtime || !runtime->session()->valid()) {
+        return false;
+    }
+    for (const auto& draft : drafts) {
+        if (!draft.conversation_id.empty()) {
+            const auto peer = QString::fromStdString(draft.conversation_id);
+            runtime->desired_drafts_.insert(peer, draft);
+            runtime->pending_drafts_.insert(peer, draft);
+        }
+    }
+    drain_drafts(runtime);
+    return true;
+}
+
+void AccountRuntimes::drain_drafts(const std::shared_ptr<AccountRuntime>& runtime) {
+    if (runtime->draft_worker_active_ || runtime->pending_drafts_.isEmpty() || !runtime->session()->valid()) {
+        return;
+    }
+    runtime->draft_worker_active_ = true;
+    auto pending = std::exchange(runtime->pending_drafts_, {});
+    const auto provider = runtime->session()->provider();
+    const auto token = runtime->events_.capture();
+    const QPointer<AccountRuntimes> owner(this);
+    const auto weak = std::weak_ptr<AccountRuntime>(runtime);
+    runtime->events_.run([owner, weak, token, provider, pending = std::move(pending)] {
+        bool failed = false;
+        try {
+            for (const auto& draft : pending) {
+                const auto result = draft.formatting.empty()
+                    ? provider->save_draft(draft.conversation_id, draft.text, draft.reply_to_message_id)
+                    : provider->save_formatted_draft(draft);
+                failed |= !result.ok;
+            }
+        } catch (const std::exception&) {
+            failed = true;
+        }
+        async::QtRequestContext::post(token, [owner, weak, failed] {
+            const auto entry = weak.lock();
+            if (!owner || !entry || owner->find(QString::fromStdString(entry->session()->key())) != entry) {
+                return;
+            }
+            entry->draft_worker_active_ = false;
+            const auto notify = owner->draft_error;
+            if (failed && notify) {
+                notify(entry);
+            }
+            if (owner && owner->find(QString::fromStdString(entry->session()->key())) == entry) {
+                owner->drain_drafts(entry);
+            }
+        });
+    });
+}
+
+bool AccountRuntimes::prepare_activation(const QString& key, RetainedAccountUi ui) {
+    cancel_activation();
+    if (activation_requests_.pending() != 0) {
+        if (ui.changed && ui.current && ui.current()) {
+            AccountSignInProgress progress;
+            progress.error_code = "account_refresh_busy";
+            progress.error = "The previous account refresh is still finishing. Try again.";
+            ui.changed(progress);
+        }
+        return true;
+    }
+    const auto runtime = find(key);
+    if (!runtime || !runtime->session()->valid() || !ui.current || !ui.current() || !ui.ready) {
+        return false;
+    }
+    activating_ = true;
+    activation_target_ = key;
+    if (ui.changed) {
+        AccountSignInProgress progress;
+        progress.working = true;
+        ui.changed(progress);
+    }
+    continue_activation(key, std::move(ui));
+    return true;
+}
+
+void AccountRuntimes::continue_activation(const QString& key, RetainedAccountUi ui) {
+    const auto runtime = find(key);
+    if (!activating_ || activation_target_ != key) {
+        return;
+    }
+    if (!runtime || !runtime->session()->valid() || !ui.current || !ui.current()) {
+        cancel_activation();
+        if (ui.current && ui.current() && ui.changed) {
+            AccountSignInProgress progress;
+            progress.error_code = "connection_lost";
+            progress.error = "The account disconnected. Try again.";
+            ui.changed(progress);
+        }
+        return;
+    }
+    const auto token = activation_requests_.capture();
+    const QPointer<AccountRuntimes> owner(this);
+    if (!runtime->drafts_idle()) {
+        QTimer::singleShot(10, this, [token, owner, key, ui = std::move(ui)]() mutable {
+            async::QtRequestContext::post(token, [owner, key, ui = std::move(ui)]() mutable {
+                if (owner) {
+                    owner->continue_activation(key, std::move(ui));
+                }
+            });
+        });
+        return;
+    }
+    const auto session = runtime->session();
+    AccountActivation activation;
+    activation.provider = session->provider();
+    activation.authentication = session->authentication();
+    activation.connection = runtime->connection();
+    activation.identifier = runtime->identifier();
+    activation.selected_conversation = runtime->view.selected_peer;
+    activation.retained_session = session;
+    activation.incremental = true;
+    const auto cursors = session->store().sync_cursors();
+    activation_requests_.run([token, owner, key, runtime = std::weak_ptr<AccountRuntime>(runtime),
+                             activation = std::move(activation), cursors, ui = std::move(ui)]() mutable {
+        AccountSignInProgress progress;
+        try {
+            const auto profile = activation.provider->profile_get();
+            if (!profile.ok || profile.user_id != activation.authentication.user_id) {
+                progress.error_code = profile.ok ? "account_identity_mismatch" : profile.error_code;
+                progress.error = profile.ok ? "The account identity changed. Sign in again."
+                                           : QString::fromStdString(profile.error_message);
+            } else {
+                activation.authentication.display_name = profile.display_name;
+                activation.identifier = profile.email.empty() ? profile.username : profile.email;
+                activation.synchronization = activation.provider->conversation_sync_since(cursors);
+                if (!activation.synchronization.ok) {
+                    progress.error_code = activation.synchronization.error_code;
+                    progress.error = QString::fromStdString(activation.synchronization.error_message);
+                } else {
+                    activation.drafts = activation.provider->list_drafts();
+                }
+            }
+        } catch (const std::exception&) {
+            progress.error_code = "connection_lost";
+            progress.error = "The account could not be refreshed. Try again.";
+        }
+        if (!activation.synchronization.ok && progress.error.isEmpty()) {
+            progress.error = "The account could not be refreshed. Try again.";
+        }
+        async::QtRequestContext::post(token, [owner, key, runtime, activation = std::move(activation),
+                                              progress = std::move(progress), ui = std::move(ui)]() mutable {
+            if (!owner) {
+                return;
+            }
+            owner->activating_ = false;
+            owner->activation_target_.clear();
+            const auto entry = runtime.lock();
+            if (!entry || owner->find(key) != entry || !ui.current || !ui.current()) {
+                return;
+            }
+            if (!entry->session()->valid() || !progress.error.isEmpty()) {
+                if (progress.error.isEmpty()) {
+                    progress.error_code = "connection_lost";
+                    progress.error = "The account disconnected. Try again.";
+                }
+                if (ui.changed) {
+                    ui.changed(progress);
+                }
+                return;
+            }
+            entry->identifier_ = activation.identifier;
+            if (ui.changed) {
+                ui.changed(progress);
+            }
+            if (ui.current()) {
+                ui.ready(std::move(activation));
+            }
+        });
+    });
+}
+
+} // namespace telegram_like::client::app_desktop

@@ -1,0 +1,137 @@
+#include "accounts/account_session.h"
+
+#include "transport/json_value.h"
+#include "transport/control_plane_client.h"
+
+#include <utility>
+
+namespace telegram_like::client::accounts {
+
+std::shared_ptr<AccountSession> AccountSession::adopt(std::string key,
+        std::shared_ptr<backend::ChatBackend> provider, backend::LoginResult authentication,
+        chat::ChatStore canonical_view) {
+    if (key.empty() || key.size() > 512 || !provider || !authentication.ok
+            || authentication.user_id.empty() || authentication.session_id.empty()
+            || provider->user_id() != authentication.user_id
+            || provider->session_id() != authentication.session_id || !provider->is_connected()
+            || canonical_view.current_user_id() != authentication.user_id
+            || canonical_view.account_scope().empty()) {
+        return {};
+    }
+    return std::shared_ptr<AccountSession>(new AccountSession(std::move(key), std::move(provider),
+        std::move(authentication), std::move(canonical_view)));
+}
+
+AccountSession::AccountSession(std::string key, std::shared_ptr<backend::ChatBackend> provider,
+        backend::LoginResult authentication, chat::ChatStore canonical_view)
+    : key_(std::move(key)), provider_(std::move(provider)), authentication_(std::move(authentication)),
+      store_(std::move(canonical_view)) {
+    store_.set_selected_read_active(false);
+    store_.set_selected_conversation({});
+}
+
+AccountSession::~AccountSession() {
+    retire();
+}
+
+bool AccountSession::binding_matches() const {
+    return provider_ && provider_->user_id() == authentication_.user_id
+        && provider_->session_id() == authentication_.session_id;
+}
+
+bool AccountSession::valid() const {
+    return !retired_ && binding_matches() && provider_->is_connected()
+        && store_.current_user_id() == authentication_.user_id;
+}
+
+bool AccountSession::settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
+        const backend::MessageResult& result) {
+    if (!valid() || store_.account_scope() != scope || intent.sender_user_id != authentication_.user_id) {
+        return false;
+    }
+    const auto pending = store_.pending_text_send(intent.conversation_id, intent.local_message_id);
+    if (!pending || pending->request_id != intent.request_id) {
+        return false;
+    }
+    if (result.ok) {
+        if (result.request_id != intent.request_id || result.sender_user_id != authentication_.user_id
+                || result.conversation_id != intent.conversation_id || result.message_id.empty()) {
+            return false;
+        }
+        store_.resolve_pending_message(intent.conversation_id, intent.local_message_id, result);
+    } else {
+        store_.fail_pending_message(intent.conversation_id, intent.local_message_id,
+                                    result.error_code + " " + result.error_message);
+    }
+    return true;
+}
+
+bool AccountSession::accepts_push(const std::string& type, const std::string& envelope) const {
+    if (retired_) {
+        return false;
+    }
+    const bool closed_binding = provider_ && !provider_->is_connected()
+        && provider_->user_id().empty() && provider_->session_id().empty();
+    if (!binding_matches() && !closed_binding) {
+        return false;
+    }
+    transport::JsonValue value;
+    if (!transport::JsonParser(envelope).parse(value) || !value.is_object()) {
+        return false;
+    }
+    const auto& fields = *value.as_object();
+    return transport::string_or_empty(fields, "type") == type
+        && transport::string_or_empty(fields, "session_id") == authentication_.session_id;
+}
+
+chat::ChatStore AccountSession::fork_view() {
+    return store_.fork_view();
+}
+
+void AccountSession::apply_background_push(const std::string& type, const std::string& envelope) {
+    if (store_.current_user_id() != authentication_.user_id || !accepts_push(type, envelope)) {
+        return;
+    }
+    if (type == "conversation_access_revoked") {
+        transport::JsonValue value;
+        if (!transport::JsonParser(envelope).parse(value) || !value.is_object()) {
+            return;
+        }
+        const auto* payload = transport::find_member(*value.as_object(), "payload");
+        if (!payload || !payload->is_object()) {
+            return;
+        }
+        const auto peer = transport::string_or_empty(*payload->as_object(), "conversation_id");
+        if (!peer.empty()) {
+            backend::SyncResult removed;
+            removed.ok = true;
+            removed.removed_conversation_ids.push_back(peer);
+            store_.apply_incremental_sync(removed);
+        }
+        return;
+    }
+    if (type == "scheduled_messages_response") {
+        store_.apply_scheduled_snapshot(transport::parse_scheduled_messages_event(envelope));
+        return;
+    }
+    store_.apply_push(type, envelope);
+}
+
+bool AccountSession::retire() noexcept {
+    if (retired_) {
+        return true;
+    }
+    retired_ = true;
+    try {
+        // A stale owner must not disconnect a provider rebound to another identity.
+        if (binding_matches()) {
+            provider_->set_push_handler({});
+            provider_->disconnect();
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace telegram_like::client::accounts

@@ -1,0 +1,47 @@
+#pragma once
+
+#include "backend/chat_backend.h"
+#include "chat/chat_store.h"
+
+#include <memory>
+#include <string>
+
+namespace telegram_like::client::accounts {
+
+// Portable accepted-session lifetime. Adapters serialize access and marshal
+// pushes onto their owner thread; neither a view nor a cache grants authority.
+class AccountSession final {
+public:
+    static std::shared_ptr<AccountSession> adopt(std::string key,
+        std::shared_ptr<backend::ChatBackend> provider, backend::LoginResult authentication,
+        chat::ChatStore canonical_view);
+    ~AccountSession();
+    AccountSession(const AccountSession&) = delete;
+    AccountSession& operator=(const AccountSession&) = delete;
+
+    const std::string& key() const noexcept { return key_; }
+    const std::shared_ptr<backend::ChatBackend>& provider() const noexcept { return provider_; }
+    const backend::LoginResult& authentication() const noexcept { return authentication_; }
+    chat::ChatStore& store() noexcept { return store_; }
+    const chat::ChatStore& store() const noexcept { return store_; }
+    chat::ChatStore fork_view();
+    bool settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
+                          const backend::MessageResult& result);
+    bool valid() const;
+    bool accepts_push(const std::string& type, const std::string& envelope) const;
+    void apply_background_push(const std::string& type, const std::string& envelope);
+    // Local transport retirement only, never authoritative server logout.
+    bool retire() noexcept;
+
+private:
+    AccountSession(std::string key, std::shared_ptr<backend::ChatBackend> provider,
+                   backend::LoginResult authentication, chat::ChatStore canonical_view);
+    bool binding_matches() const;
+    std::string key_;
+    std::shared_ptr<backend::ChatBackend> provider_;
+    backend::LoginResult authentication_;
+    chat::ChatStore store_;
+    bool retired_ = false;
+};
+
+} // namespace telegram_like::client::accounts

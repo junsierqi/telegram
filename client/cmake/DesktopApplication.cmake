@@ -46,8 +46,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/media/video_details_probe.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/account_recovery_smoke.h"
-    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.cpp"
-    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/authentication_controller.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/retained_accounts_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/retained_accounts_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/account_registry.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/accounts/account_registry.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.h"
@@ -494,6 +494,7 @@ target_link_libraries(contact_selection_widget_test PRIVATE Qt6::Widgets)
 target_compile_features(contact_selection_widget_test PRIVATE cxx_std_20)
 
 include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountCache.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/DesktopAccountSessions.cmake")
 
 if(TARGET Qt6::Multimedia)
     add_executable(video_details_probe_test

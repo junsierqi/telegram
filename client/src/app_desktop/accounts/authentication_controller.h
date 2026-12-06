@@ -1,6 +1,7 @@
 #pragma once
 
 #include "async/qt_request_context.h"
+#include "accounts/account_session.h"
 #include "backend/chat_backend.h"
 #include <QObject>
 #include <QString>
@@ -49,6 +50,7 @@ struct AccountActivation {
     bool created = false;
     bool incremental = false;
     std::vector<std::pair<std::string, std::string>> pending_updates;
+    std::shared_ptr<accounts::AccountSession> retained_session;
 };
 
 struct PreparedAccountWork;

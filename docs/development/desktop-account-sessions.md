@@ -127,3 +127,61 @@ for both the actual working tree and the isolated full-index candidate. Whole-pa
 provider connectivity, hosted CI and Wallet stage four are not inferred from this
 bounded sign-in path. Preserve user previews and verify both the actual working
 tree and full-index commit candidate before accepting a milestone.
+
+## Retained accepted account sessions
+
+The portable `accounts::AccountSession` belongs to `client_core`. It owns one
+accepted provider, immutable authentication identity and canonical shared chat
+data. Qt is not a dependency. The static `chat_desktop_account_sessions` adapter
+marshals events and activation back to the desktop thread; it creates no hidden
+desktop window per account. Runtime keys use accepted origin and user identity.
+
+Once visited in the running process, inactive accounts retain their connection
+and ordinary message/unread model. Each root view forks that canonical model;
+switching detaches the old view without clearing the account data. Every queued
+frame must match its captured session ID. Returning to a live account refreshes
+profile, incremental conversations and drafts through the same provider rather
+than logging in or resuming another credential. Draft writes are serialized per
+account, and activation waits for outstanding draft writes before fetching drafts.
+Cache paths, encryption ownership and ordinary text drafts stay account scoped.
+
+Explicit logout retires only that runtime. Remote termination can retire an
+inactive runtime; local catalogue removal deferred during a passcode lock is
+retried after unlock. Successful forgotten-passcode reset retires local runtimes
+without claiming remote revocation. Transport replacement preserves account text
+intent; removal discards it. The pool bounds live accounts to sixteen, evicting
+inactive local connections without revoking their saved server credentials.
+
+`validate_desktop_account_runtime.py` drives actual Add Account and drawer rows,
+native sending, background unread, provider identity reuse, text draft retention
+and clearing, independent decrypted cache reads and process restart against an
+owned SQLite/TCP service. Additional scenarios use actual logout confirmation,
+external authenticated device revocation/deletion, locked revocation followed by
+native unlock, and confirmed local passcode reset. Intact profile/send responses
+can be held briefly after production dispatch to check cancelled activation and
+old-account send reconciliation; SDK deadlines and response payloads stay intact.
+An acknowledged text intent settles through its captured portable account session
+even when its old view generation has gone away. Account, scope and operation
+identity are checked before resolving the canonical pending row. Old completion
+does not invoke old view callbacks; matching submitted drafts are cleared while
+newer account drafts are preserved. The queued settlement captures the account
+owner independently of an archive window, so account switching can destroy that
+window without losing the original text acknowledgement. The native archive-send
+case covers that destruction while preserving the primary composer's draft.
+Adding an already live inactive identity is rejected without replacing its
+accepted provider; any newly issued duplicate credential is explicitly ended.
+The recovery write-failure fixture first closes only the inactive owned TCP
+connection while preserving its server authorization and encrypted catalogue,
+then tests replacing that disconnected remembered credential. This transport-loss
+setup is fixture-only; the subsequent native authentication, failed catalogue
+write, selective logout and durable authorization checks remain real workflows. Fixture-only setup supplies one private Alice peer.
+Acceptance requires current binaries and evidence from both working tree and
+isolated index; this document records implementation boundaries, not a passing
+test claim before those runs complete.
+
+All saved accounts are not yet prewarmed after process restart: only the active
+saved account is initially restored. Aggregate badges, inactive OS notifications,
+calls, presence/profile auxiliary routing, and background upload/download jobs
+remain follow-up work. Scheduled/forward/file composer continuation and complete
+multi-account visual parity are also outside this ordinary text/runtime node.
+Android/iOS and Wallet remain stages three and four.
