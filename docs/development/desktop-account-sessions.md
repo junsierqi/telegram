@@ -203,3 +203,20 @@ work. This feature does not establish complete multiaccount or desktop parity.
 Real Windows Qt/SDK/Python SQLite restart, inactive incoming delivery, cache and
 credential lifecycle workflows must pass separately for the working tree and
 the full-index candidate before this node can be accepted.
+
+### Initial saved recovery and latest foreground activation (TASK-157)
+
+Initial startup uses the same serial saved-session owner as background recovery
+and later selection. Repeated requests join one resume. Authoritative invalidation
+forgets only that credential and tries another saved account before showing sign-in;
+all invalid credentials return to sign-in. Transient errors retain credentials.
+An initial target retired during fresh validation schedules guarded continuation
+after its catalogue removal. Lock, current-row cancel, new login and primary
+authentication invalidate the prior foreground intent.
+
+The latest retained activation waits for canceled validation workers and pending
+account drafts to drain. Fresh profile/sync/draft validation is retained; the earlier
+full bootstrap is recorded separately rather than replaying a stale snapshot over
+buffered messages. Strict pending-ID/owner/migration/no-resend checks remain.
+Aggregate account badges/notifications/calls, remaining global functional and
+visual acceptance, service/provider completeness, mobile3 and Wallet4 remain open.

@@ -231,15 +231,6 @@ void AccountRuntimes::drain_drafts(const std::shared_ptr<AccountRuntime>& runtim
 
 bool AccountRuntimes::prepare_activation(const QString& key, RetainedAccountUi ui) {
     cancel_activation();
-    if (activation_requests_.pending() != 0) {
-        if (ui.changed && ui.current && ui.current()) {
-            AccountSignInProgress progress;
-            progress.error_code = "account_refresh_busy";
-            progress.error = "The previous account refresh is still finishing. Try again.";
-            ui.changed(progress);
-        }
-        return true;
-    }
     const auto runtime = find(key);
     if (!runtime || !runtime->session()->valid() || !ui.current || !ui.current() || !ui.ready) {
         return false;
@@ -272,7 +263,7 @@ void AccountRuntimes::continue_activation(const QString& key, RetainedAccountUi 
     }
     const auto token = activation_requests_.capture();
     const QPointer<AccountRuntimes> owner(this);
-    if (!runtime->drafts_idle()) {
+    if (activation_requests_.pending() != 0 || !runtime->drafts_idle()) {
         QTimer::singleShot(10, this, [token, owner, key, ui = std::move(ui)]() mutable {
             async::QtRequestContext::post(token, [owner, key, ui = std::move(ui)]() mutable {
                 if (owner) {

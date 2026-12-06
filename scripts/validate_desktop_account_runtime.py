@@ -31,7 +31,7 @@ def main() -> int:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "logout", "inactive-revoke",
-                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
+                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -64,7 +64,7 @@ def main() -> int:
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential
         response = dispatch(message, **options)
-        if (args.case == "cancel-switch" and message.get("type") == "profile_get_request"
+        if (args.case in ("cancel-switch", "cancel-switch-queued") and message.get("type") == "profile_get_request"
                 and message.get("actor_user_id") == "u_alice"
                 and (root / "runtime-cancel-arm").exists()
                 and not (root / "runtime-cancel-entered").exists()):

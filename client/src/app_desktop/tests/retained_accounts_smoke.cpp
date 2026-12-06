@@ -365,7 +365,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Rejected new duplicate credential was not ended by the actual cleanup path");
         capture("runtime-after-duplicate-inactive");
         actions.login()->reject();
-    } else if (scenario == "cancel-switch") {
+    } else if (scenario == "cancel-switch" || scenario == "cancel-switch-queued") {
         mark("runtime-cancel-arm");
         click_account(alice);
         require(wait_for([&] { return QFile::exists(folder.filePath("runtime-cancel-entered")); }),
@@ -377,17 +377,31 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(current && wait_for([&] { return current->isVisible(); }),
                 "Actual current account cancellation row missing");
         current->click();
+        if (scenario == "cancel-switch-queued") {
+            click_account(alice);
+            require(actions.host->property("accountRecoveryWorking").toBool() && actions.user() == "u_bob",
+                    "Latest retained selection did not wait for the canceled profile worker");
+        }
         mark("runtime-cancel-release");
-        QElapsedTimer drain;
-        drain.start();
-        wait_for([&] { return drain.elapsed() >= 300; }, 500);
-        require(!actions.host->property("accountRecoveryWorking").toBool()
-                    && actions.logged_in() && actions.user() == "u_bob"
-                    && actions.client() == bob_provider && alice->session()->valid(),
-                "Cancelled old activation changed the current account or retired its target");
-        switch_to(alice, "u_alice");
-        switch_to(bob, "u_bob");
-        capture("runtime-after-cancel-switch");
+        if (scenario == "cancel-switch-queued") {
+            require(wait_for([&] { return actions.logged_in() && actions.user() == "u_alice"; }),
+                    "Latest retained selection was lost while canceled work finished");
+            require(actions.client() == alice_provider && alice_provider->session_id() == alice_session,
+                    "Queued retained activation replaced its accepted provider or credential");
+            switch_to(bob, "u_bob");
+            capture("runtime-after-cancel-switch-queued");
+        } else {
+            QElapsedTimer drain;
+            drain.start();
+            wait_for([&] { return drain.elapsed() >= 300; }, 500);
+            require(!actions.host->property("accountRecoveryWorking").toBool()
+                        && actions.logged_in() && actions.user() == "u_bob"
+                        && actions.client() == bob_provider && alice->session()->valid(),
+                    "Cancelled old activation changed the current account or retired its target");
+            switch_to(alice, "u_alice");
+            switch_to(bob, "u_bob");
+            capture("runtime-after-cancel-switch");
+        }
     } else if (scenario == "logout") {
         actions.open_settings();
         auto* settings = actions.active_dialog();

@@ -224,7 +224,7 @@ void SavedAccountRecovery::finish(AccountCacheReadResult cache) {
     active_.reset();
     if (runtime && runtimes_.find(key) == runtime && runtime->session()->valid()) {
         runtime->view = {selected, cache.path.toStdString(), key, cache.write_blocked,
-                         cache.migrated, cache.error};
+                         cache.migrated, cache.error, true};
         const auto callback = recovered;
         if (callback) {
             callback(key, activation);

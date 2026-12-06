@@ -19,6 +19,7 @@ struct AccountRuntimeView {
     bool cache_write_blocked = false;
     bool cache_migrated = false;
     QString cache_error;
+    bool initial_snapshot_applied = false;
 };
 
 enum class AccountRetirement { AccountRemoval, TransportReplacement, CapacityEviction, Shutdown };

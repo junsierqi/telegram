@@ -15565,6 +15565,22 @@ private:
                 if (owner && reason != desktop_ui::AccountRetirement::TransportReplacement) {
                     owner->account_text_drafts_.remove(key);
                 }
+                if (owner && reason == desktop_ui::AccountRetirement::AccountRemoval
+                        && owner->saved_account_selection_ == key) {
+                    const auto generation = owner->session_generation_;
+                    // Terminal handling removes the catalogue entry after retiring
+                    // its runtime. Continue only once that handler has finished.
+                    QTimer::singleShot(0, owner, [owner, key, generation] {
+                        if (!owner || owner->shutting_down_ || owner->local_desktop_locked_
+                                || owner->session_generation_ != generation
+                                || owner->saved_account_selection_ != key) return;
+                        owner->saved_account_selection_.clear();
+                        owner->setProperty("accountRecoveryWorking", false);
+                        owner->setProperty("accountRecoveryError", QStringLiteral("account_removed"));
+                        if (!owner->logged_in_) owner->start_saved_account_or_login();
+                        else owner->statusBar()->showMessage("The saved account is no longer available.", 8000);
+                    });
+                }
             };
             account_runtimes_->push = [owner](std::shared_ptr<desktop_ui::AccountRuntime> runtime,
                     const std::string& type, const std::string& envelope) {
@@ -15885,6 +15901,29 @@ private:
         }
     }
 
+    void handle_saved_account_failure(const QString& key,
+            const desktop_ui::AccountSignInProgress& progress, bool foreground) {
+        const bool invalid = progress.error_code == "invalid_session"
+            || progress.error_code == "account_identity_mismatch";
+        if (invalid) {
+            if (account_runtimes_) account_runtimes_->erase(key);
+            forget_saved_account(key);
+        }
+        if (!foreground) return;
+        if (saved_account_selection_ == key) saved_account_selection_.clear();
+        setProperty("accountRecoveryWorking", false);
+        setProperty("accountRecoveryError", qstr(progress.error_code));
+        statusBar()->showMessage(progress.error, 8000);
+        if (!logged_in_) {
+            const bool removed = saved_accounts_loaded_ && std::none_of(saved_accounts_.accounts.begin(),
+                saved_accounts_.accounts.end(), [&](const auto& account) {
+                    return desktop_ui::saved_account_key(account) == key;
+                });
+            if (invalid || removed) start_saved_account_or_login();
+            else show_login_dialog();
+        }
+    }
+
     desktop_ui::SavedAccountRecovery& saved_account_recovery() {
         if (!saved_account_recovery_) {
             saved_account_recovery_ = std::make_unique<desktop_ui::SavedAccountRecovery>(account_runtimes());
@@ -15910,16 +15949,7 @@ private:
             saved_account_recovery_->failed = [owner](const QString& key,
                     const desktop_ui::AccountSignInProgress& progress) {
                 if (!owner || owner->shutting_down_ || owner->local_desktop_locked_) return;
-                if (progress.error_code == "invalid_session" || progress.error_code == "account_identity_mismatch") {
-                    owner->forget_saved_account(key);
-                }
-                if (owner->saved_account_selection_ == key) {
-                    owner->saved_account_selection_.clear();
-                    owner->setProperty("accountRecoveryWorking", false);
-                    owner->setProperty("accountRecoveryError", qstr(progress.error_code));
-                    owner->statusBar()->showMessage(progress.error, 8000);
-                    if (!owner->logged_in_) owner->show_login_dialog();
-                }
+                owner->handle_saved_account_failure(key, progress, owner->saved_account_selection_ == key);
             };
             saved_account_recovery_->recovered = [owner](const QString& key,
                     const desktop_ui::AccountActivation& activation) {
@@ -15939,7 +15969,6 @@ private:
                 // Preserve the selected account. Background recovery is not UI activation.
                 owner->write_saved_accounts(updated);
                 if (owner->saved_account_selection_ == key) {
-                    owner->saved_account_selection_.clear();
                     owner->restore_saved_account(key);
                 }
             };
@@ -15982,22 +16011,25 @@ private:
     }
 
     void restore_saved_account(const QString& key) {
-        saved_account_selection_.clear();
         if (account_sign_out_pending() || local_desktop_locked_) {
             return;
         }
+        saved_account_selection_ = key;
         if (account_runtimes_) {
             const auto runtime = account_runtimes_->find(key);
             if (runtime && runtime->session()->valid()) {
                 if (logged_in_ && client_ == runtime->session()->provider()) {
+                    saved_account_selection_.clear();
+                    account_runtimes_->cancel_activation();
                     return;
                 }
                 const QPointer<DesktopWindow> owner(this);
                 const auto provider = client_;
                 const auto generation = session_generation_;
-                const auto current = [owner, provider, generation] {
+                const auto current = [owner, provider, generation, key] {
                     return owner && !owner->shutting_down_ && !owner->local_desktop_locked_
-                        && owner->client_ == provider && owner->session_generation_ == generation;
+                        && owner->client_ == provider && owner->session_generation_ == generation
+                        && owner->saved_account_selection_ == key;
                 };
                 desktop_ui::RetainedAccountUi ui;
                 ui.current = current;
@@ -16008,18 +16040,14 @@ private:
                     if (progress.working) {
                         owner->statusBar()->showMessage("Switching accounts...");
                     } else if (!progress.error.isEmpty()) {
-                        if (progress.error_code == "invalid_session"
-                                || progress.error_code == "account_identity_mismatch") {
-                            owner->account_runtimes_->erase(key);
-                            owner->forget_saved_account(key);
-                        }
-                        owner->statusBar()->showMessage(progress.error, 8000);
+                        owner->handle_saved_account_failure(key, progress, true);
                     }
                 };
                 ui.ready = [owner, current](desktop_ui::AccountActivation activation) {
                     if (!current() || !activation.retained_session || !activation.retained_session->valid()) {
                         return;
                     }
+                    owner->saved_account_selection_.clear();
                     owner->prepare_account_view_switch();
                     owner->apply_account_connection_fields(activation);
                     owner->activate_authenticated_account(std::move(activation));
@@ -16030,59 +16058,18 @@ private:
             }
         }
         if (!load_saved_accounts()) {
+            saved_account_selection_.clear();
+            setProperty("accountRecoveryWorking", false);
             return;
         }
         const auto found = std::find_if(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),
             [&](const auto& entry) { return desktop_ui::saved_account_key(entry) == key; });
         if (found == saved_accounts_.accounts.end() || (logged_in_ && active_saved_account_key_ == key)) {
+            saved_account_selection_.clear();
             return;
         }
-        if (logged_in_ || saved_account_recovery_) {
-            if (account_runtimes_) account_runtimes_->cancel_activation();
-            queue_saved_account(*found, true);
-            return;
-        }
-        if (!secondary_sign_in_) {
-            secondary_sign_in_ = std::make_unique<desktop_ui::SecondarySignInController>();
-        }
-        desktop_ui::AccountSignInRequest request;
-        request.connection = found->connection;
-        request.identifier = found->identifier;
-        request.saved_user_id = found->user_id;
-        request.saved_session_id = found->session_id;
-        const auto owner = QPointer<DesktopWindow>(this);
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto current = [owner, provider, generation] {
-            return owner && !owner->shutting_down_ && !owner->local_desktop_locked_ &&
-                   owner->client_ == provider && owner->session_generation_ == generation;
-        };
-        desktop_ui::SecondarySignInUi ui;
-        ui.current = current;
-        ui.changed = [owner, current, key](const desktop_ui::AccountSignInProgress& progress) {
-            if (!current()) {
-                return;
-            }
-            owner->setProperty("accountRecoveryWorking", progress.working);
-            owner->setProperty("accountRecoveryError", qstr(progress.error_code));
-            if (progress.working) {
-                owner->statusBar()->showMessage("Connecting to saved account...");
-            } else if (!progress.error.isEmpty()) {
-                if (progress.error_code == "invalid_session") {
-                    owner->forget_saved_account(key);
-                }
-                owner->statusBar()->showMessage(progress.error, 8000);
-                if (!owner->logged_in_) {
-                    owner->show_login_dialog();
-                }
-            }
-        };
-        ui.ready = [owner, current](std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
-            if (current() && prepared && prepared->can_activate()) {
-                owner->activate_secondary_account(std::move(prepared));
-            }
-        };
-        secondary_sign_in_->sign_in(std::move(request), std::move(ui));
+        if (account_runtimes_) account_runtimes_->cancel_activation();
+        queue_saved_account(*found, true);
     }
 
     void start_saved_account_or_login() {
@@ -54636,6 +54623,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        bool initial_snapshot_applied = false;
         if (archive_window_ && (client_ != activation.provider ||
                                 store_.current_user_id() != activation.authentication.user_id)) {
             retire_archive_window();
@@ -54663,6 +54651,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             active_cache_file_ = runtime->view.cache_file;
             active_cache_owner_key_ = runtime->view.cache_owner;
             cache_writes_blocked_ = runtime->view.cache_write_blocked;
+            initial_snapshot_applied = runtime->view.initial_snapshot_applied;
             if (args_.ui_account_recovery_smoke) {
                 setProperty("accountRecoveryCacheOwnerKey", runtime->view.cache_owner);
                 setProperty("accountRecoveryCacheMigrated", runtime->view.cache_migrated);
@@ -54686,7 +54675,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             setProperty("accountRecoveryCacheLoadedOwner", qstr(store_.current_user_id()));
             setProperty("accountRecoveryCacheLoadedPending", pending_ids);
-            setProperty("accountRecoveryCacheReplacesSnapshot", !activation.incremental ||
+            setProperty("accountRecoveryCacheReplacesSnapshot", initial_snapshot_applied || !activation.incremental ||
                 activation.synchronization.full_snapshot);
         }
         store_.set_current_user(activation.authentication.user_id);
@@ -54801,6 +54790,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
         if (account_sign_out_pending()) return;
         if (local_desktop_locked_) return;
+        saved_account_selection_.clear();
+        if (saved_account_recovery_) saved_account_recovery_->cancel();
+        setProperty("accountRecoveryWorking", false);
         if (secondary_sign_in_) secondary_sign_in_->cancel();
         flush_server_drafts();
         capture_active_account_runtime();

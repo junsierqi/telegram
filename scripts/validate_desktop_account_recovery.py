@@ -20,12 +20,14 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from scripts.validate_connection_resume import Peer
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
-from server.server.protocol import ErrorCode, ServiceError
+from server.server.protocol import ErrorCode, MessageType, ServiceError
 
 CASES = (
-    "success", "failed-switch", "retry-after-failure", "revoked", "locked", "cancel-switch", "reset",
+    "success", "failed-switch", "retry-after-failure", "revoked", "revoked-all", "startup-coalesced",
+    "startup-revoked-during-refresh", "locked", "cancel-switch", "reset",
     "reset-write-failure", "credential-save-failure", "cached-pending", "cached-pending-locked",
     "cached-pending-email", "cached-pending-email-locked", "cached-pending-legacy",
 )
@@ -121,6 +123,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         ended: list[str] = []
         dispatch_original = app.dispatch
         release_recovery = threading.Event()
+        release_startup_resume = threading.Event()
+        release_startup_refresh = threading.Event()
+        startup_sync_count = 0
+        fixture_credentials: set[str] = set()
         cancelled_disconnected = threading.Event()
         held_session = ""
         held_until_cancellation = False
@@ -159,7 +165,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
 
         def dispatch(message, **options):
             nonlocal failed_sync, recoveries, held_session, pending_send_count, pending_fault_injected
-            nonlocal replacement_connection
+            nonlocal replacement_connection, startup_sync_count
             operation = str(message.get("type", ""))
             operation_counts[operation] = operation_counts.get(operation, 0) + 1
             if (scenario in CACHE_CASES and message.get("type") == "message_send"
@@ -203,6 +209,17 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 held_session = message["session_id"]
                 (capture / "account-recovery-request-held").write_text("ready", encoding="utf-8")
                 assert release_recovery.wait(35), "Owned recovery cancellation barrier timed out"
+            if (current_phase == "startup-coalesced" and operation == "session_info_request"
+                    and message.get("actor_user_id") == "u_bob"
+                    and not (capture / "account-startup-resume-held").exists()):
+                (capture / "account-startup-resume-held").write_text("ready", encoding="utf-8")
+                assert release_startup_resume.wait(2.5), "Repeated startup did not release its real resume"
+            if (current_phase == "startup-revoked-during-refresh" and operation == "conversation_sync"
+                    and message.get("actor_user_id") == "u_bob"):
+                startup_sync_count += 1
+                if startup_sync_count == 2:
+                    (capture / "account-startup-refresh-held").write_text("ready", encoding="utf-8")
+                    assert release_startup_refresh.wait(2.5), "Initial refresh revocation barrier was not released"
             if message.get("type") == "session_end_request" and response.get("type") == "session_end_response":
                 ended.append(message.get("session_id", ""))
             return response
@@ -213,6 +230,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 nonlocal current_phase, held_until_cancellation, pending_reply_held_until_capture
                 current_phase = phase
                 release_recovery.clear()
+                release_startup_resume.clear()
+                release_startup_refresh.clear()
                 recoveries_before_phase = recoveries
                 for marker in ("account-recovery-passed-" + phase,
                                "account-recovery-locked", "account-recovery-lock-checked",
@@ -267,6 +286,31 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                                 assert app.auth_service.resolve_session(held_session).user_id == "u_alice"
                             assert not ended, "Cancelling restore revoked an existing saved credential"
                             (capture / "account-recovery-cancel-checked").write_text("ready", encoding="utf-8")
+                        if phase == "startup-coalesced":
+                            deadline = time.monotonic() + 35
+                            repeated = capture / "account-startup-repeated.json"
+                            while not repeated.exists():
+                                assert child.poll() is None and time.monotonic() < deadline, "Repeated startup missing"
+                                time.sleep(.005)
+                            assert recoveries_by_actor == {"u_bob": 1}, recoveries_by_actor
+                            release_startup_resume.set()
+                        if phase == "startup-revoked-during-refresh":
+                            deadline = time.monotonic() + 35
+                            held = capture / "account-startup-refresh-unactivated.json"
+                            while not held.exists():
+                                assert child.poll() is None and time.monotonic() < deadline, "Initial refresh not held"
+                                time.sleep(.005)
+                            with Peer(address) as controller:
+                                controller.login("bob")
+                                fixture_credentials.add(controller.credential)
+                                desktop = next(session for session in initial.values() if session.user_id == "u_bob")
+                                response = controller.request(MessageType.DEVICE_REVOKE_REQUEST,
+                                                              {"device_id": desktop.device_id})
+                                assert response["type"] == "device_list_response"
+                                response = controller.request(MessageType.SESSION_END_REQUEST, {})
+                                assert response["type"] == "session_end_response"
+                            release_startup_refresh.set()
+                            (capture / "account-startup-revocation-done").write_text("ready", encoding="utf-8")
                         if phase == "credential-save-failure":
                             deadline = time.monotonic() + 35
                             ready = capture / "credential-replacement-disconnect-ready"
@@ -290,6 +334,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                             release_pending_send.set()
                         if phase == "cancel-switch":
                             release_recovery.set()
+                        release_startup_resume.set()
+                        release_startup_refresh.set()
                         if child.poll() is None:
                             child.terminate()
                             child.wait(timeout=15)
@@ -307,6 +353,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                     "phase": phase, "exit_code": code, "seconds": time.monotonic() - started,
                     "request_counts": dict(operation_counts), "protocol_errors": list(protocol_errors),
                     "recovery_attempts": list(recovery_attempts),
+                    "fixture_controller_credentials": len(fixture_credentials),
+                    "fixture_controller_ended": bool(fixture_credentials) and fixture_credentials <= set(ended),
                     "credential_actors": actors,
                 }, indent=2) + "\n", encoding="utf-8")
                 feedback_file = capture / "account-feedback-observation.json"
@@ -380,9 +428,10 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                         "u_bob", "cache-renamed-bob@example.test", "bob_pw", "")
                     changed = ServerApplication(**storage)
                     assert changed.state.users["u_bob"].email == "cache-renamed-bob@example.test"
-            if scenario == "revoked":
-                token = next(token for token, session in initial.items() if session.user_id == "u_bob")
-                app.auth_service.end_session(token)
+            if scenario in ("revoked", "revoked-all"):
+                for token, session in initial.items():
+                    if scenario == "revoked-all" or session.user_id == "u_bob":
+                        app.auth_service.end_session(token)
             launch(scenario)
             if scenario in REPEATED_CACHE_CASES:
                 # A second process must use the persisted namespace/current email,
@@ -426,7 +475,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 with app._access_state():
                     assert all(message.get("text") != "Owned cached pending text"
                                for peer in app.state.conversations.values() for message in peer.messages)
-            if scenario in ("success", "locked", "reset-write-failure"):
+            if scenario in ("success", "locked", "reset-write-failure", "startup-coalesced"):
                 assert len(remaining) == 1 and len(ended) == 1
                 assert all(session.user_id == "u_bob" for session in remaining.values())
                 # Startup restores Bob and inactive Alice once each.
@@ -449,10 +498,19 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 if scenario == "failed-switch":
                     alice_attempts = [attempt for attempt in recovery_attempts if attempt["actor"] == "u_alice"]
                     assert [attempt["background_settled"] for attempt in alice_attempts] == [False, True]
-            elif scenario == "revoked":
-                assert len(remaining) == 1 and not ended and recoveries == 1
+            elif scenario in ("revoked", "startup-revoked-during-refresh"):
+                assert len(remaining) == 1 and recoveries == 2
                 assert all(session.user_id == "u_alice" for session in remaining.values())
-        private_values = ("alice_pw", "bob_pw", "Owned-passcode-112", *initial, *remaining, *ended)
+                assert recoveries_by_actor == {"u_bob": 1, "u_alice": 1}
+                if scenario == "startup-revoked-during-refresh":
+                    assert startup_sync_count == 2 and len(fixture_credentials) == 1
+                    assert set(ended) == fixture_credentials and not (fixture_credentials & set(remaining))
+                else:
+                    assert not ended
+            elif scenario == "revoked-all":
+                assert not remaining and not ended and recoveries == 2
+                assert recoveries_by_actor == {"u_bob": 1, "u_alice": 1}
+        private_values = ("alice_pw", "bob_pw", "Owned-passcode-112", *initial, *remaining, *ended, *fixture_credentials)
         local_settings = settings.read_text(encoding="utf-8-sig")
         assert all(value not in local_settings for value in private_values), "Local settings exposed a secret"
         if (capture / "accounts.dat").exists():

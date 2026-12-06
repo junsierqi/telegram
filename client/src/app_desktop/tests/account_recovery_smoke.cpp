@@ -409,6 +409,21 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         }
     } else {
         actions.restore();
+        if (phase == "startup-coalesced") {
+            require(wait_for([&] { return QFile::exists(folder.filePath("account-startup-resume-held")); }),
+                    "Initial saved resume did not reach its real response barrier");
+            actions.restore();
+            actions.restore();
+            write_fixture_json(folder, "account-startup-repeated.json", {{"restore_requests", 3}});
+        }
+        if (phase == "startup-revoked-during-refresh") {
+            require(wait_for([&] { return QFile::exists(folder.filePath("account-startup-refresh-held")); }),
+                    "Initial retained refresh did not reach its real response barrier");
+            require(!actions.logged_in(), "Initial account became visible before fresh validation completed");
+            write_fixture_json(folder, "account-startup-refresh-unactivated.json", {{"logged_in", false}});
+            require(wait_for([&] { return QFile::exists(folder.filePath("account-startup-revocation-done")); }),
+                    "Owned controller did not revoke the initial desktop session");
+        }
         if (phase == "reset" || phase == "reset-write-failure") {
             auto* page = actions.host->findChild<QWidget*>("localPasscodeLockPage");
             require(page && page->isVisible() && !actions.logged_in(), "Passcode reset startup was not locked");
@@ -503,14 +518,31 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
             input->setText("Owned-passcode-112");
             unlock->click();
         }
-        if (phase == "revoked") {
-            require(wait_for([&] {
-                        return actions.login() && actions.login()->isVisible() &&
-                               actions.host->property("accountRecoveryError").toString() == "invalid_session";
-                    }),
-                    "Revoked saved credential did not return to sign-in");
-            require(!actions.logged_in(), "Revoked credential became an active account");
+        if (phase == "revoked" || phase == "startup-revoked-during-refresh") {
+            assert_user("u_alice");
+            require(!actions.login() || !actions.login()->isVisible(),
+                    "A valid alternate saved account was hidden behind sign-in");
+            const auto saved = fixture_account(folder, "u_alice");
+            auto key = fixture_cache_key();
+            QString error;
+            const auto catalogue = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+            clear_local_passcode_key(key);
+            require(catalogue && catalogue->accounts.size() == 1 && catalogue->active == saved_account_key(saved),
+                    "Initial invalid credential fallback kept the retired account or wrong active key");
             capture("account-recovery-revoked");
+        } else if (phase == "revoked-all") {
+            require(wait_for([&] {
+                return actions.login() && actions.login()->isVisible()
+                    && actions.host->property("accountRecoveryError").toString() == "invalid_session";
+            }), "All invalid saved credentials did not return to actual sign-in");
+            require(!actions.logged_in(), "An invalid saved account became active");
+            auto key = fixture_cache_key();
+            QString error;
+            const auto catalogue = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+            clear_local_passcode_key(key);
+            require(catalogue && catalogue->accounts.empty() && catalogue->active.isEmpty(),
+                    "Invalid credentials remained in the protected saved catalogue");
+            capture("account-recovery-all-revoked");
         } else {
             assert_user("u_bob");
             capture("account-recovery-restarted");
@@ -525,7 +557,7 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                                 .toStringList()
                                 .contains(QString::fromStdString(original_id)) &&
                             actions.host->property("accountRecoveryCacheReplacesSnapshot").toBool(),
-                        "Actual recovery did not load the owned pending ID before full synchronization");
+                        "Initial cache/full-snapshot pipeline did not preserve the owned pending ID");
                 actions.open_cached_conversation(QStringLiteral("conv_alice_bob"));
                 capture("account-cache-pending-after-restart");
                 require(cached_pending_id(actions) == original_id,
