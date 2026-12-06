@@ -31,6 +31,7 @@ SOURCE_REFERENCE = {
 REFERENCE_RENDERER = "validate_desktop_native_typing.py"
 
 BINARY_ARGUMENTS = {
+    "validate_account_session.py": "account_session_test",
     "validate_core_service_chain.py": "core_service_chain_test",
     "validate_call_messages.py": "call_message_test",
     "validate_cpp_chat_e2e.py": "app_chat",

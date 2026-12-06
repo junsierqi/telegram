@@ -89,6 +89,10 @@ jobs:
             app_chat \
             core_service_chain_test \
             chat_store_core_test \
+            conversation_preferences_test \
+            read_acknowledgement_queue_test \
+            snapshot_read_state_test \
+            account_session_test \
             call_message_test \
             notification_tones_test \
             reaction_notifications_test \
@@ -108,6 +112,9 @@ jobs:
           ./build-linux/client/src/json_parser_test
           ./build-linux/client/src/account_inactivity_test
           ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
+          ./build-linux/client/src/core/conversation_preferences_test
+          ./build-linux/client/src/core/read_acknowledgement_queue_test
+          ./build-linux/client/src/core/snapshot_read_state_test
           ./build-linux/client/src/core/call_message_test
           ./build-linux/client/src/core/notification_tones_test
           ./build-linux/client/src/core/reaction_notifications_test
@@ -337,7 +344,7 @@ jobs:
       - name: Build all targets
         shell: cmd
         run: >-
-          cmake --build build --config Release --target client_core notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
+          cmake --build build --config Release --target client_core conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
 
@@ -346,6 +353,9 @@ jobs:
         run: |
           build\client\src\Release\json_parser_test.exe
           build\client\src\Release\app_desktop_store_test.exe
+          build\client\src\core\Release\conversation_preferences_test.exe || exit /b 1
+          build\client\src\core\Release\read_acknowledgement_queue_test.exe || exit /b 1
+          build\client\src\core\Release\snapshot_read_state_test.exe || exit /b 1
           build\client\src\core\Release\notification_tones_test.exe || exit /b 1
           build\client\src\core\Release\reaction_notifications_test.exe || exit /b 1
           build\client\src\core\Release\notification_activity_test.exe || exit /b 1

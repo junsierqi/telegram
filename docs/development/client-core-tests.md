@@ -1,0 +1,47 @@
+# Portable core and account integration checks
+
+`client_core` is a static C++ library independent of Qt and platform UI. Its
+portable preference/read tests run as ordinary executables. The account-session
+SDK validator owns a loopback TCP server and a temporary SQLite database and
+removes that fixture after execution. It uses the production SDK and service;
+no running desktop application or external database is needed.
+
+From the repository root on Windows, with MSVC available:
+
+```powershell
+cmake -S . -B build-core-checks -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
+cmake --build build-core-checks --config Release --target conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test
+./build-core-checks/client/src/core/Release/conversation_preferences_test.exe
+./build-core-checks/client/src/core/Release/read_acknowledgement_queue_test.exe
+./build-core-checks/client/src/core/Release/snapshot_read_state_test.exe
+python scripts/validate_account_session.py --binary build-core-checks/client/src/core/Release/account_session_test.exe
+```
+
+Linux uses the same targets with a single-configuration generator:
+
+```sh
+cmake -S . -B build-core-checks -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
+cmake --build build-core-checks --target conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test
+./build-core-checks/client/src/core/conversation_preferences_test
+./build-core-checks/client/src/core/read_acknowledgement_queue_test
+./build-core-checks/client/src/core/snapshot_read_state_test
+python scripts/validate_account_session.py --binary build-core-checks/client/src/core/account_session_test
+```
+
+The existing Linux portable and Windows CI jobs build these four targets and run
+the three pure units directly. Their validator sweep discovers the account SDK
+executable through `BINARY_ARGUMENTS`, then invokes the owned integration validator
+once. A sweep without a built executable reports `SKIP_NO_BINARY`; an explicitly
+provided missing binary is an error. The SDK process must finish successfully
+within 90 seconds; its failure or timeout fails the validator.
+
+`validate_account_session.py` exercises actual SDK/Core accepted identities,
+inactive delivery and unread state, credential/scope isolation, retirement, old
+read/preference acknowledgements, private preference pushes and missed sync.
+`validate_conversation_preferences.py` is also discovered by the ordinary Python
+validator sweep and separately checks durable service preference transactions.
+
+Local checks verify current source and an isolated full-index candidate. They do
+not establish successful hosted GitHub/Linux execution, full desktop visual
+acceptance, PostgreSQL deployment, native mobile functionality or Wallet. These
+remain separately recorded acceptance surfaces.
