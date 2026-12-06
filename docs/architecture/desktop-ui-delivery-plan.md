@@ -1069,3 +1069,20 @@ Earlier Qt-only intermittent WASAPI shutdown evidence remains a regression risk,
 not a diagnosed product fix. Full pixel/provider/server completion, inactive OS
 notices/calls, remaining list menus, PostgreSQL runtime, native mobile3 and Wallet4
 remain outside this bounded acceptance. Continue the next confirmed feature.
+
+## TASK-167: genuine chat-list custom-folder membership
+
+Replace built-in tab routing under the fictional `Show in folder` entry with
+reference `Add to folder` membership/checkmarks through shared pure Core rules,
+existing private revisioned SDK/API and durable settings. Main/Archive act on the
+clicked target and preserve selected chat, account ownership, newer versions and
+failed-operation state. Test normal/unselected, failure/retry, real other-device
+conflict, old ACK before/after switching, Archive and cold recovery, with current
+light/dark affected frames followed by independent actual/index overall runs.
+
+The pure Core target is wired into portable Linux/Windows CI; no hosted run is
+implied. Updated affected sidebar source checks remain source-only. General sweep
+argument-routing gaps are separately recorded, not fixed by this node. Remaining
+mute, independent-window and conditional destructive/menu/page work continues
+after this feature; complete desktop/service acceptance, native mobile3 and
+Wallet4 remain open. See [the contract](../development/chat-folders.md).

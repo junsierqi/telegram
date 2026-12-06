@@ -14,6 +14,8 @@ add_library(client_core STATIC
     "${core_sources}/sync/read_acknowledgement_queue.h"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
+    "${core_sources}/folders/chat_folder_membership.h"
+    "${core_sources}/folders/chat_folder_membership.cpp"
     "${core_sources}/transfers/attachment_download.h"
     "${core_sources}/transfers/attachment_download.cpp"
     "${core_sources}/notifications/activity_state.cpp"
@@ -140,6 +142,9 @@ target_link_libraries(archive_search_test PRIVATE client_core)
 
 add_executable(read_acknowledgement_queue_test "${core_sources}/sync/read_acknowledgement_queue_test.cpp")
 target_link_libraries(read_acknowledgement_queue_test PRIVATE client_core)
+
+add_executable(chat_folder_membership_test "${core_sources}/folders/chat_folder_membership_test.cpp")
+target_link_libraries(chat_folder_membership_test PRIVATE client_core)
 
 add_executable(conversation_preferences_test "${core_sources}/chat/conversation_preferences_test.cpp")
 

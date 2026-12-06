@@ -42,20 +42,20 @@ def main() -> int:
     print("[scenario] conversation row quick menu has tdesktop-style actions")
     for token in (
         'setObjectName("conversationQuickMenu")',
-        'setObjectName("conversationFolderRouteMenu")',
-        '"Show in folder"',
+        'setObjectName("conversationFolderMenu")',
+        '"Add to folder"',
         '"Mark as read"',
         "run_mark_conversation_read",
-        "client->mark_read(conversation_id, message_id)",
+        "client->mark_read_with_state(conversation_id, message_id)",
     ):
         require(token in main_cpp, f"missing row quick-action token: {token}")
-    print("[ok ] row menu routes folder selection and mark-as-read")
+    print("[ok ] row source declares real folder membership and typed mark-as-read; native acceptance is separate")
 
     print("[scenario] local store can clear unread from mark-as-read")
     require("mark_conversation_read" in store_h, "store header missing mark_conversation_read")
     for token in (
         "conversation.unread_count = 0",
-        "apply_read_marker(conversation_id, current_user_id_, message_id)",
+        "apply_read_marker(conversation_id, account_data().current_user_id, message_id)",
     ):
         require(token in store_cpp, f"store implementation missing {token}")
     print("[ok ] store clears unread and updates the local read marker")

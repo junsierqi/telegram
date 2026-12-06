@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -21,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_connection_resume import Peer
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
-from server.server.protocol import MessageType
+from server.server.protocol import ChatFoldersResponsePayload, MessageType
 from server.server.state import ConversationRecord
 
 
@@ -33,7 +34,9 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
-                        "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty", "logout", "inactive-revoke",
+                        "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
+                        "folder-membership", "folder-failure", "folder-conflict", "folder-race",
+                        "folder-old-ack", "folder-archive", "folder-locked", "folder-closed", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -62,6 +65,12 @@ def main() -> int:
             text="Owned scheduled read exclusion", scheduled_at_ms=int(time.time() * 1000) + 86400000,
         )
         scheduled_message_id = scheduled.message_id
+    if args.case.startswith("folder-"):
+        seeded, changed = app.chat_folders_service.update("u_alice", 0, [{
+            "folder_id": "runtime-folder", "name": "Runtime Pals", "categories": [],
+            "included_conversation_ids": ["conv_alice_bob"],
+        }])
+        assert changed and seeded.revision == 1
     app.state.users["u_bob"].email = "runtime-bob@example.test"
     app.state.save_runtime_state()
     dispatch = app.dispatch
@@ -81,6 +90,8 @@ def main() -> int:
     flag_ack_released = threading.Event()
     failure_claimed = False
     failed_reads = 0
+    folder_failed_once = False
+    folder_conflicted_once = False
     original_mark_read = app.chat_service.mark_read
 
     def controlled_mark_read(*arguments, **options):
@@ -126,12 +137,99 @@ def main() -> int:
 
     app.chat_service.mark_read = controlled_mark_read
 
+    original_folder_update = app.chat_folders_service.update
+
+    def controlled_folder_update(
+        user_id: str, revision: int, proposed: list[dict],
+    ) -> tuple[ChatFoldersResponsePayload, bool]:
+        nonlocal folder_failed_once
+        with event_lock:
+            claimed = (args.case == "folder-failure" and phase == "prepare"
+                       and user_id == "u_alice" and not folder_failed_once
+                       and (root / "runtime-folder-arm").exists())
+            if claimed:
+                folder_failed_once = True
+        if not claimed:
+            return original_folder_update(user_id, revision, proposed)
+        before = asdict(app.chat_folders_service.get(user_id))
+        thread_id = threading.get_ident()
+        save = app.state.save_runtime_state
+        triggered = False
+
+        def refuse_owned_save(*arguments: object, **options: object) -> None:
+            nonlocal triggered
+            if threading.get_ident() == thread_id and not triggered:
+                triggered = True
+                raise OSError("Owned folder menu durable-save interruption")
+            return save(*arguments, **options)
+
+        with patch.object(app.state, "save_runtime_state", refuse_owned_save):
+            try:
+                return original_folder_update(user_id, revision, proposed)
+            finally:
+                if triggered:
+                    after = asdict(app.chat_folders_service.get(user_id))
+                    assert after == before, "Refused folder menu save advanced accepted state"
+                    (root / "runtime-folder-failure.json").write_text(
+                        json.dumps({"before": before, "after": after}, indent=2) + "\n", encoding="utf-8")
+                    (root / "runtime-folder-failed").write_text("ready", encoding="utf-8")
+
+    app.chat_folders_service.update = controlled_folder_update
+
+    def remote_folder_update() -> None:
+        with Peer(server.server_address) as controller:
+            controller.login("alice")
+            assert controller.credential not in desktop_credentials.values()
+            fixture_credentials.add(controller.credential)
+            current = controller.request(MessageType.CHAT_FOLDERS_GET_REQUEST, {})["payload"]
+            assert len(current["folders"]) == 1
+            proposed = [dict(current["folders"][0])]
+            proposed[0]["name"] = "Remote pals"
+            proposed[0]["included_conversation_ids"] = ["conv_alice_bob"]
+            response = controller.request(MessageType.CHAT_FOLDERS_UPDATE_REQUEST, {
+                "expected_revision": current["revision"], "folders": proposed,
+            })
+            assert response["type"] == "chat_folders_response"
+            assert response["payload"]["revision"] == current["revision"] + 1
+            (root / "runtime-folder-controller.json").write_text(
+                json.dumps(response["payload"], indent=2) + "\n", encoding="utf-8")
+            ended = controller.request(MessageType.SESSION_END_REQUEST, {})
+            assert ended["type"] == "session_end_response"
+
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
+        nonlocal folder_conflicted_once
         blocked = [name for name in ("hidden", "scroll", "minimized", "locked", "scheduled")
                    if (root / f"runtime-auto-{name}-arm").exists()
                    and not (root / f"runtime-auto-{name}-release").exists()]
+        with event_lock:
+            conflict = (args.case == "folder-conflict" and phase == "prepare" and not folder_conflicted_once
+                        and message.get("type") == "chat_folders_update_request"
+                        and message.get("session_id") == desktop_credentials.get("u_alice")
+                        and (root / "runtime-folder-arm").exists())
+            if conflict:
+                folder_conflicted_once = True
+        if conflict:
+            # A real other device commits after the menu snapshot and before the
+            # original desktop request is dispatched. No response is fabricated.
+            remote_folder_update()
+            (root / "runtime-folder-conflicted").write_text("ready", encoding="utf-8")
         response = dispatch(message, **options)
+        if (args.case in ("folder-race", "folder-old-ack", "folder-locked", "folder-closed") and phase == "prepare"
+                and message.get("type") == "chat_folders_update_request"
+                and message.get("session_id") == desktop_credentials.get("u_alice")
+                and (root / "runtime-folder-arm").exists()
+                and not (root / "runtime-folder-reply-held").exists()):
+            assert response["type"] == "chat_folders_response" and response["payload"]["revision"] == 2
+            (root / "runtime-folder-reply-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-folder-reply-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native did not release the actual folder menu ACK")
+            assert (root / "runtime-folder-reply-release").exists()
+            flag_ack_released.set()
         if message.get("type") == "message_read":
             with event_lock:
                 read_operations.append({
@@ -234,7 +332,7 @@ def main() -> int:
                 and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
             (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
-        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark")))
+        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")))
                 and phase == "restart" and message.get("type") == "session_info_request"
                 and message.get("actor_user_id") == "u_alice"):
             (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
@@ -282,6 +380,21 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case in ("folder-race", "folder-old-ack"):
+                try:
+                    deadline = time.monotonic() + 90
+                    while not (root / "runtime-folder-reply-held").exists():
+                        if stopped.wait(.005):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native folder menu did not reach its real ACK barrier")
+                    remote_folder_update()
+                    (root / "runtime-folder-done").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                return
+            if args.case.startswith("folder-"):
+                return
             if args.case in ("unread-mark", "unread-mark-race"):
                 try:
                     marker = "runtime-unread-reply-held" if args.case == "unread-mark-race" else "runtime-unread-arm"
@@ -414,9 +527,10 @@ def main() -> int:
         remote.start()
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
-                          or args.case.startswith(("preferences", "unread-mark")) else ("prepare",)):
+                          or args.case.startswith(("preferences", "unread-mark", "folder-")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
+                                "folder_state": asdict(app.chat_folders_service.get("u_alice")),
                                 "unread_mark_states": [
                                     {"user_id": user, "conversation_id": peer,
                                      "unread_mark": peer in app.state.conversation_unread_marks.get(user, ()),
@@ -450,7 +564,8 @@ def main() -> int:
                 if phase == "prepare":
                     expected_logins = 3 if (args.case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
-                    ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race")) else 2
+                    ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race",
+                        "folder-race", "folder-old-ack", "folder-conflict")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
@@ -496,6 +611,42 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case.startswith("folder-"):
+        native = json.loads((root / "runtime-folder-native.json").read_text(encoding="utf-8"))
+        current = asdict(durable.chat_folders_service.get("u_alice"))
+        assert len(current["folders"]) == 1
+        folder, = current["folders"]
+        race = args.case in ("folder-race", "folder-old-ack")
+        expected_revision = 3 if race else 5 if args.case == "folder-conflict" else 4
+        expected_included = ["conv_alice_bob"] + ([] if race else ["runtime_private_alice"])
+        expected_name = "Remote pals" if race or args.case == "folder-conflict" else "Runtime Pals"
+        assert native["actor"] == "u_alice" and native["initial_revision"] == 1
+        assert native["final_revision"] == current["revision"] == expected_revision
+        assert native["folder_id"] == folder["folder_id"] == "runtime-folder"
+        assert native["included"] == folder["included_conversation_ids"] == expected_included
+        assert native["excluded"] == folder["excluded_conversation_ids"] == []
+        assert native["name"] == folder["name"] == expected_name
+        assert not native["private_read_marker"]
+        assert durable.chat_folders_service.get("u_bob").folders == []
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        assert len(fixture_credentials) == int(race or args.case == "folder-conflict")
+        assert not fixture_credentials & set(durable.state.sessions)
+        private = durable.state.conversations["runtime_private_alice"]
+        assert not private.messages and not private.read_markers
+        assert not any(row["conversation_id"] == "runtime_private_alice" for row in read_operations)
+        if race or args.case in ("folder-locked", "folder-closed"):
+            assert flag_ack_released.is_set()
+        if args.case == "folder-failure":
+            failed = json.loads((root / "runtime-folder-failure.json").read_text(encoding="utf-8"))
+            assert folder_failed_once and failed["before"] == failed["after"]
+            assert failed["before"]["revision"] == 1
+        if args.case == "folder-conflict":
+            assert folder_conflicted_once and (root / "runtime-folder-conflicted").exists()
+        if args.case == "folder-archive":
+            assert "runtime_private_alice" not in durable.state.archived_conversations.get("u_alice", ())
+            assert (root / "runtime-folder-archive.png").stat().st_size > 1000
+        menus = list(root.glob("runtime-folder-menu-*.png"))
+        assert len(menus) >= 2 and all(path.stat().st_size > 1000 for path in menus)
     if args.case.startswith("unread-mark"):
         native = json.loads((root / "runtime-unread-native.json").read_text(encoding="utf-8"))
         actor, peer = native["actor"], native["conversation_id"]
@@ -596,7 +747,7 @@ def main() -> int:
         assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
         assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark")):
+    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")):
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
@@ -612,8 +763,16 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark")):
+    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark", "folder-")):
         captures += ("runtime-restarted-bob",)
+        if args.case.startswith("folder-"):
+            captures += ("runtime-after-" + args.case, "runtime-folder-restarted-alice")
+            if args.case not in ("folder-race", "folder-old-ack"):
+                captures += ("runtime-folder-filtered",)
+            if args.case == "folder-locked":
+                captures += ("runtime-folder-locked",)
+            if args.case == "folder-closed":
+                captures += ("runtime-folder-closed-archive",)
         if args.case.startswith("preferences"):
             captures += ("runtime-remote-" + args.case, "runtime-after-" + args.case)
             if args.case != "preferences-race":
@@ -635,11 +794,12 @@ def main() -> int:
         "owned_read_controller_ended": args.case in ("remote-read", "read-race"),
         "owned_preference_controller_ended": args.case.startswith("preferences"),
         "owned_manual_mark_controller_ended": args.case in ("unread-mark", "unread-mark-race"),
+        "owned_folder_controller_ended": args.case in ("folder-race", "folder-old-ack", "folder-conflict"),
         "restart_boundary": (
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
-            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark")) else "No restart in this scenario."
+            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")) else "No restart in this scenario."
         ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")

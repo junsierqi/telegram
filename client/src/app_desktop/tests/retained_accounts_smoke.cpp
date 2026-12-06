@@ -152,7 +152,11 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         if (scenario == "startup-adopt-disconnect") {
             disconnect_fixture = std::make_unique<AdoptionDisconnectFixture>();
         }
-        actions.restore();
+        if (scenario == "folder-locked" && actions.locked()) {
+            actions.unlock_fixture();
+        } else {
+            actions.restore();
+        }
         require(wait_for([&] { return actions.logged_in() && actions.user() == "u_bob"; }),
                 "Restart did not recover the last accepted account");
         require(actions.canonical_shared() && actions.runtime("u_bob"),
@@ -266,6 +270,37 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(actions.user() == "u_bob" && actions.client() == bob && actions.canonical_shared()
                     && !alice->session()->store().selected_read_active(),
                 "Background recovery or incoming push changed the selected desktop account");
+        if (scenario.startsWith("folder-")) {
+            const auto expected = config["folder_state"].toObject();
+            const auto rows = expected["folders"].toArray();
+            require(rows.size() == 1, "Owned cold folder expectation is missing");
+            const auto saved = rows[0].toObject();
+            click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return actions.user() == "u_alice" && state && state->revision == expected["revision"].toInt()
+                    && state->folders.size() == 1;
+            }), "Cold saved account did not reload its authoritative folder revision");
+            const auto value = actions.folder_state()->folders.front();
+            const auto strings = [](const std::vector<std::string>& values) {
+                QJsonArray result;
+                for (const auto& item : values) {
+                    result.push_back(QString::fromStdString(item));
+                }
+                return result;
+            };
+            require(QString::fromStdString(value.id) == saved["folder_id"].toString()
+                && QString::fromStdString(value.name) == saved["name"].toString()
+                && strings(value.included) == saved["included_conversation_ids"].toArray()
+                && strings(value.excluded) == saved["excluded_conversation_ids"].toArray(),
+                "Cold saved account lost durable folder members or reused stale metadata");
+            capture("runtime-folder-restarted-alice");
+            const auto bob_runtime = actions.runtime("u_bob");
+            require(bool(bob_runtime), "Cold folder check lost the unrelated account");
+            click_saved_account(actions, QString::fromStdString(bob_runtime->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob; }),
+                    "Cold folder check did not return the same unrelated provider");
+        }
         capture("runtime-restarted-bob");
         return;
     }
@@ -523,6 +558,217 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         "The automatic read replaced the retained Bob provider on return");
             }
         }
+    }
+    if (scenario.startsWith("folder-")) {
+        const bool switched = scenario == "folder-race";
+        const bool race = switched || scenario == "folder-old-ack";
+        const bool conflict = scenario == "folder-conflict";
+        const bool locked = scenario == "folder-locked";
+        const int offset = conflict ? 1 : 0;
+        const bool failure = scenario == "folder-failure";
+        const bool closed = scenario == "folder-closed";
+        const bool archive_case = scenario == "folder-archive" || closed;
+        const QString folder_id("runtime-folder");
+        const QString target("runtime_private_alice");
+        const auto activate = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& user) {
+            click_saved_account(actions, QString::fromStdString(runtime->session()->key()));
+            require(wait_for([&] { return actions.user() == user && actions.canonical_shared(); }),
+                    "Folder workflow did not activate its existing account row");
+        };
+        const auto current = [&]() -> std::optional<backend::ChatFolder> {
+            const auto state = actions.folder_state();
+            if (state) {
+                for (const auto& value : state->folders) {
+                    if (value.id == folder_id.toStdString()) {
+                        return value;
+                    }
+                }
+            }
+            return std::nullopt;
+        };
+        const auto includes_target = [&] {
+            const auto value = current();
+            return value && std::find(value->included.begin(), value->included.end(), target.toStdString())
+                != value->included.end();
+        };
+        const auto strings = [](const std::vector<std::string>& values) {
+            QJsonArray result;
+            for (const auto& value : values) {
+                result.push_back(QString::fromStdString(value));
+            }
+            return result;
+        };
+        activate(alice, "u_alice");
+        require(wait_for([&] { return current().has_value(); }), "Actual account did not load its durable folder");
+        actions.select_folder({});
+        actions.select_peer("conv_alice_bob");
+        const auto initial_revision = actions.folder_state()->revision;
+        require(!includes_target(), "Folder membership baseline already includes the unselected target");
+        const auto sole = actions.folder_menu(nullptr, "conv_alice_bob", folder_id, false);
+        require(sole.present && sole.checked && !sole.enabled,
+                "Actual menu could remove a folder's final sole explicit chat");
+        QWidget* archive = nullptr;
+        if (archive_case) {
+            actions.flag_menu(nullptr, target, "Archive chat");
+            require(wait_for([&] {
+                return conversation(alice->session()->store(), target.toStdString())->archived;
+            }), "Actual folder Archive baseline did not persist");
+            archive = actions.open_archive_peer(target);
+            require(archive && archive->isVisible(), "Actual folder Archive window is unavailable");
+        }
+        auto finished = actions.host->property("folderMembershipFinished").toInt();
+        mark("runtime-folder-arm");
+        const auto before = actions.folder_menu(archive, target, folder_id, true);
+        require(before.present && !before.checked && before.enabled,
+                "Actual folder submenu did not expose the unselected membership action");
+        if (closed) {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-folder-reply-held")); }),
+                    "Closed Archive fixture did not reach its real persisted ACK");
+            archive->close();
+            archive = nullptr;
+            actions.focus();
+            mark("runtime-folder-reply-release");
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return state && state->revision == initial_revision + 1 && includes_target()
+                    && actions.host->property("folderMembershipFinished").toInt() == finished + 1;
+            }) && actions.host->property("folderMembershipAccepted").toBool(),
+                "Closing the source Archive discarded accepted owner folder metadata");
+            actions.select_folder(folder_id);
+            require(wait_for([&] { return actions.list_unread_mark(nullptr, target).has_value(); }),
+                    "Live owner did not render the closed Archive's accepted explicit member");
+            actions.flag_menu(nullptr, target, "Unarchive chat");
+            require(wait_for([&] {
+                return !conversation(alice->session()->store(), target.toStdString())->archived;
+            }), "Closed Archive fixture did not restore its private conversation");
+            capture("runtime-folder-closed-archive");
+        }
+        if (locked) {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-folder-reply-held")); }),
+                    "Locked folder fixture did not reach its real persisted ACK");
+            actions.select_folder(folder_id);
+            require(!actions.list_unread_mark(nullptr, target).has_value(), "Pending folder intent was painted before acceptance");
+            actions.lock_fixture();
+            require(actions.locked(), "Actual local folder lock did not cover the desktop");
+            mark("runtime-folder-reply-release");
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return actions.host->property("folderMembershipFinished").toInt() == finished + 1
+                    && state && state->revision == initial_revision + 1 && includes_target();
+            }) && actions.host->property("folderMembershipAccepted").toBool()
+                && !actions.host->property("folderMembershipPresented").toBool()
+                && !actions.list_unread_mark(nullptr, target).has_value(),
+                "Accepted locked folder state was lost or repainted the protected view");
+            capture("runtime-folder-locked");
+            actions.unlock_fixture();
+            require(wait_for([&] { return !actions.locked(); }), "Actual folder passcode did not unlock");
+            require(wait_for([&] { return actions.list_unread_mark(nullptr, target).has_value(); }),
+                    "Unlock did not render the already accepted folder metadata");
+        }
+        if (race) {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-folder-reply-held")); }),
+                    "Actual persisted folder ACK did not reach the owned barrier");
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                const auto value = current();
+                return QFile::exists(folder.filePath("runtime-folder-done")) && state && value
+                    && state->revision == initial_revision + 2 && value->name == "Remote pals" && !includes_target();
+            }), "Newer private folder update did not arrive before the held menu ACK");
+            if (switched) {
+                activate(bob, "u_bob");
+                require(wait_for([&] {
+                    const auto state = actions.folder_state();
+                    return state && state->folders.empty();
+                }), "Foreign account did not load its own empty folders");
+            }
+            mark("runtime-folder-reply-release");
+            require(wait_for([&] {
+                return actions.host->property("folderMembershipFinished").toInt() == finished + 1;
+            }) && actions.host->property("folderMembershipAccepted").toBool()
+                && !actions.host->property("folderMembershipPresented").toBool(),
+                "Old folder ACK replaced newer state or was not settled");
+            if (switched) {
+                require(actions.folder_state()->folders.empty() && actions.user() == "u_bob",
+                        "Old folder ACK published another account's private folder state");
+                capture("runtime-folder-inactive-ack");
+                activate(alice, "u_alice");
+            }
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                const auto value = current();
+                return state && value && state->revision == initial_revision + 2
+                    && value->name == "Remote pals" && !includes_target();
+            }), "Returning account did not recover the newer durable folder state");
+        } else {
+            if (failure || conflict) {
+                require(wait_for([&] {
+                    return actions.host->property("folderMembershipFinished").toInt() == finished + 1;
+                }) && !actions.host->property("folderMembershipAccepted").toBool()
+                    && actions.host->property("folderMembershipError").toString() == (conflict ? "chat_folders_conflict" : "unknown")
+                    && actions.folder_state()->revision == initial_revision + offset && !includes_target(),
+                    "Refused folder update changed accepted membership or hid its error");
+                require(QFile::exists(folder.filePath(conflict ? "runtime-folder-conflicted" : "runtime-folder-failed")), "Actual failed folder save was not observed");
+                ++finished;
+                const auto retry = actions.folder_menu(nullptr, target, folder_id, true);
+                require(retry.present && !retry.checked && retry.enabled,
+                        "Failed folder menu could not retry the same actual operation");
+            }
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return state && state->revision == initial_revision + offset + 1 && includes_target()
+                    && actions.host->property("folderMembershipFinished").toInt() == finished + 1;
+            }) && actions.host->property("folderMembershipAccepted").toBool(),
+                "Actual folder action did not durably include the unselected chat");
+            require(actions.store().selected_conversation_id() == "conv_alice_bob",
+                    "Folder membership action opened the unselected conversation");
+            const auto checked = actions.folder_menu(archive, target, folder_id, false);
+            require(checked.present && checked.checked && checked.enabled,
+                    "Accepted membership did not produce a checked removable actual menu row");
+            actions.select_folder(folder_id);
+            require(wait_for([&] { return actions.list_unread_mark(nullptr, target).has_value(); }),
+                    "Actual custom-folder tab did not include its accepted explicit member");
+            capture("runtime-folder-filtered");
+            if (archive) {
+                require(archive->grab().save(folder.filePath("runtime-folder-archive.png")),
+                        "Actual Archive folder membership frame capture failed");
+            }
+            actions.folder_menu(archive, target, folder_id, true);
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return state && state->revision == initial_revision + offset + 2 && !includes_target();
+            }), "Actual checked folder action did not remove its explicit member");
+            require(wait_for([&] { return !actions.list_unread_mark(nullptr, target).has_value(); }),
+                    "Actual folder view retained an excluded membership row");
+            actions.select_folder({});
+            actions.folder_menu(archive, target, folder_id, true);
+            require(wait_for([&] {
+                const auto state = actions.folder_state();
+                return state && state->revision == initial_revision + offset + 3 && includes_target();
+            }), "Actual folder menu did not preserve the final positive recovery fixture");
+            if (archive) {
+                actions.flag_menu(archive, target, "Unarchive chat");
+                require(wait_for([&] {
+                    return !conversation(alice->session()->store(), target.toStdString())->archived;
+                }), "Folder Archive cleanup did not restore its private conversation");
+                archive->close();
+                actions.focus();
+            }
+        }
+        const auto state = actions.folder_state();
+        const auto value = current();
+        require(state && value && read_marker(alice, target.toStdString()).empty()
+            && conversation(alice->session()->store(), target.toStdString())->messages.empty(),
+            "Folder-only operation fabricated private history or a read receipt");
+        QSaveFile proof(folder.filePath("runtime-folder-native.json"));
+        const auto bytes = QJsonDocument(QJsonObject{{"actor", "u_alice"}, {"folder_id", folder_id},
+            {"initial_revision", initial_revision}, {"final_revision", state->revision},
+            {"name", QString::fromStdString(value->name)}, {"included", strings(value->included)},
+            {"excluded", strings(value->excluded)}, {"private_read_marker", ""}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+                "Actual native folder proof was not saved");
+        activate(bob, "u_bob");
+        actions.select_peer("conv_alice_bob");
+        capture("runtime-after-" + scenario);
     }
     if (scenario.startsWith("unread-mark")) {
         const bool race = scenario == "unread-mark-race";

@@ -17,6 +17,7 @@
 #include "app_desktop/desktop_media_playback.h"
 #include "app_desktop/calls/call_membership_controller.h"
 #include "calls/call_history_groups.h"
+#include "folders/chat_folder_membership.h"
 #include "app_desktop/history/message_anchor_navigator.h"
 #include "app_desktop/tests/message_anchor_smoke.h"
 #include "app_desktop/tests/session_end_smoke.h"
@@ -340,6 +341,7 @@ std::unique_ptr<QMimeData> snapshot_native_clipboard() {
 using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
+namespace chat_folders = telegram_like::client::folders;
 namespace privacy = telegram_like::client::privacy;
 using telegram_like::client::app_desktop::ComposerField;
 using telegram_like::client::app_desktop::NativeTaggedTextEdit;
@@ -3303,7 +3305,13 @@ public:
     static bool applies(const QWidget* widget) {
         return qobject_cast<const QMenu*>(widget) && !widget->property("nativeWidgetMenu").toBool();
     }
+    static bool folder_membership_menu(const QWidget* widget) {
+        return widget && widget->property("nativeFolderMembershipMenu").toBool();
+    }
     static bool withIcons(const QWidget* widget) {
+        if (folder_membership_menu(widget)) {
+            return true;
+        }
         const auto* menu=qobject_cast<const QMenu*>(widget);
         // lib_ui's QMenu-wrapping PopupMenu uses defaultMenu and passes no
         // style::icon for standard editor actions. Ignore platform-supplied
@@ -3352,7 +3360,7 @@ public:
                 const QFontMetrics metrics(menuFont());
                 int width=(withIcons(widget) ? 54 : 17)+metrics.size(Qt::TextHideMnemonic,item->text.section('\t',0,0)).width()+17;
                 if(item->menuItemType==QStyleOptionMenuItem::SubMenu) width+=30;
-                else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=40;
+                else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=folder_membership_menu(widget) ? 24 : 40;
                 else if(item->text.contains('\t')) width+=6+metrics.horizontalAdvance(item->text.section('\t',1));
                 return QSize(std::max(1,std::clamp(width,156,300)-tabWidth+(widget->property("nativeReactionStrip").toBool() ? 60 : 0)),metrics.height()+(withIcons(widget) ? 16 : 15));
             }
@@ -3392,13 +3400,17 @@ public:
         const int left=withIcons(widget) ? 54 : 17;
         int reserve=17;
         if(item->menuItemType==QStyleOptionMenuItem::SubMenu) reserve=47;
-        else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) reserve=57;
+        else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) reserve=folder_membership_menu(widget) ? 41 : 57;
         else if(item->text.contains('\t')) reserve+=6+QFontMetrics(menuFont()).horizontalAdvance(item->text.section('\t',1));
         painter->setFont(menuFont()); painter->setPen(ink);
         const int available=std::max(0,item->rect.width()-left-reserve);
         painter->drawText(visual(QRect(item->rect.left()+left,item->rect.top()+8,available,item->rect.height()-8)),Qt::AlignLeading|Qt::AlignTop|Qt::TextHideMnemonic,painter->fontMetrics().elidedText(item->text.section('\t',0,0),Qt::ElideRight,available,Qt::TextHideMnemonic));
         const auto pollTimer=action ? action->property("nativePollTimerText").toString() : QString();
         if(!pollTimer.isEmpty()) { painter->save(); const auto bounds=visual(QRect(item->rect.left()+18,item->rect.top()+12,16,16)); QFont timerFont("Open Sans"); timerFont.setPixelSize(9); timerFont.setWeight(QFont::DemiBold); painter->setFont(timerFont); const auto timerInk=native_resolved_color("menuIconColor",native_settings_muted_ink()); painter->setPen(timerInk); painter->drawText(bounds,Qt::AlignCenter,pollTimer.left(2)); QPen pen(timerInk,1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin); painter->setPen(pen); painter->setBrush(Qt::NoBrush); painter->drawArc(bounds,90*16,180*16); painter->setClipRect(bounds-QMargins(bounds.width()/2,-1,-1,-1),Qt::IntersectClip); pen.setStyle(Qt::DotLine); painter->setPen(pen); painter->drawEllipse(bounds); painter->restore(); }
+        else if (folder_membership_menu(widget) && item->checked) {
+            const QRect check_rect = visual(QRect(item->rect.left() + 15, item->rect.top() + 5, 24, 24));
+            desktop_assets::native_icon("favorite_reaction_check", 24, ink).paint(painter, check_rect);
+        }
         else if(withIcons(widget) && !item->icon.isNull()) {
             const auto nativeKey=action ? action->property("nativeMenuIconKey").toString() : QString();
             const QRect iconRect=visual(QRect(item->rect.left()+15,item->rect.top()+5,24,24));
@@ -3409,6 +3421,11 @@ public:
             painter->save(); const QRect arrow=visual(QRect(item->rect.right()+1-30,item->rect.top()+(item->rect.height()-24)/2,24,24));
             if(item->direction==Qt::RightToLeft) { painter->translate(arrow.center().x()*2+1,0); painter->scale(-1,1); }
             desktop_assets::native_icon("menu_submenu_arrow",24,ink).paint(painter,arrow); painter->restore();
+        } else if (folder_membership_menu(widget) && item->checkType != QStyleOptionMenuItem::NotCheckable) {
+            const QRect folder_rect = visual(QRect(item->rect.right() + 1 - 35,
+                item->rect.top() + (item->rect.height() - 18) / 2, 18, 18));
+            desktop_assets::native_icon("folder", 18,
+                enabled ? native_settings_muted_ink() : ink).paint(painter, folder_rect);
         } else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) {
             const QRect toggle=visual(QRect(item->rect.right()+1-51,item->rect.top()+(item->rect.height()-20)/2,34,20));
             painter->save(); painter->translate(toggle.topLeft());
@@ -25030,6 +25047,28 @@ protected:
             && project_folders_generation_ == session_generation_;
     }
 
+    static backend::ChatFolder native_folder_payload(const QVariantMap& data) {
+        const auto strings = [](const QStringList& values) {
+            std::vector<std::string> result;
+            for (const auto& value : values) {
+                result.push_back(str(value));
+            }
+            return result;
+        };
+        backend::ChatFolder folder;
+        folder.id = str(data.value("id").toString());
+        folder.name = str(data.value("name").toString());
+        folder.categories = strings(data.value("all").toBool()
+            ? QStringList{"contacts", "non_contacts", "groups", "channels", "bots"}
+            : data.value("categories").toStringList());
+        folder.included = strings(data.value("included").toStringList());
+        folder.excluded = strings(data.value("excluded").toStringList());
+        folder.exclude_archived = data.value("exclude_archived", true).toBool();
+        folder.exclude_read = data.value("unread").toBool();
+        folder.exclude_muted = data.value("exclude_muted").toBool();
+        return folder;
+    }
+
     static QVariantMap native_folder_fields(const backend::ChatFolder& folder) {
         const auto strings = [](const std::vector<std::string>& values) {
             QStringList result;
@@ -25055,6 +25094,9 @@ protected:
             || (project_chat_folders_loaded() && result.revision < project_folders_->revision)) return false;
         project_folders_ = result;
         project_folders_generation_ = session_generation_;
+        if (local_desktop_locked_) {
+            return true;
+        }
         refresh_custom_folder_tabs();
         render_conversation_list();
         if (auto* folders = first_top_level("nativeFoldersModal")) {
@@ -25088,24 +25130,8 @@ protected:
 
     std::vector<backend::ChatFolder> project_chat_folder_payload(const QVariantList& items) const {
         std::vector<backend::ChatFolder> result;
-        const auto convert = [](const QStringList& values) {
-            std::vector<std::string> result;
-            for (const auto& value : values) result.push_back(str(value));
-            return result;
-        };
         for (const auto& item : items) {
-            const auto data = item.toMap();
-            backend::ChatFolder folder;
-            folder.id = str(data.value("id").toString());
-            folder.name = str(data.value("name").toString());
-            folder.categories = convert(data.value("all").toBool()
-                ? QStringList{"contacts", "non_contacts", "groups", "channels", "bots"}
-                : data.value("categories").toStringList());
-            folder.included = convert(data.value("included").toStringList());
-            folder.excluded = convert(data.value("excluded").toStringList());
-            folder.exclude_archived = data.value("exclude_archived", true).toBool();
-            folder.exclude_read = data.value("unread").toBool();
-            folder.exclude_muted = data.value("exclude_muted").toBool();
+            auto folder = native_folder_payload(item.toMap());
             if (project_folders_->revision == 0) {
                 const auto lost = [this](const auto& id) { return loaded_info_conversation(id) == nullptr; };
                 std::erase_if(folder.included, lost);
@@ -25187,16 +25213,183 @@ protected:
         return {}; // Unknown metadata is not an inferred contact or bot type.
     }
 
-    bool native_folder_contains(const QVariantMap& folder,const telegram_like::client::app_desktop::DesktopConversation& peer) const {
-        const auto id=qstr(peer.conversation_id);
-        if(folder.value("excluded").toStringList().contains(id)) return false;
-        if(folder.value("included").toStringList().contains(id)) return true;
-        const auto category=native_folder_peer_category(peer);
-        if(!folder.value("all").toBool() && (category.isEmpty() || !folder.value("categories").toStringList().contains(category))) return false;
-        if(folder.value("exclude_archived",true).toBool() && peer.archived) return false;
-        if(folder.value("unread",false).toBool() && peer.unread_count==0 && !peer.unread_mark) return false;
-        if(folder.value("exclude_muted",false).toBool() && (peer.muted_until_ms<0 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch())) return false;
-        return true;
+    chat_folders::FolderConversationState native_folder_conversation_state(
+            const desktop_ui::DesktopConversation& peer) const {
+        return {peer.conversation_id, str(native_folder_peer_category(peer)), peer.archived,
+            peer.unread_count > 0 || peer.unread_mark,
+            peer.muted_until_ms < 0 || peer.muted_until_ms > QDateTime::currentMSecsSinceEpoch()};
+    }
+
+    bool native_folder_contains(const QVariantMap& folder, const desktop_ui::DesktopConversation& peer) const {
+        return chat_folders::folder_contains_conversation(native_folder_payload(folder),
+            native_folder_conversation_state(peer), folder.value("all").toBool());
+    }
+
+    void run_chat_folder_membership_action(QVariantList fields, const QString& folder_id,
+            const std::string& conversation_id, bool include, long long revision,
+            const std::function<bool()>& owner_current, const std::function<bool()>& valid,
+            QPointer<DesktopWindow> source_view) {
+        if (!valid()) {
+            return;
+        }
+        const auto* peer = loaded_info_conversation(conversation_id);
+        if (!peer) {
+            return;
+        }
+        const auto state = native_folder_conversation_state(*peer);
+        bool found = false;
+        for (auto& item : fields) {
+            auto data = item.toMap();
+            if (data.value("id").toString() != folder_id) {
+                continue;
+            }
+            const auto changed = chat_folders::change_folder_membership(native_folder_payload(data),
+                state, include, data.value("all").toBool());
+            if (!changed) {
+                return;
+            }
+            const auto updated = native_folder_fields(*changed);
+            data["included"] = updated.value("included");
+            data["excluded"] = updated.value("excluded");
+            item = data;
+            found = true;
+            break;
+        }
+        if (!found) {
+            return;
+        }
+        if (!uses_project_account_provider()) {
+            if (!client_ || !desktop_ui::is_preview_backend(*client_)) {
+                return;
+            }
+            QSettings().setValue(native_folder_settings_key(), fields);
+            refresh_custom_folder_tabs();
+            render_conversation_list();
+            return;
+        }
+        std::vector<backend::ChatFolder> payload;
+        for (const auto& item : fields) {
+            payload.push_back(native_folder_payload(item.toMap()));
+        }
+        const auto owner = QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        std::thread([owner, provider, owner_current, valid, source_view, revision, payload = std::move(payload)] {
+            backend::ChatFoldersResult result;
+            try {
+                result = provider->set_chat_folders(revision, payload);
+            } catch (...) {
+                result.error_code = "transport_error";
+            }
+            QMetaObject::invokeMethod(qApp, [owner, owner_current, valid, source_view, result = std::move(result)] {
+                if (!owner) {
+                    return;
+                }
+                const auto finished = qScopeGuard([owner] {
+                    if (owner && owner->args_.ui_account_runtime_smoke) {
+                        owner->setProperty("folderMembershipFinished",
+                            owner->property("folderMembershipFinished").toInt() + 1);
+                    }
+                });
+                if (owner->args_.ui_account_runtime_smoke) {
+                    owner->setProperty("folderMembershipAccepted", result.ok);
+                    owner->setProperty("folderMembershipPresented", false);
+                    owner->setProperty("folderMembershipError", qstr(result.error_code));
+                }
+                if (!owner_current()) {
+                    return;
+                }
+                if (!result.ok) {
+                    if (result.error_code == "chat_folders_conflict") {
+                        owner->load_project_chat_folders();
+                    }
+                    if (!valid()) {
+                        return;
+                    }
+                    const auto message = result.error_message.empty()
+                        ? QString("Could not update this folder. Try again.") : qstr(result.error_message);
+                    (source_view ? source_view.data() : owner.data())->show_native_toast(message);
+                    return;
+                }
+                const bool presented = owner->apply_project_chat_folders(result);
+                if (owner->args_.ui_account_runtime_smoke) {
+                    owner->setProperty("folderMembershipPresented", presented && !owner->local_desktop_locked_);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void populate_conversation_folder_menu(QMenu* menu, const std::string& conversation_id) {
+        const QPointer<DesktopWindow> owner = account_owner_ ? account_owner_ : QPointer<DesktopWindow>(this);
+        const auto provider = client_;
+        if (!owner || !provider || owner->client_ != provider) {
+            return;
+        }
+        const bool project = owner->uses_project_account_provider();
+        if ((project && !owner->project_chat_folders_loaded())
+                || (!project && !desktop_ui::is_preview_backend(*provider))) {
+            return;
+        }
+        QVariantList fields;
+        if (project) {
+            for (const auto& folder : owner->project_folders_->folders) {
+                fields.push_back(native_folder_fields(folder));
+            }
+        } else {
+            fields = owner->native_chat_folders();
+        }
+        const auto* peer = owner->loaded_info_conversation(conversation_id);
+        if (fields.empty() || !peer) {
+            return;
+        }
+        const auto state = owner->native_folder_conversation_state(*peer);
+        const auto generation = owner->session_generation_;
+        const auto view_generation = session_generation_;
+        const auto actor = owner->store_.current_user_id();
+        const auto scope = owner->store_.account_scope();
+        const auto revision = project ? owner->project_folders_->revision : 0;
+        const QPointer<DesktopWindow> view(this);
+        const auto owner_current = [owner, provider, generation, actor, scope, conversation_id] {
+            return owner && !owner->shutting_down_ && owner->client_ == provider
+                && owner->session_generation_ == generation && owner->store_.current_user_id() == actor
+                && owner->store_.account_scope() == scope && owner->loaded_info_conversation(conversation_id);
+        };
+        const auto valid = [owner_current, owner, view, provider, view_generation, actor, scope] {
+            return owner_current() && view && view->isVisible() && !view->shutting_down_
+                && !owner->local_desktop_locked_ && !view->local_desktop_locked_
+                && view->client_ == provider && view->session_generation_ == view_generation
+                && view->store_.current_user_id() == actor && view->store_.account_scope() == scope;
+        };
+        auto* submenu = menu->addMenu(desktop_assets::native_icon("folder", 24, native_settings_muted_ink()),
+            "Add to folder");
+        submenu->setObjectName("conversationFolderMenu");
+        submenu->setProperty("nativeFolderMembershipMenu", true);
+        configure_telegram_menu(submenu);
+        for (const auto& item : fields) {
+            const auto data = item.toMap();
+            const auto folder = native_folder_payload(data);
+            const bool all = data.value("all").toBool();
+            const bool checked = chat_folders::folder_contains_conversation(folder, state, all);
+            auto* action = submenu->addAction(QString(qstr(folder.name)).replace('&', "&&"));
+            action->setCheckable(true);
+            action->setChecked(checked);
+            action->setProperty("folderId", qstr(folder.id));
+            const auto explicit_peer = [&](const auto& ids) {
+                return std::find(ids.begin(), ids.end(), conversation_id) != ids.end();
+            };
+            const bool known = !state.category.empty() || all || folder.categories.empty()
+                || explicit_peer(folder.included) || explicit_peer(folder.excluded);
+            action->setEnabled(known && (!checked || chat_folders::can_remove_from_folder(folder, state, all)));
+            if (!known) {
+                action->setToolTip("Folder membership is unavailable for this chat.");
+            }
+            QObject::connect(action, &QAction::triggered, submenu,
+                [owner, view, owner_current, valid, fields, id = qstr(folder.id), conversation_id, checked, revision] {
+                    if (valid()) {
+                        owner->run_chat_folder_membership_action(fields, id, conversation_id,
+                            !checked, revision, owner_current, valid, view);
+                    }
+                });
+        }
     }
 
     void show_native_folder_chats(const QString& title,const QStringList& initial,const QStringList& initialTypes,bool excluding,std::function<void(QStringList,QStringList)> apply) {
@@ -43570,6 +43763,112 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     window->show_archive_context_menu(window->conversations_, QPoint(20, 20), false);
                 });
             };
+            actions.folder_state = [this]() -> std::optional<backend::ChatFoldersResult> {
+                if (!project_chat_folders_loaded()) {
+                    return std::nullopt;
+                }
+                return project_folders_;
+            };
+            actions.select_folder = [this](QString id) {
+                if (id.isEmpty() && sidebar_all_tab_) {
+                    sidebar_folders_scroll_->ensureWidgetVisible(sidebar_all_tab_);
+                    sidebar_all_tab_->click();
+                    return;
+                }
+                for (const auto& button : native_folder_buttons_) {
+                    if (button && button->property("nativeFolderId").toString() == id) {
+                        sidebar_folders_scroll_->ensureWidgetVisible(button);
+                        button->click();
+                        return;
+                    }
+                }
+                throw std::runtime_error("Actual requested folder tab is unavailable");
+            };
+            actions.folder_menu = [this](QWidget* target, QString peer, QString folder_id, bool trigger) {
+                auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
+                if (!window) {
+                    throw std::runtime_error("Owned folder menu window is unavailable");
+                }
+                bool visible_peer = false;
+                for (int row = 0; row < window->conversations_->count(); ++row) {
+                    const auto* item = window->conversations_->item(row);
+                    if (item->data(Qt::UserRole).toString() == peer) {
+                        visible_peer = true;
+                        break;
+                    }
+                }
+                if (!visible_peer) {
+                    throw std::runtime_error("Actual requested folder menu row is not visible");
+                }
+                const QPointer<DesktopWindow> guard(window);
+                const auto observed = std::make_shared<desktop_ui::FolderMembershipMenuState>();
+                const auto activated = std::make_shared<bool>(false);
+                QTimer timeout;
+                timeout.setSingleShot(true);
+                QObject::connect(&timeout, &QTimer::timeout, window, [guard] {
+                    if (guard) {
+                        if (auto* menu = guard->findChild<QMenu*>("conversationQuickMenu")) {
+                            menu->close();
+                        }
+                    }
+                });
+                QTimer::singleShot(0, window, [guard, folder_id, trigger, observed, activated] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!guard || !menu || menu->parentWidget() != guard
+                            || menu->objectName() != "conversationQuickMenu") {
+                        return;
+                    }
+                    const QPointer<QMenu> parent(menu);
+                    const QPointer<QMenu> submenu(menu->findChild<QMenu*>("conversationFolderMenu"));
+                    QPointer<QAction> found;
+                    if (submenu) {
+                        for (auto* action : submenu->actions()) {
+                            if (action->property("folderId").toString() == folder_id) {
+                                found = action;
+                                break;
+                            }
+                        }
+                    }
+                    if (found) {
+                        *observed = {true, found->isChecked(), found->isEnabled()};
+                        menu->setActiveAction(submenu->menuAction());
+                        submenu->popup(menu->mapToGlobal(QPoint(menu->width() - 2,
+                            menu->actionGeometry(submenu->menuAction()).top())));
+                        qApp->processEvents();
+                        if (!guard || !parent || !submenu || !found) {
+                            return;
+                        }
+                        const auto capture_owner = guard->account_owner_ ? guard->account_owner_ : guard;
+                        const auto count = capture_owner->property("folderMenuCaptureCount").toInt() + 1;
+                        capture_owner->setProperty("folderMenuCaptureCount", count);
+                        const QDir folder(qstr(guard->args_.smoke_save_dir));
+                        if (!submenu->grab().save(folder.filePath(QString("runtime-folder-menu-%1.png").arg(count)))
+                                || !parent->grab().save(folder.filePath(QString("runtime-folder-parent-%1.png").arg(count)))) {
+                            submenu->close();
+                            parent->close();
+                            return;
+                        }
+                    }
+                    if (submenu) {
+                        submenu->close();
+                    }
+                    if (parent) {
+                        parent->close();
+                    }
+                    if (trigger && found && found->isEnabled()) {
+                        *activated = true;
+                        found->trigger();
+                    }
+                });
+                timeout.start(1500);
+                window->show_conversation_quick_menu(str(peer),
+                    window->conversations_->viewport()->mapToGlobal(QPoint(20, 20)));
+                timeout.stop();
+                if (trigger && !*activated) {
+                    throw std::runtime_error("Actual folder membership action was not activated");
+                }
+                return *observed;
+            };
             actions.select_peer = [this](QString peer) {
                 store_.set_selected_conversation(str(peer));
                 conversation_->setText(peer);
@@ -43618,6 +43917,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 desktop_ui::clear_local_passcode_key(setup->key);
                 local_passcode_enabled_ = true;
                 lock_local_desktop();
+            };
+            actions.unlock_fixture = [this] {
+                auto* page = local_lock_page_.data();
+                auto* field = page ? page->findChild<QLineEdit*>("localUnlockPasscode") : nullptr;
+                auto* submit = page ? page->findChild<QPushButton*>("localUnlockSubmit") : nullptr;
+                if (!field || !submit || !submit->isEnabled()) {
+                    throw std::runtime_error("Actual owned passcode unlock form is unavailable");
+                }
+                field->setText("Owned-runtime-154");
+                submit->click();
             };
             actions.cached = [this](const std::string& uid) -> std::optional<telegram_like::client::chat::ChatStore> {
                 if (!account_runtimes_ || local_desktop_locked_) {
@@ -57287,13 +57596,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                muted_until_ms == 0 ? -1 : 0);
                        });
         menu.addSeparator();
-        auto* folder_menu = menu.addMenu(line_icon("folder", 22, QColor("#7d8790")), "Show in folder");
-        folder_menu->setObjectName("conversationFolderRouteMenu");
-        configure_telegram_menu(folder_menu);
-        folder_menu->addAction("All", [this] { set_sidebar_folder(SidebarFolder::All); });
-        folder_menu->addAction("Unread", [this] { set_sidebar_folder(SidebarFolder::Unread); });
-        folder_menu->addAction("Pinned", [this] { set_sidebar_folder(SidebarFolder::Pinned); });
-        folder_menu->addAction("Archived", [this] { set_sidebar_folder(SidebarFolder::Archived); });
+        populate_conversation_folder_menu(&menu, conversation_id);
         auto* read_action = menu.addAction(
             line_icon(unread_count > 0 || unread_mark ? "read" : "unread", 22, QColor("#7d8790")),
             unread_count > 0 || unread_mark ? "Mark as read" : "Mark as unread",

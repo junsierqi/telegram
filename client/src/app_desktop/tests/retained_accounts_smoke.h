@@ -10,6 +10,12 @@ class QWidget;
 class QDialog;
 namespace telegram_like::client::app_desktop {
 class BubbleListView;
+struct FolderMembershipMenuState {
+    bool present = false;
+    bool checked = false;
+    bool enabled = false;
+};
+
 struct RetainedAccountsSmokeActions {
     QWidget* host = nullptr;
     QString evidence;
@@ -18,6 +24,7 @@ struct RetainedAccountsSmokeActions {
     std::function<void()> open_add_account;
     std::function<void()> open_settings;
     std::function<void()> lock_fixture;
+    std::function<void()> unlock_fixture;
     std::function<void()> focus;
     std::function<void()> leave_scheduled;
     std::function<QWidget*(QString)> open_archive_peer;
@@ -38,6 +45,9 @@ struct RetainedAccountsSmokeActions {
     std::function<int()> unread_folder_count;
     std::function<void(QWidget*, QString)> open_peer;
     std::function<void(QWidget*)> read_archive;
+    std::function<std::optional<backend::ChatFoldersResult>()> folder_state;
+    std::function<FolderMembershipMenuState(QWidget*, QString, QString, bool)> folder_menu;
+    std::function<void(QString)> select_folder;
     std::function<std::shared_ptr<AccountRuntime>(const std::string&)> runtime;
     std::function<const chat::ChatStore&()> store;
     std::function<void(QString)> select_peer;

@@ -306,3 +306,17 @@ healthy retry. The original two-storage failures remain recorded separately.
 No desktop presentation changed. Genuine custom-folder membership in the chat-list
 menu, its remaining conditional actions and full-page parity still require their
 own UI/Core/service acceptance; native mobile and Wallet remain later stages.
+
+## Chat-list folder membership integration
+
+The chat-list `Add to folder` action reuses the existing private revisioned folder
+API and its guarded durable transaction. Shared Qt-free rules compute a copied
+membership intent, while Python retains permission, limits and persistence.
+Main/Archive use the owning account's canonical loaded folder metadata; request
+failure/conflict and old replies do not silently overwrite accepted or foreign
+state. The exact field/legacy/unknown-metadata and native acceptance boundaries
+are recorded in [chat-folder membership](../development/chat-folders.md).
+
+This node does not complete every conditional chat-list/header/profile menu or
+whole service/provider parity. Native mobile shares the service in stage three;
+Wallet remains stage four. External PostgreSQL and hosted CI need their own proof.

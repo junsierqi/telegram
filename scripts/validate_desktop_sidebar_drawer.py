@@ -81,9 +81,10 @@ def main() -> int:
     require(re.search(r'setObjectName\([^;\n]*"drawerArchiveContextMenu"\s*:\s*"archiveListContextMenu"', main_cpp),
             "archive locations must offer separate context menus")
     scale_recovery = main_cpp.partition("bool restart_with_default_scale(")[2].partition("\n    }")[0]
-    require(re.search(r"prefs\.setValue\(scaleKey,\s*100\)", scale_recovery)
-            or 'prefs.setValue(QStringLiteral("appearance/interface_scale"), 100)' in main_cpp,
-            "the drawer must restore the default scale")
+    require("return apply_interface_scale_settings({true, 100}, true);" in scale_recovery
+            and "settings.setValue(mode_key, selection.automatic);" in main_cpp
+            and "settings.setValue(scale_key, percent);" in main_cpp,
+            "the drawer must delegate automatic/default scale to the persistent scale operation")
     print("[ok ] drawer routes account/profile/archive/night behavior")
 
     print("[scenario] conversation flags round-trip through protocol/client/store/cache")

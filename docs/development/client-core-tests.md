@@ -45,3 +45,26 @@ Local checks verify current source and an isolated full-index candidate. They do
 not establish successful hosted GitHub/Linux execution, full desktop visual
 acceptance, PostgreSQL deployment, native mobile functionality or Wallet. These
 remain separately recorded acceptance surfaces.
+
+## Chat-folder membership rules
+
+`folders/chat_folder_membership` is part of static Qt-free `client_core` and uses
+the existing folder model. `chat_folder_membership_test` checks explicit/excluded
+priority, rule-based add/remove, read/archive/mute filters, final distinct member,
+unknown metadata, explicit local legacy all and immutable intent snapshots.
+
+```powershell
+cmake --build build-core-checks --config Release --target chat_folder_membership_test
+& .\build-core-checks\client\src\core\Release\chat_folder_membership_test.exe
+```
+
+```sh
+cmake --build build-core-checks --target chat_folder_membership_test
+./build-core-checks/client/src/core/chat_folder_membership_test
+```
+
+The existing Linux portable and Windows jobs also build and run this target.
+These commands use the root build configured above; a standalone `-S client/core`
+build exposes the same target directly under its own build output directory.
+Pure rule checks grant no account permission and do not replace real native menu,
+typed SDK, service/private durability and restart checks in [chat folders](chat-folders.md).
