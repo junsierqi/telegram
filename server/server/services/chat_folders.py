@@ -23,7 +23,8 @@ class ChatFoldersService:
     def update(self, user_id: str, revision: int, proposed: list[dict]) -> tuple[ChatFoldersResponsePayload, bool]:
         if type(revision) is not int or revision < 0 or not isinstance(proposed, list) or len(proposed) > 30:
             raise self._invalid("Choose a valid list of chat folders.")
-        with self._state.account_settings_lock:
+        # Competing whole-state saves must wait until this update commits or rolls back.
+        with self._state.account_settings_lock, self._state.persistence_guard():
             previous = self._state.account_settings.get(user_id)
             settings = dict(previous or {})
             current = self._view(user_id, settings)

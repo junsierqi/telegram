@@ -288,3 +288,21 @@ leave the new operation disabled. The real Qt/Core/TCP/JSON/SQLite workflows and
 their boundaries are described in [manual unread reminders](../development/manual-unread.md).
 Targeted checks do not establish complete desktop/service/provider parity,
 inactive OS notices/calls, native mobile clients or Wallet.
+
+## Folder update publication isolation
+
+Folder updates acquire the existing account-settings lock before the reentrant
+persistence guard, and hold both from before staging through commit or rollback.
+A competing whole-state save therefore cannot publish a folder revision that
+the owning failed operation later restores in memory. Existing folder revisions,
+no-op behavior, participant checks, private fanout and other account settings keep
+their existing contracts; this is not a general service transaction migration.
+
+`scripts/validate_chat_folders.py` covers real TCP privacy/conflicts/no-op and
+JSON/SQLite reload. Its failed-publication regression uses an actual failed
+nonblocking lock acquisition, two worker completions, an interrupted save,
+unchanged memory/durable revisions and unrelated settings, followed by a durable
+healthy retry. The original two-storage failures remain recorded separately.
+No desktop presentation changed. Genuine custom-folder membership in the chat-list
+menu, its remaining conditional actions and full-page parity still require their
+own UI/Core/service acceptance; native mobile and Wallet remain later stages.
