@@ -7,9 +7,7 @@ productized settings entry points for Advanced capabilities.
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
-
 
 REPO = Path(__file__).resolve().parent.parent
 MAIN = REPO / "client" / "src" / "app_desktop" / "main.cpp"
@@ -151,10 +149,14 @@ def main() -> int:
         'attachment_drop_allowed()',
         'zone->containsDrop(zone->mapFrom(this,event->position().toPoint()))',
         'send_voice_attachment()',
-        'client->send_message(conversation,text,silent,scheduled_at_ms)',
         'get_int(',
     ):
         require(token in main_cpp, f"missing composer/drop token: {token}")
+    require(
+        "client->send_message(conversation,text,silent,scheduled_at_ms)"
+        in re.sub(r"\s+", "", main_cpp),
+        "missing legacy composer send invocation",
+    )
     require('Queued %1 dropped file%2' not in main_cpp,
             'dragging must prepare confirmation, not claim a queued upload')
     print("[ok ] composer reply strip, send menu and drag overlay are wired")
