@@ -7,6 +7,7 @@
 #include "transport/poll_codec.h"
 #include "transport/checklist_codec.h"
 #include "transport/json_value.h"
+#include "transport/conversation_unread_state.h"
 #include "transport/document_media_codec.h"
 #include "transport/schedule_codec.h"
 
@@ -141,7 +142,7 @@ std::optional<std::map<std::string, std::string>> read_user_display_names(const 
     return result;
 }
 
-std::optional<int> read_user_names_version(const JsonObject& fields, std::string_view key) {
+std::optional<int> read_nonnegative_version(const JsonObject& fields, std::string_view key) {
     const auto* value = find_member(fields, key);
     if (!value) {
         return 0;
@@ -470,6 +471,8 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.read_markers = source.read_markers;
         conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, source.unread_count.value_or(0)));
         conversation.sync_version = source.version;
+        // A fresh full bootstrap is authoritative over cached watermarks.
+        conversation.unread_state_version = (std::max)(0, source.version);
         conversation.history_next_before_message_id = source.next_before_message_id;
         conversation.history_has_more = source.has_more;
         conversation.pinned = source.pinned;
@@ -510,6 +513,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
     }
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
+        const auto previous_unread = capture_unread_state(conversation);
         const auto pending = source.full_snapshot
             ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
         if (source.full_snapshot) {
@@ -550,6 +554,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         }
         if (source.unread_count) {
             conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, *source.unread_count));
+            conversation.unread_state_version = (std::max)(0, source.version);
         }
         for (const auto& change : source.changes) {
             if (change.kind == "message_edited") {
@@ -577,6 +582,10 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                 conversation.sync_version = change.version;
             }
         }
+        if (!source.unread_count || source.version < previous_unread.version) {
+            conversation.unread_state_version = previous_unread.version;
+            apply_unread_state(previous_unread);
+        }
         append_local_pending(conversation, pending, account_data().deleted_message_ids);
     }
     if (selected_conversation_id_.empty() && !account_data().conversations.empty()) {
@@ -595,6 +604,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
 void ChatStore::apply_history_page(const backend::SyncResult& sync) {
     for (const auto& source : sync.conversations) {
         auto& conversation = ensure_conversation(source.conversation_id);
+        const auto previous_unread = capture_unread_state(conversation);
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
         conversation.roles = source.roles;
@@ -629,6 +639,14 @@ void ChatStore::apply_history_page(const backend::SyncResult& sync) {
         }
         if (conversation.last_message_id.empty() && !conversation.messages.empty()) {
             conversation.last_message_id = conversation.messages.back().message_id;
+        }
+        if (source.unread_count && source.version >= previous_unread.version) {
+            auto state = capture_unread_state(conversation);
+            state.version = (std::max)(0, source.version);
+            state.unread_count = (std::max)(0LL, *source.unread_count);
+            apply_unread_state(state);
+        } else {
+            apply_unread_state(previous_unread);
         }
     }
 }
@@ -880,7 +898,81 @@ void ChatStore::fail_pending_message(const std::string& conversation_id,
     message->delivery_error = error;
 }
 
+backend::ConversationUnreadState ChatStore::capture_unread_state(const Conversation& conversation) const {
+    backend::ConversationUnreadState result;
+    result.conversation_id = conversation.conversation_id;
+    result.user_id = account_data().current_user_id;
+    result.unread_count = static_cast<long long>((std::min)(
+        static_cast<std::uint64_t>(conversation.unread_count),
+        static_cast<std::uint64_t>((std::numeric_limits<long long>::max)())));
+    result.version = conversation.unread_state_version;
+    for (const auto& marker : conversation.read_markers) {
+        if (marker.user_id == result.user_id) {
+            result.last_read_message_id = marker.last_read_message_id;
+            break;
+        }
+    }
+    return result;
+}
+
+bool ChatStore::apply_unread_state(const backend::ConversationUnreadState& state) {
+    if (state.user_id.empty() || state.user_id != account_data().current_user_id
+            || state.conversation_id.empty() || state.unread_count < 0 || state.version < 0) {
+        return false;
+    }
+    auto& peers = account_data().conversations;
+    const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+        return peer.conversation_id == state.conversation_id;
+    });
+    if (found == peers.end() || state.version < found->unread_state_version) {
+        return false;
+    }
+    found->unread_count = static_cast<std::size_t>((std::min)(
+        static_cast<std::uint64_t>(state.unread_count),
+        static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)())));
+    found->unread_state_version = state.version;
+    std::erase_if(found->read_markers, [&](const auto& marker) { return marker.user_id == state.user_id; });
+    if (!state.last_read_message_id.empty()) {
+        found->read_markers.push_back({state.user_id, state.last_read_message_id});
+    }
+    if (selected_read_active_ && selected_conversation_id_ == state.conversation_id) {
+        found->unread_count = 0;
+    }
+    return true;
+}
+
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    std::optional<backend::ConversationUnreadState> state;
+    std::optional<backend::ConversationUnreadState> previous;
+    JsonValue root;
+    if (JsonParser(envelope_json).parse(root) && root.is_object()) {
+        state = transport::parse_conversation_unread_state(*root.as_object());
+        if (state && (state->user_id != account_data().current_user_id
+                || state->conversation_id != extract_payload_string(envelope_json, "conversation_id"))) {
+            state.reset();
+        }
+        if (state) {
+            for (const auto& peer : account_data().conversations) {
+                if (peer.conversation_id == state->conversation_id) {
+                    previous = capture_unread_state(peer);
+                    break;
+                }
+            }
+        }
+    }
+    apply_push_payload(type, envelope_json);
+    if (state) {
+        if (previous && state->version < previous->version) {
+            // Its body may be newly loaded, but its unread effect is already
+            // covered by the newer authoritative count. Do not count it twice.
+            apply_unread_state(*previous);
+        } else {
+            apply_unread_state(*state);
+        }
+    }
+}
+
+void ChatStore::apply_push_payload(const std::string& type, const std::string& envelope_json) {
     JsonValue envelope_value;
     if (!JsonParser(envelope_json).parse(envelope_value) ||
         !transport::valid_schedule_repeat_metadata(envelope_value)) {
@@ -1083,7 +1175,7 @@ void ChatStore::apply_push(const std::string& type, const std::string& envelope_
         const std::string peer_kind = string_or_empty(*payload->as_object(), "peer_kind");
         if (!peer_kind.empty()) conversation.peer_kind = peer_kind;
         const auto& fields = *payload->as_object();
-        if (const auto version = read_user_names_version(fields, "version")) {
+        if (const auto version = read_nonnegative_version(fields, "version")) {
             // A names-only push cannot acknowledge unrelated missed changes.
             merge_user_display_names(conversation, read_user_display_names(fields), *version);
         }
@@ -1333,6 +1425,7 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         out << ",\"title\":";
         write_string(out, conversation.title);
         out << ",\"unread_count\":" << conversation.unread_count;
+        out << ",\"unread_state_version\":" << conversation.unread_state_version;
         out << ",\"last_message_id\":";
         write_string(out, conversation.last_message_id);
         out << ",\"sync_version\":" << conversation.sync_version;
@@ -1555,10 +1648,20 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             conversation.unread_count = extract_size(conv_object, "unread_count");
             conversation.last_message_id = string_or_empty(conv_object, "last_message_id");
             conversation.sync_version = static_cast<int>(extract_size(conv_object, "sync_version"));
+            if (find_member(conv_object, "unread_state_version")) {
+                const auto version = read_nonnegative_version(conv_object, "unread_state_version");
+                if (!version) {
+                    if (error) {
+                        *error = "Invalid cached unread state version";
+                    }
+                    return false;
+                }
+                conversation.unread_state_version = *version;
+            }
             conversation.history_next_before_message_id =
                 string_or_empty(conv_object, "history_next_before_message_id");
             conversation.history_has_more = extract_bool(conv_object, "history_has_more");
-            if (const auto version = read_user_names_version(conv_object, "user_names_version")) {
+            if (const auto version = read_nonnegative_version(conv_object, "user_names_version")) {
                 merge_user_display_names(conversation, read_user_display_names(conv_object), *version);
             }
             conversation.pinned = extract_bool(conv_object, "pinned");

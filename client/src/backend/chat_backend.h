@@ -218,6 +218,14 @@ public:
     }
     virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
+    virtual ConversationReadResult mark_read_with_state(
+            const std::string& conversation_id, const std::string& message_id) {
+        ConversationReadResult result;
+        static_cast<AckResult&>(result) = mark_read(conversation_id, message_id);
+        result.conversation_id = conversation_id;
+        result.last_read_message_id = message_id;
+        return result;
+    }
     virtual AckResult send_typing_pulse(const std::string& conversation_id, bool is_typing) = 0;
     virtual MessageResult edit_message(const std::string& conversation_id, const std::string& message_id, const std::string& new_text) = 0;
     virtual MessageResult edit_formatted_message(const std::string&, const std::string&, const std::string&,

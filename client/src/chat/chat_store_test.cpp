@@ -1,4 +1,5 @@
 #include "chat/chat_store.h"
+#include "transport/conversation_unread_state.h"
 
 #include <algorithm>
 #include <iostream>
@@ -250,9 +251,118 @@ void verify_pending_cache_recovery(const std::string& path) {
 }
 
 }
+void verify_authoritative_unread_state() {
+    chat::ChatStore store;
+    store.set_account_scope("unread-owned");
+    store.set_current_user("alice");
+    store.set_selected_read_active(false);
+    backend::SyncResult initial;
+    initial.ok = true;
+    backend::SyncedConversation source;
+    source.conversation_id = "unread-room";
+    source.participant_user_ids = {"alice", "blake"};
+    source.unread_count = 2;
+    source.version = 1;
+    backend::SyncedMessage first;
+    first.message_id = "opaque-first";
+    first.sender_user_id = "blake";
+    first.text = "First unread";
+    auto second = first;
+    second.message_id = "opaque-second";
+    source.messages = {first, second};
+    initial.conversations = {source};
+    store.apply_sync(initial);
+    const auto current = [&]() -> const chat::Conversation& { return store.conversation_view().front(); };
+    backend::ConversationUnreadState state{"unread-room", "alice", 1, 5, "opaque-first"};
+    require(store.apply_unread_state(state) && current().unread_count == 1
+                && current().sync_version == 1 && current().unread_state_version == 5,
+            "Authoritative unread state lost partial unread or acknowledged missed changes");
+    const std::string incoming = R"({"payload":{"conversation_id":"unread-room","message_id":"opaque-third","sender_user_id":"blake","text":"Later unread"},"unread_state":{"conversation_id":"unread-room","user_id":"alice","unread_count":2,"version":6,"last_read_message_id":"opaque-first"}})";
+    store.apply_push("message_deliver", incoming);
+    require(current().unread_count == 2 && current().unread_state_version == 6,
+            "Newer incoming state did not include the new message once");
+    require(!store.apply_unread_state(state) && current().unread_count == 2,
+            "Delayed older read acknowledgement cleared a newer unread message");
+    store.apply_push("message_read_update", R"({"payload":{"conversation_id":"unread-room","reader_user_id":"alice","last_read_message_id":"older-marker"},"unread_state":{"conversation_id":"unread-room","user_id":"alice","unread_count":0,"version":4,"last_read_message_id":"older-marker"}})");
+    require(current().unread_count == 2 && current().read_markers.front().last_read_message_id == "opaque-first",
+            "Old own receipt downgraded the marker or unread count");
+    store.apply_push("message_deliver", R"({"payload":{"conversation_id":"unread-room","message_id":"late-unloaded-body","sender_user_id":"blake","text":"Already counted"},"unread_state":{"conversation_id":"unread-room","user_id":"alice","unread_count":1,"version":3,"last_read_message_id":""}})");
+    require(current().unread_count == 2 && current().messages.size() == 4,
+            "An old newly loaded body was counted again after a newer authoritative state");
+    state = {"unread-room", "alice", 1, 7, "marker-outside-loaded-history"};
+    require(store.apply_unread_state(state) && current().unread_count == 1,
+            "Unknown local history was guessed instead of using the authoritative count");
+    store.apply_push("message_deliver", incoming);
+    require(current().unread_count == 1 && current().unread_state_version == 7,
+            "Duplicate older delivery replaced the newer unread state");
+    auto foreign = state;
+    foreign.user_id = "blake";
+    foreign.unread_count = 99;
+    require(!store.apply_unread_state(foreign), "Foreign actor unread state was accepted");
+    foreign = state;
+    foreign.conversation_id = "unknown-room";
+    require(!store.apply_unread_state(foreign) && store.conversation_view().size() == 1,
+            "Unread metadata created an unknown account conversation");
+    foreign = state;
+    foreign.unread_count = -1;
+    require(!store.apply_unread_state(foreign), "Negative unread state was accepted");
+    backend::SyncResult older;
+    older.ok = true;
+    older.full_snapshot = false;
+    source.full_snapshot = false;
+    source.unread_count = 0;
+    source.version = 4;
+    source.read_markers = {{"alice", "older-marker"}};
+    older.conversations = {source};
+    store.apply_incremental_sync(older);
+    require(current().unread_count == 1 && current().unread_state_version == 7
+                && current().read_markers.front().last_read_message_id == "marker-outside-loaded-history"
+                && current().sync_version == 4,
+            "Older incremental state overwrote live unread or corrupted the missed-change cursor");
+    std::stringstream cache;
+    std::string error;
+    require(store.save_to_stream(cache, &error), "Unread cache encode failed");
+    chat::ChatStore restored;
+    restored.set_account_scope("unread-owned");
+    restored.set_current_user("alice");
+    restored.set_selected_read_active(false);
+    require(restored.load_from_stream(cache, &error)
+                && restored.conversation_view().front().unread_state_version == 7
+                && !restored.apply_unread_state({"unread-room", "alice", 0, 6, "opaque-second"}),
+            "Cache lost the unread watermark or accepted an old replay");
+    auto legacy = cache.str();
+    const auto field = legacy.find(",\"unread_state_version\":7");
+    require(field != std::string::npos, "Unread version absent from cache");
+    legacy.erase(field, std::string(",\"unread_state_version\":7").size());
+    std::stringstream legacy_stream(legacy);
+    chat::ChatStore legacy_loaded;
+    legacy_loaded.set_account_scope("unread-owned");
+    legacy_loaded.set_current_user("alice");
+    require(legacy_loaded.load_from_stream(legacy_stream, &error)
+                && legacy_loaded.conversation_view().front().unread_state_version == 0,
+            "Legacy cache without unread state version was rejected");
+    source.version = 2;
+    source.unread_count = 0;
+    initial.conversations = {source};
+    restored.apply_sync(initial);
+    require(restored.conversation_view().front().unread_count == 0
+                && restored.conversation_view().front().unread_state_version == 2,
+            "A cached watermark overruled a fresh authoritative full bootstrap");
+    for (const auto& count : {"true", "-1", "1.5", "\"1\"", "9007199254740992"}) {
+        const std::string encoded = "{\"unread_state\":{\"conversation_id\":\"unread-room\",\"user_id\":\"alice\",\"unread_count\":"
+            + std::string(count) + ",\"version\":8,\"last_read_message_id\":\"\"}}";
+        telegram_like::client::transport::JsonValue parsed;
+        require(telegram_like::client::transport::JsonParser(encoded).parse(parsed)
+                    && !telegram_like::client::transport::parse_conversation_unread_state(*parsed.as_object()),
+                "Malformed typed unread metadata was accepted");
+    }
+    std::cout << "[ok] authoritative unread ordering/partial/unknown history/duplicate/cache/legacy/owner/parser boundaries\n";
+}
+
 int main(int argc,char** argv){
     try{
         require(argc==2,"Expected isolated cache path");
+        verify_authoritative_unread_state();
         verify_pending_full_sync();
         verify_pending_cache_recovery(std::string(argv[1]) + ".pending");
         {

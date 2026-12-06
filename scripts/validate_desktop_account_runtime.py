@@ -30,7 +30,7 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "logout", "inactive-revoke",
+    parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -60,10 +60,24 @@ def main() -> int:
     rejected_duplicate_credential = ""
     stopped = threading.Event()
     remote_failures: list[str] = []
+    original_read_target = ""
+    release_read_reply = threading.Event()
+    fixture_credentials: set[str] = set()
 
     def observed(message: dict, **options) -> dict:
-        nonlocal desktop_alice_device, rejected_duplicate_credential
+        nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
         response = dispatch(message, **options)
+        if (message.get("type") == "message_send"
+                and message.get("payload", {}).get("text") == "Runtime native Bob message"
+                and response.get("type") == "message_deliver"):
+            original_read_target = response["payload"]["message_id"]
+        if (args.case == "read-race" and phase == "prepare"
+                and message.get("type") == "message_read" and message.get("actor_user_id") == "u_alice"
+                and (root / "runtime-read-arm").exists()
+                and not (root / "runtime-read-reply-held").exists()):
+            assert response["type"] == "message_read_update" and response["unread_state"]["unread_count"] == 0
+            (root / "runtime-read-reply-held").write_text("ready", encoding="utf-8")
+            assert release_read_reply.wait(2.5), "Newer delivery did not release the original read response"
         if (args.case in ("cancel-switch", "cancel-switch-queued") and message.get("type") == "profile_get_request"
                 and message.get("actor_user_id") == "u_alice"
                 and (root / "runtime-cancel-arm").exists()
@@ -146,6 +160,43 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case in ("remote-read", "read-race"):
+                try:
+                    marker = "runtime-other-read-arm" if args.case == "remote-read" else "runtime-read-reply-held"
+                    deadline = time.monotonic() + 90
+                    while not (root / marker).exists() or not original_read_target:
+                        if stopped.wait(.005):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native owned read readiness missing")
+                    with Peer(server.server_address) as controller:
+                        controller.login("alice" if args.case == "remote-read" else "bob")
+                        assert controller.credential not in desktop_credentials.values()
+                        fixture_credentials.add(controller.credential)
+                        response = controller.request(MessageType.MESSAGE_READ, {
+                            "conversation_id": "conv_alice_bob", "message_id": original_read_target,
+                        })
+                        assert response["type"] == "message_read_update"
+                        assert response["unread_state"]["unread_count"] == 0
+                        if args.case == "read-race":
+                            sent = controller.request(MessageType.MESSAGE_SEND, {
+                                "conversation_id": "conv_alice_bob", "text": "Runtime unread after read request",
+                            })
+                            assert sent["type"] == "message_deliver"
+                            deadline = time.monotonic() + 2
+                            while not (root / "runtime-read-newer-checked").exists():
+                                if stopped.wait(.005):
+                                    return
+                                if time.monotonic() > deadline:
+                                    raise TimeoutError("Native did not observe the newer real unread")
+                        ended = controller.request(MessageType.SESSION_END_REQUEST, {})
+                        assert ended["type"] == "session_end_response"
+                    (root / "runtime-other-read-done").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                finally:
+                    release_read_reply.set()
+                return
             if args.case not in ("inactive-revoke", "inactive-delete", "locked-revoke"):
                 return
             try:
@@ -193,10 +244,10 @@ def main() -> int:
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
                 if phase == "prepare":
-                    expected_logins = 3 if args.case in ("inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive") else 2
+                    expected_logins = 3 if args.case in ("inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race") else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
-                    secrets = ("alice_pw", "bob_pw", *desktop_credentials.values())
+                    secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
                     if rejected_duplicate_credential:
                         secrets += (rejected_duplicate_credential,)
                     if (root / "accounts.dat").exists():
@@ -214,6 +265,7 @@ def main() -> int:
                     assert counts[phase]["session_end_request"] == 0, counts
         finally:
             stopped.set()
+            release_read_reply.set()
             remote.join(timeout=6)
             server.shutdown()
             serving.join(timeout=5)
@@ -235,11 +287,24 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case in ("remote-read", "read-race"):
+        assert len(fixture_credentials) == 1 and not (fixture_credentials & set(durable.state.sessions))
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        assert durable.state.conversations["conv_alice_bob"].read_markers["u_alice"] == original_read_target
+        state = durable.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+        assert state and state.unread_count == (1 if args.case == "read-race" else 0)
+        if args.case == "read-race":
+            newer = [message for peer in durable.state.conversations.values() for message in peer.messages
+                     if message.get("text") == "Runtime unread after read request"]
+            assert len(newer) == 1 and newer[0]["sender_user_id"] == "u_bob"
     if args.case == "badge":
         badge_messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                           if message.get("text") == "Runtime second badge message"]
         assert len(badge_messages) == 1 and badge_messages[0]["sender_user_id"] == "u_bob"
-        assert durable.state.conversations["conv_alice_bob"].read_markers["u_alice"] == badge_messages[0]["message_id"]
+        peer = durable.state.conversations["conv_alice_bob"]
+        assert peer.read_markers["u_alice"] == badge_messages[0]["message_id"]
+        assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
+        assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
     if args.case == "switch":
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
@@ -271,6 +336,7 @@ def main() -> int:
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
         "native_captures": len(captures), "durable_messages": len(messages),
+        "owned_read_controller_ended": args.case in ("remote-read", "read-race"),
         "restart_boundary": (
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else

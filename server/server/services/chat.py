@@ -26,6 +26,7 @@ from ..protocol import (
     ContactCardPayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
+    ConversationUnreadStatePayload,
     ConversationPreferencesChangedPayload,
     ErrorCode,
     GroupPolicyPayload,
@@ -182,7 +183,7 @@ class ChatService:
         self._message_counter = self._next_message_counter()
         self._upload_counter = 0
         self._uploads: dict[str, _UploadSession] = {}
-        self._membership_lock = threading.Lock()
+        self._membership_lock = threading.RLock()
         self._delivery_lock = threading.RLock()
         self._deletion_receipts = MessageDeletionReceipts(state)
         self.notification_activity = notification_activity or NotificationActivityService(state)
@@ -459,7 +460,7 @@ class ChatService:
             return result, self._descriptor(conversation)
 
     def update_message_privacy(self, actor: str, request: object) -> tuple[dict, bool]:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             return self.message_privacy.update(actor, request)
 
     def _require_voice_delivery(self, conversation: ConversationRecord, message: dict) -> None:
@@ -590,7 +591,7 @@ class ChatService:
         deleted = []
         orphaned = []
         retry = []
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             while self._expiry and self._expiry[0][0] <= now:
                 expires_at, cid, mid = entry = heapq.heappop(self._expiry)
                 conversation = self._state.conversations.get(cid)
@@ -818,7 +819,7 @@ class ChatService:
                 ErrorCode.INVALID_INPUT_PAYLOAD,
                 "Choose a scheduled time for the repeating message.",
             )
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             key = (sender_user_id, request_id)
             previous = self._state.message_send_receipts.get(key) if request_id else None
             conversation = (
@@ -948,7 +949,7 @@ class ChatService:
         self._commit_new_messages(conversation, [message], now_ms, send_receipt=send_receipt)
 
     def send_quick_reply(self, conversation_id: str, actor: str, reply: dict, send_key: str) -> tuple[list[MessageDeliverPayload], bool]:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_message_delivery(conversation_id, actor)
             if conversation.effective_peer_kind != "user":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND, "Use quick replies in a private chat.")
@@ -984,7 +985,7 @@ class ChatService:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Enter a valid reply to this story.")
         formatting = message_formatting(text, formatting)
         descriptor, updates = self.open_direct(actor, recipient)
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_message_delivery(descriptor.conversation_id, actor)
             replayed = False
             for row in reversed(conversation.messages):
@@ -1019,7 +1020,7 @@ class ChatService:
         first = messages[0]
         scheduled = first.get("scheduled")
         try:
-            with self._delivery_lock:
+            with self._membership_lock, self._delivery_lock:
                 actor = first["sender_user_id"]
                 if (
                     self.require_message_delivery(conversation.conversation_id, actor)
@@ -1083,15 +1084,25 @@ class ChatService:
                         ):
                             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
                     previous_message_count = len(conversation.messages)
+                    previous_sequence = conversation.change_seq
+                    previous_changes = list(conversation.changes)
                     try:
                         if receipt_key is not None:
                             self._state.message_send_receipts[receipt_key] = send_receipt
                         conversation.messages.extend(messages)
                         if next_scheduled is not None:
                             conversation.messages.append(next_scheduled)
+                        if not scheduled:
+                            self._record_change(
+                                conversation, kind="message_deliver",
+                                message_id=first["message_id"], sender_user_id=actor,
+                                text=first["text"],
+                            )
                         self._state.save_runtime_state()
                     except Exception:
                         del conversation.messages[previous_message_count:]
+                        conversation.change_seq = previous_sequence
+                        conversation.changes = previous_changes
                         if receipt_key is not None:
                             self._state.message_send_receipts.pop(receipt_key, None)
                         raise
@@ -1251,7 +1262,7 @@ class ChatService:
     def _commit_poll_update(self, conversation: ConversationRecord, message: dict,
                             voter_user_id: str = "", previous_choices: list[int] | None = None
                             ) -> tuple[str, list[dict]]:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             with self._state.persistence_guard():
                 if (self._state.conversations.get(conversation.conversation_id) is not conversation
                         or not any(item is message for item in conversation.messages)
@@ -1338,7 +1349,7 @@ class ChatService:
                   new_task: str = "", mutate: bool = False) -> MessageDeliverPayload:
         if not isinstance(conversation_id, str) or not isinstance(message_id, str) or not conversation_id or not message_id:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self._require_participant(conversation_id, actor)
             message = self._find_visible_message(conversation, message_id, actor)
             data = message.get("checklist")
@@ -1544,7 +1555,7 @@ class ChatService:
         archive_updates = []
         reopened_views = []
         business_responses = []
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             while self._scheduled and self._scheduled[0][0] <= now:
                 due_at, conversation_id, message_id = heapq.heappop(self._scheduled)
                 conversation = self._state.conversations.get(conversation_id)
@@ -1582,7 +1593,7 @@ class ChatService:
         return released
 
     def list_scheduled(self, conversation_id: str, actor: str) -> ScheduledMessagesResponsePayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self._require_participant(conversation_id, actor)
             rows = sorted(
                 (message for message in conversation.messages if message.get("scheduled")
@@ -1605,7 +1616,7 @@ class ChatService:
             raise ServiceError(
                 ErrorCode.INVALID_REGISTRATION_PAYLOAD, "Choose a future time for this message."
             )
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor)
             message = self._require_owned_schedule(conversation, message_id, actor)
             old_due = message["scheduled_at_ms"]
@@ -1645,7 +1656,7 @@ class ChatService:
             )
 
     def send_scheduled_now(self, conversation_id: str, message_id: str, actor: str) -> MessageDeliverPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_message_delivery(conversation_id, actor)
             message = self._require_owned_schedule(conversation, message_id, actor)
             now = self._now_ms()
@@ -1762,7 +1773,7 @@ class ChatService:
     ) -> tuple[str, int]:
         if not isinstance(conversation_id, str) or not isinstance(mime_type, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_message_delivery(conversation_id, user_id)
             if not isinstance(filename, str) or not filename.strip():
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -1828,7 +1839,7 @@ class ChatService:
         sequence: int,
         content_b64: str,
     ) -> int:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             session = self._uploads.get(upload_id)
             if session is None or session.user_id != user_id:
                 raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
@@ -1858,7 +1869,7 @@ class ChatService:
         user_id: str,
         caption: str,
     ) -> MessageDeliverPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             try:
                 return self._complete_upload_locked(upload_id, user_id, caption)
             except ServiceError:
@@ -2028,7 +2039,7 @@ class ChatService:
                                    attachment: AttachmentRecord, *, now_ms: int | None = None,
                                    additional: tuple[AttachmentRecord, ...] = ()) -> None:
         attachments = (attachment, *additional)
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             self._state.attachments.update((record.attachment_id, record) for record in attachments)
             try:
                 self._commit_new_message(conversation, message, self._now_ms() if now_ms is None else now_ms)
@@ -3231,7 +3242,7 @@ class ChatService:
         new_text: str,
         formatting: dict | None = None,
     ) -> MessageEditedPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
             message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel":
@@ -3275,7 +3286,7 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
     ) -> MessageDeletedPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
             message = self._find_visible_message(conversation, message_id, actor_user_id, allow_schedule=True)
             if (message["sender_user_id"] != actor_user_id and conversation.effective_peer_kind != "channel"
@@ -3519,7 +3530,7 @@ class ChatService:
         emoji: str,
         activity_changes: list[tuple[str, list[dict]]] | None = None,
     ) -> MessageReactionUpdatedPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self._require_participant(conversation_id, actor_user_id)
             message = self._find_visible_message(conversation, message_id, actor_user_id)
             if message.get("deleted"):
@@ -3622,7 +3633,7 @@ class ChatService:
 
     def notification_activity_updates(self, conversation_id: str, message_id: str,
                                       actor: str, kind: str) -> tuple[str, list[dict]]:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self._state.conversations.get(conversation_id)
             if conversation is None:
                 return "", []
@@ -3695,7 +3706,7 @@ class ChatService:
         message_id: str,
         pinned: bool,
     ) -> MessagePinUpdatedPayload:
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
             if (conversation.effective_peer_kind == "group"
                     and not self._group_policy(conversation).allowed & GroupPermission.PIN
@@ -3886,6 +3897,40 @@ class ChatService:
                 return message
         raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
 
+    def conversation_unread_state(
+        self, conversation_id: str, user_id: str,
+    ) -> ConversationUnreadStatePayload | None:
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
+            conversation = self._require_participant(conversation_id, user_id)
+            if not self.conversation_visible(user_id, conversation_id):
+                return None
+            marker = conversation.read_markers.get(user_id, "")
+            if marker in self.hidden_message_ids(conversation_id, user_id):
+                marker = ""
+            return ConversationUnreadStatePayload(
+                conversation_id=conversation_id,
+                user_id=user_id,
+                unread_count=self._unread_count(conversation, user_id),
+                version=conversation.change_seq,
+                last_read_message_id=marker,
+            )
+
+    def _unread_count(self, conversation: ConversationRecord, user_id: str) -> int:
+        hidden = self.hidden_message_ids(conversation.conversation_id, user_id)
+        marker = conversation.read_markers.get(user_id, "")
+        marker_index = next(
+            (index for index, message in enumerate(conversation.messages)
+             if message["message_id"] == marker),
+            -1,
+        )
+        return sum(
+            1 for index, message in enumerate(conversation.messages)
+            if user_id and index > marker_index
+            and message["sender_user_id"] != user_id
+            and not message.get("deleted") and not message.get("scheduled")
+            and message["message_id"] not in hidden
+        )
+
     def mark_read(
         self,
         *,
@@ -4030,25 +4075,7 @@ class ChatService:
             and message["message_id"] not in hidden
         ]
         title = self._viewer_title(conversation, viewer_user_id)
-        marker = conversation.read_markers.get(viewer_user_id, "")
-        marker_index = next(
-            (
-                index
-                for index, message in enumerate(conversation.messages)
-                if message["message_id"] == marker
-            ),
-            -1,
-        )
-        unread_count = sum(
-            1
-            for index, message in enumerate(conversation.messages)
-            if viewer_user_id
-            and index > marker_index
-            and message["sender_user_id"] != viewer_user_id
-            and not message.get("deleted")
-            and not message.get("scheduled")
-            and message["message_id"] not in hidden
-        )
+        unread_count = self._unread_count(conversation, viewer_user_id)
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),
@@ -4333,7 +4360,7 @@ class ChatService:
     def _allocate_message_id(self, conversation: ConversationRecord) -> str:
         if conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 1:
             return "msg_saved_" + secrets.token_hex(16)
-        with self._delivery_lock:
+        with self._membership_lock, self._delivery_lock:
             message_id = f"msg_{self._message_counter}"
             self._message_counter += 1
             return message_id

@@ -813,16 +813,29 @@ class RequestMessage:
 
 
 @dataclass(slots=True)
+class ConversationUnreadStatePayload:
+    conversation_id: str
+    user_id: str
+    unread_count: int
+    version: int
+    last_read_message_id: str = ""
+
+
+@dataclass(slots=True)
 class ResponseMessage:
     envelope: Envelope
     payload: Any
+    unread_state: ConversationUnreadStatePayload | None = None
 
     def to_dict(self) -> dict[str, Any]:
         if hasattr(self.payload, "__dataclass_fields__"):
             payload = asdict(self.payload)
         else:
             payload = self.payload
-        return {**self.envelope.to_dict(), "payload": payload}
+        result = {**self.envelope.to_dict(), "payload": payload}
+        if self.unread_state is not None:
+            result["unread_state"] = asdict(self.unread_state)
+        return result
 
 
 @dataclass(slots=True)
@@ -3683,6 +3696,7 @@ def make_response(
     actor_user_id: str = "",
     sequence: int = 1,
     payload: dict[str, Any] | None = None,
+    unread_state: ConversationUnreadStatePayload | None = None,
 ) -> ResponseMessage:
     return ResponseMessage(
         envelope=Envelope(
@@ -3693,4 +3707,5 @@ def make_response(
             sequence=sequence,
         ),
         payload={} if payload is None else payload,
+        unread_state=unread_state,
     )

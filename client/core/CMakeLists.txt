@@ -32,6 +32,8 @@ add_library(client_core STATIC
     "${core_sources}/transport/document_media_codec.cpp"
     "${core_sources}/transport/document_media_codec.h"
     "${core_sources}/transport/json_value.cpp"
+    "${core_sources}/transport/conversation_unread_state.h"
+    "${core_sources}/transport/conversation_unread_state.cpp"
     "${core_sources}/transport/request_messages.cpp"
     "${core_sources}/transport/response_messages.cpp"
     "${core_sources}/transport/session_gateway_client.cpp"

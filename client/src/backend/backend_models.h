@@ -584,6 +584,20 @@ struct AckResult {
     std::string error_message;
 };
 
+struct ConversationUnreadState {
+    std::string conversation_id;
+    std::string user_id;
+    long long unread_count = 0;
+    int version = 0;
+    std::string last_read_message_id;
+};
+
+struct ConversationReadResult : AckResult {
+    std::string conversation_id;
+    std::string last_read_message_id;
+    std::optional<ConversationUnreadState> unread_state;
+};
+
 struct GroupMemberTags : AckResult {
     std::string conversation_id;
     GroupMemberTagSnapshot current;

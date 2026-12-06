@@ -236,3 +236,20 @@ client counter. Inactive OS notifications/calls, marked-unread functionality,
 remaining full-page desktop/service/provider acceptance, mobile3 and Wallet4 remain
 separate work. Actual/index native delivery/read/removal/restart and durable tests
 must pass before accepting this node.
+
+### Authoritative conversation unread state (TASK-159)
+
+Other-device reads and read acknowledgements use optional actor-private unread
+state computed by Python from durable conversation data. Shared Core validates
+recipient/peer/types and maintains a separate persisted unread watermark, keeping
+general missed-change cursors independent. Ordinary delivered batches now advance
+the existing durable conversation sequence, rolling back with their messages on
+save failure. Desktop and Archive consume typed read state after existing owner
+guards so an older acknowledgement cannot erase newer unread messages.
+
+See [the shared contract](../development/conversation-unread-state.md) for wire,
+cache and legacy-provider boundaries. Actual native inactive reads and delayed
+read/new-message replies, portable SDK/Core and TCP/SQLite tests, plus independent
+actual/index full regression remain the acceptance gate. OS notifications/calls,
+other desktop functionality/full-page UI and service/provider completeness,
+native mobile3 and Wallet4 remain open.

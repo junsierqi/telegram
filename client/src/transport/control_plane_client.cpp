@@ -11,6 +11,7 @@
 #include "transport/schedule_codec.h"
 
 #include "transport/json_value.h"
+#include "transport/conversation_unread_state.h"
 #include "shared/protocol/message_types.h"
 
 #include <algorithm>
@@ -1516,6 +1517,54 @@ AckResult ControlPlaneClient::mark_read(const std::string& conversation_id,
             result.error_code = "bad_response";
         }
     }
+    return result;
+}
+
+backend::ConversationReadResult ControlPlaneClient::mark_read_with_state(
+        const std::string& conversation_id, const std::string& message_id) {
+    backend::ConversationReadResult result;
+    const auto expected_user = user_id();
+    const auto expected_session = session_id();
+    const auto response = send_and_wait("message_read", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_id\":" + quote(message_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* payload_value = find_member(envelope, "payload");
+    const auto* payload = payload_value ? payload_value->as_object() : nullptr;
+    if (string_or_empty(envelope, "type") == "error" && payload) {
+        result.error_code = string_or_empty(*payload, "code");
+        result.error_message = string_or_empty(*payload, "message");
+        return result;
+    }
+    if (!payload || string_or_empty(envelope, "type") != "message_read_update"
+            || string_or_empty(envelope, "session_id") != expected_session
+            || string_or_empty(envelope, "actor_user_id") != expected_user
+            || string_or_empty(*payload, "conversation_id") != conversation_id
+            || string_or_empty(*payload, "reader_user_id") != expected_user
+            || string_or_empty(*payload, "last_read_message_id").empty()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    if (find_member(envelope, "unread_state")) {
+        result.unread_state = parse_conversation_unread_state(envelope);
+        if (!result.unread_state || result.unread_state->user_id != expected_user
+                || result.unread_state->conversation_id != conversation_id) {
+            result.error_code = "bad_response";
+            result.unread_state.reset();
+            return result;
+        }
+    }
+    result.ok = true;
+    result.conversation_id = conversation_id;
+    result.last_read_message_id = string_or_empty(*payload, "last_read_message_id");
     return result;
 }
 

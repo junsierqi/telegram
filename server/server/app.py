@@ -2729,6 +2729,9 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     payload=update,
+                    unread_state=self.chat_service.conversation_unread_state(
+                        payload.conversation_id, session.user_id,
+                    ),
                 ).to_dict()
             except ValueError as exc:
                 return self._error_response(
@@ -4717,7 +4720,8 @@ class ServerApplication:
         seen_sessions: set[str] = set()
         for user_id in user_ids:
             device = devices.get(user_id) if devices else None
-            conversation_id = getattr(payload, "conversation_id", "")
+            conversation_id = (payload.get("conversation_id", "")
+                               if isinstance(payload, dict) else getattr(payload, "conversation_id", ""))
             hidden = self.chat_service.hidden_message_ids(conversation_id, user_id)
             hidden_event = (getattr(payload, "message_id", "") in hidden
                             or getattr(payload, "last_read_message_id", "") in hidden)
@@ -4735,6 +4739,13 @@ class ServerApplication:
                     explanation_photo_id=poll.explanation_photo_id if poll.closed else "",
                     option_order=self.polls_service.option_order(payload.message_id, user_id, len(poll.options))
                     if poll.shuffle_options and user_id != payload.sender_user_id else None))
+            unread_state = None
+            if isinstance(conversation_id, str) and conversation_id:
+                try:
+                    unread_state = self.chat_service.conversation_unread_state(conversation_id, user_id)
+                except ServiceError:
+                    # Removal events can outlive the recipient's membership.
+                    pass
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue
@@ -4775,6 +4786,7 @@ class ServerApplication:
                     actor_user_id=actor_user_id,
                     sequence=0,
                     payload=session_payload,
+                    unread_state=unread_state,
                 ).to_dict()
                 if self.connection_registry.push(session.session_id, envelope):
                     delivered_to.append(session.session_id)

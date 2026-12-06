@@ -19,6 +19,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QStatusBar>
 #include <QThread>
 #include <QWidget>
 #include <algorithm>
@@ -275,6 +276,19 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     require(before, "Inactive Alice shared conversation missing");
     const auto unread = before->unread_count;
     actions.select_peer("conv_alice_bob");
+    if (scenario == "badge") {
+        const auto* selected = conversation(actions.store(), "conv_alice_bob");
+        require(selected && !selected->last_message_id.empty(), "Badge setup has no canonical Bob read target");
+        const auto target = selected->last_message_id;
+        actions.mark_read("conv_alice_bob", QString::fromStdString(target));
+        require(wait_for([&] {
+            const auto* current = conversation(actions.store(), "conv_alice_bob");
+            return current && current->unread_count == 0
+                && std::any_of(current->read_markers.begin(), current->read_markers.end(), [&](const auto& marker) {
+                    return marker.user_id == "u_bob" && marker.last_read_message_id == target;
+                });
+        }), "Actual desktop command did not establish the service-backed Bob badge baseline");
+    }
     const auto badge_before = actions.unread_count();
     actions.set_text("Runtime native Bob message");
     actions.send();
@@ -292,6 +306,49 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "remote-read") {
+        mark("runtime-other-read-arm");
+        require(wait_for([&] {
+            const auto* current = conversation(alice->session()->store(), "conv_alice_bob");
+            return QFile::exists(folder.filePath("runtime-other-read-done")) && current
+                && current->unread_count == 0 && actions.unread_count() == 0;
+        }), "Other-device authoritative read did not clear the actual inactive account badge");
+        require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                "Other-device read changed the visible account or its provider");
+        capture("runtime-after-remote-read");
+    } else if (scenario == "read-race") {
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                "Actual account row did not activate the read-race account");
+        const auto* target = conversation(alice->session()->store(), "conv_alice_bob");
+        require(target && target->unread_count == unread + 1, "Read race lost its unread target");
+        const auto target_id = target->last_message_id;
+        mark("runtime-read-arm");
+        actions.mark_read("conv_alice_bob", QString::fromStdString(target_id));
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-read-reply-held")); }),
+                "Desktop read did not reach its real persisted response barrier");
+        require(wait_for([&] {
+            const auto* current = conversation(alice->session()->store(), "conv_alice_bob");
+            return current && current->unread_count == 1
+                && std::any_of(current->messages.begin(), current->messages.end(), [](const auto& message) {
+                    return message.text == "Runtime unread after read request" && message.sender_user_id == "u_bob";
+                });
+        }), "New real unread did not arrive before the older read reply");
+        mark("runtime-read-newer-checked");
+        require(wait_for([&] {
+            const auto* status = actions.host->findChild<QStatusBar*>();
+            return QFile::exists(folder.filePath("runtime-other-read-done")) && status
+                && status->currentMessage() == "Marked as read";
+        }), "Actual desktop read acknowledgement did not finish after newer delivery");
+        require(conversation(alice->session()->store(), "conv_alice_bob")->unread_count == 1
+                    && actions.unread_count() == 1 && actions.user() == "u_alice"
+                    && actions.client() == alice_provider,
+                "Older desktop read reply erased a newer actual unread or switched accounts");
+        capture("runtime-after-read-race");
+        click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+                "Read-race return replaced the original Bob provider");
+    }
     if (scenario == "badge") {
         require(badge_before == unread, "Owned badge fixture contains unrelated unread data");
         actions.set_text("Runtime second badge message");

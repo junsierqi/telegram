@@ -22577,8 +22577,8 @@ protected:
         if(unread>1000 && ask_confirmation(this,{},"Are you sure you want to mark all archived chats as read?","Mark as read")!=QMessageBox::Yes) return;
         if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope()) return;
         std::thread([this,guard=QPointer<DesktopWindow>(this),provider,generation,actor,scope,targets=std::move(targets),unavailable] {
-            std::vector<backend::AckResult> results; results.reserve(targets.size());
-            for(const auto& target:targets) results.push_back(provider->mark_read(target.first,target.second));
+            std::vector<backend::ConversationReadResult> results; results.reserve(targets.size());
+            for(const auto& target:targets) results.push_back(provider->mark_read_with_state(target.first,target.second));
             QMetaObject::invokeMethod(qApp,[this,guard,provider,generation,actor,scope,targets=std::move(targets),results=std::move(results),unavailable] {
                 if(!guard) return;
                 const auto finished=qScopeGuard([guard] { if(guard && guard->args_.preview_smoke) guard->setProperty("archiveReadFinished",guard->property("archiveReadFinished").toInt()+1); });
@@ -22589,8 +22589,17 @@ protected:
                     const auto& target=targets[i];
                     const auto& chats=store_.conversation_view();
                     const auto found=std::find_if(chats.begin(),chats.end(),[&](const auto& chat) { return chat.conversation_id==target.first; });
-                    if(found!=chats.end() && found->archived && store_.last_history_message_id(target.first)==target.second) store_.mark_conversation_read(target.first,target.second);
-                    else ++changed;
+                    if (results[i].unread_state) {
+                        if (!store_.apply_unread_state(*results[i].unread_state)
+                                || found == chats.end() || !found->archived) {
+                            ++changed;
+                        }
+                    } else if (found != chats.end() && found->archived
+                            && store_.last_history_message_id(target.first) == results[i].last_read_message_id) {
+                        store_.mark_conversation_read(target.first, results[i].last_read_message_id);
+                    } else {
+                        ++changed;
+                    }
                 }
                 save_cache(); render_store();
                 if(failures) show_native_toast("Some archived chats could not be marked as read.",nullptr,3200);
@@ -46494,14 +46503,37 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 #ifdef DESKTOP_HAVE_AUDIO_CAPTURE
                 if (animation) {
                     using Model = desktop_ui::BubbleMessageModel;
-                    require(wait_for([&] {
+                    const bool decoded = wait_for([&] {
                         const auto* model = messages_->model();
                         const auto rows = model->match(model->index(0, 0), Model::MessageIdRole,
                                                        qstr(queued.message_id), 1, Qt::MatchExactly);
                         return !rows.isEmpty() && rows.front().data(Model::GifKindRole).toInt() != 0
                             && rows.front().data(Model::GifLoadedRole).toBool()
                             && !rows.front().data(Model::ThumbnailRole).value<QPixmap>().isNull();
-                    }), "the delivered MP4 animation did not decode to an inline GIF preview");
+                    });
+                    if (!decoded) {
+                        const auto* model = messages_->model();
+                        const auto rows = model->match(model->index(0, 0), Model::MessageIdRole,
+                                                       qstr(queued.message_id), 1, Qt::MatchExactly);
+                        const auto attachment = qstr(queued.attachment_id);
+                        const auto info = gif_preview_infos_.value(attachment);
+                        std::cerr << "[configured-animation] scheduled=" << scheduled_history_active()
+                            << " peer=" << store_.selected_conversation_id()
+                            << " rows=" << model->rowCount() << " target_rows=" << rows.size()
+                            << " cached=" << thumbnail_cache_.contains(attachment)
+                            << " inflight=" << thumbnail_inflight_.contains(attachment)
+                            << " info_kind=" << info.kind << " info_loaded=" << info.loaded
+                            << " asset=" << gif_assets_.contains(attachment) << '\n';
+                        if (!rows.isEmpty()) {
+                            std::cerr << "[configured-animation] model_kind="
+                                << rows.front().data(Model::GifKindRole).toInt()
+                                << " model_loaded=" << rows.front().data(Model::GifLoadedRole).toBool()
+                                << " thumbnail=" << !rows.front().data(Model::ThumbnailRole).value<QPixmap>().isNull()
+                                << '\n';
+                        }
+                        save_gui_smoke_capture(this, "configured-animation-failed");
+                    }
+                    require(decoded, "the delivered MP4 animation did not decode to an inline GIF preview");
                 }
 #endif
                 if (as_file) {
@@ -59925,7 +59957,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
         statusBar()->showMessage("Marking chat as read...");
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, client, generation, actor, scope, conversation_id, message_id] {
-            const auto result = client->mark_read(conversation_id, message_id);
+            const auto result = client->mark_read_with_state(conversation_id, message_id);
             QMetaObject::invokeMethod(qApp, [this, conversation_id, message_id, result, window_guard, client, generation, actor, scope] {
                 if (!window_guard || client_ != client || generation!=session_generation_
                     || actor!=store_.current_user_id() || scope!=store_.account_scope()) return;
@@ -59936,7 +59968,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                 + qstr(result.error_code + " " + result.error_message));
                     return;
                 }
-                store_.mark_conversation_read(conversation_id, message_id);
+                if (result.unread_state) {
+                    store_.apply_unread_state(*result.unread_state);
+                } else if (store_.last_history_message_id(conversation_id) == result.last_read_message_id) {
+                    // Older providers confirm only the marker. Preserve newer
+                    // local messages instead of guessing an authoritative count.
+                    store_.mark_conversation_read(conversation_id, result.last_read_message_id);
+                }
                 save_cache();
                 render_store();
                 statusBar()->showMessage("Marked as read");

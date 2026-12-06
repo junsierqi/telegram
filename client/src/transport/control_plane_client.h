@@ -216,6 +216,8 @@ public:
         ChunkedUploadProgressCallback progress, std::size_t chunk_size) override;
     [[nodiscard]] AckResult mark_read(const std::string& conversation_id,
                                       const std::string& message_id);
+    [[nodiscard]] backend::ConversationReadResult mark_read_with_state(
+        const std::string& conversation_id, const std::string& message_id) override;
     // M147: client-side typing pulse. Returns AckResult so callers can
     // surface server-side rejection (e.g. CONVERSATION_ACCESS_DENIED) but
     // most callers fire-and-forget — typing is an opportunistic UX

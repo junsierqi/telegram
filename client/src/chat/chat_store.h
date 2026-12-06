@@ -77,6 +77,7 @@ struct Conversation {
     std::size_t unread_count {0};
     std::string last_message_id;
     int sync_version {0};
+    int unread_state_version {0};
     std::string history_next_before_message_id;
     bool history_has_more {false};
     bool pinned {false};
@@ -138,6 +139,7 @@ public:
 
     void apply_sync(const backend::SyncResult& sync);
     void apply_incremental_sync(const backend::SyncResult& sync);
+    bool apply_unread_state(const backend::ConversationUnreadState& state);
     void apply_history_page(const backend::SyncResult& sync);
     void apply_poll_update(const backend::PollActionResult& update);
     void apply_checklist_update(const std::string& conversation_id, const backend::MessageResult& update);
@@ -220,6 +222,8 @@ public:
 private:
     [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);
     void upsert_message(Message message, bool count_unread);
+    void apply_push_payload(const std::string& type, const std::string& envelope_json);
+    backend::ConversationUnreadState capture_unread_state(const Conversation& conversation) const;
     void apply_poll_snapshot(const std::string& conversation_id, const std::string& message_id,
                              backend::PollSnapshot poll);
     void apply_checklist_snapshot(const std::string& conversation_id, const std::string& message_id,

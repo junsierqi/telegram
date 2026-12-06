@@ -35,6 +35,80 @@ const chat::Conversation& peer(const chat::ChatStore& store, const std::string& 
     require(found != peers.end(), "The expected authoritative peer is missing");
     return *found;
 }
+void verify_authoritative_unread(const std::string& host, unsigned short port) {
+    auto desktop = backend::make_backend("project");
+    auto sender = backend::make_backend("project");
+    auto other = backend::make_backend("project");
+    require(desktop->connect(host, port) && sender->connect(host, port) && other->connect(host, port),
+            "Owned unread connections failed");
+    const auto auth = desktop->login("alice", "alice_pw", "unread-core-desktop");
+    require(auth.ok && sender->login("bob", "bob_pw", "unread-core-sender").ok
+                && other->login("alice", "alice_pw", "unread-core-other").ok,
+            "Owned unread authentication failed");
+    const auto group = sender->create_group({auth.user_id}, "Authoritative unread fixture", std::nullopt);
+    require(group.ok, "Owned unread group creation failed");
+    const auto id = group.conversation.conversation_id;
+    auto initial = snapshot(*desktop, "unread-core-origin");
+    const auto session = accounts::AccountSession::adopt("unread-core/alice", desktop, auth, initial.fork_view());
+    require(bool(session), "Unread canonical session adoption failed");
+    struct Event { std::string type, envelope; };
+    struct Inbox { std::mutex mutex; std::vector<Event> events; };
+    const auto inbox = std::make_shared<Inbox>();
+    desktop->set_push_handler([inbox](const auto& type, const auto& envelope) {
+        std::lock_guard lock(inbox->mutex);
+        inbox->events.push_back({type, envelope});
+    });
+    const auto pump = [&](const auto& ready) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!ready() && std::chrono::steady_clock::now() < deadline) {
+            std::vector<Event> events;
+            {
+                std::lock_guard lock(inbox->mutex);
+                events.swap(inbox->events);
+            }
+            for (const auto& event : events) {
+                session->apply_background_push(event.type, event.envelope);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        require(ready(), "Real unread state push deadline exceeded");
+    };
+    const auto first = sender->send_message(id, "Real other-device full read");
+    require(first.ok, "Owned unread first send failed");
+    pump([&] { return peer(session->store(), id).unread_count == 1; });
+    require(other->mark_read(id, first.message_id).ok, "Other device full read failed");
+    pump([&] { return peer(session->store(), id).unread_count == 0; });
+    const auto older = sender->send_message(id, "Older partial read target");
+    const auto newer = sender->send_message(id, "Newer message stays unread");
+    require(older.ok && newer.ok, "Owned partial unread sends failed");
+    pump([&] { return peer(session->store(), id).unread_count == 2; });
+    require(other->mark_read(id, older.message_id).ok, "Other device partial read failed");
+    pump([&] { return peer(session->store(), id).unread_count == 1; });
+    const auto read = desktop->mark_read_with_state(id, newer.message_id);
+    require(read.ok && read.unread_state && read.unread_state->unread_count == 0
+                && read.unread_state->user_id == auth.user_id && read.conversation_id == id,
+            "Typed SDK read acknowledgement lost its authoritative state");
+    const auto later = sender->send_message(id, "New arrival before applying read acknowledgement");
+    require(later.ok, "Owned late unread send failed");
+    pump([&] {
+        const auto& current = peer(session->store(), id);
+        return current.unread_count == 1 && current.unread_state_version > read.unread_state->version;
+    });
+    require(!session->store().apply_unread_state(*read.unread_state)
+                && peer(session->store(), id).unread_count == 1,
+            "Applying a delayed typed read acknowledgement erased a newer real message");
+    const auto authoritative = snapshot(*desktop, "unread-confirm-origin");
+    require(peer(authoritative, id).unread_count == 1,
+            "Real canonical unread differs from the durable service snapshot");
+    require(other->end_current_session().ok && sender->end_current_session().ok
+                && desktop->end_current_session().ok, "Owned unread credential cleanup failed");
+    desktop->set_push_handler({});
+    desktop->disconnect();
+    sender->disconnect();
+    other->disconnect();
+    std::cout << "[ok] actual SDK/Core other-device full/partial unread and delayed typed ACK/new arrival\n";
+}
+
 void run(const std::string& host, unsigned short port) {
     auto alice = backend::make_backend("project"), bob = backend::make_backend("project");
     require(alice && bob && alice->connect(host, port) && bob->connect(host, port),
@@ -172,6 +246,7 @@ int main(int argc, char** argv) {
     try {
         require(argc == 3, "Expected owned host and port");
         run(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
+        verify_authoritative_unread(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
