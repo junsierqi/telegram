@@ -942,3 +942,21 @@ S57 verified subset:6 actual current Main Qt offscreen security/profile/inactivi
 Actual source six periods and month labels/order, loaded choice, mouse/Space, Save/canonical revision/parent summary/reopen, draft Cancel/retained closed and covered Save, actor/scope/invalid/revision atomic refusal with no foreign snapshot disclosure, concurrent update conflict preserves choice and fresh-revision retry, service failure preserves choice and retry, old generation/provider rejection, distinct provider state, search locate-not-toggle/Back query and unavailable no selection/disabled Save all pass. Three actual screenshots inspected; disabled footer ink and full page typography/geometry/theme-DPR/physical Windows still need global visual acceptance. No actual account/message/group/contact deletion or real service retention performed.
 Portable provider contract is usable by non-Qt clients; production methods remain default unsupported with false capability and no wire implementation. Fixture365-day initial value is not an official default. Python authenticated policy persistence/last-active clocks/retention processing/transaction races/events and actual deletion semantics remain mandatory. Scope/inverse artifact initially compared forward-slash workflow path against normalized Windows keys; fixed artifact canonicalization only. CI run-step replacement guard refused duplicate block before replacement; narrowed to linux-cpp. No old assertion or installed skill changes.
 User has now approved architecture-first priority: finish this already-started change, then establish module/contract/lifecycle/build boundaries and verify a real auth-chat-persistence-restart-sync chain before adding more UI pages. Existing C++ core, ChatStore and Python auth/chat/SQLite/optional PostgreSQL code are to be verified and reused, not assumed absent or rewritten wholesale. Whole desktop and mobile UI plus independent real Python service remain required; Wallet last.
+
+### Saved inactive account startup recovery (TASK-156)
+
+After the selected saved account is accepted, the desktop restores other saved
+credentials through one bounded serial QtCore recovery owner. Recovery uses the
+real service resume/sync/draft APIs and an independently scoped protected cache;
+it does not create new login tokens or change the selected account. Foreground
+selection prioritizes or joins an existing recovery, then uses retained activation.
+Local lock cancels pending recovery and clears queued credentials; abandoned saved
+sessions disconnect without revoking their service credentials. Unlock retries
+eligible accounts; explicit selection retries a failed background attempt.
+
+Initial selected-credential failure fallback, aggregate unread badges/notifications,
+incoming-call presentation and full-page visual acceptance remain separate pending
+work. This feature does not establish complete multiaccount or desktop parity.
+Real Windows Qt/SDK/Python SQLite restart, inactive incoming delivery, cache and
+credential lifecycle workflows must pass separately for the working tree and
+the full-index candidate before this node can be accepted.

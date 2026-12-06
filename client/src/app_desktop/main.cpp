@@ -49,6 +49,7 @@
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_runtime.h"
+#include "app_desktop/accounts/saved_account_recovery.h"
 #include "app_desktop/tests/retained_accounts_smoke.h"
 #include "app_desktop/accounts/account_cache.h"
 #include "app_desktop/tests/reaction_settings_smoke.h"
@@ -10592,6 +10593,7 @@ public:
         if (activity_notifications_) activity_notifications_->reset();
         if (secondary_sign_in_) secondary_sign_in_->cancel();
         active_prepared_session_.reset();
+        saved_account_recovery_.reset();
         account_runtimes_.reset();
         desktop_ui::clear_local_passcode_key(local_cache_key_);
         if(auto* queue=dynamic_cast<desktop_ui::NativeQrExportQueue*>(findChild<QObject*>("peerQrExportQueue")))queue->stop();
@@ -15883,7 +15885,104 @@ private:
         }
     }
 
+    desktop_ui::SavedAccountRecovery& saved_account_recovery() {
+        if (!saved_account_recovery_) {
+            saved_account_recovery_ = std::make_unique<desktop_ui::SavedAccountRecovery>(account_runtimes());
+            const QPointer<DesktopWindow> owner(this);
+            saved_account_recovery_->allowed = [owner](const desktop_ui::SavedAccount& candidate) {
+                if (!owner || owner->shutting_down_ || owner->local_desktop_locked_
+                        || !owner->saved_accounts_loaded_) {
+                    return false;
+                }
+                const auto key = desktop_ui::saved_account_key(candidate);
+                return !owner->pending_account_forgets_.contains(key)
+                    && std::any_of(owner->saved_accounts_.accounts.begin(), owner->saved_accounts_.accounts.end(),
+                        [&](const auto& account) {
+                            return desktop_ui::saved_account_key(account) == key
+                                && account.session_id == candidate.session_id && account.user_id == candidate.user_id;
+                        });
+            };
+            saved_account_recovery_->changed = [owner] {
+                if (owner && owner->saved_account_recovery_) {
+                    owner->setProperty("savedAccountRecoveryPending", owner->saved_account_recovery_->pending());
+                }
+            };
+            saved_account_recovery_->failed = [owner](const QString& key,
+                    const desktop_ui::AccountSignInProgress& progress) {
+                if (!owner || owner->shutting_down_ || owner->local_desktop_locked_) return;
+                if (progress.error_code == "invalid_session" || progress.error_code == "account_identity_mismatch") {
+                    owner->forget_saved_account(key);
+                }
+                if (owner->saved_account_selection_ == key) {
+                    owner->saved_account_selection_.clear();
+                    owner->setProperty("accountRecoveryWorking", false);
+                    owner->setProperty("accountRecoveryError", qstr(progress.error_code));
+                    owner->statusBar()->showMessage(progress.error, 8000);
+                    if (!owner->logged_in_) owner->show_login_dialog();
+                }
+            };
+            saved_account_recovery_->recovered = [owner](const QString& key,
+                    const desktop_ui::AccountActivation& activation) {
+                if (!owner || owner->shutting_down_ || owner->local_desktop_locked_) return;
+                const auto runtime = owner->account_runtimes_->find(key);
+                if (!runtime || !runtime->session()->valid()) return;
+                auto updated = owner->saved_accounts_;
+                const auto found = std::find_if(updated.accounts.begin(), updated.accounts.end(), [&](const auto& account) {
+                    return desktop_ui::saved_account_key(account) == key
+                        && account.session_id == activation.authentication.session_id;
+                });
+                if (found == updated.accounts.end()) return;
+                found->identifier = activation.identifier;
+                found->display_name = activation.authentication.display_name;
+                found->device_id = activation.authentication.device_id;
+                found->cache_scope = runtime->session()->store().account_scope();
+                // Preserve the selected account. Background recovery is not UI activation.
+                owner->write_saved_accounts(updated);
+                if (owner->saved_account_selection_ == key) {
+                    owner->saved_account_selection_.clear();
+                    owner->restore_saved_account(key);
+                }
+            };
+        }
+        return *saved_account_recovery_;
+    }
+
+    void queue_saved_account(const desktop_ui::SavedAccount& account, bool select) {
+        desktop_ui::SavedAccountRecoveryRequest request;
+        request.account = account;
+        request.cache.connection = account.connection;
+        request.cache.user_id = account.user_id;
+        request.cache.app_data_root = cache_data_root();
+        request.cache.working_directory = cache_legacy_directory();
+        request.cache.explicit_base = args_.cache_file_set ? std::optional<QString>(qstr(args_.cache_file)) : std::nullopt;
+        request.cache.enabled = account_cache_enabled();
+        request.cache.require_protection = desktop_ui::local_passcode_supported();
+        request.cache.preferred_scope = account.cache_scope.empty()
+            ? desktop_ui::legacy_account_cache_scope(account.connection, account.identifier) : qstr(account.cache_scope);
+        request.cache.legacy_scopes = {request.cache.preferred_scope,
+            desktop_ui::legacy_account_cache_scope(account.connection, account.identifier)};
+        request.cache_key = QByteArray(local_cache_key_.constData(), local_cache_key_.size());
+        const auto key = desktop_ui::saved_account_key(account);
+        if (select) {
+            saved_account_selection_ = key;
+            setProperty("accountRecoveryWorking", true);
+            setProperty("accountRecoveryError", QString());
+            statusBar()->showMessage("Connecting to saved account...");
+        }
+        saved_account_recovery().enqueue(std::move(request), select);
+        if (select) saved_account_recovery_->prioritize(key);
+    }
+
+    void warm_saved_accounts() {
+        if (account_owner_ || shutting_down_ || local_desktop_locked_ || !logged_in_ || !load_saved_accounts()) return;
+        for (const auto& account : saved_accounts_.accounts) {
+            const auto runtime = account_runtimes().find(desktop_ui::saved_account_key(account));
+            if (!runtime || !runtime->session()->valid()) queue_saved_account(account, false);
+        }
+    }
+
     void restore_saved_account(const QString& key) {
+        saved_account_selection_.clear();
         if (account_sign_out_pending() || local_desktop_locked_) {
             return;
         }
@@ -15936,6 +16035,11 @@ private:
         const auto found = std::find_if(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),
             [&](const auto& entry) { return desktop_ui::saved_account_key(entry) == key; });
         if (found == saved_accounts_.accounts.end() || (logged_in_ && active_saved_account_key_ == key)) {
+            return;
+        }
+        if (logged_in_ || saved_account_recovery_) {
+            if (account_runtimes_) account_runtimes_->cancel_activation();
+            queue_saved_account(*found, true);
             return;
         }
         if (!secondary_sign_in_) {
@@ -16138,6 +16242,7 @@ private:
         auto* add_account_button = add_account_row("Add Account", "switch or add another account", false);
         add_account_button->setObjectName("drawerAddAccountButton"); add_account_button->setProperty("nativeDrawerIcon","add"); add_account_button->setIcon(line_icon("add",24,native_drawer_icon_ink()));
         QObject::connect(current_account_row, &QPushButton::clicked, drawer, [this, close_drawer] {
+            saved_account_selection_.clear();
             if (account_runtimes_) account_runtimes_->cancel_activation();
             setProperty("accountRecoveryWorking", false);
             statusBar()->clearMessage();
@@ -17071,6 +17176,8 @@ protected:
         if (account_sign_out_pending()) return;
         if (local_desktop_locked_) return;
         if (connecting_ || (logged_in_ && !secondary)) return;
+        saved_account_selection_.clear();
+        if (saved_account_recovery_) saved_account_recovery_->cancel();
         if (account_runtimes_) account_runtimes_->cancel_activation();
         setProperty("accountRecoveryWorking", false);
         if (login_dialog_) {
@@ -23840,6 +23947,7 @@ protected:
         if (logged_in_) {
             save_cache();
             render_store();
+            warm_saved_accounts();
             if (archive_window_) {
                 archive_window_->render_store();
             }
@@ -24002,6 +24110,8 @@ protected:
             save_cache();
         }
         local_desktop_locked_ = true;
+        saved_account_selection_.clear();
+        if (saved_account_recovery_) saved_account_recovery_->cancel();
         local_unlock_pending_ = false;
         ++local_lock_generation_;
         local_idle_timer_.stop();
@@ -45351,8 +45461,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto fromServer=composer_->richState();
             require(fromServer.spans.size()==1 && fromServer.spans.front().tags=="**"
                 && fromServer.spans.front().length==5,"restoring a draft lost its bold span");
+            const auto drafts_settled = [this] {
+                const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+                return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty()
+                    && (!runtime || runtime->drafts_idle());
+            };
             composer_->setText("Draft edited on desktop");
-            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+            require(wait_for(drafts_settled),
                     "plain draft edit was not sent before changing its format");
             auto selection=composer_->textCursor();
             selection.setPosition(0);
@@ -45361,7 +45476,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             composer_->applyFormatting(NativeFormattingAction::Italic);
             require(composer_->richState().spans.size()==1 && composer_->richState().spans.front().tags=="__",
                 "desktop editor did not apply the requested draft format");
-            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+            require(wait_for(drafts_settled),
                     "edited desktop draft was not sent");
             auto anotherDevice=backend::make_backend();
             require(anotherDevice && anotherDevice->connect(str(host_->text()),static_cast<unsigned short>(port_->value()))
@@ -45376,7 +45491,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "desktop edit was not visible on the server");
             std::cout << "[ok ] desktop restored a rich draft and another device read its updated spans\n";
             composer_->clear();
-            require(wait_for([&] { return !draft_sync_in_flight_ && draft_sync_pending_.isEmpty(); }),
+            require(wait_for(drafts_settled),
                     "desktop draft clear was not sent");
             const auto clearedDrafts = client_->list_drafts();
             require(clearedDrafts.ok && clearedDrafts.drafts.empty(), "server draft remained after composer clear");
@@ -54548,6 +54663,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             active_cache_file_ = runtime->view.cache_file;
             active_cache_owner_key_ = runtime->view.cache_owner;
             cache_writes_blocked_ = runtime->view.cache_write_blocked;
+            if (args_.ui_account_recovery_smoke) {
+                setProperty("accountRecoveryCacheOwnerKey", runtime->view.cache_owner);
+                setProperty("accountRecoveryCacheMigrated", runtime->view.cache_migrated);
+            }
+            if (!runtime->view.cache_error.isEmpty()) {
+                show_native_toast("The local cache could not be opened. Existing data was kept.");
+            }
         } else {
             load_authenticated_cache(activation);
         }
@@ -54673,6 +54795,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (activation.retained_session) {
             request_open_chat_focus();
         }
+        warm_saved_accounts();
     }
 
     void authenticate_and_sync(bool create_account, std::string email_code = {}) {
@@ -60430,6 +60553,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool saved_accounts_loaded_ = false;
     std::unique_ptr<desktop_ui::PreparedAccountSession> active_prepared_session_;
     std::unique_ptr<desktop_ui::AccountRuntimes> account_runtimes_;
+    std::unique_ptr<desktop_ui::SavedAccountRecovery> saved_account_recovery_;
+    QString saved_account_selection_;
     QVector<QPointer<QWidget>> desktop_notices_;
     QHash<QString,QString> notification_seen_;
     bool notification_seeded_=false;

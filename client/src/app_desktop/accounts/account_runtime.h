@@ -17,6 +17,8 @@ struct AccountRuntimeView {
     std::string cache_file;
     QString cache_owner;
     bool cache_write_blocked = false;
+    bool cache_migrated = false;
+    QString cache_error;
 };
 
 enum class AccountRetirement { AccountRemoval, TransportReplacement, CapacityEviction, Shutdown };

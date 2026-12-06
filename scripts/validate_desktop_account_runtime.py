@@ -31,7 +31,7 @@ def main() -> int:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "logout", "inactive-revoke",
-                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive"), default="switch")
+                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
@@ -85,8 +85,34 @@ def main() -> int:
                     break
                 if time.monotonic() > deadline:
                     raise TimeoutError("Native replacement did not release the persisted old send")
+        if (args.case == "startup-adopt-disconnect" and phase == "restart"
+                and message.get("type") == "draft_list_request" and message.get("actor_user_id") == "u_alice"
+                and not (root / "runtime-adoption-drafts-held").exists()):
+            (root / "runtime-adoption-drafts-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-adoption-drafts-release").exists():
+                if stopped.wait(0.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native adoption fixture did not release real drafts response")
+        if (args.case == "startup-adopt-disconnect" and phase == "restart"
+                and message.get("type") == "message_send"
+                and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
+            (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
+        if (args.case == "switch" and phase == "restart" and message.get("type") == "session_info_request"
+                and message.get("actor_user_id") == "u_alice"):
+            (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-startup-resume-release").exists():
+                if stopped.wait(0.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native foreground handoff did not release real saved resume")
         with event_lock:
             counts.setdefault(phase, Counter())[message.get("type", "")] += 1
+            if message.get("type") == "session_info_request":
+                actor = message.get("actor_user_id", "")
+                counts[phase]["session_info_request:" + actor] += 1
             if (message.get("type") == "login_request" and response.get("type") == "login_response"
                     and message.get("payload", {}).get("device_id") != "connection-fixture-alice"):
                 identity = response["payload"]
@@ -146,7 +172,7 @@ def main() -> int:
         remote = threading.Thread(target=remote_control, daemon=True)
         remote.start()
         try:
-            for phase in (("prepare", "restart") if args.case == "switch" else ("prepare",)):
+            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect") else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case}), encoding="utf-8"
                 )
@@ -181,7 +207,11 @@ def main() -> int:
                     assert counts[phase]["session_info_request"] == 0, counts
                 else:
                     assert counts[phase]["login_request"] == 0, counts
-                    assert counts[phase]["session_info_request"] == 1, counts
+                    expected_alice = 2 if args.case == "startup-adopt-disconnect" else 1
+                    assert counts[phase]["session_info_request"] == 1 + expected_alice, counts
+                    assert counts[phase]["session_info_request:u_bob"] == 1, counts
+                    assert counts[phase]["session_info_request:u_alice"] == expected_alice, counts
+                    assert counts[phase]["session_end_request"] == 0, counts
         finally:
             stopped.set()
             remote.join(timeout=6)
@@ -205,6 +235,15 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "switch":
+        incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
+                    if message.get("text") == "Runtime startup unseen Alice message"]
+        assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
+    if args.case == "startup-adopt-disconnect":
+        incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
+                    if message.get("text") == "Runtime buffered adoption disconnect"]
+        assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
     if args.case in ("old-send", "old-send-newer-draft", "archive-old-send"):
         pending = [message for peer in durable.state.conversations.values() for message in peer.messages
                    if message.get("text") == "Runtime pending Alice private message"]
@@ -212,8 +251,10 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case == "switch":
+    if args.case in ("switch", "startup-adopt-disconnect"):
         captures += ("runtime-restarted-bob",)
+        if args.case == "startup-adopt-disconnect":
+            captures += ("runtime-adoption-recovered-alice",)
     elif args.case == "logout":
         captures += ("runtime-after-bob-logout",)
     elif args.case == "reset":
@@ -224,7 +265,12 @@ def main() -> int:
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
         "native_captures": len(captures), "durable_messages": len(messages),
-        "restart_boundary": "Only the last active saved account is restored at startup; all-account prewarming remains open.",
+        "restart_boundary": (
+            "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
+            if args.case == "startup-adopt-disconnect" else
+            "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
+            if args.case == "switch" else "No restart in this scenario."
+        ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")
     return 0

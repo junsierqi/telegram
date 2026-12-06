@@ -300,6 +300,9 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
         status->showMessage("Registering...");
     }
     const auto mark_passed = [&] {
+        require(wait_for([&] {
+            return actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+        }), "Saved background recovery did not settle before process exit");
         write_fixture_json(folder, "account-feedback-observation.json",
                            {{"phase", phase},
                             {"iteration", config.value("recovery_iteration")},
@@ -556,6 +559,13 @@ void verify_account_recovery(const AccountRecoverySmokeActions& actions) {
                                                {"iteration", config.value("recovery_iteration")}});
                 mark_passed();
                 return;
+            }
+            if (phase == "failed-switch" || phase == "retry-after-failure") {
+                require(wait_for([&] {
+                    const auto pending = actions.host->property("savedAccountRecoveryPending");
+                    return pending.isValid() && pending.toUInt() == 0;
+                }), "Background failure did not settle before explicit retry");
+                write_fixture_json(folder, "account-recovery-background-settled.json", {{"pending", 0}});
             }
             auto* drawer = actions.open_drawer();
             require(drawer, "Actual saved-account drawer missing");

@@ -1,6 +1,5 @@
 target_sources(app_desktop PRIVATE
     app_desktop/desktop_local_passcode.h
-    app_desktop/desktop_local_passcode.cpp
 )
 
 if(WIN32)

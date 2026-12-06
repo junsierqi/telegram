@@ -25,7 +25,7 @@ from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import ErrorCode, ServiceError
 
 CASES = (
-    "success", "failed-switch", "revoked", "locked", "cancel-switch", "reset",
+    "success", "failed-switch", "retry-after-failure", "revoked", "locked", "cancel-switch", "reset",
     "reset-write-failure", "credential-save-failure", "cached-pending", "cached-pending-locked",
     "cached-pending-email", "cached-pending-email-locked", "cached-pending-legacy",
 )
@@ -115,6 +115,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
         failed_sync = False
         recoveries = 0
         recoveries_by_actor: dict[str, int] = {}
+        recovery_attempts: list[dict[str, object]] = []
         versions: list[tuple[str, str]] = []
         feedback_observations: list[dict] = []
         ended: list[str] = []
@@ -180,9 +181,14 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 recoveries += 1
                 actor = message.get("actor_user_id", "")
                 recoveries_by_actor[actor] = recoveries_by_actor.get(actor, 0) + 1
+                recovery_attempts.append({
+                    "actor": actor, "phase": current_phase,
+                    "background_settled": (capture / "account-recovery-background-settled.json").exists(),
+                })
                 if current_phase == "credential-save-failure" and actor == "u_bob":
                     replacement_connection = connection_context.connection
-            if (current_phase == "failed-switch" and message.get("type") == "conversation_sync"
+            if ((current_phase == "failed-switch" or (current_phase == "retry-after-failure" and not failed_sync))
+                    and message.get("type") == "conversation_sync"
                     and message.get("actor_user_id") == "u_alice"):
                 failed_sync = True
                 with patch.object(app.chat_service, "sync_for_user_since",
@@ -191,7 +197,8 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             response = dispatch_original(message, **options)
             observe_response(operation, response)
             if (current_phase == "cancel-switch" and message.get("type") == "session_info_request"
-                    and message.get("actor_user_id") == "u_alice"):
+                    and message.get("actor_user_id") == "u_alice"
+                    and recoveries_by_actor.get("u_alice") == 1):
                 assert not release_recovery.is_set(), "Recovery barrier was released before cancellation"
                 held_session = message["session_id"]
                 (capture / "account-recovery-request-held").write_text("ready", encoding="utf-8")
@@ -299,6 +306,7 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 (evidence / ("phase-" + phase + ".json")).write_text(json.dumps({
                     "phase": phase, "exit_code": code, "seconds": time.monotonic() - started,
                     "request_counts": dict(operation_counts), "protocol_errors": list(protocol_errors),
+                    "recovery_attempts": list(recovery_attempts),
                     "credential_actors": actors,
                 }, indent=2) + "\n", encoding="utf-8")
                 feedback_file = capture / "account-feedback-observation.json"
@@ -411,7 +419,9 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
                 assert not (set(remaining) - set(initial)), "Restart/switch issued an additional credential"
             if scenario in CACHE_CASES:
                 assert set(remaining) == set(initial) and not ended
-                assert recoveries == (2 if scenario in REPEATED_CACHE_CASES else 1)
+                assert recoveries == (4 if scenario in REPEATED_CACHE_CASES else 2)
+                expected_per_actor = 2 if scenario in REPEATED_CACHE_CASES else 1
+                assert recoveries_by_actor == {"u_bob": expected_per_actor, "u_alice": expected_per_actor}
                 assert pending_send_count == 1, "Recovery automatically resent an ambiguous cached message"
                 with app._access_state():
                     assert all(message.get("text") != "Owned cached pending text"
@@ -419,14 +429,26 @@ def verify(binary: Path, qt_bin: Path | None, evidence: Path, scenario: str,
             if scenario in ("success", "locked", "reset-write-failure"):
                 assert len(remaining) == 1 and len(ended) == 1
                 assert all(session.user_id == "u_bob" for session in remaining.values())
-                # Startup Bob and first Alice selection resume once each.
-                # Returning to the already visited Bob keeps its live provider.
+                # Startup restores Bob and inactive Alice once each.
+                # Foreground selection reuses those accepted providers.
                 assert recoveries == 2
                 assert recoveries_by_actor == {"u_bob": 1, "u_alice": 1}
+            elif scenario == "retry-after-failure":
+                assert failed_sync and len(remaining) == 1 and len(ended) == 1
+                assert all(session.user_id == "u_bob" for session in remaining.values())
+                assert recoveries == 3 and recoveries_by_actor == {"u_bob": 1, "u_alice": 2}
+                alice_attempts = [attempt for attempt in recovery_attempts if attempt["actor"] == "u_alice"]
+                assert [attempt["background_settled"] for attempt in alice_attempts] == [False, True]
             elif scenario in ("failed-switch", "cancel-switch"):
                 assert set(remaining) == set(initial) and not ended
                 assert failed_sync == (scenario == "failed-switch")
-                assert recoveries == 2
+                # Explicit retry after background failure, or unlock after a
+                # canceled background resume, each starts one additional Alice attempt.
+                assert recoveries == 3, (recoveries, recoveries_by_actor, operation_counts)
+                assert recoveries_by_actor == {"u_bob": 1, "u_alice": 2}
+                if scenario == "failed-switch":
+                    alice_attempts = [attempt for attempt in recovery_attempts if attempt["actor"] == "u_alice"]
+                    assert [attempt["background_settled"] for attempt in alice_attempts] == [False, True]
             elif scenario == "revoked":
                 assert len(remaining) == 1 and not ended and recoveries == 1
                 assert all(session.user_id == "u_alice" for session in remaining.values())

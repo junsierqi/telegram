@@ -1,5 +1,8 @@
 #include "app_desktop/tests/retained_accounts_smoke.h"
 
+#include "app_desktop/accounts/account_registry.h"
+#include "app_desktop/desktop_local_passcode.h"
+
 #include <QAction>
 #include <QApplication>
 #include <QMenu>
@@ -7,6 +10,8 @@
 #include <QToolButton>
 #include <QDialog>
 #include <QDir>
+#include <QEvent>
+#include <QSettings>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
@@ -16,6 +21,7 @@
 #include <QSaveFile>
 #include <QThread>
 #include <QWidget>
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -35,6 +41,46 @@ bool wait_for(const std::function<bool()>& ready, int timeout_ms = 15000) {
     }
     return ready();
 }
+class AdoptionDisconnectFixture final : public QObject {
+public:
+    AdoptionDisconnectFixture() { qApp->installEventFilter(this); }
+    ~AdoptionDisconnectFixture() override { qApp->removeEventFilter(this); }
+    std::shared_ptr<backend::ChatBackend> disconnected;
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override {
+        auto* runtime = dynamic_cast<AccountRuntime*>(watched);
+        if (!disconnected && runtime && event->type() == QEvent::DynamicPropertyChange
+                && static_cast<QDynamicPropertyChangeEvent*>(event)->propertyName() == "cacheWritePending"
+                && runtime->property("cacheWritePending").toBool()
+                && runtime->session()->authentication().user_id == "u_alice") {
+            // Fixture-only timing: a real buffered incoming push has reached the
+            // newly adopted runtime. Close only its actual SDK socket, without
+            // ending the still-valid service credential.
+            disconnected = runtime->session()->provider();
+            disconnected->disconnect();
+        }
+        return QObject::eventFilter(watched, event);
+    }
+};
+
+void click_saved_account(const RetainedAccountsSmokeActions& actions, const QString& key) {
+    auto* drawer = actions.open_drawer();
+    require(drawer, "Actual account drawer missing");
+    QPushButton* target = nullptr;
+    require(wait_for([&] {
+        for (auto* button : drawer->findChildren<QPushButton*>()) {
+            if (button->property("savedAccountKey").toString() == key && button->isVisible()
+                    && actions.host->rect().contains(button->mapTo(actions.host, button->rect().center()))) {
+                target = button;
+                return true;
+            }
+        }
+        return false;
+    }), "Actual retained account row is not visible");
+    target->click();
+}
+
 void add_bob(const RetainedAccountsSmokeActions& actions) {
     actions.open_add_account();
     require(wait_for([&] { return actions.login() != nullptr; }), "Actual Add Account did not open sign-in");
@@ -85,11 +131,101 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(actions.host->grab().save(folder.filePath(name + ".png")), "Runtime screenshot failed");
     };
     if (config["phase"].toString() == "restart") {
+        std::unique_ptr<AdoptionDisconnectFixture> disconnect_fixture;
+        if (scenario == "startup-adopt-disconnect") {
+            disconnect_fixture = std::make_unique<AdoptionDisconnectFixture>();
+        }
         actions.restore();
         require(wait_for([&] { return actions.logged_in() && actions.user() == "u_bob"; }),
                 "Restart did not recover the last accepted account");
         require(actions.canonical_shared() && actions.runtime("u_bob"),
                 "Recovered active account did not own the canonical model");
+        if (disconnect_fixture) {
+            const auto bob = actions.client();
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-adoption-drafts-held")); }),
+                    "Saved account draft response did not reach the owned adoption barrier");
+            actions.select_peer("conv_alice_bob");
+            actions.set_text("Runtime buffered adoption disconnect");
+            actions.send();
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-adoption-message-persisted")); }),
+                    "Actual UI send did not persist or enqueue the buffered inactive push");
+            mark("runtime-adoption-drafts-release");
+            require(wait_for([&] {
+                return disconnect_fixture->disconnected
+                    && actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+            }), "Owned socket loss did not reach saved account adoption completion");
+            require(actions.user() == "u_bob" && actions.client() == bob && actions.canonical_shared(),
+                    "Inactive adoption socket loss changed the current desktop account");
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            QString error;
+            const auto saved = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+            clear_local_passcode_key(key);
+            require(saved && saved->accounts.size() == 2,
+                    "Transient adoption socket loss removed a valid saved credential");
+            const auto alice = std::find_if(saved->accounts.begin(), saved->accounts.end(), [](const auto& account) {
+                return account.user_id == "u_alice";
+            });
+            require(alice != saved->accounts.end(), "Saved Alice credential disappeared after transport loss");
+            click_saved_account(actions, saved_account_key(*alice));
+            require(wait_for([&] { return actions.logged_in() && actions.user() == "u_alice"; }),
+                    "Valid saved credential could not recover after adoption socket loss");
+            require(actions.client() != disconnect_fixture->disconnected
+                        && actions.client()->session_id() == alice->session_id && actions.canonical_shared(),
+                    "Adoption retry replaced the saved credential or reused its disconnected provider");
+            capture("runtime-adoption-recovered-alice");
+            const auto bob_runtime = actions.runtime("u_bob");
+            require(bool(bob_runtime), "Unrelated Bob runtime disappeared during adoption retry");
+            click_saved_account(actions, QString::fromStdString(bob_runtime->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob; }),
+                    "Returning after transport recovery did not reuse the original Bob provider");
+            capture("runtime-restarted-bob");
+            return;
+        }
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-startup-resume-held")); }),
+                "Actual inactive saved resume did not reach the owned response barrier");
+        auto* drawer = actions.open_drawer();
+        require(drawer && wait_for([&] { return drawer->x() == 0; }), "Startup drawer did not open");
+        QPushButton* inactive = nullptr;
+        QPushButton* current = drawer->findChild<QPushButton*>("drawerAccountCurrent");
+        for (auto* row : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+            if (!row->property("savedAccountKey").toString().isEmpty()) inactive = row;
+        }
+        require(inactive && current, "Startup saved/current account rows are missing");
+        inactive->click();
+        require(actions.host->property("accountRecoveryWorking").toBool() && actions.user() == "u_bob",
+                "Selecting a pending recovery did not retain the original account");
+        // Return to the actual current-account row while the saved resume is held.
+        drawer = actions.open_drawer();
+        require(drawer && wait_for([&] { return drawer->x() == 0; }), "Current-account drawer did not reopen");
+        current = drawer->findChild<QPushButton*>("drawerAccountCurrent");
+        require(current, "Current-account cancel row missing");
+        current->click();
+        mark("runtime-startup-resume-release");
+        require(!actions.host->property("accountRecoveryWorking").toBool(),
+                "Current-account selection did not cancel pending foreground activation");
+        require(wait_for([&] {
+            const auto alice = actions.runtime("u_alice");
+            return alice && alice->session()->valid()
+                && actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+        }), "Unvisited saved account was not restored in the background");
+        const auto alice = actions.runtime("u_alice");
+        const auto bob = actions.client();
+        const auto* before = conversation(alice->session()->store(), "conv_alice_bob");
+        require(before, "Unvisited account did not receive its own authorized synchronization");
+        const auto unread = before->unread_count;
+        actions.select_peer("conv_alice_bob");
+        actions.set_text("Runtime startup unseen Alice message");
+        actions.send();
+        require(wait_for([&] {
+            const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+            return peer && peer->unread_count == unread + 1
+                && std::any_of(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                    return message.text == "Runtime startup unseen Alice message" && message.sender_user_id == "u_bob";
+                });
+        }), "Unvisited saved account missed its actual incoming push or unread increment");
+        require(actions.user() == "u_bob" && actions.client() == bob && actions.canonical_shared()
+                    && !alice->session()->store().selected_read_active(),
+                "Background recovery or incoming push changed the selected desktop account");
         capture("runtime-restarted-bob");
         return;
     }
@@ -154,21 +290,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     capture("runtime-bob-background-unread");
 
     const auto click_account = [&](const std::shared_ptr<AccountRuntime>& runtime) {
-        auto* drawer = actions.open_drawer();
-        require(drawer, "Actual account drawer missing");
-        QPushButton* target = nullptr;
-        const auto key = QString::fromStdString(runtime->session()->key());
-        require(wait_for([&] {
-            for (auto* button : drawer->findChildren<QPushButton*>()) {
-                if (button->property("savedAccountKey").toString() == key && button->isVisible()
-                        && actions.host->rect().contains(button->mapTo(actions.host, button->rect().center()))) {
-                    target = button;
-                    return true;
-                }
-            }
-            return false;
-        }), "Actual retained account row is not visible");
-        target->click();
+        click_saved_account(actions, QString::fromStdString(runtime->session()->key()));
     };
     const auto switch_to = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& uid) {
         click_account(runtime);

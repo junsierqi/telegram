@@ -185,3 +185,21 @@ calls, presence/profile auxiliary routing, and background upload/download jobs
 remain follow-up work. Scheduled/forward/file composer continuation and complete
 multi-account visual parity are also outside this ordinary text/runtime node.
 Android/iOS and Wallet remain stages three and four.
+
+### Saved inactive account startup recovery (TASK-156)
+
+After the selected saved account is accepted, the desktop restores other saved
+credentials through one bounded serial QtCore recovery owner. Recovery uses the
+real service resume/sync/draft APIs and an independently scoped protected cache;
+it does not create new login tokens or change the selected account. Foreground
+selection prioritizes or joins an existing recovery, then uses retained activation.
+Local lock cancels pending recovery and clears queued credentials; abandoned saved
+sessions disconnect without revoking their service credentials. Unlock retries
+eligible accounts; explicit selection retries a failed background attempt.
+
+Initial selected-credential failure fallback, aggregate unread badges/notifications,
+incoming-call presentation and full-page visual acceptance remain separate pending
+work. This feature does not establish complete multiaccount or desktop parity.
+Real Windows Qt/SDK/Python SQLite restart, inactive incoming delivery, cache and
+credential lifecycle workflows must pass separately for the working tree and
+the full-index candidate before this node can be accepted.
