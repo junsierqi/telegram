@@ -68,3 +68,19 @@ These commands use the root build configured above; a standalone `-S client/core
 build exposes the same target directly under its own build output directory.
 Pure rule checks grant no account permission and do not replace real native menu,
 typed SDK, service/private durability and restart checks in [chat folders](chat-folders.md).
+
+
+## Effective peer notification policy
+
+`notifications/notification_policy` belongs to static Qt-free `client_core`.
+`notification_policy_test` checks known and missing metadata, category defaults,
+explicit peer unmute, finite deadlines and expiry, legacy negative scalar values,
+independent peers and the separation of account-wide delivery from peer mute.
+Build and run it alongside the existing portable targets in either the root
+NoQt configuration or a standalone `-S client/core` configuration.
+
+The Linux/Windows portable CI commands include this target. Running
+`python scripts/validate_notification_rules.py --binary <notification_rules_test>`
+also exercises actual SDK mute/rule/reset/private-push operations with Python
+JSON and SQLite reload. The pure module grants no permission and owns no durable
+service data. Native window lifetimes and full-page parity remain UI acceptance.

@@ -1668,13 +1668,41 @@ class ServerApplication:
             try:
                 if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:
                     assert isinstance(payload, NotificationRulesUpdateRequestPayload)
-                    result = self.notification_rules.update(session.user_id, payload.revision, payload.category,
-                        payload.enabled, payload.exceptions, int(self.clock() * 1000),
-                        payload.category_muted_until_ms, payload.clear_exceptions, payload.category_sound_enabled,
-                        payload.category_tone_id)
-                    self._fanout_to_users(user_ids=[session.user_id], origin_session_id=session_id,
-                        actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
-                        payload=result, correlation_id="push_notification_rules")
+                    with self.state.conversation_preferences_lock, self.state.account_settings_lock:
+                        before = self.notification_rules.get(session.user_id)
+                        notification_peers = {entry["conversation_id"] for entry in before["exceptions"]}
+                        if isinstance(payload.exceptions, list):
+                            notification_peers.update(
+                                change["conversation_id"] for change in payload.exceptions
+                                if isinstance(change, dict) and isinstance(change.get("conversation_id"), str)
+                            )
+                        previous_versions = {
+                            peer: self.state.conversation_preference_versions.get((session.user_id, peer))
+                            for peer in notification_peers
+                        }
+                        result = self.notification_rules.update(
+                            session.user_id, payload.revision, payload.category,
+                            payload.enabled, payload.exceptions, int(self.clock() * 1000),
+                            payload.category_muted_until_ms, payload.clear_exceptions,
+                            payload.category_sound_enabled, payload.category_tone_id,
+                        )
+                        preferences = [
+                            preference_snapshot(self.state, session.user_id, peer)
+                            for peer in sorted(notification_peers)
+                            if previous_versions[peer]
+                            != self.state.conversation_preference_versions.get((session.user_id, peer))
+                        ]
+                    if result["revision"] != before["revision"]:
+                        self._fanout_to_users(
+                            user_ids=[session.user_id], origin_session_id=session_id,
+                            actor_user_id=session.user_id, message_type=MessageType.NOTIFICATION_RULES_CHANGED,
+                            payload=result, correlation_id="push_notification_rules",
+                        )
+                    for current in preferences:
+                        if current is not None:
+                            self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
+                                current.conversation_id, current.archived, current.muted_until_ms,
+                            ))
                 else:
                     result = self.notification_rules.get(session.user_id)
                 return make_response(MessageType.NOTIFICATION_RULES_RESPONSE, correlation_id=correlation_id,
@@ -4196,12 +4224,20 @@ class ServerApplication:
         if message_type == MessageType.CONVERSATION_MUTE_UPDATE_REQUEST:
             try:
                 assert isinstance(payload, ConversationMuteUpdateRequestPayload)
-                with self.state.conversation_preferences_lock:
+                with self.state.conversation_preferences_lock, self.state.account_settings_lock:
+                    before_rules = self.notification_rules.get(session.user_id)
                     previous = preference_snapshot(self.state, session.user_id, payload.conversation_id)
                     stored = self.block_mute_service.set_mute(
                         session.user_id, payload.conversation_id, payload.muted_until_ms,
                     )
                     preferences = preference_snapshot(self.state, session.user_id, payload.conversation_id)
+                    after_rules = self.notification_rules.get(session.user_id)
+                if after_rules["revision"] != before_rules["revision"]:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id="", actor_user_id=session.user_id,
+                        message_type=MessageType.NOTIFICATION_RULES_CHANGED, payload=after_rules,
+                        correlation_id="push_notification_rules",
+                    )
                 if preferences is not None and (previous is None or preferences.version != previous.version):
                     self._push_delivery_preferences(session.user_id, ConversationPreferencesChangedPayload(
                         payload.conversation_id, preferences.archived, preferences.muted_until_ms,

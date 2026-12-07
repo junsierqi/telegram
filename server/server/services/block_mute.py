@@ -17,14 +17,11 @@ Both preferences are included in state persistence.
 from __future__ import annotations
 
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from ..protocol import ErrorCode, ServiceError
-from ..state import BlockedUserEntry, ConversationMuteEntry, InMemoryState
-from .conversation_preferences import (
-    advance_preference_version,
-    restore_preference_version,
-)
+from ..state import BlockedUserEntry, InMemoryState
+from .notification_rules import NotificationRulesService
 
 
 class BlockMuteService:
@@ -96,9 +93,9 @@ class BlockMuteService:
         self, user_id: str, conversation_id: str, muted_until_ms: int,
     ) -> int:
         """muted_until_ms semantics:
-            0  -> not muted (delete the entry)
+            0  -> explicit unmute, overriding a muted category if necessary
            -1  -> muted forever
-            N  -> muted until ms-epoch N (clipped to >= now if in past)
+            N  -> muted until ms-epoch N; expired deadlines are unmuted
         Returns the persisted muted_until_ms.
         """
         if type(muted_until_ms) is not int or not -9007199254740991 <= muted_until_ms <= 9007199254740991:
@@ -110,37 +107,10 @@ class BlockMuteService:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         if user_id not in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-        with (
-            self._state.conversation_preferences_lock,
-            self._state.account_settings_lock,
-            self._state.persistence_guard(),
-        ):
-            key = (user_id, conversation_id)
-            previous = self._state.conversation_mutes.get(key)
-            previous_version = self._state.conversation_preference_versions.get(key)
-            if (previous.muted_until_ms if previous is not None else 0) == muted_until_ms:
-                return muted_until_ms
-            if muted_until_ms == 0:
-                self._state.conversation_mutes.pop(key, None)
-                stored = 0
-            else:
-                stored = muted_until_ms
-                self._state.conversation_mutes[key] = ConversationMuteEntry(
-                    user_id=user_id,
-                    conversation_id=conversation_id,
-                    muted_until_ms=stored,
-                )
-            try:
-                advance_preference_version(self._state, user_id, conversation_id)
-                self._state.save_runtime_state()
-            except Exception:
-                if previous is None:
-                    self._state.conversation_mutes.pop(key, None)
-                else:
-                    self._state.conversation_mutes[key] = previous
-                restore_preference_version(self._state, user_id, conversation_id, previous_version)
-                raise ServiceError(ErrorCode.UNKNOWN, "Could not save notifications for this chat. Try again.") from None
-        return stored
+        NotificationRulesService(self._state).set_peer_mute(
+            user_id, conversation_id, muted_until_ms, int(self._clock() * 1000),
+        )
+        return muted_until_ms
 
     def get_mute(self, user_id: str, conversation_id: str) -> int:
         with self._state.conversation_preferences_lock:

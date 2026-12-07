@@ -23,7 +23,7 @@ from scripts.validate_connection_resume import Peer
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import ChatFoldersResponsePayload, MessageType
-from server.server.state import ConversationRecord
+from server.server.state import ConversationMuteEntry, ConversationRecord
 
 
 def main() -> int:
@@ -37,7 +37,7 @@ def main() -> int:
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
                         "folder-old-ack", "folder-archive", "folder-locked", "folder-closed",
-                        "mute-controls", "mute-failure", "mute-archive", "mute-legacy", "logout", "inactive-revoke",
+                        "mute-controls", "mute-failure", "mute-archive", "mute-archive-closed", "mute-legacy", "mute-inherited", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -55,7 +55,15 @@ def main() -> int:
         messages=[],
     )
     if args.case == "mute-legacy":
-        assert app.block_mute_service.set_mute("u_alice", "runtime_private_alice", -2) == -2
+        key = ("u_alice", "runtime_private_alice")
+        app.state.conversation_mutes[key] = ConversationMuteEntry(*key, -2)
+        app.state.conversation_preference_versions[key] = 1
+    if args.case == "mute-inherited":
+        app.notification_rules.update("u_alice", 0, "groups", False, [], int(time.time() * 1000))
+        app.chat_folders_service.update("u_alice", 0, [{
+            "folder_id": "runtime-unmuted", "name": "Unmuted",
+            "categories": ["groups"], "exclude_muted": True,
+        }])
     if args.case == "archive-old-send":
         app.state.archived_conversations.setdefault("u_alice", set()).add("runtime_private_alice")
     scheduled_message_id = ""
@@ -258,7 +266,28 @@ def main() -> int:
             # original desktop request is dispatched. No response is fabricated.
             remote_folder_update()
             (root / "runtime-folder-conflicted").write_text("ready", encoding="utf-8")
+        if (args.case == "mute-archive-closed" and phase == "prepare"
+                and message.get("type") == "notification_rules_get_request"
+                and message.get("session_id") == desktop_credentials.get("u_alice")
+                and (root / "runtime-mute-reply-held").exists()
+                and not (root / "runtime-mute-closed-accepted.png").exists()):
+            (root / "runtime-mute-unexpected-refetch").write_text("observed", encoding="utf-8")
         response = dispatch(message, **options)
+        if (args.case == "mute-archive-closed" and phase == "prepare"
+                and message.get("type") == "notification_rules_update_request"
+                and message.get("session_id") == desktop_credentials.get("u_alice")
+                and (root / "runtime-mute-reply-arm").exists()
+                and not (root / "runtime-mute-reply-held").exists()):
+            assert response["type"] == "notification_rules_response"
+            assert response["payload"]["revision"] == 1
+            (root / "runtime-mute-reply-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-mute-reply-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native did not release the actual closed-Archive mute reply")
+            assert (root / "runtime-mute-reply-release").exists()
         if (args.case in ("folder-race", "folder-old-ack", "folder-locked", "folder-closed") and phase == "prepare"
                 and message.get("type") == "chat_folders_update_request"
                 and message.get("session_id") == desktop_credentials.get("u_alice")
@@ -596,14 +625,28 @@ def main() -> int:
                                     for user in ("u_alice", "u_bob")
                                 }}), encoding="utf-8"
                 )
-                result = subprocess.run(
-                    [str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
-                     "--port", str(server.server_address[1]), "--user", "alice",
-                     "--password", "alice_pw", "--device", "owned-runtime-validation",
-                     "--cache-file", str(root / "account.cache"), "--smoke-save-dir", str(root)],
-                    cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
-                    errors="replace", timeout=120, check=False,
-                )
+                try:
+                    result = subprocess.run(
+                        [str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
+                         "--port", str(server.server_address[1]), "--user", "alice",
+                         "--password", "alice_pw", "--device", "owned-runtime-validation",
+                         "--cache-file", str(root / "account.cache"), "--smoke-save-dir", str(root)],
+                        cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+                        errors="replace", timeout=120, check=False,
+                    )
+                except subprocess.TimeoutExpired as error:
+                    output = "".join(
+                        stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+                        for stream in (error.stdout, error.stderr)
+                    )
+                    (root / f"interaction-{phase}.log").write_text(output, encoding="utf-8")
+                    (root / "runtime-exit-timeout.json").write_text(json.dumps({
+                        "case": args.case, "phase": phase, "timeout_seconds": 120,
+                        "workflow_success_logged": "desktop retained account runtime workflow smoke ok" in output,
+                        "runtime_result_present": (root / "account-runtime-result.json").is_file(),
+                        "normal_exit_verified": False,
+                    }, indent=2) + "\n", encoding="utf-8")
+                    raise
                 (root / f"interaction-{phase}.log").write_text(
                     result.stdout + result.stderr, encoding="utf-8"
                 )
@@ -673,7 +716,16 @@ def main() -> int:
         assert native["final_version"] == expected_version
         assert durable.state.conversation_preference_versions[key] == expected_version
         assert native["muted_until_ms"] == durable.block_mute_service.get_mute(*key) == -1
-        assert native["notification_revision"] == rules["revision"] == 2
+        expected_notification_revision = {"mute-controls": 9, "mute-failure": 9,
+                                          "mute-archive": 7, "mute-archive-closed": 7, "mute-legacy": 8,
+                                          "mute-inherited": 13}[args.case]
+        assert native["notification_revision"] == rules["revision"] == expected_notification_revision
+        if args.case == "mute-inherited":
+            assert rules["categories"]["groups"] is False
+            folder, = durable.chat_folders_service.get("u_alice").folders
+            assert folder.folder_id == "runtime-unmuted" and folder.exclude_muted is True
+            for state in ("unmuted", "muted", "inherited"):
+                assert (root / f"runtime-mute-category-{state}.png").is_file()
         assert native["sound_enabled"] is True and exception["sound_enabled"] is True
         assert exception["conversation_id"] == key[1] and exception["inherit_sound"] is False
         assert durable.notification_rules.get("u_bob")["exceptions"] == []
@@ -684,6 +736,11 @@ def main() -> int:
         assert not any(operation["conversation_id"] == key[1] for operation in read_operations)
         if args.case == "mute-controls":
             assert len(list(root.glob("runtime-mute-stale-menu-*.png"))) == 1
+        if args.case == "mute-archive-closed":
+            assert (root / "runtime-mute-reply-held").is_file()
+            assert (root / "runtime-mute-reply-release").is_file()
+            assert (root / "runtime-mute-closed-accepted.png").is_file()
+            assert not (root / "runtime-mute-unexpected-refetch").exists(), "A policy refetch masked closed-source settlement"
         if args.case == "mute-failure":
             failed = json.loads((root / "runtime-mute-failure.json").read_text(encoding="utf-8"))
             assert mute_failed_once and failed["before"] == failed["after"] == {

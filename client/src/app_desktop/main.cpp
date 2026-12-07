@@ -84,6 +84,7 @@
 #include "app_desktop/desktop_short_info.h"
 #include "app_desktop/desktop_qr_export.h"
 #include "qrcodegen.hpp"
+#include "notifications/notification_policy.h"
 #include "app_desktop/preview_backend.h"
 #include "app_desktop/tests/fixtures/animation_mp4.h"
 #include "app_desktop/tests/real_sticker_workflow.h"
@@ -341,6 +342,7 @@ std::unique_ptr<QMimeData> snapshot_native_clipboard() {
 using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
+namespace notification_policy = telegram_like::client::notifications;
 namespace chat_folders = telegram_like::client::folders;
 namespace privacy = telegram_like::client::privacy;
 using telegram_like::client::app_desktop::ComposerField;
@@ -9011,7 +9013,11 @@ public:
         center_layout->addWidget(channel_compose_action_);
         QObject::connect(channel_compose_action_,&QPushButton::clicked,this,[this] {
             const auto* peer=store_.selected_conversation(); if(!peer || peer->peer_kind!="channel") return;
-            run_conversation_flag_action(peer->conversation_id,ConversationFlagOp::Mute,peer->pinned,peer->archived,conversation_muted(peer->muted_until_ms) ? 0 : -1);
+            const auto policy = peer_notification_mute_policy(*peer);
+            if (policy.known) {
+                run_conversation_flag_action(peer->conversation_id, ConversationFlagOp::Mute,
+                    peer->pinned, peer->archived, policy.muted ? 0 : -1);
+            }
         });
         inline_gif_timer_=new QTimer(this);inline_gif_timer_->setInterval(100);
         const QPointer<DesktopWindow> sticker_owner(this);
@@ -10865,7 +10871,18 @@ private:
     };
     ProjectNotificationRefresh project_notification_refresh_;
 
+    DesktopWindow* project_notification_owner() const {
+        if (account_owner_ && account_owner_->client_ == client_
+            && account_owner_->store_.current_user_id() == store_.current_user_id()) {
+            return account_owner_.data();
+        }
+        return const_cast<DesktopWindow*>(this);
+    }
+
     const backend::NotificationRules* project_notification_rules() const {
+        if (auto* owner = project_notification_owner(); owner != this) {
+            return owner->project_notification_rules();
+        }
         const auto& state = project_notification_state_;
         return state.rules.ok && state.provider.lock() == client_ && state.generation == session_generation_
             && state.actor == store_.current_user_id() ? &state.rules : nullptr;
@@ -11003,17 +11020,59 @@ private:
         // Pinned desktop behavior uses the default while custom bytes are unavailable.
         return notification_sound_player().play(volume);
     }
+    notification_policy::PeerMutePolicy peer_notification_mute_policy(
+            const desktop_ui::DesktopConversation& peer) const {
+        if (is_saved_messages_peer(peer)) {
+            return {true, false, 0, 0};
+        }
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        if (uses_project_backend()) {
+            const std::string category = peer.peer_kind == "channel" ? "channels"
+                : peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
+            return notification_policy::peer_mute_policy(
+                project_notification_rules(), peer.conversation_id, category, peer.muted_until_ms, now);
+        }
+        const bool muted = peer.muted_until_ms < 0 || peer.muted_until_ms > now;
+        return {true, muted, muted ? (peer.muted_until_ms < 0 ? -1 : peer.muted_until_ms) : 0,
+            peer.muted_until_ms > now ? peer.muted_until_ms : 0};
+    }
+
+    void refresh_peer_notification_views() {
+        for (auto* view : {this, archive_window_.data()}) {
+            if (view && !view->shutting_down_ && !view->local_desktop_locked_ && view->logged_in_
+                && view->conversations_ && view->client_ == client_
+                && view->store_.current_user_id() == store_.current_user_id()) {
+                view->render_conversation_list();
+                view->update_chat_header();
+                view->update_details_profile_panel();
+                if (view->archive_search_ && view->archive_header_active_
+                    && view->archive_header_->searching()) {
+                    view->archive_search_->refresh();
+                }
+            }
+        }
+    }
+
     void save_project_notification_snapshot(const backend::NotificationRules& rules) {
+        if (auto* owner = project_notification_owner(); owner != this) {
+            owner->save_project_notification_snapshot(rules);
+            return;
+        }
         const auto* previous = project_notification_rules();
         if (rules.ok && (!previous || rules.revision >= previous->revision)) {
             project_notification_state_ = {client_, static_cast<long long>(session_generation_), store_.current_user_id(), rules};
             refresh_native_notification_displays();
+            refresh_peer_notification_views();
             prefetch_notification_tones();
             refresh_native_notifications();
         }
     }
 
     void refresh_project_notification_rules() {
+        if (auto* owner = project_notification_owner(); owner != this) {
+            owner->refresh_project_notification_rules();
+            return;
+        }
         if (!uses_project_backend() || store_.current_user_id().empty()) {
             return;
         }
@@ -11087,10 +11146,12 @@ private:
 
     void change_project_notification_rules(QDialog* page, backend::NotificationRulesUpdate request,
                                            std::function<void(const backend::NotificationRules&)> complete) {
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto actor = store_.current_user_id();
-        const auto owner = QPointer<DesktopWindow>(this);
+        const auto owner = QPointer<DesktopWindow>(project_notification_owner());
+        const auto provider = owner->client_;
+        const auto generation = owner->session_generation_;
+        const auto actor = owner->store_.current_user_id();
+        const auto view = QPointer<DesktopWindow>(this);
+        const auto view_generation = session_generation_;
         const auto valid_page = page ? account_dialog_context(page) : std::function<bool()>([] { return true; });
         if (!provider || actor.empty()) {
             backend::NotificationRules result;
@@ -11101,7 +11162,7 @@ private:
             }
             return;
         }
-        std::thread([owner, provider, generation, actor, valid_page, request = std::move(request),
+        std::thread([owner, view, view_generation, provider, generation, actor, valid_page, request = std::move(request),
                      complete = std::move(complete)] {
             auto result = provider->notification_rules(request);
             if (result.error_code == "notification_rules_conflict") {
@@ -11114,7 +11175,7 @@ private:
             }
             QMetaObject::invokeMethod(
                 qApp,
-                [owner, provider, generation, actor, valid_page, complete, result = std::move(result)] {
+                [owner, view, view_generation, provider, generation, actor, valid_page, complete, result = std::move(result)] {
                     if (owner && (owner->args_.ui_notification_tones_smoke || owner->args_.ui_notification_volume_smoke)) {
                         owner->setProperty("notificationToneResponses",
                                            owner->property("notificationToneResponses").toInt() + 1);
@@ -11124,7 +11185,9 @@ private:
                         return;
                     }
                     owner->save_project_notification_snapshot(result);
-                    if (valid_page()) {
+                    if (view && !view->shutting_down_ && view->client_ == provider
+                        && view->session_generation_ == view_generation
+                        && view->store_.current_user_id() == actor && valid_page()) {
                         complete(result);
                     }
                 },
@@ -11204,7 +11267,9 @@ private:
             const auto* rules=project_notification_rules();
             const bool inherited=rules ? rules->category_enabled(category, now) : notification_category_enabled(type);
             const auto until=rule.muted_until_ms;
-            const bool enabled=until==0 || ((!until || (*until>0 && *until<=now)) && inherited);
+            const auto policy = peer_notification_mute_policy(conversation);
+            const bool enabled = uses_project_backend() ? policy.known && !policy.muted
+                : until == 0 || ((!until || (*until > 0 && *until <= now)) && inherited);
             if(!enabled || (rules && !rules->account_enabled)) continue;
             bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
             if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) play_notification_tone(rules ? rules->conversation_tone_id(conversation.conversation_id, category) : std::string(), notification_volume_settings().effective_volume(qstr(category), qstr(conversation.conversation_id))); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
@@ -13653,11 +13718,10 @@ private:
                 : QDateTime::currentMSecsSinceEpoch() + qint64(seconds) * 1000;
             run_conversation_flag_action(id, ConversationFlagOp::Mute, pinned, archived, muted_until_ms);
         };
-        const bool muted = peer.muted_until_ms < 0
-            || peer.muted_until_ms > QDateTime::currentMSecsSinceEpoch();
-        if (muted) {
-            const auto remaining = peer.muted_until_ms < 0 ? QString()
-                : native_peer_mute_remaining((peer.muted_until_ms - QDateTime::currentMSecsSinceEpoch()) / 1000.);
+        const auto policy = peer_notification_mute_policy(peer);
+        if (policy.muted) {
+            const auto remaining = policy.muted_until_ms < 0 ? QString()
+                : native_peer_mute_remaining((policy.muted_until_ms - QDateTime::currentMSecsSinceEpoch()) / 1000.);
             auto* action = add_peer_menu_action(menu,
                 remaining.isEmpty() ? QStringLiteral("Unmute") : "Unmute\t" + remaining,
                 "unmute", [apply] { apply(0); });
@@ -13667,8 +13731,8 @@ private:
         const bool sound = peer_notification_sound_enabled(peer);
         auto* action = add_peer_menu_action(menu, "Mute notifications", sound ? "mute" : "silent");
         action->setObjectName("peerMuteAction");
-        action->setEnabled(true);
-        action->setToolTip({});
+        action->setEnabled(policy.known);
+        action->setToolTip(policy.known ? QString() : QStringLiteral("Loading notification settings..."));
         auto* submenu = new QMenu(menu);
         submenu->setObjectName("peerMuteSubmenu");
         configure_telegram_menu(submenu);
@@ -13743,11 +13807,10 @@ private:
                 forever_action->setEnabled(false);
                 return;
             }
-            bool pinned = false;
-            bool archived = false;
-            long long muted_until_ms = 0;
-            conversation_flag_snapshot(id, pinned, archived, muted_until_ms);
-            const bool muted = muted_until_ms < 0 || muted_until_ms > QDateTime::currentMSecsSinceEpoch();
+            const auto* peer = loaded_info_conversation(id);
+            const auto policy = peer ? peer_notification_mute_policy(*peer) : notification_policy::PeerMutePolicy{};
+            forever_action->setEnabled(policy.known);
+            const bool muted = policy.muted;
             *displayed_muted = muted;
             forever_action->setProperty("nativeMenuInk", muted
                 ? native_resolved_color("boxTextFgGood", QColor("#4ab44a")) : native_attention_ink());
@@ -25296,7 +25359,7 @@ protected:
             const desktop_ui::DesktopConversation& peer) const {
         return {peer.conversation_id, str(native_folder_peer_category(peer)), peer.archived,
             peer.unread_count > 0 || peer.unread_mark,
-            peer.muted_until_ms < 0 || peer.muted_until_ms > QDateTime::currentMSecsSinceEpoch()};
+            peer_notification_mute_policy(peer).muted};
     }
 
     bool native_folder_contains(const QVariantMap& folder, const desktop_ui::DesktopConversation& peer) const {
@@ -26173,7 +26236,7 @@ protected:
             const auto entry = project_notification_exception(str(peer->currentData().toString()), category);
             const auto now = QDateTime::currentMSecsSinceEpoch();
             int index = 0;
-            if (entry.muted_until_ms == 0) {
+            if (entry.muted_until_ms && *entry.muted_until_ms >= 0 && *entry.muted_until_ms <= now) {
                 index = 1;
             } else if (entry.muted_until_ms == -1) {
                 index = 2;
@@ -26350,15 +26413,26 @@ protected:
             const auto displayed_due =
                 until > now ? QLocale().toString(QDateTime::fromMSecsSinceEpoch(until), QLocale::ShortFormat)
                             : QString();
+            QStringList peer_mute_status;
+            for (const auto& entry : rules->exceptions) {
+                if (entry.category == category) {
+                    const auto* peer = loaded_info_conversation(entry.conversation_id);
+                    const auto policy = peer ? peer_notification_mute_policy(*peer)
+                        : notification_policy::peer_mute_policy(rules, entry.conversation_id, category, 0, now);
+                    peer_mute_status.push_back(qstr(entry.conversation_id) + (policy.muted ? ":muted" : ":unmuted"));
+                }
+            }
             const auto current_catalog_revision = notification_tone_cache_current()
                 ? notification_tone_cache_.catalog.revision : -1;
             if (*revision == rules->revision && *catalog_revision == current_catalog_revision &&
                 enabled->toggleButton()->isChecked() == category_enabled && mute->value() == displayed_due &&
-                sound->toggleButton()->isChecked() == rules->category_sound_enabled(category)) {
+                sound->toggleButton()->isChecked() == rules->category_sound_enabled(category)
+                && rows->property("peerMuteProjection").toStringList() == peer_mute_status) {
                 return;
             }
             *revision = rules->revision;
             *catalog_revision = current_catalog_revision;
+            rows->setProperty("peerMuteProjection", peer_mute_status);
             const QSignalBlocker sound_block(sound->toggleButton());
             sound->toggleButton()->setChecked(rules->category_sound_enabled(category));
             sound->setEnabled(true);
@@ -26397,6 +26471,10 @@ protected:
                         break;
                     }
                 }
+                const auto* peer = loaded_info_conversation(item.conversation_id);
+                const auto policy = peer ? peer_notification_mute_policy(*peer)
+                    : notification_policy::peer_mute_policy(rules, item.conversation_id, category, 0, now);
+                row->setText(row->text() + "\n" + (policy.muted ? "Muted" : "Unmuted"));
                 row->setData(Qt::UserRole, qstr(item.conversation_id));
             }
             clear->setVisible(rows->count() > 0);
@@ -43863,6 +43941,25 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 throw std::runtime_error("Actual requested folder tab is unavailable");
             };
+            actions.notification_rules = [this]() -> std::optional<backend::NotificationRules> {
+                if (const auto* rules = project_notification_rules()) {
+                    return *rules;
+                }
+                return std::nullopt;
+            };
+            actions.notification_category = [this](QWidget* target, const QString& label) -> QDialog* {
+                auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
+                if (!window) {
+                    throw std::runtime_error("Owned notification category window is unavailable");
+                }
+                window->show_project_notification_category(label, label);
+                for (auto* page : window->findChildren<QDialog*>("projectNotificationCategory")) {
+                    if (page->isVisible()) {
+                        return page;
+                    }
+                }
+                throw std::runtime_error("Actual notification category did not open");
+            };
             actions.mute_menu = [this](QWidget* target, QString peer, QString label) {
                 auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
                 if (!window) {
@@ -49033,20 +49130,72 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     exception->findChild<QPushButton*>("saveNotificationException")->click();
                     require(wait_for([] { return !first_top_level("projectNotificationException"); }), "real chat exception did not save");
                 };
+                const auto exception_snapshot = [](const backend::NotificationRules& value,
+                        const std::string& excluded_peer = {}, const std::string& excluded_category = {}) {
+                    auto entries = value.exceptions;
+                    std::sort(entries.begin(), entries.end(), [](const auto& left, const auto& right) {
+                        return left.conversation_id < right.conversation_id;
+                    });
+                    QJsonArray snapshot;
+                    for (const auto& entry : entries) {
+                        if (entry.conversation_id == excluded_peer || entry.category == excluded_category) {
+                            continue;
+                        }
+                        snapshot.append(QJsonObject{
+                            {"conversation_id", qstr(entry.conversation_id)}, {"category", qstr(entry.category)},
+                            {"muted_until_ms", entry.muted_until_ms
+                                ? QJsonValue(QString::number(*entry.muted_until_ms)) : QJsonValue(QJsonValue::Null)},
+                            {"sound_enabled", entry.sound_enabled}, {"inherit_sound", entry.inherit_sound},
+                            {"preview_enabled", entry.preview_enabled
+                                ? QJsonValue(*entry.preview_enabled) : QJsonValue(QJsonValue::Null)},
+                            {"tone_id", entry.tone_id ? QJsonValue(qstr(*entry.tone_id)) : QJsonValue(QJsonValue::Null)},
+                        });
+                    }
+                    return snapshot;
+                };
+                const auto owner_before_exception = client_->notification_rules();
+                const auto member_before_exception = member->notification_rules();
+                require(owner_before_exception.ok && member_before_exception.ok, "exception privacy baselines did not load");
                 add_live_exception();
                 const auto rules = client_->notification_rules();
-                require(rules.ok && rules.exceptions.size() == 1 && rules.exceptions.front().conversation_id == groupId
-                        && rules.exceptions.front().muted_until_ms == 0 && !rules.exceptions.front().sound_enabled
-                        && rules.exceptions.front().preview_enabled == false && member->notification_rules().exceptions.empty(),
+                const auto selected_rule = std::find_if(rules.exceptions.begin(), rules.exceptions.end(), [&](const auto& entry) {
+                    return entry.conversation_id == groupId;
+                });
+                const auto member_after_exception = member->notification_rules();
+                require(rules.ok && selected_rule != rules.exceptions.end()
+                        && selected_rule->category == "groups" && selected_rule->muted_until_ms == 0
+                        && !selected_rule->sound_enabled && selected_rule->preview_enabled == false
+                        && exception_snapshot(rules, groupId) == exception_snapshot(owner_before_exception, groupId)
+                        && member_after_exception.ok && member_after_exception.revision == member_before_exception.revision
+                        && member_after_exception.account_enabled == member_before_exception.account_enabled
+                        && member_after_exception.account_previews == member_before_exception.account_previews
+                        && member_after_exception.categories == member_before_exception.categories
+                        && member_after_exception.category_mutes == member_before_exception.category_mutes
+                        && member_after_exception.category_sounds == member_before_exception.category_sounds
+                        && member_after_exception.category_tones == member_before_exception.category_tones
+                        && exception_snapshot(member_after_exception) == exception_snapshot(member_before_exception),
                         "notification exception did not persist privately with the selected options");
                 auto* exceptions = category->findChild<QListWidget*>("projectNotificationExceptions");
-                require(exceptions && wait_for([&] { return exceptions->count() == 1; }), "saved exception did not enter its category list");
-                QMetaObject::invokeMethod(exceptions, "itemActivated", Qt::DirectConnection, Q_ARG(QListWidgetItem*, exceptions->item(0)));
+                const auto selected_exception_row = [&]() -> QListWidgetItem* {
+                    if (exceptions) {
+                        for (int row = 0; row < exceptions->count(); ++row) {
+                            if (exceptions->item(row)->data(Qt::UserRole).toString() == qstr(groupId)) {
+                                return exceptions->item(row);
+                            }
+                        }
+                    }
+                    return nullptr;
+                };
+                require(wait_for([&] { return selected_exception_row() != nullptr; }), "saved exception did not enter its category list");
+                QMetaObject::invokeMethod(exceptions, "itemActivated", Qt::DirectConnection, Q_ARG(QListWidgetItem*, selected_exception_row()));
                 auto* edit_exception = first_top_level("projectNotificationException");
                 require(edit_exception, "saved exception could not be reopened for editing");
                 edit_exception->findChild<QPushButton*>("removeNotificationException")->click();
-                require(wait_for([&] { return !first_top_level("projectNotificationException") && exceptions->count() == 0; })
-                        && client_->notification_rules().exceptions.empty(), "removing the exception did not restore the category default");
+                require(wait_for([&] { return !first_top_level("projectNotificationException") && !selected_exception_row(); }),
+                        "removing the exception did not restore the category default");
+                const auto removed_rules = client_->notification_rules();
+                require(removed_rules.ok && exception_snapshot(removed_rules) == exception_snapshot(owner_before_exception, groupId),
+                        "removing the selected exception changed another peer's settings");
                 add_live_exception();
                 auto* mute_category = category->findChild<QPushButton*>("projectCategoryMute");
                 require(mute_category && mute_category->isEnabled(), "the group notifications page omitted timed mute");
@@ -49075,11 +49224,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const auto* current = project_notification_rules();
                     return current && !current->categories.at("groups") && group_enabled->isEnabled();
                 }), "restoring the group category preference did not save");
+                const auto before_private = client_->notification_rules();
+                require(before_private.ok, "the private exception baseline did not load");
+                const auto existing_private = std::find_if(before_private.exceptions.begin(), before_private.exceptions.end(), [](const auto& entry) {
+                    return entry.conversation_id == "conv_alice_bob";
+                });
+                const auto original_private = existing_private == before_private.exceptions.end()
+                    ? std::optional<backend::NotificationException>() : std::optional<backend::NotificationException>(*existing_private);
                 auto private_rule = project_notification_exception("conv_alice_bob", "private");
                 const auto private_added = client_->notification_rules(backend::NotificationRulesUpdate{
                     project_notification_rules()->revision, {}, {}, {private_rule},
                 });
-                require(private_added.ok && private_added.exceptions.size() == 2, "the independent private exception was not saved");
+                require(private_added.ok
+                        && std::any_of(private_added.exceptions.begin(), private_added.exceptions.end(), [](const auto& entry) {
+                            return entry.conversation_id == "conv_alice_bob" && entry.category == "private";
+                        })
+                        && exception_snapshot(private_added, "conv_alice_bob") == exception_snapshot(before_private, "conv_alice_bob"),
+                        "the independent private exception was not saved");
                 save_project_notification_snapshot(private_added);
                 auto* clear_category = category->findChild<QPushButton*>("projectCategoryClearExceptions");
                 require(clear_category && wait_for([&] { return clear_category->isVisible() && clear_category->isEnabled(); }),
@@ -49088,7 +49249,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* clear_confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("projectCategoryClearConfirm"));
                 require(clear_confirm, "bulk deletion did not ask for confirmation");
                 clear_confirm->standardButton(QMessageBox::No)->click();
-                require(client_->notification_rules().exceptions.size() == 2, "cancelling bulk deletion changed the exceptions");
+                const auto cancelled_clear = client_->notification_rules();
+                require(cancelled_clear.ok && cancelled_clear.revision == private_added.revision
+                        && exception_snapshot(cancelled_clear) == exception_snapshot(private_added),
+                        "cancelling bulk deletion changed the exceptions");
                 clear_category->click();
                 clear_confirm = dynamic_cast<NativeMessageDialog*>(first_top_level("projectCategoryClearConfirm"));
                 require(clear_confirm, "bulk deletion could not be reopened");
@@ -49096,13 +49260,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 require(wait_for([&] { return exceptions->count() == 0 && !first_top_level("projectCategoryClearConfirm"); }),
                         "the group category still showed exceptions after confirming deletion");
                 const auto remaining = client_->notification_rules();
-                require(remaining.ok && remaining.exceptions.size() == 1 && remaining.exceptions[0].conversation_id == "conv_alice_bob",
+                require(remaining.ok
+                        && std::none_of(remaining.exceptions.begin(), remaining.exceptions.end(), [](const auto& entry) {
+                            return entry.category == "groups";
+                        })
+                        && exception_snapshot(remaining) == exception_snapshot(private_added, {}, "groups"),
                         "bulk deletion affected a different category");
-                private_rule.remove = true;
+                if (original_private) {
+                    private_rule = *original_private;
+                } else {
+                    private_rule.remove = true;
+                }
                 const auto private_removed = client_->notification_rules(backend::NotificationRulesUpdate{
                     remaining.revision, {}, {}, {private_rule},
                 });
-                require(private_removed.ok && private_removed.exceptions.empty(), "the private test exception could not be removed");
+                require(private_removed.ok
+                        && exception_snapshot(private_removed) == exception_snapshot(before_private, {}, "groups"),
+                        "the private test exception did not restore its original settings");
                 save_project_notification_snapshot(private_removed);
                 add_live_exception();
                 std::cout << "[ok ] desktop muted a notification category for a duration and cleared its exceptions only after confirmation\n";
@@ -52899,7 +53073,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         list->addItem(item);
     }
 
-    void add_detail_notification_row(QListWidget* list, bool notifications_enabled) {
+    void add_detail_notification_row(QListWidget* list, bool notifications_enabled, bool known) {
         if (list == nullptr) return;
         auto* item = new QListWidgetItem();
         item->setSizeHint(QSize(0, 38));
@@ -52924,6 +53098,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* toggle = new NightModeToggle(row);
         toggle->setObjectName("detailNotificationToggle");
         toggle->setChecked(notifications_enabled);
+        toggle->setEnabled(known);
         layout->addWidget(toggle, 0, Qt::AlignVCenter);
 
         QObject::connect(toggle, &QPushButton::toggled, this,
@@ -53337,7 +53512,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             long long muted_until_ms = 0;
             conversation_flag_snapshot(
                 conversation.conversation_id, pinned, archived, muted_until_ms);
-            add_detail_notification_row(detail_media_list_, muted_until_ms == 0);
+            const auto policy = peer_notification_mute_policy(conversation);
+            add_detail_notification_row(detail_media_list_, !policy.muted, policy.known);
         }
 
         const bool detail_mode = right_info_mode_ == RightInfoMode::Media;
@@ -54185,7 +54361,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(composer_wrap_) composer_wrap_->setVisible(selected && !read_only && !(voice_recording_bar_ && voice_recording_bar_->isVisible()));
         if(channel_compose_action_) {
             channel_compose_action_->setVisible(read_only && conversation->peer_kind=="channel");
-            channel_compose_action_->setText(selected && conversation_muted(conversation->muted_until_ms) ? "UNMUTE" : "MUTE");
+            channel_compose_action_->setText(selected && peer_notification_mute_policy(*conversation).muted ? "UNMUTE" : "MUTE");
+            channel_compose_action_->setEnabled(selected && peer_notification_mute_policy(*conversation).known);
         }
         if(read_only) { composer_reply_bar_->hide(); composer_status_label_->hide(); }
         if(!selected) {
@@ -54827,6 +55004,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_conversation_list() {
+        if (logged_in_ && uses_project_backend() && !project_notification_rules()) {
+            refresh_project_notification_rules();
+        }
         const auto mute_expiry = qScopeGuard([this] { schedule_conversation_mute_expiry(); });
         synchronize_archive_header();
         refresh_archive_entries();
@@ -54921,7 +55101,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(client_) item->setData(ChatAvatarImageRole,desktop_ui::preview_peer_photo(*client_,store_.current_user_id(),peer_avatar_seed(conversation)));
             item->setData(ChatSavedMessagesRole,is_saved_messages_peer(conversation));
             item->setData(ChatPinnedRole,conversation.pinned);
-            item->setData(ChatMutedRole, conversation_muted(conversation.muted_until_ms));
+            item->setData(ChatMutedRole, peer_notification_mute_policy(conversation).muted);
             // Unread mention/reaction/poll flags require explicit provider metadata.
             item->setData(ChatMentionRole,false); item->setData(ChatReactionRole,false); item->setData(ChatPollRole,false);
             item->setData(ChatDeliveryRole,historyLast!=conversation.messages.rend() && historyLast->sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,historyLast->message_id)) : QString());
@@ -60775,10 +60955,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         });
     }
 
-    static bool conversation_muted(long long muted_until_ms) {
-        return muted_until_ms < 0 || muted_until_ms > QDateTime::currentMSecsSinceEpoch();
-    }
-
     void schedule_conversation_mute_expiry() {
         if (!conversation_mute_timer_) {
             conversation_mute_timer_ = new QTimer(this);
@@ -60799,8 +60975,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto now = QDateTime::currentMSecsSinceEpoch();
         long long next = 0;
         for (const auto& peer : store_.conversation_view()) {
-            if (peer.muted_until_ms > now && (!next || peer.muted_until_ms < next)) {
-                next = peer.muted_until_ms;
+            const auto policy = peer_notification_mute_policy(peer);
+            if (policy.next_change_ms > now && (!next || policy.next_change_ms < next)) {
+                next = policy.next_change_ms;
             }
         }
         if (next) {

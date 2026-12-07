@@ -20,6 +20,8 @@ add_library(client_core STATIC
     "${core_sources}/transfers/attachment_download.cpp"
     "${core_sources}/notifications/activity_state.cpp"
     "${core_sources}/notifications/activity_state.h"
+    "${core_sources}/notifications/notification_policy.h"
+    "${core_sources}/notifications/notification_policy.cpp"
     "${core_sources}/calls/call_transition.cpp"
     "${core_sources}/calls/call_transition.h"
     "${core_sources}/calls/push_to_talk.h"
@@ -155,3 +157,6 @@ target_link_libraries(account_session_test PRIVATE client_core)
 
 add_executable(user_names_test "${core_sources}/chat/user_names_test.cpp")
 target_link_libraries(user_names_test PRIVATE client_core)
+
+add_executable(notification_policy_test "${core_sources}/notifications/notification_policy_test.cpp")
+target_link_libraries(notification_policy_test PRIVATE client_core)

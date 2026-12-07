@@ -11,6 +11,8 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QDialog>
+#include <QComboBox>
+#include <QListWidget>
 #include <QDir>
 #include <QDateTime>
 #include <QEvent>
@@ -128,6 +130,15 @@ std::string read_marker(const std::shared_ptr<AccountRuntime>& runtime, const st
 } // namespace
 
 void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
+        std::cout << "[shutdown] retained about_to_quit\n";
+    });
+    QObject::connect(actions.host, &QObject::destroyed, [] {
+        std::cout << "[shutdown] retained host_destroyed\n";
+    });
+    QObject::connect(qApp, &QObject::destroyed, [] {
+        std::cout << "[shutdown] retained application_destroyed\n";
+    });
     std::cout << "[qt-platform] " << QApplication::platformName().toStdString() << '\n';
     const QDir folder(actions.evidence);
     QFile input(folder.filePath("account-runtime-input.json"));
@@ -578,7 +589,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         const bool failure = scenario == "mute-failure";
         const bool legacy = scenario == "mute-legacy";
         const bool intent_case = scenario == "mute-controls";
-        const bool archive_case = scenario == "mute-archive";
+        const bool closed_archive = scenario == "mute-archive-closed";
+        const bool archive_case = scenario == "mute-archive" || closed_archive;
+        const bool inherited_case = scenario == "mute-inherited";
         const QString target("runtime_private_alice");
         click_saved_account(actions, QString::fromStdString(alice->session()->key()));
         require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
@@ -598,6 +611,99 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             source = archive;
         }
         const auto select = [&](const QString& label) { return actions.mute_menu(source, target, label); };
+        if (inherited_case) {
+            const auto list_muted = [&] {
+                return actions.list_muted(target).value_or(false);
+            };
+            require(wait_for(list_muted) && select({}).root_text == "Unmute",
+                "Disabled group category did not reach the actual clicked-peer mute menu/list");
+            require(current()->muted_until_ms == 0 && current()->preference_version == initial_version,
+                "Inherited mute invented an explicit preference mutation");
+            require(wait_for([&] { return actions.folder_state().has_value(); }),
+                "Inherited mute folder metadata did not load");
+            const auto muted_folder = actions.folder_menu(nullptr, target, "runtime-unmuted", false);
+            require(muted_folder.present && !muted_folder.checked,
+                "Actual folder menu included an inherited-muted group despite exclude-muted");
+            select("Unmute");
+            require(wait_for([&] { return !list_muted(); }) && current()->preference_version == initial_version,
+                "Actual inherited Unmute did not override category or changed scalar version");
+            const auto unmuted_folder = actions.folder_menu(nullptr, target, "runtime-unmuted", false);
+            require(unmuted_folder.present && unmuted_folder.checked,
+                "Actual folder menu did not include the explicitly unmuted group");
+            QPointer<QDialog> page = actions.notification_category(nullptr, "Groups");
+            auto* rows = page ? page->findChild<QListWidget*>("projectNotificationExceptions") : nullptr;
+            require(rows, "Actual category exception list is missing");
+            const auto row = [&]() -> QListWidgetItem* {
+                for (int index = 0; index < rows->count(); ++index) {
+                    auto* item = rows->item(index);
+                    if (item->data(Qt::UserRole).toString() == target) {
+                        return item;
+                    }
+                }
+                return nullptr;
+            };
+            require(wait_for([&] { return row() && row()->text().endsWith("\nUnmuted"); }),
+                "Actual settings row did not show its explicit unmute");
+            require(page->grab().save(folder.filePath("runtime-mute-category-unmuted.png")),
+                "Actual inherited exception page could not be retained");
+            const auto dialog = [&](const QString& object_name) -> QDialog* {
+                for (auto* candidate : actions.host->findChildren<QDialog*>(object_name)) {
+                    if (candidate->isVisible()) {
+                        return candidate;
+                    }
+                }
+                return nullptr;
+            };
+            const auto change_mode = [&](const QString& mode_name, bool expected_muted) {
+                require(row() && QMetaObject::invokeMethod(rows, "itemActivated", Qt::DirectConnection,
+                    Q_ARG(QListWidgetItem*, row())), "Actual exception row activation failed");
+                require(wait_for([&] { return dialog("projectNotificationException"); }),
+                    "Actual exception editor did not open");
+                const QPointer<QDialog> editor = dialog("projectNotificationException");
+                auto* mode = editor->findChild<QComboBox*>("notificationExceptionMode");
+                auto* save = editor->findChild<QPushButton*>("saveNotificationException");
+                require(mode && save && mode->findData(mode_name) >= 0,
+                    "Actual exception mode/save controls are missing");
+                mode->setCurrentIndex(mode->findData(mode_name));
+                save->click();
+                require(wait_for([&] {
+                    return (!editor || !editor->isVisible()) && list_muted() == expected_muted
+                        && row() && row()->text().endsWith(expected_muted ? "\nMuted" : "\nUnmuted");
+                }), "Actual settings mute/unmute did not settle rules, scalar and list status together");
+            };
+            change_mode("muted", true);
+            require(current()->muted_until_ms == -1 && current()->preference_version == initial_version + 1,
+                "Actual settings mute did not update the private preference snapshot");
+            require(page->grab().save(folder.filePath("runtime-mute-category-muted.png")),
+                "Actual muted exception page could not be retained");
+            change_mode("always", false);
+            require(current()->muted_until_ms == 0 && current()->preference_version == initial_version + 2,
+                "Actual settings unmute did not clear the old scalar mute");
+            auto* clear = page->findChild<QPushButton*>("projectCategoryClearExceptions");
+            require(clear && clear->isEnabled(), "Actual category reset action is unavailable");
+            clear->click();
+            require(wait_for([&] { return dialog("projectCategoryClearConfirm"); }),
+                "Actual delete-all-exceptions confirmation did not open");
+            auto* confirm = dialog("projectCategoryClearConfirm");
+            bool confirmed = false;
+            for (auto* button : confirm->findChildren<QAbstractButton*>()) {
+                if (button->text().remove('&') == "Delete") {
+                    button->click();
+                    confirmed = true;
+                    break;
+                }
+            }
+            require(confirmed && wait_for([&] { return rows->count() == 0 && list_muted(); }),
+                "Actual settings reset did not restore inherited category mute");
+            require(page->grab().save(folder.filePath("runtime-mute-category-inherited.png")),
+                "Actual reset category page could not be retained");
+            page->reject();
+            require(wait_for([&] { return !page || !page->isVisible(); }),
+                "Actual category page did not close");
+            require(select({}).root_text == "Unmute", "Settings reset did not reach the actual Main menu");
+            select("Unmute");
+            require(wait_for([&] { return !list_muted(); }), "Post-reset inherited Unmute did not persist");
+        }
         if (legacy) {
             require(current()->muted_until_ms == -2 && select({}).root_text == "Unmute",
                 "Accepted legacy indefinite mute was misrepresented as unmuted or timed");
@@ -653,7 +759,35 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             return rules.conversation_sound_enabled(target.toStdString(), "groups");
         };
         const auto notification_revision = alice_provider->notification_rules().revision;
+        if (closed_archive) {
+            mark("runtime-mute-reply-arm");
+        }
         select("Disable sound");
+        if (closed_archive) {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-mute-reply-held")); }),
+                "Actual Archive rule save did not reach its held real reply");
+            archive->close();
+            if (archive) {
+                archive->deleteLater();
+            }
+            require(wait_for([&] {
+                if (archive) {
+                    QCoreApplication::sendPostedEvents(archive.data(), QEvent::DeferredDelete);
+                }
+                return archive.isNull();
+            }), "Owned Archive source was not destroyed");
+            source = nullptr;
+            mark("runtime-mute-reply-release");
+            require(wait_for([&] {
+                const auto rules = actions.notification_rules();
+                return rules && !rules->conversation_sound_enabled(target.toStdString(), "groups");
+            }), "Accepted closed-source rule result did not settle the matching Root account cache");
+            capture("runtime-mute-closed-accepted");
+            archive = actions.open_archive_peer(target);
+            source = archive;
+            require(wait_for([&] { return select({}).labels.contains("Enable sound"); }),
+                "Reopened Archive did not use accepted Root notification state");
+        }
         require(wait_for([&] { return !sound_enabled(); }), "Actual clicked-peer sound action did not persist");
         require(current()->muted_until_ms == 0 && current()->preference_version == version_before_controls + (failure ? 2 : 0),
             "Sound disabling also muted the conversation or altered its private preference version");
@@ -743,7 +877,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             archive->close();
             actions.focus();
         }
-        const auto expected_version = initial_version + 5 + (failure || archive_case || intent_case ? 2 : 0) + (legacy ? 1 : 0);
+        const auto expected_version = initial_version + 5 + (failure || archive_case || intent_case || inherited_case ? 2 : 0) + (legacy ? 1 : 0);
         require(current()->preference_version == expected_version && read_marker(alice, target.toStdString()) == read_before
             && actions.store().selected_conversation_id() == "conv_alice_bob"
             && !conversation(bob->session()->store(), target.toStdString()),

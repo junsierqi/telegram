@@ -1,4 +1,5 @@
 #include "transport/control_plane_client.h"
+#include "notifications/notification_policy.h"
 
 #include <chrono>
 #include <condition_variable>
@@ -187,6 +188,109 @@ void verify_sdk(const std::string& host, unsigned short port) {
     tones = reader.notification_rules(category_sound);
     require(tones.ok && tones.revision == 8 && !tones.conversation_sound_enabled(entry.conversation_id, "private"),
             "SDK category change did not update inherited peer sound");
+    const auto muted = writer.set_conversation_mute(entry.conversation_id, -1);
+    require(muted.ok && muted.preferences_state && muted.preferences_state->muted_until_ms == -1
+        && muted.preferences_state->version == 1, "SDK explicit mute lost its canonical private preference state");
+    const auto muted_rules = reader.notification_rules();
+    require(muted_rules.ok && muted_rules.revision == tones.revision + 1,
+            "SDK explicit mute did not advance coherent notification rules");
+    {
+        std::unique_lock lock(mutex);
+        require(arrived.wait_for(lock, std::chrono::seconds(5), [&] {
+            return pushed && pushed->revision == muted_rules.revision;
+        }), "SDK explicit mute did not publish private typed notification rules");
+        require(telegram_like::client::notifications::peer_mute_policy(
+            &*pushed, entry.conversation_id, "private", -1, 0).muted,
+            "Portable policy disagreed with the accepted SDK mute push");
+    }
+    auto peer_unmute = entry;
+    peer_unmute.muted_until_ms = 0;
+    backend::NotificationRulesUpdate unmute_request;
+    unmute_request.revision = muted_rules.revision;
+    unmute_request.exceptions = {peer_unmute};
+    const auto unmuted_rules = writer.notification_rules(unmute_request);
+    require(unmuted_rules.ok && unmuted_rules.revision == muted_rules.revision + 1,
+            "SDK rule unmute did not reconcile the old scalar mute");
+    const auto synchronized = reader.conversation_sync();
+    bool scalar_cleared = false;
+    for (const auto& peer : synchronized.conversations) {
+        if (peer.conversation_id == entry.conversation_id) {
+            scalar_cleared = peer.muted_until_ms == 0;
+        }
+    }
+    require(synchronized.ok && scalar_cleared, "SDK rule unmute left a conflicting scalar preference on reload");
+    backend::NotificationRulesUpdate category_off;
+    category_off.revision = unmuted_rules.revision;
+    category_off.category = "private";
+    category_off.enabled = false;
+    const auto disabled = writer.notification_rules(category_off);
+    require(disabled.ok && !telegram_like::client::notifications::peer_mute_policy(
+        &disabled, entry.conversation_id, "private", 0, 0).muted,
+        "Portable SDK explicit unmute did not override category mute");
+    backend::NotificationRulesUpdate reset_peer;
+    reset_peer.revision = disabled.revision;
+    peer_unmute.remove = true;
+    reset_peer.exceptions = {peer_unmute};
+    const auto inherited = writer.notification_rules(reset_peer);
+    require(inherited.ok && telegram_like::client::notifications::peer_mute_policy(
+        &inherited, entry.conversation_id, "private", 0, 0).muted,
+        "SDK reset did not restore category inheritance");
+    const auto restored_unmute = writer.set_conversation_mute(entry.conversation_id, 0);
+    const auto final_rules = reader.notification_rules();
+    require(restored_unmute.ok && restored_unmute.preferences_state
+        && restored_unmute.preferences_state->version == 2 && final_rules.ok
+        && final_rules.revision == inherited.revision + 1
+        && !telegram_like::client::notifications::peer_mute_policy(
+            &final_rules, entry.conversation_id, "private", 0, 0).muted,
+        "SDK inherited unmute did not preserve scalar no-op version and update effective policy");
+    std::cout << "actual Qt-free SDK coherent mute/rule/reset/private push and portable policy ok\n";
+    {
+        ControlPlaneClient legacy;
+        require(legacy.connect(host, port) && legacy.login("bob", "bob_pw", "notification-legacy-deadlines").ok,
+                "Owned legacy deadline SDK login failed");
+        const std::string peer("conv_alice_bob");
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto expired = legacy.set_conversation_mute(peer, now_ms - 1000);
+        require(expired.ok && expired.preferences_state && expired.preferences_state->version == 1,
+                "SDK could not establish its legitimate expired scalar deadline");
+        require(legacy.conversation_sync().ok, "SDK expired scalar cleanup snapshot failed");
+        auto existing = legacy.notification_rules();
+        require(existing.ok && existing.exceptions.size() == 1, "SDK expired deadline rule missing");
+        auto carried = existing.exceptions.front();
+        carried.inherit_sound = false;
+        carried.sound_enabled = false;
+        backend::NotificationRulesUpdate sound_only;
+        sound_only.revision = existing.revision;
+        sound_only.exceptions = {carried};
+        const auto expired_sound = legacy.notification_rules(sound_only);
+        require(expired_sound.ok && expired_sound.revision == existing.revision + 1,
+                "SDK sound-only save rejected its unchanged expired deadline");
+        const auto expired_reset = legacy.set_conversation_mute(peer, 0);
+        require(expired_reset.ok && expired_reset.preferences_state && expired_reset.preferences_state->version == 1,
+                "SDK sound-only save recreated an expired scalar or advanced its watermark");
+        const auto long_until = now_ms + 400LL * 86400 * 1000;
+        const auto long_mute = legacy.set_conversation_mute(peer, long_until);
+        require(long_mute.ok && long_mute.preferences_state && long_mute.preferences_state->version == 2,
+                "SDK legitimate long scalar deadline failed");
+        existing = legacy.notification_rules();
+        carried = existing.exceptions.front();
+        carried.sound_enabled = true;
+        sound_only.revision = existing.revision;
+        sound_only.exceptions = {carried};
+        const auto long_sound = legacy.notification_rules(sound_only);
+        require(long_sound.ok && long_sound.revision == existing.revision + 1
+            && long_sound.exceptions.front().muted_until_ms == long_until,
+            "SDK sound-only save rejected or normalized an unchanged long deadline");
+        const auto same_mute = legacy.set_conversation_mute(peer, long_until);
+        require(same_mute.ok && same_mute.preferences_state && same_mute.preferences_state->version == 2,
+                "SDK long sound save changed the scalar preference version");
+        const auto cleared = legacy.set_conversation_mute(peer, 0);
+        require(cleared.ok && cleared.preferences_state && cleared.preferences_state->version == 3,
+                "SDK long deadline did not clear through the existing explicit API");
+        legacy.disconnect();
+        std::cout << "actual Qt-free SDK unchanged expired/long deadline sound and scalar watermark ok\n";
+    }
     writer.disconnect();
     std::cout << "actual Qt-free SDK category sound/inherited peer overrides ok\n";
     std::cout << "actual Qt-free SDK notification push/version/conflict ok\n";

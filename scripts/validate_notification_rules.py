@@ -261,13 +261,20 @@ def verify_sdk(binary: Path, **storage) -> None:
     app = ServerApplication(**storage)
     with local_server(app) as address:
         child = subprocess.run([str(binary.resolve()), address[0], str(address[1])],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, check=False)
         if child.returncode:
             print(child.stdout, child.stderr)
         assert child.returncode == 0, "Actual Qt-free notification SDK/parser failed"
         assert "actual Qt-free SDK notification push/version/conflict ok" in child.stdout
     rules = ServerApplication(**storage).notification_rules.get("u_alice")
-    assert rules["revision"] == 8 and not rules["account_enabled"] and not rules["account_previews"]
+    assert rules["revision"] == 13 and not rules["account_enabled"] and not rules["account_previews"]
+    assert rules["exceptions"][0]["muted_until_ms"] == 0
+    restored = ServerApplication(**storage)
+    assert restored.block_mute_service.get_mute("u_alice", "conv_alice_bob") == 0
+    assert restored.state.conversation_preference_versions[("u_alice", "conv_alice_bob")] == 2
+    assert restored.notification_rules.get("u_bob")["revision"] == 6
+    assert restored.block_mute_service.get_mute("u_bob", "conv_alice_bob") == 0
+    assert restored.state.conversation_preference_versions[("u_bob", "conv_alice_bob")] == 3
     assert not rules["category_sounds"]["private"]
     assert len(rules["exceptions"]) == 1 and rules["exceptions"][0]["inherit_sound"]
     print("[ok] actual Qt-free SDK typed push, account revision, conflict and reload")

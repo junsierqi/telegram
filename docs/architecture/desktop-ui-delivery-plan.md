@@ -1104,13 +1104,78 @@ layout pass. Other conditional actions and independent windows remain functional
 work. Native mobile is stage3 and Wallet remains stage4; no global acceptance or
 hosted CI/PostgreSQL/physical speaker claim follows from these local nodes.
 
-The explicit-peer mute controls above are a bounded node. Inherited category
-defaults and notification-exception mute state still need coherent menu/list/
-folder projection and unmute intent acceptance. Existing real JSON/SQLite TCP
-evidence confirms that mute-update0 alone retains a disabled category, while the
-existing notification-rule exception0 can override it. This is not evidence that
-a new endpoint is required. Complete that existing-API/Core/service interaction
-before accepting the entire mute feature or moving to final page layout.
+Inherited category and notification-exception mute state use the shared pure
+Core projection and coherent existing service operations described below.
+The earlier owned JSON/SQLite probes are retained as before-change evidence,
+rather than evidence that a new endpoint is required. Whole desktop/service
+acceptance remains separate from this explicit-API integration node.
 The permanent action preserves its displayed intent when accepted state changes
 between paint and click; its owned native timing fixture holds only the menu's
 label refresh around an actual typed SDK/service preference update.
+
+
+## Effective peer mute through existing service APIs
+
+`client_core` provides `notifications/notification_policy` without Qt or platform
+UI. It combines category defaults, peer exceptions and active legacy scalar
+mutes, preserving unknown metadata and negative indefinite values. An explicit
+peer unmute overrides category mute; an expired explicit peer deadline remains
+unmuted, matching pinned `NotifySettings::isMuted` precedence. Account-wide
+notification delivery stays separate from a peer's mute status.
+
+The existing mute and notification-rule APIs settle logical rule changes,
+affected scalar preferences and their independent versions in one Python save.
+Failures restore every staged domain before releasing the existing preference,
+account-settings and persistence locks. Already-enabled mute0 stays a no-op;
+unmuting an inherited category creates a peer override without inventing a scalar
+version change. Sound, tone and preview settings survive peer mute writes.
+Accepted changes publish private rules/preferences after commit; no-op and failed
+explicit/rule operations do not publish accepted updates. Active legacy scalar
+rows are projected without rewriting their numeric values during reads.
+
+Desktop Main/Archive/header menus, list mute indicators, folder filters, channel
+mute controls, profile toggle and category exception status use this projection.
+Lists request missing policy without requiring a menu to be opened. Unknown
+project mute controls stay disabled. Finite category/peer changes reschedule the
+existing expiry timer. Matching Archive windows use the account owner's accepted
+rules; accepted data settlement is independent of the initiating dialog lifetime,
+while presentation callbacks retain their source/account/generation guards.
+
+`validate_notification_mute.py` exercises real owned TCP JSON/SQLite dual-API
+intent, inherited defaults, explicit expiry, no-op, private events, refused saves
+and cold reload. `notification_policy_test` checks the pure contract and the
+portable notification-rules SDK regression checks the same existing operations
+and typed private pushes. Native retained-account case `mute-inherited` uses real
+Main mute controls, the category exception editor and reset confirmation, then
+the existing sound/duration/cold flow. Existing failure/Archive/legacy/expiry and
+full required-native-audio regressions remain required, with affected light/dark
+frames inspected before acceptance.
+
+This node covers explicit mute and notification-rule intent. Real TCP JSON/SQLite
+checks also reproduced a separate automatic archive-and-mute gap: its scalar write
+changes the projected exception without advancing the rule revision or publishing
+a private rule update. A stale sound-only save can then clear that automatic mute.
+Repair this writer inside its existing message/membership transaction before
+accepting the whole mute feature. Multi-account tray classification also needs
+policy for inactive accounts, beyond the active desktop-owner cache.
+Remaining conditional menus/windows/full-page layout, general provider/server
+completion, native mobile stage3 and Wallet stage4 remain authorized work.
+
+TASK-170 local verification: separate Qt6.11.3 and NoQt builds, nine Core/SDK
+checks from each build and nine affected service drivers passed. Current native
+Main/Archive/failure/legacy/race/expiry/folder cases passed with cold reload;
+both inherited-category cases completed functional assertions but timed out
+during process exit. Nine remaining tone cases and three authoritative-policy
+cases passed; the light successful-tone case completed its native assertion but
+timed out on exit. Six affected light/dark frames were inspected for behavior;
+generic exception rows and full-page layout are still open.
+
+The full required-native-audio C++ workflow completed its assertions, including
+the corrected selected-peer and account-isolation exception checks, then hit the
+unchanged300-second process deadline. The overall Python driver therefore did
+not pass or run its later email registration/recovery steps. Keep all failures;
+do not report130/130 or forced termination as success. Retained-case diagnostics
+observed aboutToQuit, host destruction and QApplication destruction before their
+timeouts. The earlier independent Qt6.11.3/Windows audio probe also reproduced
+exit waits; the exact current wait cause is unverified. Carry this external Qt/
+device acceptance limit while continuing the independent automatic-writer repair.

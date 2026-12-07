@@ -345,3 +345,21 @@ before accepting the entire mute feature or moving to final page layout.
 The permanent action preserves its displayed intent when accepted state changes
 between paint and click; its owned native timing fixture holds only the menu's
 label refresh around an actual typed SDK/service preference update.
+
+
+### Effective mute across explicit APIs and desktop surfaces
+
+Existing conversation-mute and notification-rule fields express both inherited
+and explicit peer mute intent. The notification-domain settlement helper saves
+rule revisions, affected scalar preference versions and private durable data
+atomically; failed/no-op writes stay quiet. The pure Qt-free Core policy projects
+effective mute for active Main/Archive/header/list/folder/profile/settings views.
+Accepted rules settle in the matching desktop account owner even when the source
+dialog closes; view callbacks still validate their own provider/generation/actor.
+Owned real TCP JSON/SQLite, portable SDK and native category-editor/reset paths
+are the required evidence, followed by affected frames and overall regression.
+
+Automatic archive-and-mute rule revision/events and inactive-account tray policy
+remain separate source-audit follow-ups, not accepted by the explicit-API node.
+Hosted CI, external notification delivery, PostgreSQL deployment, native mobile
+and Wallet acceptance require their own evidence.
