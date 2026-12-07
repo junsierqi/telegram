@@ -1,0 +1,121 @@
+{
+  "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "lib_ui_commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+  "license": "GPL-3.0-or-later",
+  "assets": [
+    {
+      "path": "menu_archive_open.png",
+      "source": "Telegram/Resources/icons/menu/archive_open.png",
+      "sha256": "1361d1572798619bdd4870a8cb0fa5cf09a985aad3f371ed5a9941e46f553437",
+      "bytes": 473
+    },
+    {
+      "path": "menu_archive_open@2x.png",
+      "source": "Telegram/Resources/icons/menu/archive_open@2x.png",
+      "sha256": "65cd2ca63e741d496fe17a0065757736ffeae3fe179ee01ef85665fc005ff9a7",
+      "bytes": 654
+    },
+    {
+      "path": "menu_archive_open@3x.png",
+      "source": "Telegram/Resources/icons/menu/archive_open@3x.png",
+      "sha256": "61e6b4dbfdeb25b4a27d2b2f0c4e080e5718537bff446085502534932865c823",
+      "bytes": 952
+    },
+    {
+      "path": "menu_move_to_menu.png",
+      "source": "Telegram/Resources/icons/menu/move_to_menu.png",
+      "sha256": "f87c0faeeab5a081bacbce84fb4a72f2b229962a112f809e294b426b7047d22a",
+      "bytes": 588
+    },
+    {
+      "path": "menu_move_to_menu@2x.png",
+      "source": "Telegram/Resources/icons/menu/move_to_menu@2x.png",
+      "sha256": "0c7e9e11e05a9cd412708905ae169052097e06949a387b0f58b86b6a1a4f026b",
+      "bytes": 963
+    },
+    {
+      "path": "menu_move_to_menu@3x.png",
+      "source": "Telegram/Resources/icons/menu/move_to_menu@3x.png",
+      "sha256": "e9697753eefee5a825cc096e16e0e25fa9bf0f26e323aa584c9eff90680f7544",
+      "bytes": 1268
+    },
+    {
+      "path": "menu_move_from_menu.png",
+      "source": "Telegram/Resources/icons/menu/move_from_menu.png",
+      "sha256": "2cd1da2dc8e5026305ea0775fd9fbd8ed38afdf2bc19976baecfca84d9208619",
+      "bytes": 575
+    },
+    {
+      "path": "menu_move_from_menu@2x.png",
+      "source": "Telegram/Resources/icons/menu/move_from_menu@2x.png",
+      "sha256": "eb8806c8d0774a96b4df41ab61807aa14d1d055ab162fdb79e2b11940d8a9d7e",
+      "bytes": 954
+    },
+    {
+      "path": "menu_move_from_menu@3x.png",
+      "source": "Telegram/Resources/icons/menu/move_from_menu@3x.png",
+      "sha256": "364e7035be70170b36bdd43ad6729f27a2d12e0dbb0833cac6089b2f259bdfb4",
+      "bytes": 1268
+    },
+    {
+      "path": "menu_faq.png",
+      "source": "Telegram/Resources/icons/menu/faq.png",
+      "sha256": "afcb4f1203f3249942c806601547513913134fb288349fabe3a9afaa6086dc29",
+      "bytes": 539
+    },
+    {
+      "path": "menu_faq@2x.png",
+      "source": "Telegram/Resources/icons/menu/faq@2x.png",
+      "sha256": "e53ed1793e3d13b6afc5cbd6ea6b6996138b9740c3b1657f1307fa0774e03116",
+      "bytes": 1231
+    },
+    {
+      "path": "menu_faq@3x.png",
+      "source": "Telegram/Resources/icons/menu/faq@3x.png",
+      "sha256": "6c02d4ceed21e695ea0547317e41a7ef6cf9caea32c27370485f79cc73d21a81",
+      "bytes": 1832
+    }
+  ],
+  "style_consumers": [
+    {
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "source": "Telegram/SourceFiles/window/window_main_menu.cpp",
+      "sha256": "0651ddff71495ec02d06c10bcea710c4c4e56c5152136549c2daf2c9421a3205"
+    },
+    {
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "source": "Telegram/SourceFiles/window/window_peer_menu.cpp",
+      "sha256": "9f7e8a96b16a2665c27a10c31a1822ab681b95e630dfb203f554667f560fae25"
+    },
+    {
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "source": "Telegram/SourceFiles/ui/menu_icons.style",
+      "sha256": "7feec49778ced7fc80985b49b43817d130ff373748813c5f3e7bbdf4e4e5b536"
+    },
+    {
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "source": "Telegram/SourceFiles/window/window.style",
+      "sha256": "2076ac99806d76f8584e6db5b8ecce909366856e0488c3acfd42c984a55c2b5a"
+    },
+    {
+      "repository": "tdesktop",
+      "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "source": "Telegram/Resources/langs/lang.strings",
+      "sha256": "fdbc1fba41278275a8bc901591c24098cca19fc6ac9af4de12dc4b80560f4994"
+    },
+    {
+      "repository": "lib_ui",
+      "commit": "caaa3f1eb20bab7ef838c6aea35db2397e8f3f07",
+      "source": "ui/layers/layers.style",
+      "sha256": "f155478a44116e65f40fbf17522494ac16cc7729db1c38c1439a4aaa010019bd"
+    }
+  ],
+  "move_feedback": {
+    "duration_ms": 5000,
+    "preferred_width": 364
+  }
+}

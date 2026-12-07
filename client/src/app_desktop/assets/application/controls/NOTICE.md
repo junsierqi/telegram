@@ -21,3 +21,5 @@ Story viewer rows use unchanged menu/read_ticks_s, mediaview/mini_repost and sta
 See https://github.com/telegramdesktop/tdesktop/blob/bf4f714036f21c750d535dab199c811b3f9bfdd4/LEGAL and the embedded Open Sans license records.
 
 Chat-list and header menus retain original menu/add_to_folder and menu/silent PNG masks at1x/2x/3x from the same pinned Telegram source; chat_menus.json records exact upstream paths, byte sizes and SHA-256 hashes. These files are unchanged source bytes and use the existing controls resource prefix; the older native archive is preserved.
+
+Archive drawer and contextual menus retain unchanged menu/archive_open, menu/move_to_menu, menu/move_from_menu and menu/faq PNG masks at1x/2x/3x. archive_menu.json records the pinned source bytes, consumers and the original 5000ms move explanation with364px preferred toast width. Other native and controls extension groups retain their separate provenance.

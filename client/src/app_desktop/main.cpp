@@ -11403,7 +11403,8 @@ private:
         const int available=std::max(1,std::min(480,body.width()-26));
         int text_width=0; const QFontMetrics metrics(native_toast_->font());
         for(const auto& line:native_toast_->text().split('\n')) text_width=std::max(text_width,metrics.horizontalAdvance(line));
-        const int width=std::min(available,text_width+38);
+        const int desired_width = native_toast_width_ > 0 ? native_toast_width_ : text_width + 38;
+        const int width = std::min(available, desired_width);
         native_toast_->setMinimumSize(0,0); native_toast_->setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);
         native_toast_->setFixedWidth(width);
         const int height=std::max(metrics.height()+25,native_toast_->heightForWidth(width)); native_toast_->setFixedHeight(height);
@@ -11418,7 +11419,8 @@ private:
         return new desktop_ui::NativeStoryFeedbackToast(kind,count,parent,bounds);
     }
 
-    void show_native_toast(const QString& text,QWidget* context=nullptr,int duration=1500) {
+    void show_native_toast(const QString& text, QWidget* context = nullptr, int duration = 1500,
+                           int preferred_width = 0) {
         if(shutting_down_ || local_desktop_locked_ || !native_toast_) return;
         auto* feedbackOwner=context?context->window():this;for(auto* widget:feedbackOwner->findChildren<QWidget*>("storyFeedbackToast",Qt::FindDirectChildrenOnly))if(auto* toast=dynamic_cast<desktop_ui::NativeStoryFeedbackToast*>(widget))toast->dismissAnimated();
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
@@ -11432,6 +11434,7 @@ private:
         }
         native_toast_timer_->stop(); native_toast_fade_->stop();
         native_toast_->setStyleSheet(native_toast_stylesheet("nativeToast"));
+        native_toast_width_ = std::max(0, preferred_width);
         native_toast_->setText(text.left(600)); native_toast_->setAccessibleName(text); native_toast_->ensurePolished(); layout_native_toast();
         native_toast_opacity_->setOpacity(0); native_toast_->show(); native_toast_->raise();
         native_toast_fade_->setDuration(200); native_toast_fade_->setStartValue(0.); native_toast_fade_->setEndValue(1.); native_toast_fade_->start(); native_toast_timer_->start(std::clamp(duration,1,60000));
@@ -16620,11 +16623,7 @@ private:
             return btn;
         };
         const auto folder_counts = sidebar_folder_counts();
-        auto* archive_row = add_row(
-            "folder",
-            folder_counts.archived > 0
-                ? QStringLiteral("Archived Chats  %1").arg(folder_counts.archived)
-                : QStringLiteral("Archived Chats"));
+        auto* archive_row = add_row("archive_open", QStringLiteral("Archived Chats"));
         archive_row->setObjectName("drawerArchiveRow");
         archive_row->setVisible(!args_.gui_smoke && folder_counts.archived > 0 && archive_in_main_menu());
         archive_row->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -22915,41 +22914,94 @@ protected:
             const bool visible = !args_.gui_smoke && logged_in_ && count > 0 && inMenu;
             if (auto* row = account_drawer_->findChild<QPushButton*>("drawerArchiveRow")) {
                 row->setVisible(visible);
-                row->setText(unread ? QString("Archived Chats  %1").arg(unread) : QString("Archived Chats"));
+                row->setText(QStringLiteral("Archived Chats"));
             }
             if (auto* separator = account_drawer_->findChild<QWidget*>("drawerArchiveSeparatorWrap")) {
                 separator->setVisible(visible);
             }
         }
     }
-    void show_archive_context_menu(QWidget* anchor,const QPoint& point,bool fromDrawer) {
-        const auto provider=client_; const auto generation=session_generation_;
-        const auto actor=store_.current_user_id(),scope=store_.account_scope();
-        const auto current=[this,provider,generation,actor,scope] { return client_==provider && session_generation_==generation && store_.current_user_id()==actor && store_.account_scope()==scope; };
-        QMenu menu(this); menu.setObjectName(fromDrawer ? "drawerArchiveContextMenu" : "archiveListContextMenu"); configure_telegram_menu(&menu);
-        auto* separate = menu.addAction(line_icon("new_window", 24, native_settings_muted_ink()),
-                                       "Open in New Window", [this, current] {
-            if (current()) { close_archive_drawer(); open_archive(true); }
+    void show_archive_context_menu(QWidget* anchor, const QPoint& point, bool from_drawer) {
+        const auto provider = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto current = [this, provider, generation, actor, scope] {
+            return !shutting_down_ && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && store_.account_scope() == scope;
+        };
+        QMenu menu(this);
+        menu.setObjectName(from_drawer ? "drawerArchiveContextMenu" : "archiveListContextMenu");
+        configure_telegram_menu(&menu);
+        const auto add_action = [&](const QString& key, const QString& label, std::function<void()> callback) {
+            auto* action = menu.addAction(
+                line_icon(key, 24, native_resolved_color("menuIconColor", native_settings_muted_ink())),
+                label, std::move(callback));
+            action->setProperty("nativeMenuIconKey", key);
+            return action;
+        };
+        auto* separate = add_action("new_window", "Open in New Window", [this, current] {
+            if (current()) {
+                close_archive_drawer();
+                open_archive(true);
+            }
         });
         separate->setObjectName("archiveOpenNewWindow");
         menu.addSeparator();
-        if(!archive_in_main_menu()) {
-            const auto key=archive_preference_prefix()+"collapsed";
-            const bool collapsed=QSettings().value(key,false).toBool();
-            auto* collapse=menu.addAction(collapsed ? "Expand" : "Collapse",[this,current,key,collapsed] {
-                if(!current()) return; QSettings().setValue(key,!collapsed); refresh_archive_entries();
-            }); collapse->setObjectName("archiveToggleCollapsed");
+        if (!archive_in_main_menu()) {
+            const auto key = archive_preference_prefix() + "collapsed";
+            const bool collapsed = QSettings().value(key, false).toBool();
+            auto* collapse = add_action(collapsed ? "down" : "up", collapsed ? "Expand" : "Collapse",
+                [this, current, key, collapsed] {
+                    if (current()) {
+                        QSettings().setValue(key, !collapsed);
+                        refresh_archive_entries();
+                    }
+                });
+            collapse->setObjectName("archiveToggleCollapsed");
         }
-        const bool inMenu=archive_in_main_menu(); const auto key=archive_preference_prefix()+"in_main_menu";
-        auto* move=menu.addAction(inMenu ? "Move to chat list" : "Move to main menu",[this,current,key,inMenu] {
-            if(!current()) return; QSettings().setValue(key,!inMenu); close_archive_drawer(); refresh_archive_entries();
-        }); move->setObjectName("archiveMoveLocation");
-        bool unread=false;
-        for(const auto& chat:store_.conversation_view()) unread=unread || (chat.archived && (chat.unread_count>0 || chat.unread_mark));
-        if(unread) { auto* read=menu.addAction("Mark as read",[this,current] { if(current()) { close_archive_drawer(); mark_archive_read(); } }); read->setObjectName("archiveMarkRead"); }
+        const bool in_menu = archive_in_main_menu();
+        const auto key = archive_preference_prefix() + "in_main_menu";
+        auto* move = add_action(in_menu ? "archive_move_from_menu" : "archive_move_to_menu",
+            in_menu ? "Move to chat list" : "Move to main menu", [this, current, key, in_menu] {
+                if (!current()) {
+                    return;
+                }
+                QSettings().setValue(key, !in_menu);
+                close_archive_drawer();
+                refresh_archive_entries();
+                if (!in_menu) {
+                    show_native_toast(QStringLiteral("Archive moved to the main menu!\n"
+                        "Right click the archive button to return the Archive to your chat list."), nullptr, 5000, 364);
+                }
+            });
+        move->setObjectName("archiveMoveLocation");
+        const bool unread = std::any_of(store_.conversation_view().begin(), store_.conversation_view().end(),
+            [](const auto& peer) { return peer.archived && (peer.unread_count > 0 || peer.unread_mark); });
+        if (unread) {
+            auto* read = add_action("read", "Mark as read", [this, current] {
+                if (current()) {
+                    close_archive_drawer();
+                    mark_archive_read();
+                }
+            });
+            read->setObjectName("archiveMarkRead");
+        }
         menu.addSeparator();
-        auto* settings=menu.addAction("Archive settings",[this,current] { if(current()) { close_archive_drawer(); show_archive_settings_dialog(); } }); settings->setObjectName("archiveOpenSettings");
-        auto* hint=menu.addAction("How does it work?",[this,current] { if(current()) { close_archive_drawer(); show_archive_hint(); } }); hint->setObjectName("archiveOpenHint");
+        auto* settings = add_action("header_manage", "Archive settings", [this, current] {
+            if (current()) {
+                close_archive_drawer();
+                show_archive_settings_dialog();
+            }
+        });
+        settings->setObjectName("archiveOpenSettings");
+        auto* hint = add_action("archive_help", "How does it work?", [this, current] {
+            if (current()) {
+                close_archive_drawer();
+                show_archive_hint();
+            }
+        });
+        hint->setObjectName("archiveOpenHint");
         menu.exec(anchor->mapToGlobal(point));
     }
     void mark_archive_read() {
@@ -38708,6 +38760,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QTimer::singleShot(0,this,[&] {
                 auto* menu=qobject_cast<QMenu*>(first_top_level(fromDrawer ? "drawerArchiveContextMenu" : "archiveListContextMenu"));
                 if(!menu) { failure="Archive context menu missing"; return; }
+                for (auto* item : menu->actions()) {
+                    if (!item->isSeparator()) {
+                        const auto icon_key = item->property("nativeMenuIconKey").toString();
+                        require(!item->icon().isNull() && !icon_key.isEmpty()
+                            && !desktop_assets::native_icon(icon_key, 24, native_settings_muted_ink()).isNull(),
+                            "Source Archive action is missing its native resource mask");
+                    }
+                }
+                if (!args_.smoke_save_dir.empty()) {
+                    menu->grab().save(qstr(args_.smoke_save_dir) + (fromDrawer
+                        ? "/archive-context-drawer.png" : "/archive-context-list.png"));
+                }
                 for(auto* item:menu->actions()) if(item->objectName()==QString::fromUtf8(name)) {
                     invoked=true; if(stale) store_.set_account_scope("archive-flow-stale"); item->trigger(); break;
                 }
@@ -38722,7 +38786,44 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         archive_folder_row_->click(); require(sidebar_folder_==SidebarFolder::Archived && archive_folder_row_->isHidden(),"Archive list click did not navigate"); set_sidebar_folder(SidebarFolder::All);
         chat_filter_->setText("archive"); render_conversation_list(); require(archive_folder_row_->isHidden(),"Archive folder leaked into search results"); chat_filter_->clear(); render_store();
         action(archive_folder_row_,false,"archiveMoveLocation"); require(archive_in_main_menu() && archive_folder_row_->isHidden(),"Archive move-to-menu lost placement");
+        const auto explanation = QStringLiteral("Archive moved to the main menu!\n"
+            "Right click the archive button to return the Archive to your chat list.");
+        require(native_toast_->isVisible() && native_toast_->text() == explanation
+            && native_toast_->accessibleName() == explanation && native_toast_timer_->interval() == 5000,
+            "Moving Archive did not expose the original timed explanation");
+        require(native_toast_->width() == std::min(364, std::max(1, centralWidget()->width() - 26)),
+            "Archive explanation did not use the bounded source box width");
+        native_toast_fade_->setCurrentTime(native_toast_fade_->duration());
+        if (!args_.smoke_save_dir.empty()) {
+            grab().save(qstr(args_.smoke_save_dir) + "/archive-move-feedback.png");
+        }
+        const auto previous_size = size();
+        resize(380, height());
+        settle();
+        layout_native_toast();
+        require(centralWidget()->geometry().contains(native_toast_->geometry())
+            && native_toast_->width() <= 364, "Narrow Archive feedback escaped its window");
+        if (!args_.smoke_save_dir.empty()) {
+            grab().save(qstr(args_.smoke_save_dir) + "/archive-move-feedback-narrow.png");
+        }
+        resize(previous_size);
+        settle();
+        show_native_toast(QStringLiteral("Archive feedback complete"));
+        require(native_toast_timer_->interval() == 1500 && native_toast_->width() < 364,
+            "Archive-specific sizing or duration leaked into an ordinary toast");
+        native_toast_timer_->stop();
+        native_toast_fade_->stop();
+        native_toast_->hide();
         show_account_drawer(); settle(); auto* drawerArchive=account_drawer_->findChild<QPushButton*>("drawerArchiveRow"); require(drawerArchive && !drawerArchive->isHidden(),"Archive menu entry not reachable");
+        require(drawerArchive->text() == QStringLiteral("Archived Chats")
+            && drawerArchive->property("nativeDrawerIcon").toString() == QStringLiteral("archive_open"),
+            "Archive drawer label or source mask changed during live refresh");
+        if (!args_.smoke_save_dir.empty()) {
+            for (auto* animation : account_drawer_layer_->findChildren<QAbstractAnimation*>("drawerSlideAnimation")) {
+                animation->setCurrentTime(animation->duration());
+            }
+            account_drawer_->grab().save(qstr(args_.smoke_save_dir) + "/archive-drawer.png");
+        }
         action(drawerArchive,true,"archiveMoveLocation"); closeDrawer(); require(!archive_in_main_menu() && !archive_folder_row_->isHidden(),"Archive move-to-list lost entry");
         action(archive_folder_row_,false,"archiveOpenHint"); auto* hint=qobject_cast<QDialog*>(first_top_level("archiveHintModal")); require(hint,"Archive hint route missing");
         auto* link=hint->findChild<QLabel*>("archiveHintSettingsLink"); require(link,"Archive hint settings link missing"); QMetaObject::invokeMethod(link,"linkActivated",Qt::DirectConnection,Q_ARG(QString,QString("settings")));
@@ -61994,6 +62095,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::uint64_t notification_generation_=0;
     qint64 notification_started_at_=QDateTime::currentMSecsSinceEpoch();
     QLabel* native_toast_=nullptr;
+    int native_toast_width_ = 0;
     QPointer<QWidget> native_toast_context_;
     QPointer<QLabel> native_rich_toast_;
     QMetaObject::Connection native_toast_context_destroyed_;

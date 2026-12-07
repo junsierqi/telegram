@@ -12,7 +12,7 @@ Closing the archive hides its visible window and retains one private view for pe
 
 ## Remaining acceptance
 
-This increment covers the active account. Pinned Telegram Desktop 7.4.4 retains separate account windows when the main account changes and presents a lock layer. The current client disconnects the old active account on switching; its archive is invalidated. The account-window lock lifecycle is coordinated below, while inactive-account retention and complete native passcode geometry remain required follow-up work; this is not complete separate-window or desktop UI acceptance. Archive-specific call/media and notification interaction still need dedicated real multiwindow acceptance beyond the existing primary-window regression. Other auxiliary push-driven pages, whole-page themes/DPI, mobile stage three and Wallet stage four remain in the overall acceptance queue.
+This increment covers the active account. Pinned Telegram Desktop 7.4.4 retains separate account windows when the main account changes and presents a lock layer. The current accepted-session core retains inactive providers, while the active-account Archive view is still retired when the primary account changes. Persistent per-account Archive views remain a separate frontend lifecycle requirement. The account-window lock lifecycle is coordinated below, while persistent per-account Archive views and complete native passcode geometry remain required follow-up work; this is not complete separate-window or desktop UI acceptance. Archive-specific call/media and notification interaction still need dedicated real multiwindow acceptance beyond the existing primary-window regression. Other auxiliary push-driven pages, whole-page themes/DPI, mobile stage three and Wallet stage four remain in the overall acceptance queue.
 
 ## Archive search service contract
 
@@ -79,3 +79,32 @@ Cancel and exact shared queue/history/file/SQLite/blob behavior, including
 retained view and owner retirement. Existing archive search, profile naming and
 passcode regressions remain required. External multi-process index writers,
 inactive accounts and global download/library/bubble acceptance are not implied.
+
+## Archive drawer and contextual feedback
+
+The drawer uses the source's static Archived Chats label and archive-open mask;
+unread totals remain in their actual counters. Conditional context actions retain
+the source expand/collapse, move, read, manage and FAQ icons through the existing
+menu palette renderer. Moving Archive into the main menu also explains how to
+return it, using the original text and5000ms duration. The existing toast accepts
+an optional364px preferred width, bounded to the current window; ordinary calls
+keep their previous automatic width and1500ms default. Actor/scope/generation
+checks continue to guard placement and feedback.
+
+`scripts/import_desktop_archive_menu_assets.py --reference-root <pinned-checkout>
+--verify-only` checks the scoped archive_menu.json, twelve unchanged PNG masks at
+all three scales, source consumers and attribution. The base native asset archive
+and existing chat/conference controls extension groups keep their original bytes
+and provenance. The older base-only controls importer's directory-wide verification
+already rejects these separate extension files; this scoped check does not claim
+that unrelated full-directory recipe passed or remove its assertion.
+
+Existing actual Main drawer checks cover the labels, action masks, exact feedback,
+duration, bounded/narrow width, ordinary-toast defaults and previous placement,
+stale-account, read, cancel and scale behavior. Preview checks exercise local UI
+preferences and do not substitute for real service tests. The independent Archive
+window driver, retained account/cold paths and overall desktop/service regression
+remain required on the current build, followed by inspection of affected frames.
+This subset does not finish the full drawer, per-account separate-window lifecycle,
+global visual/provider/service acceptance, native mobile stage three or Wallet
+stage four. Preserve the separately recorded intermittent exit failure.
