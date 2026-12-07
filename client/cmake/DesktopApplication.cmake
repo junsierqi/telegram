@@ -532,3 +532,9 @@ add_executable(saved_groups_controller_test
 target_include_directories(saved_groups_controller_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(saved_groups_controller_test PRIVATE Qt6::Core client_core)
 target_compile_features(saved_groups_controller_test PRIVATE cxx_std_20)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/saved_messages/saved_groups_widgets.cpp
+    app_desktop/saved_messages/saved_groups_widgets.h
+    app_desktop/tests/saved_groups_smoke.cpp
+    app_desktop/tests/saved_groups_smoke.h)

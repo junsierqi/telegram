@@ -1,0 +1,21 @@
+#pragma once
+
+#include <QString>
+#include <QStringList>
+#include <functional>
+
+class QWidget;
+namespace telegram_like::client::app_desktop {
+class SavedGroupsController;
+struct SavedGroupsSmokeActions {
+    QWidget* host = nullptr;
+    QString evidence;
+    std::function<void()> open_info;
+    std::function<void()> toggle_theme;
+    std::function<void()> restore_saved;
+    std::function<void()> invalidate_context;
+    std::function<QStringList()> sync_cursors;
+    SavedGroupsController* controller = nullptr;
+};
+void verify_saved_groups(const SavedGroupsSmokeActions& actions);
+} // namespace telegram_like::client::app_desktop

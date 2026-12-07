@@ -42,6 +42,8 @@
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/contacts/contact_presence_controller.h"
+#include "app_desktop/saved_messages/saved_groups_widgets.h"
+#include "app_desktop/tests/saved_groups_smoke.h"
 #include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/profile_stories_smoke.h"
@@ -479,6 +481,7 @@ struct Args {
     bool ui_account_runtime_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
+    bool ui_saved_groups_smoke = false;
     bool ui_profile_stories_smoke = false;
     bool ui_channel_creation_smoke = false;
     bool ui_gif_runtime_smoke = false;
@@ -3653,6 +3656,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-profile-stories-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
+        } else if (arg == "--ui-saved-groups-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_saved_groups_smoke = true;
         } else if (arg == "--ui-contact-selection-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_contact_selection_smoke = true;
@@ -8839,7 +8845,14 @@ public:
         auto* center = new QWidget();
         center->setObjectName("centerPane");
         center->setMinimumWidth(tdstyle::kColumnMinimalWidthMain);
-        auto* center_layout = new QVBoxLayout(center);
+        auto* center_pages_layout = new QVBoxLayout(center);
+        center_pages_layout->setContentsMargins(0, 0, 0, 0);
+        center_pages_layout->setSpacing(0);
+        chat_pages_ = new NativeCurrentPageStack();
+        center_pages_layout->addWidget(chat_pages_);
+        normal_chat_page_ = new QWidget();
+        chat_pages_->addWidget(normal_chat_page_);
+        auto* center_layout = new QVBoxLayout(normal_chat_page_);
         center_layout->setContentsMargins(0, 0, 0, 0);
         center_layout->setSpacing(0);
         // chat header
@@ -10198,6 +10211,7 @@ public:
                 chat_filter_->clear();
             }
         };
+        create_saved_group_views();
         contact_updates_ = new desktop_ui::ContactUpdatesController(
             this, [this] { return contact_update_context(); }, [this](const auto& result) { remember_contacts(result, true); });
         contact_updates_->scope_changed = [this] {
@@ -10254,6 +10268,8 @@ public:
                         run_channel_creation_workflow_smoke();
                     } else if (args_.ui_profile_stories_smoke) {
                         run_profile_stories_workflow_smoke();
+                    } else if (args_.ui_saved_groups_smoke) {
+                        run_saved_groups_workflow_smoke();
                     } else if (args_.ui_contact_selection_smoke) {
                         run_contact_selection_workflow_smoke();
                     } else if (args_.ui_text_outbox_smoke) {
@@ -15728,11 +15744,245 @@ private:
         refresh_typing_ui();
     }
 
+    desktop_ui::SavedGroupsContext saved_groups_context() const {
+        if (!client_ || shutting_down_ || desktop_ui::is_preview_backend(*client_)) {
+            return {};
+        }
+        return {client_, store_.current_user_id(), store_.account_scope(), session_generation_};
+    }
+
+    bool selected_own_saved_messages() const {
+        const auto* peer = store_.selected_conversation();
+        return peer && uses_project_backend() && peer->peer_kind == "user"
+            && peer->participant_user_ids == std::vector<std::string>{store_.current_user_id()};
+    }
+
+    std::map<std::string, std::string> saved_groups_peer_state() const {
+        std::map<std::string, std::string> result;
+        for (const auto& peer : store_.conversation_view()) {
+            const bool member = std::find(peer.participant_user_ids.begin(), peer.participant_user_ids.end(),
+                                          store_.current_user_id()) != peer.participant_user_ids.end();
+            result.emplace(peer.conversation_id, peer.title + "\n" + peer.peer_kind + (member ? "\nmember" : "\nleft"));
+        }
+        return result;
+    }
+
+    void create_saved_group_views() {
+        auto* rows = new NativeConversationList();
+        rows->setItemDelegate(new ChatListDelegate(rows));
+        saved_groups_panel_ = new desktop_ui::SavedGroupsPanel(rows);
+        details_stack_->addWidget(saved_groups_panel_);
+        saved_group_history_ = new desktop_ui::SavedGroupHistoryWidget();
+        chat_pages_->addWidget(saved_group_history_);
+        saved_groups_ = new desktop_ui::SavedGroupsController(this,
+            [this] { return saved_groups_context(); }, [this] { render_saved_group_views(); });
+        saved_groups_panel_->close_requested = [this] { set_details_panel_visible(false); };
+        saved_groups_panel_->retry_requested = [this] { saved_groups_->refresh_groups(); };
+        saved_group_history_->retry_requested = [this] { saved_groups_->refresh_history(); };
+        saved_group_history_->older_requested = [this] { saved_groups_->load_older(); };
+        saved_group_history_->back_requested = [this] {
+            saved_groups_->select_group({});
+            if (!saved_groups_info_open_) {
+                saved_groups_->close();
+            }
+        };
+        saved_group_history_->source_requested = [this](const std::string& source) {
+            const auto& result = saved_groups_->history();
+            if (!saved_groups_->is_open() || saved_groups_context() != saved_groups_route_context_
+                    || !result.ok || !result.group.can_open_source
+                    || result.group.source_conversation_id != source) {
+                return;
+            }
+            const auto& peers = store_.conversation_view();
+            if (std::none_of(peers.begin(), peers.end(), [&](const auto& peer) {
+                    return peer.conversation_id == source;
+                })) {
+                statusBar()->showMessage("This chat is no longer available", 2400);
+                saved_groups_->refresh_history();
+                return;
+            }
+            store_.set_selected_conversation(source);
+            conversation_->setText(qstr(source));
+            set_details_panel_visible(false);
+            render_store();
+        };
+        const auto activate = [this](QListWidgetItem* row) {
+            const auto id = str(row->data(Qt::UserRole).toString());
+            if (id != saved_groups_->selected_group_id() || !saved_groups_->history().ok) {
+                saved_groups_->select_group(id);
+            }
+        };
+        connect(rows, &QListWidget::itemClicked, this, activate);
+        connect(rows, &QListWidget::itemActivated, this, activate);
+        connect(rows->verticalScrollBar(), &QScrollBar::valueChanged, this, [this, rows](int value) {
+            if (!saved_groups_rendering_ && value >= rows->verticalScrollBar()->maximum() - 24) {
+                saved_groups_->load_more_groups();
+            }
+        });
+    }
+
+    void open_saved_groups_info() {
+        if (!selected_own_saved_messages()) {
+            return;
+        }
+        set_details_panel_visible(true);
+        saved_groups_route_context_ = saved_groups_context();
+        saved_groups_conversation_ = store_.selected_conversation_id();
+        saved_groups_version_ = store_.selected_conversation()->sync_version;
+        saved_groups_peers_ = saved_groups_peer_state();
+        saved_groups_info_open_ = true;
+        details_stack_->setCurrentWidget(saved_groups_panel_);
+        saved_groups_->open();
+    }
+
+    void synchronize_saved_group_views() {
+        if (!saved_groups_ || !saved_groups_->is_open()) {
+            return;
+        }
+        if (!selected_own_saved_messages() || saved_groups_conversation_ != store_.selected_conversation_id()
+                || saved_groups_context() != saved_groups_route_context_) {
+            saved_groups_info_open_ = false;
+            if (details_stack_->currentWidget() == saved_groups_panel_) {
+                details_stack_->setCurrentIndex(0);
+            }
+            saved_groups_->close();
+            return;
+        }
+        saved_groups_->synchronize();
+        const auto version = store_.selected_conversation()->sync_version;
+        auto peers = saved_groups_peer_state();
+        if (version != saved_groups_version_ || peers != saved_groups_peers_) {
+            saved_groups_version_ = version;
+            saved_groups_peers_ = std::move(peers);
+            saved_groups_->refresh_groups();
+        }
+    }
+
+    void render_saved_group_views() {
+        if (!saved_groups_ || !saved_groups_panel_) {
+            return;
+        }
+        if (saved_groups_->is_open() && saved_groups_context() != saved_groups_route_context_) {
+            saved_groups_info_open_ = false;
+            if (details_stack_->currentWidget() == saved_groups_panel_) {
+                details_stack_->setCurrentIndex(0);
+            }
+            saved_groups_->close();
+            return;
+        }
+        if (saved_groups_->groups_error() == "unsupported_provider") {
+            saved_groups_info_open_ = false;
+            details_stack_->setCurrentIndex(0);
+            saved_groups_->close();
+            update_details_profile_panel();
+            return;
+        }
+        saved_groups_rendering_ = true;
+        auto* rows = saved_groups_panel_->rows;
+        const auto selected = qstr(saved_groups_->selected_group_id());
+        const auto scroll = rows->verticalScrollBar()->value();
+        auto names = sender_names_;
+        const QSignalBlocker blocker(rows);
+        rows->clear();
+        for (const auto& group : saved_groups_->groups().groups) {
+            auto* row = new QListWidgetItem(rows);
+            auto title = desktop_ui::saved_group_title(group);
+            if (!group.peer_user_id.empty() && group.kind != backend::SavedMessageGroupKind::Notes) {
+                title = sender_names_.value(qstr(group.peer_user_id), title);
+            }
+            row->setData(Qt::UserRole, qstr(group.group_id));
+            row->setData(ChatTitleRole, title);
+            const auto& last = group.last_message;
+            desktop_ui::DesktopMessage preview;
+            preview.text = last.text;
+            preview.attachment_id = last.attachment_id;
+            preview.filename = last.filename;
+            preview.mime_type = last.mime_type;
+            preview.document_media = last.document_media;
+            const auto summary = last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
+                : client_presentation::message_media_summary(preview).value_or(!last.text.empty() ? qstr(last.text)
+                    : !last.filename.empty() ? qstr(last.filename) : QStringLiteral("Message"));
+            row->setData(ChatSnippetRole, summary);
+            row->setData(ChatAvatarSeedRole, qstr(group.peer_user_id.empty() ? group.group_id : group.peer_user_id));
+            row->setData(ChatSavedMessagesRole, group.kind == backend::SavedMessageGroupKind::Notes);
+            if (last.created_at_ms > 0) {
+                const auto stamp = QDateTime::fromMSecsSinceEpoch(last.created_at_ms);
+                row->setData(ChatTimeRole, stamp.toString(stamp.date() == QDate::currentDate() ? "h:mm AP" : "M/d/yyyy"));
+            }
+            if (!group.peer_user_id.empty() && group.kind != backend::SavedMessageGroupKind::Notes) {
+                const auto id = qstr(group.peer_user_id);
+                if (names.value(id).trimmed().isEmpty() || names.value(id) == id) {
+                    names[id] = qstr(group.title);
+                }
+            }
+            row->setData(Qt::AccessibleTextRole, title + ": " + summary);
+            if (qstr(group.group_id) == selected) {
+                rows->setCurrentItem(row);
+            }
+        }
+        rows->verticalScrollBar()->setValue(scroll);
+        saved_groups_panel_->render(*saved_groups_);
+        auto source_label = QStringLiteral("Open Chat");
+        const auto& source_id = saved_groups_->history().group.source_conversation_id;
+        for (const auto& peer : store_.conversation_view()) {
+            if (peer.conversation_id == source_id) {
+                const auto kind = detail_peer_kind_for(peer, peer_display_title(peer));
+                if (kind == DetailPeerKind::BroadcastChannel) {
+                    source_label = QStringLiteral("Open Channel");
+                } else if (is_group_detail_kind(kind)) {
+                    source_label = QStringLiteral("Open Group");
+                }
+                break;
+            }
+        }
+        saved_group_history_->render(*saved_groups_, store_.current_user_id(), store_.account_scope(),
+                                     names, bubble_palette_from_theme(), source_label);
+        const bool history = saved_groups_->is_open() && !saved_groups_->selected_group_id().empty();
+        chat_pages_->setCurrentWidget(history ? static_cast<QWidget*>(saved_group_history_) : normal_chat_page_);
+        saved_groups_rendering_ = false;
+    }
+
+    void run_saved_groups_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::SavedGroupsSmokeActions actions;
+            actions.host = this;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open_info = [this] { show_chat_info_dialog(); };
+            actions.toggle_theme = [this] { schedule_theme_apply(!desktop_ui::design::is_dark_theme()); };
+            const auto saved = store_.selected_conversation_id();
+            actions.restore_saved = [this, saved] {
+                store_.set_selected_conversation(saved);
+                conversation_->setText(qstr(saved));
+                render_store();
+            };
+            actions.invalidate_context = [this] { ++session_generation_; render_store(); };
+            actions.sync_cursors = [this] {
+                QStringList result;
+                for (const auto& cursor : store_.sync_cursors()) {
+                    result.push_back(qstr(cursor.conversation_id) + ":" + QString::number(cursor.version)
+                        + ":" + qstr(cursor.last_message_id));
+                }
+                return result;
+            };
+            actions.controller = saved_groups_;
+            desktop_ui::verify_saved_groups(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop Saved groups failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void show_chat_info_dialog() {
         if(!store_.selected_conversation()) {
             statusBar()->showMessage("Select a chat first",2200); return;
         }
-        // All info entry points use the same native profile surface.
+        if (selected_own_saved_messages()) {
+            open_saved_groups_info();
+            return;
+        }
+        // Other peers retain the common native profile surface.
         set_details_panel_visible(true);
         if (detail_avatar_label_ && detail_avatar_label_->property("projectAvatarFailed").toBool()) {
             detail_avatar_label_->setProperty("projectAvatarRequest", QVariant());
@@ -55018,10 +55268,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void toggle_details_panel() {
         if (details_panel_ == nullptr) return;
+        if (selected_own_saved_messages() && !details_panel_->isVisible()) {
+            open_saved_groups_info();
+            return;
+        }
         set_details_panel_visible((native_emoji_popup_&&native_emoji_popup_->isDocked())||!details_panel_->isVisible());
     }
 
     void set_details_panel_visible(bool visible) {
+        if (!visible && saved_groups_info_open_) {
+            saved_groups_info_open_ = false;
+            if (saved_groups_ && saved_groups_->selected_group_id().empty()) {
+                saved_groups_->close();
+            }
+        }
         if(!emoji_dock_switching_&&emoji_dock_enabled_){emoji_dock_enabled_=false;detach_emoji_selector(false);}
         if (details_panel_ == nullptr) return;
         if (!visible) clear_project_peer_profile_sections();
@@ -55352,6 +55612,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             messages_->setBubblePalette(bubble_palette_from_theme());
             messages_->refresh();
         }
+        if (saved_groups_ && saved_groups_->is_open()) {
+            render_saved_group_views();
+        }
         if (typing_indicator_ != nullptr) {
             typing_indicator_->setDotColor(QColor(desktop_ui::design::native_settings_colors().active_text));
             typing_indicator_->setLabelColor(QColor(desktop_ui::design::native_settings_colors().active_text));
@@ -55425,6 +55688,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_store() {
+        synchronize_saved_group_views();
         if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
             std::cerr << "[stale-media] render peer=" << store_.selected_conversation_id()
                 << " push=" << property("staleMediaPush").toString().toStdString()
@@ -55532,6 +55796,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             else if(sender_names_.value(self_id).trimmed().isEmpty()) sender_names_[self_id]=self_id;
         }
         messages_->setSenderNames(sender_names_);
+        if (saved_groups_ && saved_groups_->is_open()) {
+            render_saved_group_views();
+        }
         apply_message_peer_colors(messages_);
         if(voice_recording_bar_ && voice_recording_bar_->isVisible() && (voice_target_!=store_.selected_conversation_id() || voice_client_!=client_)) finish_voice_capture(false);
         if(!voice_playback_id_.isEmpty()) {
@@ -62744,6 +63011,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<QWidget> account_drawer_;
     QScrollArea* details_panel_ {nullptr};
     QStackedWidget* details_stack_ {nullptr};
+    QStackedWidget* chat_pages_ = nullptr;
+    QWidget* normal_chat_page_ = nullptr;
+    desktop_ui::SavedGroupsController* saved_groups_ = nullptr;
+    desktop_ui::SavedGroupsPanel* saved_groups_panel_ = nullptr;
+    desktop_ui::SavedGroupHistoryWidget* saved_group_history_ = nullptr;
+    desktop_ui::SavedGroupsContext saved_groups_route_context_;
+    std::string saved_groups_conversation_;
+    std::map<std::string, std::string> saved_groups_peers_;
+    int saved_groups_version_ = -1;
+    bool saved_groups_info_open_ = false;
+    bool saved_groups_rendering_ = false;
     QToolButton* detail_back_button_ {nullptr};
     QLabel* detail_section_title_ {nullptr};
     RightInfoMode right_info_mode_ {RightInfoMode::Profile};
