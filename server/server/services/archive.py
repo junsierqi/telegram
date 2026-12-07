@@ -1,20 +1,34 @@
 """Per-account archive rules and their effects on incoming conversations."""
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
-from ..protocol import ArchiveSettingsResponsePayload, ConversationPreferencesChangedPayload, ErrorCode, ServiceError
+from ..protocol import (
+    ArchiveSettingsResponsePayload,
+    ConversationPreferencesChangedPayload,
+    ErrorCode,
+    ServiceError,
+)
 from ..state import ConversationMuteEntry, ConversationRecord, InMemoryState
-from .conversation_preferences import advance_preference_version, restore_preference_version
-
+from .conversation_preferences import (
+    advance_preference_version,
+    restore_preference_version,
+)
+from .notification_rules import NotificationRulesService
 
 _POLICIES = ("any_unmuted", "not_in_folders_unmuted", "none")
+logger = logging.getLogger(__name__)
 
 
 class ArchiveService:
-    def __init__(self, state: InMemoryState) -> None:
+    def __init__(
+        self, state: InMemoryState,
+        *, on_notification_rules_changed: Callable[[str, dict], None] | None = None,
+    ) -> None:
         self._state = state
+        self._on_notification_rules_changed = on_notification_rules_changed
 
     def get(self, user_id: str) -> ArchiveSettingsResponsePayload:
         with self._state.account_settings_lock:
@@ -46,14 +60,22 @@ class ArchiveService:
             return self._settings(settings), True
 
     @contextmanager
-    def incoming_message(self, conversation: ConversationRecord, sender: str, *, first: bool,
-                         now_ms: int, invited_user_ids: list[str] | None = None
-                         ) -> Iterator[dict[str, ConversationPreferencesChangedPayload]]:
+    def incoming_message(
+        self, conversation: ConversationRecord, sender: str, *, first: bool,
+        now_ms: int, invited_user_ids: list[str] | None = None,
+    ) -> Iterator[dict[str, ConversationPreferencesChangedPayload]]:
         conversation_id = conversation.conversation_id
         changes = {}
         snapshots = {}
-        with (self._state.conversation_preferences_lock, self._state.contacts_lock,
-              self._state.account_settings_lock, self._state.persistence_guard()):
+        changed_rules = set()
+        committed_rules = {}
+        rules_service = NotificationRulesService(self._state)
+        with (
+            self._state.conversation_preferences_lock,
+            self._state.contacts_lock,
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             try:
                 recipients = conversation.participant_user_ids if invited_user_ids is None else invited_user_ids
                 for user in recipients:
@@ -67,24 +89,45 @@ class ArchiveService:
                     )
                     if value == (archived, mute):
                         continue
-                    snapshots[user] = (archived, entry, self._state.conversation_preference_versions.get((user, conversation_id)))
+                    previous_account = self._state.account_settings.get(user)
+                    snapshots[user] = (
+                        archived, entry,
+                        self._state.conversation_preference_versions.get((user, conversation_id)),
+                        previous_account,
+                    )
                     self._set_archived(user, conversation_id, value[0])
                     if value[1] != mute:
+                        updated_account = rules_service.with_automatic_mute_revision(user, conversation, now_ms)
+                        if updated_account != (previous_account or {}):
+                            self._state.account_settings[user] = updated_account
+                            changed_rules.add(user)
                         self._state.conversation_mutes[(user, conversation_id)] = ConversationMuteEntry(
                             user_id=user, conversation_id=conversation_id, muted_until_ms=value[1],
                         )
                     advance_preference_version(self._state, user, conversation_id)
                     changes[user] = ConversationPreferencesChangedPayload(conversation_id, value[0], value[1])
                 yield changes
-            except Exception:
-                for user, (archived, entry, previous_version) in snapshots.items():
+                for user in sorted(changed_rules):
+                    committed_rules[user] = rules_service.get(user)
+            except Exception:  # Restore all staged domains before releasing guards.
+                for user, (archived, entry, previous_version, previous_account) in snapshots.items():
                     restore_preference_version(self._state, user, conversation_id, previous_version)
                     self._set_archived(user, conversation_id, archived)
                     if entry is None:
                         self._state.conversation_mutes.pop((user, conversation_id), None)
                     else:
                         self._state.conversation_mutes[(user, conversation_id)] = entry
+                    if previous_account is None:
+                        self._state.account_settings.pop(user, None)
+                    else:
+                        self._state.account_settings[user] = previous_account
                 raise
+        if self._on_notification_rules_changed is not None:
+            for user, rules in committed_rules.items():
+                try:
+                    self._on_notification_rules_changed(user, rules)
+                except Exception:  # Publication failure cannot roll back committed data.
+                    logger.exception("Could not publish committed notification rules for account %s", user)
 
     def _incoming_flags(self, conversation: ConversationRecord, user: str, sender: str, first: bool,
                         archived: bool, mute: int, *, invited: bool) -> tuple[bool, int]:
@@ -95,7 +138,7 @@ class ArchiveService:
                 contact = sender in self._state.contacts.get(user, ())
             direct = (conversation.effective_peer_kind == "user" and len(conversation.participant_user_ids) == 2)
             if (invited or (first and direct)) and policy.archive_and_mute and not contact:
-                return True, -1
+                return True, mute if mute < 0 else -1
             if invited or not archived or mute or policy.unarchive_policy == "none":
                 return archived, mute
             if policy.unarchive_policy == "not_in_folders_unmuted":

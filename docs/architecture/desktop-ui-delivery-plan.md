@@ -1151,13 +1151,14 @@ the existing sound/duration/cold flow. Existing failure/Archive/legacy/expiry an
 full required-native-audio regressions remain required, with affected light/dark
 frames inspected before acceptance.
 
-This node covers explicit mute and notification-rule intent. Real TCP JSON/SQLite
-checks also reproduced a separate automatic archive-and-mute gap: its scalar write
-changes the projected exception without advancing the rule revision or publishing
-a private rule update. A stale sound-only save can then clear that automatic mute.
-Repair this writer inside its existing message/membership transaction before
-accepting the whole mute feature. Multi-account tray classification also needs
-policy for inactive accounts, beyond the active desktop-owner cache.
+This node covers explicit mute and notification-rule intent. Automatic archive
+mute now stages canonical rule intent/revision in its existing message/membership
+save and publishes the committed private snapshot; see the automatic-writer
+contract below. The original stale sound-only overwrite is retained as a real
+JSON/SQLite counterexample. This is not whole mute acceptance: multi-account tray
+classification still needs policy for inactive accounts, beyond the active
+desktop-owner cache, and automatic archive/unarchive conditions need the remaining
+feature review.
 Remaining conditional menus/windows/full-page layout, general provider/server
 completion, native mobile stage3 and Wallet stage4 remain authorized work.
 
@@ -1179,3 +1180,62 @@ observed aboutToQuit, host destruction and QApplication destruction before their
 timeouts. The earlier independent Qt6.11.3/Windows audio probe also reproduced
 exit waits; the exact current wait cause is unverified. Carry this external Qt/
 device acceptance limit while continuing the independent automatic-writer repair.
+
+## Automatic archive mute transaction
+
+Automatic first-message and group/channel-invitation mute uses the same canonical
+peer intent as explicit APIs. `NotificationRulesService` prepares account data
+under the existing Archive guards before the scalar is staged. The message or
+membership caller still owns the single durable save. Archive snapshots the
+previous account along with archive/scalar/preference versions and restores every
+staged domain if save or revision bounds reject the operation. Existing sound,
+custom tone and preview settings survive the automatic mute. Already indefinite
+legacy scalars retain their negative value; unchanged projected policy does not
+invent a rule revision or event.
+
+After the caller save succeeds, Archive captures immutable owner rule snapshots,
+releases its guards and invokes its optional domain callback into existing private
+fanout. Only that account's sessions receive the existing rules-changed event.
+Post-commit publication failure is logged and cannot roll back already committed
+message/membership data. Connection writer failure remains best effort; reconnect
+and explicit rule retrieval read the durable revision. A stale exception editor
+must receive the existing revision conflict instead of clearing automatic mute.
+
+`scripts/validate_automatic_notification_mute.py` exercises actual owned TCP with
+JSON and SQLite, real custom-tone upload, two devices/private events, stale and
+fresh saves, first messages, group/channel invitations, contacts, logical no-op,
+legacy values, overflow, failed message/invitation saves and retry, cold reload.
+Its held-save refusal/success fixture observes the actual account lock excluding
+a direct production policy reader until rollback/commit; an RPC reader can block
+earlier at authentication and is not used as a false timing marker. A separate
+callback refusal verifies committed data survives publication failure.
+
+This service repair changes no protocol, Core or Qt source. Existing typed SDK
+and Qt6.11.3 integration must run against the current service; unchanged binaries
+are identified explicitly. Current Qt/Windows exit failures remain unpassed,
+including any later overall email steps skipped by that failure. Hosted CI,
+PostgreSQL/device/physical audio, whole-page desktop/provider completion, native
+mobile3 and Wallet4 remain separate acceptance.
+
+
+TASK-171 local verification:13 service drivers passed, including the new actual
+JSON/SQLite automatic-mute transaction checks, archive, notification, scheduled
+delivery and call history. Four unchanged Qt/NoQt SDK binaries passed against the
+current service; ten independent unchanged real call flows passed. Five native
+cases (inherited light/dark, Archive source-close light/dark, late account push)
+passed with normal exits and applicable cold restart. Two current native frames
+were inspected; full exception-row/page layout remains open.
+
+The original call_messages driver remains failed at its leading scan assertion:
+both HEAD and current source make4000 visits for1000 messages against the2000
+limit. Observation traced the extra2000 to unread computation in fanout with zero
+sessions. Repair this confirmed pre-existing issue next; do not raise the limit
+or equate the separately passing call flows with a passing original driver.
+
+The required-native-audio overall again completed its C++ assertions and then
+timed out at the unchanged300-second exit deadline. Its Python driver and later
+email steps remain unpassed, with original evidence retained. Normal targeted
+exits do not identify or fix the earlier intermittent Qt/device shutdown wait.
+This bounded transaction node does not complete desktop/service acceptance,
+inactive-account tray policy, remaining menus/full pages/providers, mobile3 or
+Wallet4. Continue the confirmed fanout cost repair and remaining mission.

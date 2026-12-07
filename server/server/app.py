@@ -288,7 +288,9 @@ class ServerApplication:
             session_ttl_seconds=session_ttl_seconds,
             redis_cache=redis_cache,
         )
-        self.archive_service = ArchiveService(self.state)
+        self.archive_service = ArchiveService(
+            self.state, on_notification_rules_changed=self._push_notification_rules,
+        )
         attachments = AttachmentBlobStore(attachment_dir)
         self.stories_service = StoriesService(self.state, attachments, clock=self.clock)
         self.notification_rules = NotificationRulesService(self.state)
@@ -4678,6 +4680,13 @@ class ServerApplication:
                     message_type=MessageType.CONVERSATION_HISTORY_UPDATED, payload=update,
                     correlation_id=f"push_history_account_deleted_{conversation_id}",
                 )
+
+    def _push_notification_rules(self, user_id: str, rules: dict) -> None:
+        self._fanout_to_users(
+            user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
+            message_type=MessageType.NOTIFICATION_RULES_CHANGED, payload=rules,
+            correlation_id="push_notification_rules",
+        )
 
     def _push_delivery_preferences(self, user_id: str, value: ConversationPreferencesChangedPayload) -> None:
         self._fanout_to_users(

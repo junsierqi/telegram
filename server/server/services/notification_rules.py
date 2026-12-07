@@ -34,6 +34,25 @@ class NotificationRulesService:
                 "exceptions": exceptions,
                 "category_mutes": dict(source.get("category_mutes", {}))}
 
+    def with_automatic_mute_revision(
+        self, viewer: str, conversation: ConversationRecord, now_ms: int,
+    ) -> dict:
+        """Prepare account data for the caller's existing locked save transaction."""
+        account = self._state.account_settings.get(viewer, {})
+        original = project_peer_mutes(self._state, viewer, self._rules(account), now_ms)
+        result = deepcopy(original)
+        entry = result["exceptions"].setdefault(conversation.conversation_id, {
+            "category": self.category(conversation), "muted_until_ms": None,
+            "sound_enabled": True, "inherit_sound": True, "preview_enabled": None,
+        })
+        entry["muted_until_ms"] = -1
+        if result == original:
+            return account
+        if result["revision"] >= 2_147_483_647:
+            raise ServiceError(ErrorCode.UNKNOWN, "Notification settings version is unavailable.")
+        result["revision"] += 1
+        return {**account, "notification_rules": result}
+
     def with_account_preferences_revision(self, previous: dict | None, updated: dict) -> dict:
         """Prepare account data inside the caller's existing locked save transaction."""
         result = dict(updated)

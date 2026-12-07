@@ -363,3 +363,15 @@ Automatic archive-and-mute rule revision/events and inactive-account tray policy
 remain separate source-audit follow-ups, not accepted by the explicit-API node.
 Hosted CI, external notification delivery, PostgreSQL deployment, native mobile
 and Wallet acceptance require their own evidence.
+
+
+自动归档静音与消息、入群共用一次持久化，并同时推进账号私有通知规则版本。
+旧声音编辑器会收到版本冲突，不再覆盖刚生效的自动静音。失败保存会在释放
+既有锁前恢复账号规则、归档、静音和偏好版本；提交后发送既有私有规则事件。
+发布失败只记录故障，不把已提交的消息或成员数据误回滚。实际 TCP、JSON/
+SQLite 专项检查包括双设备隔离、自定义声音、陌生人首条消息、群/频道邀请、
+联系人例外、重复消息、旧负值、版本边界、失败重试、并发策略读取及冷启动。
+参见 `scripts/validate_automatic_notification_mute.py` 和通知规则开发契约。
+这不表示所有归档条件、非当前账号托盘策略、整个桌面或服务端已完成验收。
+Qt6.11.3/Windows 退出与后续邮件流程、PostgreSQL/设备/物理音频仍分别记录，
+移动端是第三阶段，Wallet 是第四阶段。

@@ -185,12 +185,49 @@ Existing failure/Archive/legacy/expiry and
 full required-native-audio regressions remain required, with affected light/dark
 frames inspected before acceptance.
 
-This node covers explicit mute and notification-rule intent. Real TCP JSON/SQLite
-checks also reproduced a separate automatic archive-and-mute gap: its scalar write
-changes the projected exception without advancing the rule revision or publishing
-a private rule update. A stale sound-only save can then clear that automatic mute.
-Repair this writer inside its existing message/membership transaction before
-accepting the whole mute feature. Multi-account tray classification also needs
-policy for inactive accounts, beyond the active desktop-owner cache.
+This node covers explicit mute and notification-rule intent. Automatic archive
+mute now stages canonical rule intent/revision in its existing message/membership
+save and publishes the committed private snapshot; see the automatic-writer
+contract below. The original stale sound-only overwrite is retained as a real
+JSON/SQLite counterexample. This is not whole mute acceptance: multi-account tray
+classification still needs policy for inactive accounts, beyond the active
+desktop-owner cache, and automatic archive/unarchive conditions need the remaining
+feature review.
 Remaining conditional menus/windows/full-page layout, general provider/server
 completion, native mobile stage3 and Wallet stage4 remain authorized work.
+
+## Automatic archive mute transaction
+
+Automatic first-message and group/channel-invitation mute uses the same canonical
+peer intent as explicit APIs. `NotificationRulesService` prepares account data
+under the existing Archive guards before the scalar is staged. The message or
+membership caller still owns the single durable save. Archive snapshots the
+previous account along with archive/scalar/preference versions and restores every
+staged domain if save or revision bounds reject the operation. Existing sound,
+custom tone and preview settings survive the automatic mute. Already indefinite
+legacy scalars retain their negative value; unchanged projected policy does not
+invent a rule revision or event.
+
+After the caller save succeeds, Archive captures immutable owner rule snapshots,
+releases its guards and invokes its optional domain callback into existing private
+fanout. Only that account's sessions receive the existing rules-changed event.
+Post-commit publication failure is logged and cannot roll back already committed
+message/membership data. Connection writer failure remains best effort; reconnect
+and explicit rule retrieval read the durable revision. A stale exception editor
+must receive the existing revision conflict instead of clearing automatic mute.
+
+`scripts/validate_automatic_notification_mute.py` exercises actual owned TCP with
+JSON and SQLite, real custom-tone upload, two devices/private events, stale and
+fresh saves, first messages, group/channel invitations, contacts, logical no-op,
+legacy values, overflow, failed message/invitation saves and retry, cold reload.
+Its held-save refusal/success fixture observes the actual account lock excluding
+a direct production policy reader until rollback/commit; an RPC reader can block
+earlier at authentication and is not used as a false timing marker. A separate
+callback refusal verifies committed data survives publication failure.
+
+This service repair changes no protocol, Core or Qt source. Existing typed SDK
+and Qt6.11.3 integration must run against the current service; unchanged binaries
+are identified explicitly. Current Qt/Windows exit failures remain unpassed,
+including any later overall email steps skipped by that failure. Hosted CI,
+PostgreSQL/device/physical audio, whole-page desktop/provider completion, native
+mobile3 and Wallet4 remain separate acceptance.
