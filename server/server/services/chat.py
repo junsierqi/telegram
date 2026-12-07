@@ -3506,6 +3506,16 @@ class ChatService:
             message["contact_card"] = dict(source["contact_card"])
         if source.get("formatting"):
             message["formatting"] = source["formatting"]
+        if (target_conversation.effective_peer_kind == "user"
+                and target_conversation.participant_user_ids == [actor_user_id]):
+            # Saved grouping needs the immediate source, independently of public
+            # forward attribution. An old Saved record cannot reconstruct it.
+            origin_fields = ("saved_source_conversation_id", "saved_source_message_id")
+            if source_conversation is not target_conversation:
+                message["saved_source_conversation_id"] = source_conversation_id
+                message["saved_source_message_id"] = source_message_id
+            elif all(isinstance(source.get(name), str) and source[name] for name in origin_fields):
+                message.update((name, source[name]) for name in origin_fields)
         self._commit_new_messages(target_conversation, [message], int(message["created_at_ms"]),
                                   forward_source=(source_conversation_id, source_message_id))
         filename, mime_type, size_bytes = self._attachment_meta(message)
