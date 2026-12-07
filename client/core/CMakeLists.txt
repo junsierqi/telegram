@@ -6,6 +6,8 @@ endif()
 
 set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 add_library(client_core STATIC
+    "${core_sources}/stories/story_state.cpp"
+    "${core_sources}/stories/story_state.h"
     "${core_sources}/app/application.cpp"
     "${core_sources}/app/app_shell.cpp"
     "${core_sources}/accounts/account_session.h"
@@ -163,3 +165,9 @@ target_link_libraries(notification_policy_test PRIVATE client_core)
 
 add_executable(story_feed_updates_test "${core_sources}/transport/story_feed_updates_test.cpp")
 target_link_libraries(story_feed_updates_test PRIVATE client_core)
+
+add_executable(story_state_test "${core_sources}/stories/story_state_test.cpp")
+target_link_libraries(story_state_test PRIVATE client_core)
+
+add_executable(story_read_state_test "${core_sources}/transport/story_read_state_test.cpp")
+target_link_libraries(story_read_state_test PRIVATE client_core)

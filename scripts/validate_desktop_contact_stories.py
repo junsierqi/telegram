@@ -51,10 +51,11 @@ def main() -> None:
         kind = message["type"]
         payload = message.get("payload", {})
         if kind in (MessageType.STORY_LIST_REQUEST, MessageType.STORY_MEDIA_REQUEST,
-                    MessageType.STORY_PHOTO_REQUEST):
+                    MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_READ_REQUEST):
             requests.append({"type": kind, "actor": message.get("actor_user_id"),
                              "before": payload.get("before", ""), "story_id": payload.get("story_id", ""),
-                             "mark_viewed": payload.get("mark_viewed", False)})
+                             "mark_viewed": payload.get("mark_viewed", False),
+                             "record_view": payload.get("record_view", None)})
         if (args.read_failure and not failures and kind == MessageType.STORY_LIST_REQUEST
                 and payload.get("before") and not payload.get("owner_user_id")):
             failures.append("Declared owned first older-page read failure")
@@ -91,9 +92,17 @@ def main() -> None:
                 "owner_user_id": "", "section": "active",
             })["payload"]
             assert len(snapshot["stories"]) == 50 and snapshot["next_before"]
-            initial = snapshot["stories"][0]["story_id"]
+            older = alice.request(MessageType.STORY_LIST_REQUEST, {
+                "owner_user_id": "", "section": "active", "before": snapshot["next_before"],
+            })["payload"]
+            assert len(older["stories"]) == 2 and not older["next_before"]
+            ordered = sorted(snapshot["stories"] + older["stories"], key=lambda row: row["publication_order"])
+            assert [row["publication_order"] for row in ordered] == list(range(1, 53))
+            initial = ordered[0]["story_id"]
         config = {**ids, "case": "stories", "host": address[0], "port": address[1],
-                  "initial_story": initial, "png_file": str(photo)}
+                  "initial_story": initial, "next_story": ordered[1]["story_id"],
+                  "alias_story": ordered[2]["story_id"], "last_story": ordered[-1]["story_id"],
+                  "png_file": str(photo)}
         (evidence / "contact-selection-input.json").write_text(json.dumps(config), encoding="utf-8")
         preferences = evidence / "Telegram-like"
         preferences.mkdir()
@@ -123,10 +132,14 @@ def main() -> None:
         reads = [row for row in requests
                  if row["type"] in (MessageType.STORY_MEDIA_REQUEST, MessageType.STORY_PHOTO_REQUEST)
                  and row["mark_viewed"]]
-        assert len(reads) == 3 and all(row["actor"] == ids["alice"] for row in reads)
+        assert len(reads) == 4 and all(row["actor"] == ids["alice"] for row in reads)
+        receipts = [row for row in requests if row["type"] == MessageType.STORY_READ_REQUEST]
+        assert len(receipts) == 1 and receipts[0]["actor"] == ids["alice"] and receipts[0]["record_view"] is False
     reloaded = ServerApplication(db_file=str(database), attachment_dir=str(media))
     rows = [story for story in reloaded.state.stories.values() if story.owner_user_id == ids["bob"]]
-    assert len(rows) == 52 and sum(ids["alice"] in story.views for story in rows) == 2
+    assert len(rows) == 52 and sum(ids["alice"] in story.views for story in rows) == 3
+    assert reloaded.state.story_source_orders[ids["bob"]] == 53
+    assert reloaded.state.story_read_boundaries[(ids["alice"], ids["bob"])] == 52
     assert reloaded.state.contact_aliases[ids["alice"]][ids["bob"]] == "Story Bob alias"
     assert not reloaded.state.blocked_users.get(ids["bob"])
     assert len(reloaded.stories_service.list(ids["alice"], "", "active", "")["stories"]) == 50
@@ -136,6 +149,7 @@ def main() -> None:
              "native_remote_publication_read_delete": True, "private_audience_and_block_revoke": True,
              "multi_page_feed": True, "read_failure_retry": args.read_failure,
              "selection_text_avatar_boundaries": True, "durable_reload": True,
+             "source_earliest_unread_oldest_fallback": True, "read_boundary_without_fake_views": True,
              "story_requests": requests, "declared_faults": failures,
              "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
              "boundary": "Actual Contacts/controller/SDK/TCP/SQLite and existing native viewer, first unread media. Controller scope/expiry are separate fixtures. No complete page/owner-sequence or full desktop acceptance."}

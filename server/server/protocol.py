@@ -731,6 +731,7 @@ class MessageType(StrEnum):
     CHECKLIST_UPDATE_REQUEST = "checklist_update_request"
     CHECKLIST_UPDATED = "checklist_updated"
     STORY_PUBLISH_REQUEST = "story_publish_request"
+    STORY_READ_REQUEST = "story_read_request"
     STORY_MANAGE_REQUEST = "story_manage_request"
     STORY_LIKE_REQUEST = "story_like_request"
     STORY_VIEWERS_REQUEST = "story_viewers_request"
@@ -2947,6 +2948,12 @@ class StoryPhotoRequestPayload:
 
 
 @dataclass(slots=True)
+class StoryReadRequestPayload:
+    story_id: str
+    record_view: bool
+
+
+@dataclass(slots=True)
 class StoryReplyRequestPayload:
     story_id: str
     text: str
@@ -3759,6 +3766,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("revision", 0),
             payload.get("task_id", 0), payload.get("done"), payload.get("new_task", ""),
         )
+    if message_type == MessageType.STORY_READ_REQUEST:
+        return StoryReadRequestPayload(payload.get("story_id", ""), payload.get("record_view", True))
     if message_type == MessageType.STORY_PUBLISH_REQUEST:
         return StoryPublishRequestPayload(
             payload.get("caption", ""), payload.get("audience", "contacts"),

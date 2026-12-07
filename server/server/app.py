@@ -40,6 +40,7 @@ from .protocol import (
     StoryListRequestPayload,
     StoryManageRequestPayload,
     StoryPhotoRequestPayload,
+    StoryReadRequestPayload,
     StoryPublishRequestPayload,
     ContactListResponsePayload,
     ContactEditRequestPayload,
@@ -1533,13 +1534,13 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
 
-        if message_type in (MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
+        if message_type in (MessageType.STORY_READ_REQUEST, MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_LIST_REQUEST,
                             MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MANAGE_REQUEST, MessageType.STORY_LIKE_REQUEST,
                             MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST,
                             MessageType.STORY_DETAILS_REQUEST):
             try:
                 changes_feed = message_type in (
-                    MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_MANAGE_REQUEST,
+                    MessageType.STORY_READ_REQUEST, MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_MANAGE_REQUEST,
                     MessageType.STORY_LIKE_REQUEST,
                 ) or (message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST)
                       and payload.mark_viewed)
@@ -1548,7 +1549,11 @@ class ServerApplication:
                     story_id=getattr(payload, "story_id", ""),
                 ) if changes_feed else nullcontext(set())
                 with tracking as story_changes:
-                    if message_type == MessageType.STORY_PUBLISH_REQUEST:
+                    if message_type == MessageType.STORY_READ_REQUEST:
+                        assert isinstance(payload, StoryReadRequestPayload)
+                        result = self.stories_service.mark_read(session.user_id, payload.story_id, payload.record_view)
+                        kind = MessageType.STORY_UPDATED
+                    elif message_type == MessageType.STORY_PUBLISH_REQUEST:
                         assert isinstance(payload, StoryPublishRequestPayload)
                         story = self.stories_service.publish(session.user_id, payload.caption, payload.audience,
                             payload.selected_user_ids, payload.duration_hours, payload.on_profile,
@@ -4168,11 +4173,13 @@ class ServerApplication:
                 # Capture the user id before delete() drops the record.
                 target_user_id = session.user_id
                 revoked = [item.session_id for item in self.state.sessions_for_user(target_user_id)]
-                summary = self.account_lifecycle_service.delete(
-                    target_user_id,
-                    password=payload.password,
-                    two_fa_code=payload.two_fa_code,
-                )
+                with self.stories_service.track_feed_changes((target_user_id,)) as story_changes:
+                    summary = self.account_lifecycle_service.delete(
+                        target_user_id,
+                        password=payload.password,
+                        two_fa_code=payload.two_fa_code,
+                    )
+                self._push_story_feed_changes(story_changes)
                 self._forget_revoked_sessions(revoked, target_user_id, "account_deleted", origin=session_id)
                 self._notify_account_removal(summary)
                 return make_response(

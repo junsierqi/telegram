@@ -16,6 +16,8 @@ from ..protocol import ErrorCode, ServiceError, StoryAlbumRequestPayload
 from ..state import InMemoryState, StoryRecord
 from .attachment_store import AttachmentBlobStore
 
+_MAX_STORY_ORDER = (1 << 53) - 1
+
 
 class StoriesService:
     def __init__(self, state: InMemoryState, blobs: AttachmentBlobStore, clock: Callable[[], float] = time.time):
@@ -52,7 +54,7 @@ class StoriesService:
                         continue
                     if story.owner_user_id in subscriptions[viewer] and self._visible(story, viewer, now):
                         result[viewer].add((
-                            story.story_id, viewer == story.owner_user_id or viewer in story.views,
+                            story.story_id, self._is_read(story, viewer),
                         ))
             return {viewer: frozenset(rows) for viewer, rows in result.items() if rows}
 
@@ -149,17 +151,31 @@ class StoriesService:
         with self._state.stories_lock:
             if viewer not in self._state.users:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
+            previous_order = self._state.story_source_orders.get(viewer)
+            order = (previous_order or 0) + 1
+            if order > _MAX_STORY_ORDER:
+                raise ServiceError(ErrorCode.UNKNOWN, "The story order could not be updated.")
+            record = replace(record, publication_order=order)
             try:
                 key = self._blobs.put(story_id, contents)
             except OSError:
                 raise ServiceError(ErrorCode.UNKNOWN, "The story media could not be saved.") from None
             if key:
                 record = replace(record, storage_key=key, content_b64="")
-            self._state.stories[story_id] = record
             try:
-                self._save()
+                with self._state.persistence_guard():
+                    self._state.stories[story_id] = record
+                    self._state.story_source_orders[viewer] = order
+                    try:
+                        self._save()
+                    except ServiceError:
+                        del self._state.stories[story_id]
+                        if previous_order is None:
+                            self._state.story_source_orders.pop(viewer, None)
+                        else:
+                            self._state.story_source_orders[viewer] = previous_order
+                        raise
             except ServiceError:
-                del self._state.stories[story_id]
                 self.discard_media(key)
                 raise
             return self._descriptor(record, viewer)
@@ -211,10 +227,21 @@ class StoriesService:
                 photo = base64.b64encode(self._blobs.get(story.storage_key)).decode("ascii") if story.storage_key else story.content_b64
             except OSError:
                 raise ServiceError(ErrorCode.UNKNOWN, "The story media could not be loaded.") from None
-            if mark_viewed and viewer != story.owner_user_id and viewer not in story.views:
-                views = {**story.views, viewer: now}
-                self._replace(story, replace(story, views=views))
+            if mark_viewed:
+                self._replace_with_read(story, story, viewer, advance_read=True, record_view=True)
             return {"story_id": story_id, "mime_type": story.mime_type, "content_b64": photo}
+
+    def mark_read(self, viewer: str, story_id: str, record_view: bool) -> dict:
+        if type(record_view) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.stories_lock:
+            story = self._require(story_id)
+            if not self._visible(story, viewer, self._now()):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            updated = self._replace_with_read(
+                story, story, viewer, advance_read=True, record_view=record_view,
+            )
+            return self._descriptor(updated, viewer)
 
     def reply_recipient(self, viewer: str, story_id: str) -> str:
         with self._state.stories_lock:
@@ -349,17 +376,18 @@ class StoriesService:
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             if story.owner_user_id == viewer:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "You can't like your own story.")
+            updated = story
             if liked != (viewer in story.likes):
                 likes = dict(story.likes)
                 if liked:
                     likes[viewer] = now
                 else:
                     del likes[viewer]
-                views = {**story.views, viewer: story.views.get(viewer, now)} if liked else story.views
-                updated = replace(story, likes=likes, views=views)
-                self._replace(story, updated)
-                story = updated
-            return self._descriptor(story, viewer)
+                updated = replace(story, likes=likes)
+            updated = self._replace_with_read(
+                story, updated, viewer, advance_read=liked, record_view=liked,
+            )
+            return self._descriptor(updated, viewer)
 
     def manage(self, owner: str, story_id: str, operation: str) -> dict:
         if not isinstance(operation, str) or operation not in {"delete", "add_to_profile", "remove_from_profile"}:
@@ -369,24 +397,25 @@ class StoriesService:
             if story.owner_user_id != owner:
                 raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
             if operation == "delete":
-                features = self._state.account_features.get(owner, {})
-                collection = features.get("story_albums", {})
-                albums = collection.get("albums", {})
-                referenced = any(story_id in album["story_ids"] for album in albums.values())
-                if referenced:
-                    updated = {identifier: {**album, "story_ids": [value for value in album["story_ids"] if value != story_id]}
-                               for identifier, album in albums.items()}
-                    self._state.account_features[owner] = {**features, "story_albums": {
-                        "revision": collection["revision"] + 1, "albums": updated,
-                    }}
-                del self._state.stories[story_id]
-                try:
-                    self._save()
-                except ServiceError:
-                    self._state.stories[story_id] = story
+                with self._state.persistence_guard():
+                    features = self._state.account_features.get(owner, {})
+                    collection = features.get("story_albums", {})
+                    albums = collection.get("albums", {})
+                    referenced = any(story_id in album["story_ids"] for album in albums.values())
                     if referenced:
-                        self._state.account_features[owner] = features
-                    raise
+                        updated = {identifier: {**album, "story_ids": [value for value in album["story_ids"] if value != story_id]}
+                                   for identifier, album in albums.items()}
+                        self._state.account_features[owner] = {**features, "story_albums": {
+                            "revision": collection["revision"] + 1, "albums": updated,
+                        }}
+                    del self._state.stories[story_id]
+                    try:
+                        self._save()
+                    except ServiceError:
+                        self._state.stories[story_id] = story
+                        if referenced:
+                            self._state.account_features[owner] = features
+                        raise
                 self.discard_media(story.storage_key)
                 return {"story_id": story_id, "removed": True}
             updated = replace(story, on_profile=operation == "add_to_profile")
@@ -415,8 +444,12 @@ class StoriesService:
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         return story
 
-    @staticmethod
-    def _descriptor(story: StoryRecord, viewer: str) -> dict:
+    def _is_read(self, story: StoryRecord, viewer: str) -> bool:
+        boundary = self._state.story_read_boundaries.get((viewer, story.owner_user_id))
+        return (viewer == story.owner_user_id or viewer in story.views
+                or (boundary is not None and story.publication_order <= boundary))
+
+    def _descriptor(self, story: StoryRecord, viewer: str) -> dict:
         own = viewer == story.owner_user_id
         return {
             "story_id": story.story_id, "owner_user_id": story.owner_user_id, "caption": story.caption,
@@ -425,6 +458,7 @@ class StoriesService:
             "audience": story.audience if own else "", "view_count": len(story.views) if own else -1,
             "liked": viewer in story.likes, "like_count": len(story.likes) if own else -1,
             "mime_type": story.mime_type,
+            "publication_order": story.publication_order, "read": self._is_read(story, viewer),
         }
 
     def _save(self) -> None:
@@ -433,13 +467,44 @@ class StoriesService:
         except Exception:
             raise ServiceError(ErrorCode.UNKNOWN, "The story could not be saved. Try again.") from None
 
+    def _replace_with_read(
+        self, previous: StoryRecord, updated: StoryRecord, viewer: str,
+        *, advance_read: bool, record_view: bool,
+    ) -> StoryRecord:
+        key = (viewer, previous.owner_user_id)
+        old_boundary = self._state.story_read_boundaries.get(key)
+        boundary = old_boundary
+        if viewer != previous.owner_user_id:
+            if advance_read:
+                boundary = max(old_boundary or 0, previous.publication_order)
+            if record_view and viewer not in updated.views:
+                updated = replace(updated, views={**updated.views, viewer: self._now()})
+        if previous == updated and boundary == old_boundary:
+            return updated
+        with self._state.persistence_guard():
+            if boundary != old_boundary:
+                self._state.story_read_boundaries[key] = boundary
+            try:
+                if previous != updated:
+                    self._replace(previous, updated)
+                else:
+                    self._save()
+            except ServiceError:
+                if old_boundary is None:
+                    self._state.story_read_boundaries.pop(key, None)
+                else:
+                    self._state.story_read_boundaries[key] = old_boundary
+                raise
+        return updated
+
     def _replace(self, previous: StoryRecord, updated: StoryRecord) -> None:
-        self._state.stories[previous.story_id] = updated
-        try:
-            self._save()
-        except ServiceError:
-            self._state.stories[previous.story_id] = previous
-            raise
+        with self._state.persistence_guard():
+            self._state.stories[previous.story_id] = updated
+            try:
+                self._save()
+            except ServiceError:
+                self._state.stories[previous.story_id] = previous
+                raise
 
     def discard_media(self, storage_key: str) -> None:
         try:

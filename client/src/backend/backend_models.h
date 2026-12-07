@@ -815,6 +815,8 @@ struct StoryItem {
     bool liked = false;
     int like_count = -1;
     std::string mime_type = "image/png";
+    long long publication_order = 0;
+    bool read = false;
 };
 
 struct StoryOptions {

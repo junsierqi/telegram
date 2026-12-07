@@ -241,6 +241,7 @@ class StoryRecord:
     storage_key: str = ""
     likes: dict[str, int] = field(default_factory=dict)
     mime_type: str = "image/png"
+    publication_order: int = 0
 
 
 @dataclass(slots=True)
@@ -391,6 +392,8 @@ class InMemoryState:
         self.sticker_libraries: dict[str, StickerLibraryRecord] = {}
         self.sticker_libraries_lock = RLock()
         self.stories: dict[str, StoryRecord] = {}
+        self.story_source_orders: dict[str, int] = {}
+        self.story_read_boundaries: dict[tuple[str, str], int] = {}
         self.stories_lock = RLock()
         self.attachments: dict[str, AttachmentRecord] = {}
         self.notification_tones: dict[str, NotificationToneRecord] = {}
@@ -505,6 +508,11 @@ class InMemoryState:
                 for user_id, features in self.account_features.items()
             },
             "stories": [asdict(story) for story in self.stories.copy().values()],
+            "story_source_orders": self.story_source_orders.copy(),
+            "story_read_boundaries": [
+                {"viewer_user_id": viewer, "owner_user_id": owner, "last_order": order}
+                for (viewer, owner), order in self.story_read_boundaries.copy().items()
+            ],
             "gif_libraries": {user_id: asdict(value) for user_id, value in self.gif_libraries.copy().items()},
             "sticker_catalog": asdict(self.sticker_catalog),
             "sticker_libraries": {user_id: asdict(value) for user_id, value in self.sticker_libraries.copy().items()},
@@ -558,6 +566,29 @@ class InMemoryState:
             return
 
         self._apply_payload(json.loads(raw))
+
+    def _upgrade_story_state(self) -> None:
+        by_owner: dict[str, list[StoryRecord]] = {}
+        for story in self.stories.values():
+            by_owner.setdefault(story.owner_user_id, []).append(story)
+        for owner, stories in by_owner.items():
+            if any(story.publication_order <= 0 for story in stories):
+                stories.sort(key=lambda story: (story.created_at_ms, story.story_id))
+                for order, story in enumerate(stories, 1):
+                    story.publication_order = order
+            self.story_source_orders[owner] = max(
+                self.story_source_orders.get(owner, 0),
+                max(story.publication_order for story in stories),
+            )
+            for story in stories:
+                for viewer in story.views:
+                    if viewer != owner and viewer in self.users:
+                        key = (viewer, owner)
+                        self.story_read_boundaries[key] = max(
+                            self.story_read_boundaries.get(key, 0), story.publication_order,
+                        )
+        for (_, owner), order in self.story_read_boundaries.items():
+            self.story_source_orders[owner] = max(self.story_source_orders.get(owner, 0), order)
 
     def _apply_payload(self, payload: dict) -> None:
         users = payload.get("users", [])
@@ -718,6 +749,12 @@ class InMemoryState:
             for user_id, value in payload.get("sticker_libraries", {}).items()
         }
         self.stories = {entry["story_id"]: StoryRecord(**entry) for entry in payload.get("stories", [])}
+        self.story_source_orders = dict(payload.get("story_source_orders", {}))
+        self.story_read_boundaries = {
+            (entry["viewer_user_id"], entry["owner_user_id"]): entry["last_order"]
+            for entry in payload.get("story_read_boundaries", [])
+        }
+        self._upgrade_story_state()
 
         self.blocked_users = {}
         for entry in payload.get("blocked_users", []):
@@ -873,6 +910,14 @@ class InMemoryState:
             CREATE TABLE IF NOT EXISTS sticker_catalog (catalog_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS story_source_orders (
+                owner_user_id TEXT PRIMARY KEY, last_order INTEGER NOT NULL CHECK (last_order >= 0)
+            );
+            CREATE TABLE IF NOT EXISTS story_read_boundaries (
+                viewer_user_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+                last_order INTEGER NOT NULL CHECK (last_order >= 0),
+                PRIMARY KEY (viewer_user_id, owner_user_id)
+            );
             CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS conferences (conference_id TEXT PRIMARY KEY, payload TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history_views (
@@ -1023,6 +1068,17 @@ class InMemoryState:
                 conn,
                 "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (?, ?, ?)",
                 [(story.story_id, story.owner_user_id, json.dumps(asdict(story))) for story in self.stories.copy().values()],
+            )
+            replace_snapshot_rows(
+                conn,
+                "INSERT INTO story_source_orders (owner_user_id, last_order) VALUES (?, ?)",
+                list(self.story_source_orders.copy().items()),
+            )
+            replace_snapshot_rows(
+                conn,
+                "INSERT INTO story_read_boundaries (viewer_user_id, owner_user_id, last_order) VALUES (?, ?, ?)",
+                [(viewer, owner, order)
+                 for (viewer, owner), order in self.story_read_boundaries.copy().items()],
             )
             replace_snapshot_rows(
                 conn,
@@ -1433,6 +1489,14 @@ class InMemoryState:
                 for uid, value in conn.execute("SELECT user_id, payload FROM sticker_libraries")
             }
             payload["stories"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM stories")]
+            payload["story_source_orders"] = dict(
+                conn.execute("SELECT owner_user_id, last_order FROM story_source_orders")
+            )
+            payload["story_read_boundaries"] = [
+                {"viewer_user_id": viewer, "owner_user_id": owner, "last_order": order}
+                for viewer, owner, order in conn.execute(
+                    "SELECT viewer_user_id, owner_user_id, last_order FROM story_read_boundaries")
+            ]
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
             payload["conferences"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM conferences")]
             payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]

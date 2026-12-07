@@ -31,6 +31,7 @@ public:
     void poll();
     [[nodiscard]] ContactStoryCounts counts(const std::string& owner) const;
     [[nodiscard]] std::optional<backend::StoryItem> first_story(const std::string& owner) const;
+    [[nodiscard]] std::vector<backend::StoryItem> owner_stories(const std::string& owner) const;
     void apply_to(QListWidget* list) const;
     std::function<void()> changed;
 

@@ -45,7 +45,8 @@ _DELETION_FIELDS = (
     "blocked_users", "conversation_mutes", "drafts", "history_views", "conversation_preference_versions",
     "pinned_conversations", "archived_conversations", "conversation_unread_marks", "account_settings",
     "avatar_blobs", "account_features", "contact_aliases", "contact_notes",
-    "calls", "call_history", "stories", "attachments", "remote_sessions", "gif_libraries",
+    "calls", "call_history", "stories", "story_source_orders", "story_read_boundaries",
+    "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "notification_tones", "conferences", "conference_rooms",
     "conference_media_routes", "conference_invitations", "message_send_receipts",
 )
@@ -596,6 +597,10 @@ class AccountLifecycleService:
             for call_id, call in list(records.items()):
                 if user_id in (call.caller_user_id, call.callee_user_id):
                     records.pop(call_id)
+        state.story_source_orders.pop(user_id, None)
+        state.story_read_boundaries = {
+            key: order for key, order in state.story_read_boundaries.items() if user_id not in key
+        }
         for story_id, story in list(state.stories.items()):
             if story.owner_user_id == user_id:
                 del state.stories[story_id]

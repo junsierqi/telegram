@@ -33,12 +33,14 @@ void wait(const std::function<bool()>& ready) {
     require(ready(), "Story controller asynchronous fixture timed out");
 }
 
-backend::StoryItem story(const std::string& id, bool viewed = false, const std::string& owner = "u_bob") {
+backend::StoryItem story(const std::string& id, bool viewed = false,
+                          const std::string& owner = "u_bob", long long order = 1) {
     backend::StoryItem result;
     result.id = id;
     result.owner_user_id = owner;
     result.expires_at_ms = 10000;
     result.viewed = viewed;
+    result.publication_order = order;
     return result;
 }
 
@@ -94,7 +96,7 @@ private:
 void coherent_feed() {
     auto provider = std::make_shared<DelayedBackend>();
     provider->page("", {story("read", true)}, "older");
-    provider->page("older", {story("unread")});
+    provider->page("older", {story("unread", false, "u_bob", 2)});
     provider->hold("older");
     desktop::ContactUpdateContext context{provider, "u_alice", "owned", 1};
     qint64 now = 1000;
@@ -116,13 +118,13 @@ void coherent_feed() {
                 header->data(desktop::contact_story_count_role).toInt() == 0,
             "Rebuilt contact list lost Story state or assigned Story data to a header");
 
-    provider->page("", {story("new"), story("read", true)}, "older");
+    provider->page("", {story("new", false, "u_bob", 3), story("read", true)}, "older");
     provider->page("older", {}, {}, false);
     ++provider->sequence;
     controller.poll();
     wait([&] { return provider->calls >= 4 && provider->active == 0; });
     require(controller.counts("u_bob").count == 2, "Failed older page replaced coherent state");
-    provider->page("older", {story("unread")});
+    provider->page("older", {story("unread", false, "u_bob", 2)});
     wait([&] { return controller.counts("u_bob").count == 3; });
 
     provider->hold("older");
@@ -130,18 +132,21 @@ void coherent_feed() {
     const auto before = provider->calls.load();
     controller.poll();
     wait([&] { return provider->calls >= before + 2 && provider->active == 1; });
-    provider->page("", {story("latest"), story("new"), story("read", true)}, "older");
+    provider->page("", {story("latest", false, "u_bob", 4), story("new", false, "u_bob", 3), story("read", true)}, "older");
     ++provider->sequence;
     provider->release();
     wait([&] { return controller.counts("u_bob").count == 4; });
-    require(controller.first_story("u_bob")->id == "latest", "Stale multi-page result won a newer sequence");
-    provider->page("older", {story("unread")}, "older");
+    const auto refreshed = controller.owner_stories("u_bob");
+    require(refreshed.size() == 4 && refreshed.back().id == "latest" &&
+                controller.first_story("u_bob")->id == "unread",
+            "Stale page won a newer sequence or source selected the newest unread instead of earliest");
+    provider->page("older", {story("unread", false, "u_bob", 2)}, "older");
     ++provider->sequence;
     const auto loop_calls = provider->calls.load();
     controller.poll();
     wait([&] { return provider->calls >= loop_calls + 2 && provider->active == 0; });
     require(controller.counts("u_bob").count == 4, "Cyclic feed cursor replaced coherent state");
-    provider->page("older", {story("unread")});
+    provider->page("older", {story("unread", false, "u_bob", 2)});
     wait([&] { return provider->calls >= loop_calls + 4 && provider->active == 0; });
 
     provider->hold("");

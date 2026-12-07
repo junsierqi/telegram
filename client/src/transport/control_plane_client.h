@@ -351,6 +351,7 @@ public:
         const privacy::AccountInactivitySnapshot& expected, int days) override;
     [[nodiscard]] backend::AccountArchiveIndex account_archive_index(const std::string& after_chat_id,
         bool include_chats, const std::vector<std::string>& sections) override;
+    [[nodiscard]] backend::StoryResult mark_story_read(const std::string& id, bool record_view = true) override;
     [[nodiscard]] backend::StoryResult publish_story(const backend::StoryOptions& options, const std::string& png) override;
     [[nodiscard]] backend::StoryListResult list_stories(const std::string& owner, const std::string& section,
         const std::string& before = {}) override;

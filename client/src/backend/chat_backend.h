@@ -384,6 +384,11 @@ public:
         result.error_code = "unsupported_message_type";
         return result;
     }
+    virtual StoryResult mark_story_read(const std::string&, bool = true) {
+        StoryResult result;
+        result.error_code = "unsupported_message_type";
+        return result;
+    }
     virtual StoryResult publish_story(const StoryOptions&, const std::string&) {
         StoryResult result;
         result.error_code = "unsupported_message_type";

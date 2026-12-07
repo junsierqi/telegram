@@ -3355,12 +3355,45 @@ static backend::StoryItem story_item(const JsonObject& body) {
     item.expires_at_ms = extract_number(body, "expires_at_ms");
     item.on_profile = extract_bool(body, "on_profile");
     item.viewed = extract_bool(body, "viewed");
+    item.read = item.viewed;
+    if (const auto* value = find_member(body, "read")) {
+        const auto* flag = std::get_if<bool>(&value->storage);
+        if (!flag) {
+            return {};
+        }
+        item.read = *flag;
+    }
+    if (const auto* value = find_member(body, "publication_order")) {
+        const auto* order = std::get_if<double>(&value->storage);
+        if (!order || !std::isfinite(*order) || *order < 0 || *order > 9007199254740991. ||
+            std::floor(*order) != *order) {
+            return {};
+        }
+        item.publication_order = static_cast<long long>(*order);
+    }
     item.view_count = static_cast<int>(std::clamp(extract_number(body, "view_count"), -1LL, 2147483647LL));
     item.liked = extract_bool(body, "liked");
     if (find_member(body, "like_count"))
         item.like_count = static_cast<int>(std::clamp(extract_number(body, "like_count"), -1LL, 2147483647LL));
     if (find_member(body, "mime_type")) item.mime_type = extract_string(body, "mime_type");
     return item;
+}
+
+backend::StoryResult ControlPlaneClient::mark_story_read(const std::string& id, bool record_view) {
+    backend::StoryResult result;
+    const auto payload = parse_domain_response(send_and_wait("story_read_request",
+        "{\"story_id\":" + quote(id) + ",\"record_view\":" + (record_view ? "true" : "false") + '}'),
+        "story_updated", result);
+    if (!payload) {
+        return result;
+    }
+    result.story = story_item(*payload);
+    result.ok = result.story.id == id && !result.story.owner_user_id.empty() &&
+                (result.story.read || result.story.viewed) && (!record_view || result.story.viewed);
+    if (!result.ok) {
+        result.error_code = "bad_response";
+    }
+    return result;
 }
 
 backend::StoryResult ControlPlaneClient::publish_story(const backend::StoryOptions& options, const std::string& contents) {

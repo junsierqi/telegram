@@ -1,4 +1,5 @@
 #include "app_desktop/contacts/contact_stories.h"
+#include "stories/story_state.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -223,23 +224,25 @@ ContactStoryCounts ContactStoriesController::counts(const std::string& owner) co
     for (const auto& story : stories_) {
         if (story.owner_user_id == owner && story.expires_at_ms > now) {
             ++result.count;
-            result.unread += !story.viewed;
+            result.unread += !stories::story_is_read(story);
         }
     }
     return result;
 }
 
-std::optional<backend::StoryItem> ContactStoriesController::first_story(const std::string& owner) const {
-    std::optional<backend::StoryItem> result;
+std::vector<backend::StoryItem> ContactStoriesController::owner_stories(const std::string& owner) const {
+    auto result = stories::ordered_owner_stories(stories_, owner);
     const auto now = clock_();
-    for (const auto& story : stories_) {
-        if (story.owner_user_id == owner && story.expires_at_ms > now) {
-            if (!result || (!story.viewed && result->viewed)) {
-                result = story;
-            }
-        }
-    }
+    std::erase_if(result, [now](const auto& story) { return story.expires_at_ms <= now; });
     return result;
+}
+
+std::optional<backend::StoryItem> ContactStoriesController::first_story(const std::string& owner) const {
+    const auto items = owner_stories(owner);
+    if (const auto index = stories::first_story_to_open(items)) {
+        return items[*index];
+    }
+    return std::nullopt;
 }
 
 void ContactStoriesController::apply_to(QListWidget* list) const {

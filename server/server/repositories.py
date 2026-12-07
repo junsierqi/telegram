@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 36
+POSTGRES_SCHEMA_VERSION = 37
 
 
 class PostgresStateRepository:
@@ -229,6 +229,14 @@ class PostgresStateRepository:
                 cur.execute("CREATE TABLE IF NOT EXISTS sticker_catalog (catalog_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS sticker_libraries (user_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS stories (story_id TEXT PRIMARY KEY, owner_user_id TEXT NOT NULL, payload TEXT NOT NULL)")
+                cur.execute("""CREATE TABLE IF NOT EXISTS story_source_orders (
+                    owner_user_id TEXT PRIMARY KEY, last_order BIGINT NOT NULL CHECK (last_order >= 0)
+                )""")
+                cur.execute("""CREATE TABLE IF NOT EXISTS story_read_boundaries (
+                    viewer_user_id TEXT NOT NULL, owner_user_id TEXT NOT NULL,
+                    last_order BIGINT NOT NULL CHECK (last_order >= 0),
+                    PRIMARY KEY (viewer_user_id, owner_user_id)
+                )""")
                 cur.execute("CREATE TABLE IF NOT EXISTS call_history (call_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("CREATE TABLE IF NOT EXISTS conferences (conference_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 cur.execute("""CREATE TABLE IF NOT EXISTS history_views (
@@ -332,7 +340,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist authenticated text-send operation receipts",
+                        "persist Story publication order and private read boundaries",
                     ),
                 )
 
@@ -478,6 +486,17 @@ class PostgresStateRepository:
                     [(row["conference_id"], json.dumps(row)) for row in payload.get("conferences", [])],
                 )
                 cur.execute("DELETE FROM call_history")
+                cur.execute("DELETE FROM story_source_orders")
+                cur.executemany(
+                    "INSERT INTO story_source_orders (owner_user_id, last_order) VALUES (%s, %s)",
+                    list(payload.get("story_source_orders", {}).items()),
+                )
+                cur.execute("DELETE FROM story_read_boundaries")
+                cur.executemany(
+                    "INSERT INTO story_read_boundaries (viewer_user_id, owner_user_id, last_order) VALUES (%s, %s, %s)",
+                    [(row["viewer_user_id"], row["owner_user_id"], row["last_order"])
+                     for row in payload.get("story_read_boundaries", [])],
+                )
                 cur.execute("DELETE FROM stories")
                 cur.executemany(
                     "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (%s, %s, %s)",
@@ -984,6 +1003,13 @@ class PostgresStateRepository:
                 sticker_catalog = json.loads(catalog[0]) if catalog else {}
                 cur.execute("SELECT user_id, payload FROM sticker_libraries")
                 sticker_libraries = {uid: json.loads(value) for uid, value in cur.fetchall()}
+                cur.execute("SELECT owner_user_id, last_order FROM story_source_orders")
+                story_source_orders = dict(cur.fetchall())
+                cur.execute("SELECT viewer_user_id, owner_user_id, last_order FROM story_read_boundaries")
+                story_read_boundaries = [
+                    {"viewer_user_id": viewer, "owner_user_id": owner, "last_order": order}
+                    for viewer, owner, order in cur.fetchall()
+                ]
                 cur.execute("SELECT payload FROM stories")
                 stories = [json.loads(row[0]) for row in cur.fetchall()]
                 cur.execute("SELECT payload FROM call_history")
@@ -1017,6 +1043,8 @@ class PostgresStateRepository:
                     "sticker_catalog": sticker_catalog,
                     "sticker_libraries": sticker_libraries,
                     "stories": stories,
+                    "story_source_orders": story_source_orders,
+                    "story_read_boundaries": story_read_boundaries,
                     "call_history": call_history,
                     "conferences": conferences,
                     "history_views": history_views,

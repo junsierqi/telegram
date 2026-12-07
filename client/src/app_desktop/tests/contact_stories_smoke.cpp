@@ -63,6 +63,9 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
     const auto bob = config["bob"].toString();
     const auto carol = config["carol"].toString();
     const auto initial = config["initial_story"].toString();
+    const auto next_story = config["next_story"].toString();
+    const auto alias_story_id = config["alias_story"].toString();
+    const auto last_story = config["last_story"].toString();
     const auto before = actions.selected_conversation();
     const auto row = [&](const QString& id) -> QListWidgetItem* {
         if (list) {
@@ -154,29 +157,19 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
     const auto published = writer.publish_story(options, file.readAll().toStdString());
     require(published.ok, "Actual independent Story publication failed");
     wait([&] { return count(bob) == 53 && count(bob, contact_story_unread_role) == 52; });
-    open(QString::fromStdString(published.story.id), "Bob");
+    open(next_story, "Bob");
     wait([&] { return count(bob, contact_story_unread_role) == 51; });
     require(writer.manage_story(published.story.id, "delete").ok, "Independent Story deletion failed");
-    wait([&] { return count(bob) == 52 && count(bob, contact_story_unread_role) == 51; });
+    wait([&] { return count(bob) == 52 && count(bob, contact_story_unread_role) == 50; });
     require(owner.edit_contact(bob.toStdString(), "Story Bob alias").ok, "Actual private alias edit failed");
     wait([&] {
         const auto* item = row(bob);
         return item && item->data(Qt::UserRole + 1).toString() == "Story Bob alias" && count(bob) == 52;
     });
-    require(count(bob, contact_story_unread_role) == 51, "Directory recreation lost existing Story read state");
+    require(count(bob, contact_story_unread_role) == 50, "Directory recreation lost existing Story read state");
     save("contacts-stories-alias-rebound.png");
-    const auto alias_feed = owner.list_stories("", "active");
-    require(alias_feed.ok, "Actual observer could not read the current aliased owner's feed");
-    std::optional<backend::StoryItem> alias_story;
-    for (const auto& story : alias_feed.stories) {
-        if (story.owner_user_id == bob.toStdString() && !story.viewed) {
-            alias_story = story;
-            break;
-        }
-    }
-    require(alias_story.has_value(), "Owned alias verification has no actual unread media");
-    open(QString::fromStdString(alias_story->id), "Story Bob alias");
-    wait([&] { return count(bob, contact_story_unread_role) == 50; });
+    open(alias_story_id, "Story Bob alias");
+    wait([&] { return count(bob, contact_story_unread_role) == 49; });
     require(writer.block_user(config["alice"].toString().toStdString()).ok,
             "Independent author could not revoke Story visibility");
     wait([&] { return count(bob) == 0; });
@@ -184,7 +177,15 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
     save("contacts-stories-revoked.png");
     require(writer.unblock_user(config["alice"].toString().toStdString()).ok,
             "Independent author could not restore Story visibility");
-    wait([&] { return count(bob) == 52 && count(bob, contact_story_unread_role) == 50; });
+    wait([&] { return count(bob) == 52 && count(bob, contact_story_unread_role) == 49; });
+    const auto boundary = owner.mark_story_read(last_story.toStdString(), false);
+    require(boundary.ok && boundary.story.read && !boundary.story.viewed,
+            "Secondary-device cursor-only acknowledgement invented an actual view");
+    wait([&] { return count(bob, contact_story_unread_role) == 0; });
+    save("contacts-stories-all-read.png");
+    open(initial, "Story Bob alias");
+    require(count(bob, contact_story_unread_role) == 0,
+            "All-read avatar did not retain the oldest fallback and stable read boundary");
     click(list, avatar(), Qt::ControlModifier);
     wait([&] { return list->property("contactsSelecting").toBool(); });
     require(!dialog("projectStoryPhoto") && list->property("contactsSelectedCount").toInt() == 1,
