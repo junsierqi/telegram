@@ -34,6 +34,10 @@ public:
                             const backend::AckResult& result);
     bool settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
                           const backend::MessageResult& result);
+    // Last accepted metadata may outlive a transient connection loss, never its identity.
+    bool owns_identity() const;
+    const backend::NotificationRules* notification_rules() const;
+    bool settle_notification_rules(const std::string& scope, const backend::NotificationRules& rules);
     bool valid() const;
     bool accepts_push(const std::string& type, const std::string& envelope) const;
     void apply_background_push(const std::string& type, const std::string& envelope);
@@ -48,6 +52,8 @@ private:
     std::shared_ptr<backend::ChatBackend> provider_;
     backend::LoginResult authentication_;
     chat::ChatStore store_;
+    backend::NotificationRules notification_rules_;
+    std::string notification_rules_scope_;
     bool retired_ = false;
 };
 

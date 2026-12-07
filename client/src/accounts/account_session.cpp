@@ -50,9 +50,31 @@ bool AccountSession::binding_matches() const {
         && provider_->session_id() == authentication_.session_id;
 }
 
+bool AccountSession::owns_identity() const {
+    return !retired_ && binding_matches() && store_.current_user_id() == authentication_.user_id;
+}
+
 bool AccountSession::valid() const {
-    return !retired_ && binding_matches() && provider_->is_connected()
-        && store_.current_user_id() == authentication_.user_id;
+    return owns_identity() && provider_->is_connected();
+}
+
+const backend::NotificationRules* AccountSession::notification_rules() const {
+    return owns_identity() && notification_rules_.ok && notification_rules_scope_ == store_.account_scope()
+        ? &notification_rules_ : nullptr;
+}
+
+bool AccountSession::settle_notification_rules(const std::string& scope,
+        const backend::NotificationRules& rules) {
+    if (!owns_identity() || scope.empty() || scope != store_.account_scope() || !rules.ok || rules.revision < 0) {
+        return false;
+    }
+    const auto* previous = notification_rules();
+    if (previous && rules.revision < previous->revision) {
+        return false;
+    }
+    notification_rules_ = rules;
+    notification_rules_scope_ = scope;
+    return true;
 }
 
 bool AccountSession::inbox_tail_loaded(const std::string& conversation_id) const {
@@ -177,6 +199,13 @@ void AccountSession::apply_background_push(const std::string& type, const std::s
     if (store_.current_user_id() != authentication_.user_id || !accepts_push(type, envelope)) {
         return;
     }
+    if (type == "notification_rules_changed") {
+        if (const auto rules = transport::parse_notification_rules_event(
+                envelope, authentication_.session_id, authentication_.user_id)) {
+            settle_notification_rules(store_.account_scope(), *rules);
+        }
+        return;
+    }
     if (type == "conversation_access_revoked") {
         transport::JsonValue value;
         if (!transport::JsonParser(envelope).parse(value) || !value.is_object()) {
@@ -207,6 +236,8 @@ bool AccountSession::retire() noexcept {
         return true;
     }
     retired_ = true;
+    notification_rules_ = {};
+    notification_rules_scope_.clear();
     try {
         // A stale owner must not disconnect a provider rebound to another identity.
         if (binding_matches()) {

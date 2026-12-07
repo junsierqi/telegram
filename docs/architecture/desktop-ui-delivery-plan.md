@@ -1239,3 +1239,13 @@ exits do not identify or fix the earlier intermittent Qt/device shutdown wait.
 This bounded transaction node does not complete desktop/service acceptance,
 inactive-account tray policy, remaining menus/full pages/providers, mobile3 or
 Wallet4. Continue the confirmed fanout cost repair and remaining mission.
+
+## Retained notification metadata and unread badges
+
+`AccountSession` owns identity/scope/revision-guarded notification snapshots and
+private rules pushes. Desktop tray/title/Archive counts reuse effective peer mute
+policy for active and retained accounts, including cold recovery and local expiry.
+See [notification rules](../development/notification-rules.md#retained-account-notification-policy)
+for ownership, negative fixtures and acceptance boundaries. The actual account SDK
+and retained desktop `badge-policy` scenario exercise this feature; physical shell
+appearance and the remaining overall desktop/service/mobile/Wallet work stay open.

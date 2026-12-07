@@ -3,6 +3,7 @@
 #include "app_desktop/accounts/authentication_controller.h"
 #include "sync/read_acknowledgement_queue.h"
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
 #include <QString>
@@ -35,6 +36,8 @@ public:
     const AccountConnection& connection() const noexcept { return connection_; }
     const std::string& identifier() const noexcept { return identifier_; }
     AccountRuntimeView view;
+    bool notification_rules_pending = false;
+    QElapsedTimer notification_rules_cooldown;
     const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
     bool drafts_idle() const noexcept { return !draft_worker_active_ && pending_drafts_.isEmpty(); }
     bool reads_idle() const { return !read_worker_active_ && !reads_.has_pending(); }

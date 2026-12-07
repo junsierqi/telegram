@@ -231,3 +231,44 @@ are identified explicitly. Current Qt/Windows exit failures remain unpassed,
 including any later overall email steps skipped by that failure. Hosted CI,
 PostgreSQL/device/physical audio, whole-page desktop/provider completion, native
 mobile3 and Wallet4 remain separate acceptance.
+
+## Retained account notification policy
+
+Accepted notification rules now belong to the portable `AccountSession`, scoped
+to its provider identity, canonical store and monotonic rules revision. Private
+typed pushes update inactive accounts; failed, foreign, stale and retired results
+cannot replace accepted metadata. The cache grants no operation authority.
+`valid()` still requires a connected accepted provider. Last known read-only
+metadata remains usable only while the provider retains the accepted identity.
+
+Desktop request ownership stays in `AccountRuntime`, outside replaceable view
+state. Initial Root requests transfer into the adopted account without another
+in-flight fetch. Accepted account data survives source-page closure or account
+switching; widget and generation guards still control presentation callbacks.
+Cold saved-account recovery loads notification rules before that account is
+visited. The existing effective peer policy now feeds tray, title and independent
+Archive unread counts, including category defaults, explicit overrides and local
+deadline expiry. Unknown project policy conservatively excludes attention;
+account delivery enablement remains separate from peer mute state.
+
+Validation covers actual SDK/TCP/SQLite private events and actual Qt Root badge
+state, background actors, explicit unmute, timed category expiry and cold recovery.
+Captured stale responses and foreign envelopes are negative fixtures, not server
+authority. Native shell overlays, DPI, live mail and physical audio acceptance
+remain separate. This change does not complete the full desktop/service matrix,
+inactive OS notification/call presentation, mobile stage three or Wallet stage four.
+
+The current feature check passed both Qt and disabled-Qt builds, eighteen pure/SDK
+commands, six affected service drivers, the actual Windows light/dark retained
+badge scenarios and initial-load refusal/retry, and the full130/130 desktop/service
+workflow suite with native audio required and normal exits. The existing retained
+account scenarios also cover provider/draft/cache isolation, cold recovery,
+Archive closure, inactive revocation and notification freshness.
+
+One inherited-category scenario completed its assertions but exceeded its original
+120-second exit deadline. Its independent diagnostic rerun completed both normal
+execution and cold recovery before stack capture was needed. Preserve the initial
+failure: this is an unresolved intermittent exit issue, not an external dependency
+or a defect proved fixed by retrying. Further exit diagnosis must target only a
+harness-created child, preserve production deadlines and keep the user's preview
+running. Native Root state checks do not prove Windows shell icon rendering.

@@ -84,3 +84,13 @@ The Linux/Windows portable CI commands include this target. Running
 also exercises actual SDK mute/rule/reset/private-push operations with Python
 JSON and SQLite reload. The pure module grants no permission and owns no durable
 service data. Native window lifetimes and full-page parity remain UI acceptance.
+
+## Retained notification metadata and unread badges
+
+`AccountSession` owns identity/scope/revision-guarded notification snapshots and
+private rules pushes. Desktop tray/title/Archive counts reuse effective peer mute
+policy for active and retained accounts, including cold recovery and local expiry.
+See [notification rules](notification-rules.md#retained-account-notification-policy)
+for ownership, negative fixtures and acceptance boundaries. The actual account SDK
+and retained desktop `badge-policy` scenario exercise this feature; physical shell
+appearance and the remaining overall desktop/service/mobile/Wallet work stay open.

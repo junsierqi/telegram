@@ -45,6 +45,7 @@ struct RetainedAccountsSmokeActions {
     std::function<bool()> logged_in;
     std::function<bool()> canonical_shared;
     std::function<std::uint64_t()> unread_count;
+    std::function<bool()> unread_muted;
     std::function<void()> refresh_unread;
     std::function<void(QString, QString)> mark_read;
     std::function<void(QWidget*, QString, QString)> flag_menu;

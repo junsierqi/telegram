@@ -22,7 +22,12 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_connection_resume import Peer
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
-from server.server.protocol import ChatFoldersResponsePayload, MessageType
+from server.server.protocol import (
+    ChatFoldersResponsePayload,
+    ErrorCode,
+    MessageType,
+    ServiceError,
+)
 from server.server.state import ConversationMuteEntry, ConversationRecord
 
 
@@ -32,14 +37,18 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "remote-read", "read-race",
+    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
                         "folder-old-ack", "folder-archive", "folder-locked", "folder-closed",
                         "mute-controls", "mute-failure", "mute-archive", "mute-archive-closed", "mute-legacy", "mute-inherited", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
+    parser.add_argument("--initial-rules-failure", action="store_true",
+                        help="Refuse the first owned Alice rules load, then use the actual retry path.")
     args = parser.parse_args()
+    if args.initial_rules_failure and args.case != "badge-policy":
+        parser.error("--initial-rules-failure requires --case badge-policy")
     root = args.evidence_dir.resolve()
     root.mkdir(parents=True, exist_ok=False)
     binary = args.binary.resolve()
@@ -54,6 +63,8 @@ def main() -> int:
         roles={"u_alice": "owner"},
         messages=[],
     )
+    if args.case == "badge-policy":
+        app.notification_rules.update("u_alice", 0, "private", False, [], int(time.time() * 1000))
     if args.case == "mute-legacy":
         key = ("u_alice", "runtime_private_alice")
         app.state.conversation_mutes[key] = ConversationMuteEntry(*key, -2)
@@ -93,6 +104,23 @@ def main() -> int:
     rejected_duplicate_credential = ""
     stopped = threading.Event()
     remote_failures: list[str] = []
+    original_rules_get = app.notification_rules.get
+    rules_load_refused = False
+
+    def controlled_rules_get(user_id: str) -> dict:
+        nonlocal rules_load_refused
+        with event_lock:
+            refuse = (args.initial_rules_failure and phase == "prepare"
+                      and threading.current_thread() is not threading.main_thread()
+                      and user_id == "u_alice" and not rules_load_refused)
+            if refuse:
+                rules_load_refused = True
+        if refuse:
+            (root / "runtime-policy-get-refused").write_text("ready", encoding="utf-8")
+            raise ServiceError(ErrorCode.UNKNOWN, "Owned initial policy load refusal")
+        return original_rules_get(user_id)
+
+    app.notification_rules.get = controlled_rules_get
     original_read_target = ""
     release_read_reply = threading.Event()
     fixture_credentials: set[str] = set()
@@ -405,7 +433,7 @@ def main() -> int:
                 and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
             (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
-        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")))
+        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")))
                 and phase == "restart" and message.get("type") == "session_info_request"
                 and message.get("actor_user_id") == "u_alice"):
             (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
@@ -420,6 +448,9 @@ def main() -> int:
             if message.get("type") == "session_info_request":
                 actor = message.get("actor_user_id", "")
                 counts[phase]["session_info_request:" + actor] += 1
+            if (message.get("type") == "login_request" and response.get("type") == "login_response"
+                    and message.get("payload", {}).get("device_id") == "connection-fixture-alice"):
+                fixture_credentials.add(response["payload"]["session_id"])
             if (message.get("type") == "login_request" and response.get("type") == "login_response"
                     and message.get("payload", {}).get("device_id") != "connection-fixture-alice"):
                 identity = response["payload"]
@@ -600,7 +631,7 @@ def main() -> int:
         remote.start()
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
-                          or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")) else ("prepare",)):
+                          or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
@@ -659,7 +690,7 @@ def main() -> int:
                     expected_logins = 3 if (args.case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
                     ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race",
-                        "folder-race", "folder-old-ack", "folder-conflict")) else 2
+                        "folder-race", "folder-old-ack", "folder-conflict", "badge-policy")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
@@ -873,6 +904,13 @@ def main() -> int:
                 newer = [row for row in durable.state.conversations["conv_alice_bob"].messages
                          if row.get("text") == "Runtime unread after automatic read"]
                 assert len(newer) == 1 and newer[0]["sender_user_id"] == "u_bob"
+    if args.initial_rules_failure:
+        assert rules_load_refused and (root / "runtime-policy-get-refused").exists()
+    if args.case == "badge-policy":
+        rules = durable.notification_rules.get("u_alice")
+        assert not rules["categories"]["private"]
+        assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
     if args.case == "badge":
         badge_messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                           if message.get("text") == "Runtime second badge message"]
@@ -882,7 +920,7 @@ def main() -> int:
         assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
         assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")):
+    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")):
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
@@ -898,8 +936,10 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")):
+    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")):
         captures += ("runtime-restarted-bob",)
+        if args.case == "badge-policy":
+            captures += ("runtime-after-badge-policy", "runtime-policy-restarted-bob")
         if args.case.startswith("mute-"):
             captures += ("runtime-after-" + args.case, "runtime-mute-picker")
             if args.case == "mute-failure":
@@ -938,7 +978,7 @@ def main() -> int:
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
-            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")) else "No restart in this scenario."
+            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else "No restart in this scenario."
         ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")

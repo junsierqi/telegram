@@ -10883,6 +10883,11 @@ private:
         if (auto* owner = project_notification_owner(); owner != this) {
             return owner->project_notification_rules();
         }
+        if (account_runtimes_) {
+            if (const auto runtime = account_runtimes_->find(client_)) {
+                return runtime->session()->notification_rules();
+            }
+        }
         const auto& state = project_notification_state_;
         return state.rules.ok && state.provider.lock() == client_ && state.generation == session_generation_
             && state.actor == store_.current_user_id() ? &state.rules : nullptr;
@@ -11020,21 +11025,34 @@ private:
         // Pinned desktop behavior uses the default while custom bytes are unavailable.
         return notification_sound_player().play(volume);
     }
+    static notification_policy::PeerMutePolicy peer_notification_mute_policy_for(
+            const desktop_ui::DesktopConversation& peer, const std::string& actor,
+            const backend::NotificationRules* rules, bool project, qint64 now) {
+        const bool self = peer.peer_kind == "user" && !actor.empty()
+            && !peer.participant_user_ids.empty()
+            && std::all_of(peer.participant_user_ids.begin(), peer.participant_user_ids.end(),
+                [&actor](const auto& user) { return user == actor; });
+        if (self) {
+            return {true, false, 0, 0};
+        }
+        if (project) {
+            const std::string category = peer.peer_kind == "channel" ? "channels"
+                : peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
+            return notification_policy::peer_mute_policy(
+                rules, peer.conversation_id, category, peer.muted_until_ms, now);
+        }
+        const bool muted = peer.muted_until_ms < 0 || peer.muted_until_ms > now;
+        return {true, muted, muted ? (peer.muted_until_ms < 0 ? -1 : peer.muted_until_ms) : 0,
+            peer.muted_until_ms > now ? peer.muted_until_ms : 0};
+    }
+
     notification_policy::PeerMutePolicy peer_notification_mute_policy(
             const desktop_ui::DesktopConversation& peer) const {
         if (is_saved_messages_peer(peer)) {
             return {true, false, 0, 0};
         }
-        const auto now = QDateTime::currentMSecsSinceEpoch();
-        if (uses_project_backend()) {
-            const std::string category = peer.peer_kind == "channel" ? "channels"
-                : peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
-            return notification_policy::peer_mute_policy(
-                project_notification_rules(), peer.conversation_id, category, peer.muted_until_ms, now);
-        }
-        const bool muted = peer.muted_until_ms < 0 || peer.muted_until_ms > now;
-        return {true, muted, muted ? (peer.muted_until_ms < 0 ? -1 : peer.muted_until_ms) : 0,
-            peer.muted_until_ms > now ? peer.muted_until_ms : 0};
+        return peer_notification_mute_policy_for(peer, store_.current_user_id(), project_notification_rules(),
+            uses_project_backend(), QDateTime::currentMSecsSinceEpoch());
     }
 
     void refresh_peer_notification_views() {
@@ -11060,12 +11078,71 @@ private:
         }
         const auto* previous = project_notification_rules();
         if (rules.ok && (!previous || rules.revision >= previous->revision)) {
+            if (account_runtimes_) {
+                if (const auto runtime = account_runtimes_->find(client_)) {
+                    if (!runtime->session()->settle_notification_rules(runtime->session()->store().account_scope(), rules)) {
+                        return;
+                    }
+                }
+            }
             project_notification_state_ = {client_, static_cast<long long>(session_generation_), store_.current_user_id(), rules};
+            refresh_account_unread_badges();
             refresh_native_notification_displays();
             refresh_peer_notification_views();
             prefetch_notification_tones();
             refresh_native_notifications();
         }
+    }
+
+    void refresh_account_notification_rules(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
+        if (!runtime || !runtime->session()->valid() || runtime->notification_rules_pending
+            || (runtime->notification_rules_cooldown.isValid()
+                && runtime->notification_rules_cooldown.elapsed() < 1000)) {
+            return;
+        }
+        const auto session = runtime->session();
+        const auto provider = session->provider();
+        const auto scope = session->store().account_scope();
+        // Authentication can start a Root request before the retained owner is adopted.
+        if (project_notification_refresh_.pending && project_notification_refresh_.provider.lock() == provider
+            && project_notification_refresh_.actor == session->authentication().user_id) {
+            runtime->notification_rules_pending = true;
+            return;
+        }
+        runtime->notification_rules_pending = true;
+        std::thread([guard = QPointer<DesktopWindow>(this), weak = std::weak_ptr(runtime), provider, scope] {
+            const auto rules = provider->notification_rules();
+            QMetaObject::invokeMethod(qApp, [guard, weak, provider, scope, rules] {
+                const auto entry = weak.lock();
+                if (!guard || guard->shutting_down_ || !entry || !guard->account_runtimes_
+                    || guard->account_runtimes_->find(provider) != entry) {
+                    return;
+                }
+                if (guard->args_.ui_notification_rules_smoke) {
+                    guard->setProperty("notificationRulesResponses",
+                        guard->property("notificationRulesResponses").toInt() + 1);
+                }
+                entry->notification_rules_pending = false;
+                const bool accepted = entry->session()->settle_notification_rules(scope, rules);
+                if (rules.ok) {
+                    entry->notification_rules_cooldown.invalidate();
+                } else {
+                    entry->notification_rules_cooldown.start();
+                }
+                if (accepted && guard->client_ == provider
+                    && guard->store_.current_user_id() == entry->session()->authentication().user_id) {
+                    guard->save_project_notification_snapshot(rules);
+                }
+                guard->refresh_account_unread_badges();
+                if (!entry->session()->notification_rules()) {
+                    QTimer::singleShot(1000, Qt::PreciseTimer, guard.data(), [guard, weak] {
+                        if (guard && !guard->shutting_down_) {
+                            guard->refresh_account_notification_rules(weak.lock());
+                        }
+                    });
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
     }
 
     void refresh_project_notification_rules() {
@@ -11076,9 +11153,16 @@ private:
         if (!uses_project_backend() || store_.current_user_id().empty()) {
             return;
         }
+        if (account_runtimes_) {
+            if (const auto runtime = account_runtimes_->find(client_)) {
+                refresh_account_notification_rules(runtime);
+                return;
+            }
+        }
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
         auto& refresh = project_notification_refresh_;
         const auto same_context =
             refresh.provider.lock() == provider && refresh.generation == generation && refresh.actor == actor;
@@ -11086,11 +11170,37 @@ private:
             return;
         }
         refresh = {provider, generation, actor, true, {}};
-        std::thread([guard = QPointer<DesktopWindow>(this), provider, generation, actor] {
+        std::thread([guard = QPointer<DesktopWindow>(this), provider, generation, actor, scope] {
             const auto rules = provider->notification_rules();
             QMetaObject::invokeMethod(
                 qApp,
-                [guard, provider, generation, actor, rules] {
+                [guard, provider, generation, actor, scope, rules] {
+                    if (guard && !guard->shutting_down_) {
+                        auto& refresh = guard->project_notification_refresh_;
+                        if (refresh.provider.lock() == provider && refresh.generation == generation
+                            && refresh.actor == actor) {
+                            refresh.pending = false;
+                        }
+                    }
+                    if (guard && !guard->shutting_down_ && guard->account_runtimes_) {
+                        if (const auto runtime = guard->account_runtimes_->find(provider)) {
+                            runtime->notification_rules_pending = false;
+                            runtime->session()->settle_notification_rules(scope, rules);
+                            if (rules.ok) {
+                                runtime->notification_rules_cooldown.invalidate();
+                            } else {
+                                runtime->notification_rules_cooldown.start();
+                            }
+                            guard->refresh_account_unread_badges();
+                            if (!runtime->session()->notification_rules()) {
+                                QTimer::singleShot(1000, guard.data(), [guard, weak = std::weak_ptr(runtime)] {
+                                    if (guard && !guard->shutting_down_) {
+                                        guard->refresh_account_notification_rules(weak.lock());
+                                    }
+                                });
+                            }
+                        }
+                    }
                     if (guard && guard->args_.ui_notification_rules_smoke) {
                         guard->setProperty("notificationRulesResponses",
                                            guard->property("notificationRulesResponses").toInt() + 1);
@@ -11150,6 +11260,9 @@ private:
         const auto provider = owner->client_;
         const auto generation = owner->session_generation_;
         const auto actor = owner->store_.current_user_id();
+        const auto scope = owner->store_.account_scope();
+        const auto runtime = owner->account_runtimes_ ? owner->account_runtimes_->find(provider) : nullptr;
+        const auto retained = runtime ? runtime->session() : nullptr;
         const auto view = QPointer<DesktopWindow>(this);
         const auto view_generation = session_generation_;
         const auto valid_page = page ? account_dialog_context(page) : std::function<bool()>([] { return true; });
@@ -11162,7 +11275,7 @@ private:
             }
             return;
         }
-        std::thread([owner, view, view_generation, provider, generation, actor, valid_page, request = std::move(request),
+        std::thread([owner, view, view_generation, provider, generation, actor, scope, retained, valid_page, request = std::move(request),
                      complete = std::move(complete)] {
             auto result = provider->notification_rules(request);
             if (result.error_code == "notification_rules_conflict") {
@@ -11175,7 +11288,11 @@ private:
             }
             QMetaObject::invokeMethod(
                 qApp,
-                [owner, view, view_generation, provider, generation, actor, valid_page, complete, result = std::move(result)] {
+                [owner, view, view_generation, provider, generation, actor, scope, retained, valid_page, complete, result = std::move(result)] {
+                    if (retained && retained->settle_notification_rules(scope, result)
+                        && owner && !owner->shutting_down_) {
+                        owner->refresh_account_unread_badges();
+                    }
                     if (owner && (owner->args_.ui_notification_tones_smoke || owner->args_.ui_notification_volume_smoke)) {
                         owner->setProperty("notificationToneResponses",
                                            owner->property("notificationToneResponses").toInt() + 1);
@@ -16194,6 +16311,7 @@ private:
                 found->cache_scope = runtime->session()->store().account_scope();
                 // Preserve the selected account. Background recovery is not UI activation.
                 owner->write_saved_accounts(updated);
+                owner->refresh_account_notification_rules(runtime);
                 owner->refresh_account_unread_badges();
                 if (owner->saved_account_selection_ == key) {
                     owner->restore_saved_account(key);
@@ -16948,19 +17066,23 @@ protected:
             return account_owner_->tray_unread_state();
         }
         QVector<desktop_assets::UnreadBadgeItem> items;
-        const auto append = [&](const auto& store) {
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        const auto append = [&](const auto& store, const backend::NotificationRules* rules, bool project) {
             if (!store.current_user_id().empty()) {
                 for (const auto& peer : store.conversation_view()) {
-                    items.push_back({quint64(peer.unread_count), peer.muted_until_ms, peer.unread_mark});
+                    const auto policy = peer_notification_mute_policy_for(
+                        peer, store.current_user_id(), rules, project, now);
+                    const bool muted = !policy.known || policy.muted;
+                    items.push_back({quint64(peer.unread_count), muted ? -1 : 0, peer.unread_mark});
                 }
             }
         };
-        append(store_);
+        append(store_, project_notification_rules(), uses_project_backend());
         if (account_runtimes_) {
             for (const auto& runtime : account_runtimes_->all()) {
                 const auto session = runtime->session();
-                if (session->provider() != client_ && session->valid()) {
-                    append(session->store());
+                if (session->provider() != client_ && session->owns_identity()) {
+                    append(session->store(), session->notification_rules(), true);
                 }
             }
         }
@@ -43820,6 +43942,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return runtime && &runtime->session()->store().conversation_view() == &store_.conversation_view();
             };
             actions.unread_count = [this] { return std::uint64_t(tray_unread_state().count); };
+            actions.unread_muted = [this] { return tray_unread_state().muted; };
             actions.refresh_unread = [this] { refresh_account_unread_badges(); };
             actions.mark_read = [this](QString peer, QString message) {
                 run_mark_conversation_read(str(peer), str(message));
@@ -55187,7 +55310,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QVector<desktop_assets::UnreadBadgeItem> items;
             for (const auto& peer : store_.conversation_view()) {
                 if (!peer.archived) {
-                    items.push_back({quint64(peer.unread_count), peer.muted_until_ms, peer.unread_mark});
+                    const auto policy = peer_notification_mute_policy(peer);
+                    items.push_back({quint64(peer.unread_count), !policy.known || policy.muted ? -1 : 0,
+                        peer.unread_mark});
                 }
             }
             QSettings preferences;
@@ -55894,6 +56019,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 runtime->view = {store_.selected_conversation_id(), active_cache_file_, active_cache_owner_key_,
                                  cache_writes_blocked_};
                 account_runtimes_->set_active(key);
+                const auto& snapshot = project_notification_state_;
+                if (snapshot.provider.lock() == client_ && snapshot.generation == session_generation_
+                    && snapshot.actor == store_.current_user_id()) {
+                    runtime->session()->settle_notification_rules(store_.account_scope(), snapshot.rules);
+                }
+                refresh_account_notification_rules(runtime);
+                refresh_account_unread_badges();
                 QSet<QString> retained_keys;
                 for (const auto& saved : saved_accounts_.accounts) {
                     retained_keys.insert(desktop_ui::saved_account_key(saved));

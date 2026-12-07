@@ -266,6 +266,18 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         "Cold recovery lost an accepted account's durable manual unread state");
             }
         }
+        if (scenario == "badge-policy") {
+            require(wait_for([&] {
+                const auto* rules = alice->session()->notification_rules();
+                return rules && !rules->categories.at("private") && actions.unread_muted();
+            }), "Cold unvisited account did not reload its durable category policy for Root badge");
+            QSettings().setValue("notifications/Include muted chats in unread count", false);
+            actions.refresh_unread();
+            require(actions.unread_count() == 0, "Cold recovered muted category survived Root exclusion");
+            QSettings().setValue("notifications/Include muted chats in unread count", true);
+            actions.refresh_unread();
+            capture("runtime-policy-restarted-bob");
+        }
         const auto unread = before->unread_count;
         actions.select_peer("conv_alice_bob");
         const auto badge_before = actions.unread_count();
@@ -388,7 +400,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 && read_marker(bob, "conv_alice_bob") == seed;
         }), "Actually visible Bob history did not reach its real automatic read acknowledgement");
     }
-    if (scenario == "badge") {
+    if (scenario == "badge" || scenario == "badge-policy") {
         const auto* selected = conversation(actions.store(), "conv_alice_bob");
         require(selected && !selected->last_message_id.empty(), "Badge setup has no canonical Bob read target");
         const auto target = selected->last_message_id;
@@ -418,6 +430,73 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "badge-policy") {
+        require(wait_for([&] {
+            const auto* rules = alice->session()->notification_rules();
+            return rules && !rules->categories.at("private") && actions.unread_muted();
+        }), "Inactive account category policy did not classify the actual Root badge as muted");
+        const auto total = actions.unread_count();
+        require(total > 0 && actions.user() == "u_bob", "Badge policy has no real inactive unread baseline");
+        QSettings prefs;
+        const auto include_key = "notifications/Include muted chats in unread count";
+        prefs.setValue(include_key, false);
+        actions.refresh_unread();
+        require(actions.unread_count() == 0, "Category-muted inactive unread survived badge exclusion");
+        prefs.setValue(include_key, true);
+        actions.refresh_unread();
+        const auto controller = backend::make_backend("project");
+        require(controller && controller->connect(alice->connection().host, alice->connection().port),
+                "Owned other-device badge policy connection failed");
+        const auto controller_auth = controller->login("alice", "alice_pw", "connection-fixture-alice");
+        require(controller_auth.ok && controller_auth.session_id != alice_session
+            && controller_auth.session_id != bob_session, "Policy controller reused a desktop credential");
+        const auto stale = *alice->session()->notification_rules();
+        const auto change = [&](backend::NotificationRulesUpdate request) {
+            request.revision = controller->notification_rules().revision;
+            const auto result = controller->notification_rules(request);
+            require(result.ok, "Actual retained-account notification update failed");
+            require(wait_for([&] {
+                const auto* accepted = alice->session()->notification_rules();
+                return accepted && accepted->revision == result.revision;
+            }), "Private rules push did not update its inactive account owner");
+            require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                    "Background policy data changed the active desktop actor/provider");
+        };
+        backend::NotificationRulesUpdate request;
+        backend::NotificationException exception;
+        exception.conversation_id = "conv_alice_bob";
+        exception.category = "private";
+        exception.muted_until_ms = 0;
+        exception.inherit_sound = true;
+        request.exceptions.push_back(exception);
+        change(request);
+        require(actions.unread_count() == total && !actions.unread_muted(),
+                "An explicit unmute did not override the muted account category in Root badge");
+        prefs.setValue(include_key, false);
+        actions.refresh_unread();
+        require(actions.unread_count() == total, "Explicitly unmuted inactive unread was excluded");
+        prefs.setValue(include_key, true);
+        request = {};
+        request.category = "private";
+        request.clear_exceptions = true;
+        request.category_muted_until_ms = QDateTime::currentMSecsSinceEpoch() + 2500;
+        change(request);
+        require(actions.unread_muted(), "A timed category mute did not classify the inactive badge");
+        require(!alice->session()->settle_notification_rules(alice->session()->store().account_scope(), stale),
+                "An old captured GET overwrote a newer accepted private push");
+        require(wait_for([&] {
+            actions.refresh_unread();
+            return !actions.unread_muted() && actions.unread_count() == total;
+        }, 6000), "Timed category mute did not expire locally without another rules fetch");
+        request = {};
+        request.category = "private";
+        request.enabled = false;
+        change(request);
+        require(actions.unread_muted(), "Restored durable category mute did not reach Root badge");
+        require(controller->end_current_session().ok, "Owned policy controller credential cleanup failed");
+        controller->disconnect();
+        capture("runtime-after-badge-policy");
+    }
     if (scenario.startsWith("auto-read")) {
         const auto wait_ack = [&](const std::shared_ptr<AccountRuntime>& runtime, const std::string& target) {
             require(wait_for([&] {

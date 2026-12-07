@@ -383,3 +383,13 @@ Qt6.11.3/Windows 退出与后续邮件流程、PostgreSQL/设备/物理音频仍
 权限保持原有路径。通话删除的原1000条计数断言仍限制为2000次访问，不能
 提高阈值掩盖多余工作；完整真实通话、共享/私有删除、SDK 和桌面联调仍需
 验收。本项不是整个事件系统性能或全部桌面/服务端已完成的声明。
+
+## Retained notification metadata and unread badges
+
+`AccountSession` owns identity/scope/revision-guarded notification snapshots and
+private rules pushes. Desktop tray/title/Archive counts reuse effective peer mute
+policy for active and retained accounts, including cold recovery and local expiry.
+See [notification rules](../development/notification-rules.md#retained-account-notification-policy)
+for ownership, negative fixtures and acceptance boundaries. The actual account SDK
+and retained desktop `badge-policy` scenario exercise this feature; physical shell
+appearance and the remaining overall desktop/service/mobile/Wallet work stay open.

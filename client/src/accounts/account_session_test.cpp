@@ -1,4 +1,5 @@
 #include "accounts/account_session.h"
+#include "notifications/notification_policy.h"
 
 #include <algorithm>
 #include <chrono>
@@ -285,6 +286,109 @@ void verify_authoritative_unread(const std::string& host, unsigned short port) {
     std::cout << "[ok] actual SDK/Core other-device full/partial unread and delayed typed ACK/new arrival\n";
 }
 
+void verify_notifications(const std::string& host, unsigned short port) {
+    auto desktop = backend::make_backend("project");
+    auto other = backend::make_backend("project");
+    require(desktop->connect(host, port) && other->connect(host, port), "Notification SDK connection failed");
+    const auto auth = desktop->login("alice", "alice_pw", "notification-core-desktop");
+    require(auth.ok && other->login("alice", "alice_pw", "notification-core-other").ok,
+            "Notification SDK authentication failed");
+    auto session = accounts::AccountSession::adopt("notification-core", desktop, auth,
+        snapshot(*desktop, "notification-owner"));
+    require(session && session->owns_identity() && !session->notification_rules(),
+            "A new account guessed accepted notification metadata");
+    const auto original = desktop->notification_rules();
+    require(original.ok && session->settle_notification_rules("notification-owner", original),
+            "Actual notification snapshot could not settle its owner");
+    auto failed = original;
+    failed.ok = false;
+    auto negative = original;
+    negative.revision = -1;
+    require(!session->settle_notification_rules("foreign-owner", original)
+                && !session->settle_notification_rules("notification-owner", failed)
+                && !session->settle_notification_rules("notification-owner", negative),
+            "Foreign, failed or invalid-revision notification metadata was accepted");
+    struct Inbox {
+        std::mutex mutex;
+        std::vector<std::pair<std::string, std::string>> events;
+    };
+    const auto inbox = std::make_shared<Inbox>();
+    desktop->set_push_handler([inbox](const auto& type, const auto& envelope) {
+        std::lock_guard lock(inbox->mutex);
+        inbox->events.emplace_back(type, envelope);
+    });
+    backend::NotificationRulesUpdate update;
+    update.revision = original.revision;
+    update.category = "private";
+    update.enabled = !original.categories.at("private");
+    // Earlier real preference checks deliberately leave an explicit unmute.
+    // Isolate category inheritance, then restore every owned private exception.
+    update.clear_exceptions = true;
+    const auto changed = other->notification_rules(update);
+    require(changed.ok && changed.revision > original.revision, "Actual other-device policy update failed");
+    std::string delivered;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (delivered.empty() && std::chrono::steady_clock::now() < deadline) {
+        std::vector<std::pair<std::string, std::string>> events;
+        {
+            std::lock_guard lock(inbox->mutex);
+            events.swap(inbox->events);
+        }
+        for (const auto& [type, envelope] : events) {
+            if (type == "notification_rules_changed") {
+                delivered = envelope;
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    require(!delivered.empty(), "Actual private notification event did not reach the retained connection");
+    auto foreign = delivered;
+    auto position = foreign.find(auth.session_id);
+    require(position != std::string::npos, "Private notification event omitted its session binding");
+    foreign.replace(position, auth.session_id.size(), "foreign-notification-session");
+    session->apply_background_push("notification_rules_changed", foreign);
+    require(session->notification_rules()->revision == original.revision,
+            "A foreign session changed private notification metadata");
+    foreign = delivered;
+    position = foreign.find(auth.user_id);
+    require(position != std::string::npos, "Private notification event omitted its actor binding");
+    foreign.replace(position, auth.user_id.size(), "foreign-notification-actor");
+    session->apply_background_push("notification_rules_changed", foreign);
+    require(session->notification_rules()->revision == original.revision,
+            "A foreign actor changed private notification metadata");
+    session->apply_background_push("notification_rules_changed", delivered);
+    require(session->notification_rules()->revision == changed.revision
+                && session->notification_rules()->categories == changed.categories
+                && !session->settle_notification_rules("notification-owner", original),
+            "A late GET replaced a newer private notification event");
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    const auto policy = telegram_like::client::notifications::peer_mute_policy(
+        session->notification_rules(), "conv_alice_bob", "private", 0, now);
+    require(policy.known && policy.muted == !changed.categories.at("private"),
+            "Retained effective policy ignored its actual category state");
+    session->store().set_account_scope("different-store-scope");
+    require(!session->notification_rules() && !session->settle_notification_rules("notification-owner", changed),
+            "Notification metadata crossed canonical store scopes");
+    session->store().set_account_scope("notification-owner");
+    update.revision = changed.revision;
+    update.enabled = original.categories.at("private");
+    update.clear_exceptions = false;
+    for (const auto& exception : original.exceptions) {
+        if (exception.category == "private") {
+            update.exceptions.push_back(exception);
+        }
+    }
+    require(other->notification_rules(update).ok, "Owned notification policy cleanup failed");
+    require(other->end_current_session().ok && desktop->end_current_session().ok,
+            "Owned notification credential cleanup failed");
+    require(session->retire() && !session->owns_identity() && !session->notification_rules()
+                && !session->settle_notification_rules("notification-owner", changed),
+            "Retired identity retained usable notification metadata");
+    other->disconnect();
+    std::cout << "[ok] real private notification snapshots/events, effective categories, stale/foreign/scope/retirement guards\n";
+}
+
 void run(const std::string& host, unsigned short port) {
     auto alice = backend::make_backend("project"), bob = backend::make_backend("project");
     require(alice && bob && alice->connect(host, port) && bob->connect(host, port),
@@ -424,6 +528,7 @@ int main(int argc, char** argv) {
         run(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         verify_authoritative_unread(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         verify_preferences(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
+        verify_notifications(argv[1], static_cast<unsigned short>(std::stoi(argv[2])));
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
