@@ -643,11 +643,14 @@ class ChatService:
             if conversation is None or (viewer and not self.conversation_visible(viewer, conversation_id)):
                 return {}
             identifiers = set(conversation.participant_user_ids)
-            identifiers.update(
-                message["sender_user_id"]
-                for message in self._visible_history(conversation, viewer)
-                if not message.get("deleted")
-            )
+            for message in self._visible_history(conversation, viewer):
+                if message.get("deleted"):
+                    continue
+                identifiers.add(message["sender_user_id"])
+                if not message.get("forwarded_from_name"):
+                    author = message.get("forwarded_from_sender_user_id")
+                    if author:
+                        identifiers.add(author)
             return {
                 identifier: self._state.users[identifier].public_display_name
                 for identifier in sorted(identifiers)
@@ -666,7 +669,10 @@ class ChatService:
             def mark_related() -> None:
                 for conversation in self._state.conversations.values():
                     uses_name = user_id in conversation.participant_user_ids or any(
-                        message["sender_user_id"] == user_id and not message.get("deleted")
+                        (message["sender_user_id"] == user_id
+                         or (not message.get("forwarded_from_name")
+                             and message.get("forwarded_from_sender_user_id") == user_id))
+                        and not message.get("deleted")
                         and not message.get("scheduled") for message in conversation.messages
                     )
                     if not uses_name:
