@@ -119,3 +119,23 @@ before accepting the entire mute feature or moving to final page layout.
 The permanent action preserves its displayed intent when accepted state changes
 between paint and click; its owned native timing fixture holds only the menu's
 label refresh around an actual typed SDK/service preference update.
+
+## Atomic explicit mute publication
+
+Explicit mute writes acquire conversation preferences, account settings and
+persistence in that order, before staging state. This matches the existing
+call-history mutation order. The TCP handler retains its outer preference
+guard when capturing preference versions. Notification delivery
+policy reads already hold the account settings lock; they observe the committed
+mute or the restored value after a failed save, never an uncommitted unmute.
+
+`validate_notification_mute_publication.py` exercises direct service and real
+TCP writers against actual policy readers for successful and refused saves in
+JSON and SQLite. A separate contention check verifies a writer waiting for
+preferences leaves account settings available, preventing an inverted order.
+A fixture pauses the real durable save and observes a failed
+nonblocking acquisition of the actual policy lock, then releases both workers
+and checks policy, private preference version, no-op behavior and cold reload.
+The refusal and timing barrier are fixtures; external notification delivery is
+not asserted. Inherited category/exception projection and coherent cross-API
+mute intent remain the next required feature work.

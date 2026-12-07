@@ -110,7 +110,11 @@ class BlockMuteService:
             raise ServiceError(ErrorCode.UNKNOWN_CONVERSATION)
         if user_id not in conversation.participant_user_ids:
             raise ServiceError(ErrorCode.CONVERSATION_ACCESS_DENIED)
-        with self._state.conversation_preferences_lock, self._state.persistence_guard():
+        with (
+            self._state.conversation_preferences_lock,
+            self._state.account_settings_lock,
+            self._state.persistence_guard(),
+        ):
             key = (user_id, conversation_id)
             previous = self._state.conversation_mutes.get(key)
             previous_version = self._state.conversation_preference_versions.get(key)
