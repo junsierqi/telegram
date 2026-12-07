@@ -69,14 +69,20 @@ class PresenceService:
         every OTHER session of theirs had gone stale), notifies any wired
         transition_handler so the app can fan out PRESENCE_UPDATE.
         """
-        session = self._state.sessions.get(session_id)
-        now = self._clock()
-        if session is None:
-            return now
-        was_online = (now - session.last_seen_at <= self._ttl
-                      or self._is_user_online_excluding(session.user_id, session_id))
-        session.last_seen_at = now
-        self._state.save_runtime_state()
+        with self._state.persistence_guard():
+            session = self._state.sessions.get(session_id)
+            now = self._clock()
+            if session is None:
+                return now
+            was_online = (now - session.last_seen_at <= self._ttl
+                          or self._is_user_online_excluding(session.user_id, session_id))
+            previous_timestamp = session.last_seen_at
+            session.last_seen_at = now
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                session.last_seen_at = previous_timestamp
+                raise
         # M116: keep the cache in sync so the next query gets the fresh
         # last_seen without a state scan.
         self._write_cache(session.user_id, online=True, last_seen_at_ms=int(now * 1000))

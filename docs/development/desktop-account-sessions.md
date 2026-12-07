@@ -268,3 +268,24 @@ from the retained account graph. Keep the original view in the scope guard,
 mutate a detached copy, then move the original view back. Restoring a deep copy
 changes graph identity and can invalidate the retained runtime for later tests.
 The workflow checks the restored runtime and shared conversation graph.
+
+## Durable heartbeat failure
+
+Presence refresh keeps the previous session timestamp until its existing save
+succeeds. The shared persistence guard covers the mutation, save and failure
+rollback so another whole-state snapshot cannot persist a failed refresh.
+Unknown sessions remain a no-op, and cache/online-transition publication follows
+successful persistence outside the guard. This preserves callback lock ordering;
+it does not introduce isolation for every volatile presence read.
+
+Run `python scripts/validate_presence_transactions.py` for actual local TCP actor
+checks, JSON/SQLite reload, failed-save/retry and concurrent-snapshot cases.
+Save failures and cache transport are controlled fixtures. Existing heartbeat,
+presence privacy/push/cache, session and SQLite regressions remain required.
+No UI or protocol changes require a new render for this service-only correction.
+
+This fixes failed timestamp rollback. It does not establish a repair for the
+separately observed slow SQLite transaction commits and three-second desktop
+response timeouts. Preserve the failed overall runs and the original intermittent
+native exit evidence; run the unchanged desktop/service overall regression on
+the current service before claiming complete integration acceptance.
