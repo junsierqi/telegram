@@ -41,6 +41,7 @@
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
+#include "app_desktop/contacts/contact_presence_controller.h"
 #include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/profile_stories_smoke.h"
@@ -4266,12 +4267,21 @@ class ContactListItem final : public QListWidgetItem {
 public:
     using QListWidgetItem::QListWidgetItem;
     bool operator<(const QListWidgetItem& other) const override {
-        if(listWidget() && listWidget()->property("sortOnline").toBool()) {
-            const bool online=data(Qt::UserRole+2).toBool(),other_online=other.data(Qt::UserRole+2).toBool();
-            if(online!=other_online) return online;
+        if (listWidget() && listWidget()->property("sortOnline").toBool()) {
+            const bool online = data(Qt::UserRole + 2).toBool();
+            const bool other_online = other.data(Qt::UserRole + 2).toBool();
+            if (online != other_online) {
+                return online;
+            }
+            const auto recency = data(desktop_ui::contact_presence_sort_role).toLongLong();
+            const auto other_recency = other.data(desktop_ui::contact_presence_sort_role).toLongLong();
+            if (recency != other_recency) {
+                return recency > other_recency;
+            }
         }
-        const int order=QString::localeAwareCompare(text().section('\n',0,0).toCaseFolded(),other.text().section('\n',0,0).toCaseFolded());
-        return order ? order<0 : data(Qt::UserRole).toString()<other.data(Qt::UserRole).toString();
+        const int order = QString::localeAwareCompare(text().section('\n', 0, 0).toCaseFolded(),
+                                                      other.text().section('\n', 0, 0).toCaseFolded());
+        return order ? order < 0 : data(Qt::UserRole).toString() < other.data(Qt::UserRole).toString();
     }
 };
 
@@ -18889,7 +18899,15 @@ protected:
         body_layout->addWidget(footer);
         root->addWidget(body, 1);
 
+        auto* presence = new desktop_ui::ContactPresenceController(
+            list, [this] { return contact_update_context(); }, context_valid, [list, search] {
+                list->sortItems(Qt::AscendingOrder);
+                for (int index = 0; index < list->count(); ++index) {
+                    list->item(index)->setHidden(!list->item(index)->text().contains(search->text(), Qt::CaseInsensitive));
+                }
+            });
         auto render_result = [this, dlg, context_valid, client = client_, list = QPointer<QListWidget>(list),
+                              presence = QPointer<desktop_ui::ContactPresenceController>(presence),
                               status = QPointer<QLabel>(status),
                               selection = QPointer<desktop_ui::ContactSelectionController>(selection),
                               search = QPointer<QLineEdit>(search)](
@@ -18913,7 +18931,9 @@ protected:
                 sender_names_[qstr(contact.user_id)] = qstr(contact.display_name);
                 const QString label =
                     qstr(contact.display_name.empty() ? contact.user_id : contact.display_name) + QStringLiteral("\n") +
-                    (contact.online ? QStringLiteral("online") : QStringLiteral("last seen recently"));
+                    (contact.online ? QStringLiteral("online")
+                                    : desktop_ui::is_preview_backend(*client) ? QStringLiteral("last seen recently")
+                                                                            : QStringLiteral("last seen unavailable"));
                 auto* item = new ContactListItem(
                     QIcon(avatar_pixmap_for(contact.user_id,
                                             qstr(contact.display_name.empty() ? contact.user_id : contact.display_name),
@@ -18941,6 +18961,9 @@ protected:
             }
             if (selected) {
                 selection->restore_selection(*selected);
+            }
+            if (presence) {
+                presence->request_refresh();
             }
         };
         contact_updates_->observe(dlg, context_valid,

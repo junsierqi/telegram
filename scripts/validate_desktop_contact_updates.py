@@ -3,22 +3,23 @@
 from __future__ import annotations
 
 import argparse
-from copy import deepcopy
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import sys
+import time
+from copy import deepcopy
+from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from scripts.validate_connection_resume import local_server
 from scripts.validate_contact_batch import Peer, durable_state, seed_users, state_view
 from scripts.validate_contact_selection_sdk import seed_contacts
-from scripts.validate_connection_resume import local_server
 from server.server.app import ServerApplication
 from server.server.protocol import ErrorCode, MessageType, ServiceError
 
@@ -32,6 +33,7 @@ def main() -> None:
     parser.add_argument("--platform", choices=("windows", "offscreen"), default="windows")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--read-failure", action="store_true")
+    parser.add_argument("--presence", action="store_true")
     args = parser.parse_args()
     evidence = args.evidence_dir.resolve()
     evidence.mkdir(parents=True, exist_ok=True)
@@ -44,6 +46,7 @@ def main() -> None:
     directory_reads = [0]
     initial_reads: list[int] = []
     close_read_markers: list[int] = []
+    presence_queries: list[dict] = []
     original_dispatch = app.dispatch
 
     def dispatch(message: dict, **kwargs) -> dict:
@@ -81,6 +84,8 @@ def main() -> None:
                 message=ServiceError(ErrorCode.UNKNOWN, "Owned directory read failure"),
             )
         response = original_dispatch(message, **kwargs)
+        if kind == MessageType.PRESENCE_QUERY_REQUEST and response["type"] == "presence_query_response":
+            presence_queries.append(deepcopy(response["payload"]))
         if mutation:
             assert response["type"] == "contact_list_response"
         return response
@@ -100,16 +105,30 @@ def main() -> None:
                 )["type"]
                 == "contact_list_response"
             )
+        if args.presence:
+            with Peer(address) as owner:
+                owner.login("alice")
+                for name, alias in (("bob", "Zulu Bob"), ("carol", "Alpha Carol")):
+                    assert owner.request(MessageType.CONTACT_EDIT, {
+                        "target_user_id": ids[name], "display_name": alias,
+                    })["type"] == "contact_list_response"
+            app.presence_service.privacy.update(ids["dana"], {"audience": "nobody", "revision": 0})
+            # Owned scenario timestamps only; native requests run the actual privacy service.
+            with app.state.persistence_guard():
+                for session in app.state.sessions.values():
+                    for name, seconds in (("bob", 120), ("carol", 7200), ("dana", 4 * 86400)):
+                        if session.user_id == ids[name]:
+                            session.last_seen_at = time.time() - seconds
+                app.state.save_runtime_state()
         before = deepcopy(state_view(app))
-        config = dict(
-            ids,
-            **{
-                "case": "remote-updates",
-                "host": address[0],
-                "port": address[1],
-                "read_failure": args.read_failure,
-            },
-        )
+        config = {
+            **ids,
+            "case": "remote-updates",
+            "host": address[0],
+            "port": address[1],
+            "read_failure": args.read_failure,
+            "presence_checks": args.presence,
+        }
         (evidence / "contact-selection-input.json").write_text(json.dumps(config), encoding="utf-8")
         preferences = evidence / "Telegram-like"
         preferences.mkdir(exist_ok=True)
@@ -157,6 +176,7 @@ def main() -> None:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 timeout=75,
+                check=False,
             )
         (evidence / "desktop.log").write_text(result.stdout, encoding="utf-8")
         assert result.returncode == 0, result.stdout[-5000:]
@@ -189,6 +209,14 @@ def main() -> None:
             assert mapping.get(ids["bob"]) == before[index].get(ids["bob"]), (
                 "Unrelated owner data changed"
             )
+        if args.presence:
+            projected = [item for response in presence_queries for item in response["users"]]
+            assert any(item["user_id"] == ids["bob"] and not item["online"]
+                       and item["last_seen_at_ms"] > 0 for item in projected)
+            assert any(item["user_id"] == ids["carol"] and not item["online"]
+                       and item["last_seen_at_ms"] > 0 for item in projected)
+            assert any(item["user_id"] == ids["dana"] and item["approximate"] == "week"
+                       and not item["online"] and item["last_seen_at_ms"] == 0 for item in projected)
         assert failed_reads[0] == int(args.read_failure), (
             "Owned directory failure fixture did not run"
         )
@@ -216,6 +244,8 @@ def main() -> None:
                 "remote_mutations": len(mutations),
                 "durable_reload": True,
                 "read_failure_injected": bool(failed_reads[0]),
+                "actual_presence_checked": args.presence,
+                "actual_presence_query_count": len(presence_queries),
                 "notification_read_delta": directory_reads[0] - initial_reads[0],
                 "close_read_delta": close_read_markers[1] - close_read_markers[0],
             },

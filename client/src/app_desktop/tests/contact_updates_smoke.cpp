@@ -14,6 +14,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
+#include <QToolButton>
 
 #include <stdexcept>
 
@@ -71,6 +72,37 @@ void verify_contact_updates(const ContactSelectionSmokeActions& actions, QDialog
         }
         return nullptr;
     };
+    if (config["presence_checks"].toBool()) {
+        require(wait([&] {
+            return row(first) && row(second) && row(keep) &&
+                row(first)->text().contains("minutes ago") && row(second)->text().contains("hours ago") &&
+                row(keep)->text().endsWith("last seen within a week");
+        }), "Actual precise/private Presence did not reach Contacts rows");
+        require(list->property("sortOnline").toBool() && list->item(0) == row(first) &&
+                list->item(1) == row(second) && list->item(2) == row(keep),
+                "Actual Contacts did not sort exact last-seen before hidden timestamp");
+        require(!row(keep)->data(Qt::UserRole + 2).toBool() &&
+                row(keep)->data(Qt::UserRole + 50).toLongLong() == 0,
+                "Hidden Presence exposed online/recency precision");
+        QElapsedTimer settled;
+        settled.start();
+        require(wait([&] { return settled.elapsed() >= 240; }), "Presence screenshot did not settle");
+        require(page->grab().save(QDir(actions.evidence).filePath("contacts-presence-online-sort.png")),
+                "Actual Presence frame failed");
+        auto* sort = page->findChild<QToolButton*>("contactsSortButton");
+        require(sort, "Actual Contacts sort control missing");
+        sort->click();
+        require(!list->property("sortOnline").toBool() && list->item(0) == row(second) &&
+                list->item(1) == row(keep) && list->item(2) == row(first),
+                "Name sorting was overridden by presence recency");
+        require(page->grab().save(QDir(actions.evidence).filePath("contacts-presence-name-sort.png")),
+                "Actual name-sort frame failed");
+        search->setText("Zulu");
+        require(!row(first)->isHidden() && row(second)->isHidden() && row(keep)->isHidden(),
+                "Actual name filter failed with Presence projection");
+        search->clear();
+        sort->click();
+    }
     transport::ControlPlaneClient remote;
     require(
         remote.connect(config["host"].toString().toStdString(), static_cast<unsigned short>(config["port"].toInt())) &&
