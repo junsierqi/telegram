@@ -538,3 +538,14 @@ target_sources(app_desktop PRIVATE
     app_desktop/saved_messages/saved_groups_widgets.h
     app_desktop/tests/saved_groups_smoke.cpp
     app_desktop/tests/saved_groups_smoke.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/contacts/contact_sections.cpp
+    app_desktop/contacts/contact_sections.h)
+add_executable(contact_sections_widget_test
+    app_desktop/contacts/contact_sections.cpp
+    app_desktop/contacts/contact_selection.cpp
+    app_desktop/tests/contact_sections_widget_test.cpp)
+target_include_directories(contact_sections_widget_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(contact_sections_widget_test PRIVATE Qt6::Widgets client_core)
+target_compile_features(contact_sections_widget_test PRIVATE cxx_std_20)

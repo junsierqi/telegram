@@ -1,4 +1,5 @@
 #include "app_desktop/tests/contact_updates_smoke.h"
+#include "app_desktop/contacts/contact_sections.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "transport/control_plane_client.h"
 
@@ -72,6 +73,28 @@ void verify_contact_updates(const ContactSelectionSmokeActions& actions, QDialog
         }
         return nullptr;
     };
+    const auto user_order = [&] {
+        QStringList result;
+        for (int index = 0; index < list->count(); ++index) {
+            const auto id = list->item(index)->data(Qt::UserRole).toString();
+            if (!id.isEmpty()) {
+                result.push_back(id);
+            }
+        }
+        return result;
+    };
+    const auto sections = [&] {
+        QStringList result;
+        for (int index = 0; index < list->count(); ++index) {
+            const auto* item = list->item(index);
+            if (item->data(contact_section_role).toBool()) {
+                require(item->data(Qt::UserRole).toString().isEmpty() && item->flags() == Qt::NoItemFlags,
+                        "Live Contacts header became a user identity");
+                result.push_back(item->text());
+            }
+        }
+        return result;
+    };
     if (config["presence_checks"].toBool()) {
         require(wait([&] {
             return row(first) && row(second) && row(keep) &&
@@ -92,8 +115,8 @@ void verify_contact_updates(const ContactSelectionSmokeActions& actions, QDialog
         auto* sort = page->findChild<QToolButton*>("contactsSortButton");
         require(sort, "Actual Contacts sort control missing");
         sort->click();
-        require(!list->property("sortOnline").toBool() && list->item(0) == row(second) &&
-                list->item(1) == row(keep) && list->item(2) == row(first),
+        require(!list->property("sortOnline").toBool() && user_order() == QStringList{second, keep, first}
+                && sections() == QStringList{"A", "K", "Z"},
                 "Name sorting was overridden by presence recency");
         require(page->grab().save(QDir(actions.evidence).filePath("contacts-presence-name-sort.png")),
                 "Actual name-sort frame failed");
@@ -103,6 +126,12 @@ void verify_contact_updates(const ContactSelectionSmokeActions& actions, QDialog
         search->clear();
         sort->click();
     }
+    auto* sort = page->findChild<QToolButton*>("contactsSortButton");
+    require(sort, "Actual Contacts sort control missing for live section updates");
+    if (list->property("sortOnline").toBool()) {
+        sort->click();
+    }
+    require(!sections().empty(), "Alphabet mode has no headers before remote update");
     transport::ControlPlaneClient remote;
     require(
         remote.connect(config["host"].toString().toStdString(), static_cast<unsigned short>(config["port"].toInt())) &&
@@ -135,6 +164,13 @@ void verify_contact_updates(const ContactSelectionSmokeActions& actions, QDialog
     require(row(first)->isSelected() && row(second)->isSelected() && row(first)->isHidden() &&
                 title->text() == "2 contacts selected" && search->text() == "Kept Dana",
             "Remote rename discarded stable selection/filter state");
+    require(sections() == QStringList{"K"}, "Remote filtered rename left orphan or stale sections");
+    search->clear();
+    require(sections().contains("R") && row(first)->isSelected() && row(second)->isSelected(),
+            "Real remote alias did not rebuild alphabetical section or preserve user selection");
+    require(page->grab().save(QDir(actions.evidence).filePath("contacts-remote-alphabet-sections.png")),
+            "Actual live alphabet-section frame failed");
+    search->setText("Kept Dana");
     require(remote.remove_contacts({second.toStdString()}).ok, "Real remote selected removal failed");
     require(wait([&] { return !row(second) && row(first) && title->text() == "1 contact selected"; }),
             "Removed selected row did not reconcile with its stable identifier");

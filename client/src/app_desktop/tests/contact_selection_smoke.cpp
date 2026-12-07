@@ -1,4 +1,5 @@
 #include "app_desktop/tests/contact_selection_smoke.h"
+#include "app_desktop/contacts/contact_sections.h"
 #include "app_desktop/tests/contact_updates_smoke.h"
 
 #include <QApplication>
@@ -18,6 +19,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QTimer>
+#include <QToolButton>
 
 #include <iostream>
 #include <stdexcept>
@@ -115,6 +117,55 @@ void verify_contact_selection(const ContactSelectionSmokeActions& actions) {
         verify_contact_updates(actions, page, config);
         return;
     }
+    auto* sort = page->findChild<QToolButton*>("contactsSortButton");
+    require(sort && list->property("sortOnline").toBool(), "Actual Contacts did not start with online sorting");
+    const auto sections = [&] {
+        QStringList result;
+        for (int index = 0; index < list->count(); ++index) {
+            const auto* item = list->item(index);
+            if (item->data(contact_section_role).toBool()) {
+                require(item->data(Qt::UserRole).toString().isEmpty() && item->flags() == Qt::NoItemFlags,
+                        "Alphabet header became a selectable user identity");
+                require(list->visualItemRect(item).height() == contact_section_height,
+                        "Alphabet header height differs from source74429px");
+                result.push_back(item->text());
+            }
+        }
+        return result;
+    };
+    sort->click();
+    settle();
+    require(sections() == QStringList{"B", "C", "K"}, "Actual Contacts alphabetical sections missing or stale");
+    require(page->grab().save(QDir(actions.evidence).filePath("contacts-alphabet-sections.png")),
+            "Actual Contacts alphabet frame failed");
+    auto* section = list->item(0);
+    require(section->data(contact_section_role).toBool(), "Alphabet header is not before its contact");
+    click(list->viewport(), list->visualItemRect(section).center());
+    require(title->text() == "Contacts" && actions.selected_conversation() == before,
+            "Clicking a section selected or opened a user");
+    search->setText("Carol");
+    settle();
+    require(sections() == QStringList{"C"} && !row(second)->isHidden() && row(first)->isHidden(),
+            "Search left orphan sections or hid the matching contact");
+    search->clear();
+    settle();
+    click(list->viewport(), list->visualItemRect(row(first)).center(), Qt::ControlModifier);
+    require(title->text() == "1 contact selected", "Alphabet sections blocked real user selection");
+    search->setText("Carol");
+    sort->click();
+    settle();
+    require(sections().empty() && row(first)->isSelected() && title->text() == "1 contact selected",
+            "Online sorting retained headers or discarded hidden user selection");
+    sort->click();
+    settle();
+    require(sections() == QStringList{"C"} && row(first)->isSelected(),
+            "Alphabet rebuild discarded the selected hidden contact");
+    search->clear();
+    button(page, "contactsCancelAction")->click();
+    sort->click();
+    settle();
+    require(sections().empty() && title->text() == "Contacts", "Returning online left section/selection state");
+
     list->scrollToItem(row(first));
     settle();
     const auto position = list->visualItemRect(row(first)).center();

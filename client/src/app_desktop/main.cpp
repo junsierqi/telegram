@@ -40,6 +40,7 @@
 #include "app_desktop/tests/text_outbox_smoke.h"
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
+#include "app_desktop/contacts/contact_sections.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/contacts/contact_presence_controller.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
@@ -4285,8 +4286,8 @@ public:
                 return recency > other_recency;
             }
         }
-        const int order = QString::localeAwareCompare(text().section('\n', 0, 0).toCaseFolded(),
-                                                      other.text().section('\n', 0, 0).toCaseFolded());
+        const int order = desktop_ui::contact_name_sort_key(text().section('\n', 0, 0)).compare(
+            desktop_ui::contact_name_sort_key(other.text().section('\n', 0, 0)));
         return order ? order < 0 : data(Qt::UserRole).toString() < other.data(Qt::UserRole).toString();
     }
 };
@@ -4294,8 +4295,37 @@ public:
 class ContactsDelegate final : public QStyledItemDelegate {
 public:
     using QStyledItemDelegate::QStyledItemDelegate;
-    QSize sizeHint(const QStyleOptionViewItem& option,const QModelIndex& index) const override { const auto* list=dynamic_cast<const NativeConversationList*>(parent()); const bool standard=list && list->property("nativePeerListBox").toBool(); if(index.data(Qt::UserRole+43).toBool())return QSize(option.rect.width(),28);return QSize(option.rect.width(),standard ? (index.data(Qt::UserRole+42).toBool()?44:56)+list->peerTopInset(index.row())+list->peerBottomInset(index.row())+(index.data(Qt::UserRole+44).toBool()?10:0)+(index.data(Qt::UserRole+45).toBool()?10:0) : 52); }
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        if (index.data(desktop_ui::contact_section_role).toBool()) {
+            return QSize(option.rect.width(), desktop_ui::contact_section_height);
+        }
+        const auto* list = dynamic_cast<const NativeConversationList*>(parent());
+        const bool standard = list && list->property("nativePeerListBox").toBool();
+        if (index.data(Qt::UserRole + 43).toBool()) {
+            return QSize(option.rect.width(), 28);
+        }
+        const int height = standard
+            ? (index.data(Qt::UserRole + 42).toBool() ? 44 : 56)
+                + list->peerTopInset(index.row()) + list->peerBottomInset(index.row())
+                + (index.data(Qt::UserRole + 44).toBool() ? 10 : 0)
+                + (index.data(Qt::UserRole + 45).toBool() ? 10 : 0)
+            : 52;
+        return QSize(option.rect.width(), height);
+    }
     void paint(QPainter* painter,const QStyleOptionViewItem& option,const QModelIndex& index) const override {
+        if (index.data(desktop_ui::contact_section_role).toBool()) {
+            painter->save();
+            painter->fillRect(option.rect, native_contact_color(NativeContactColor::Background));
+            QFont font("Open Sans");
+            font.setPixelSize(13);
+            font.setWeight(QFont::Normal);
+            painter->setFont(font);
+            painter->setPen(native_contact_color(NativeContactColor::Status));
+            painter->drawText(QPointF(option.rect.x() + 16,
+                option.rect.y() + 7 + QFontMetricsF(font).ascent()), index.data().toString());
+            painter->restore();
+            return;
+        }
         const auto* list=dynamic_cast<const NativeConversationList*>(parent());
         if(index.data(Qt::UserRole+43).toBool()){painter->save();painter->fillRect(option.rect,native_resolved_color("searchedBarBg",QColor("#f2f3f5")));QFont font("Open Sans");font.setPixelSize(13);font.setWeight(QFont::DemiBold);painter->setFont(font);painter->setPen(native_resolved_color("searchedBarFg",QColor("#7d8b99")));painter->drawText(QPointF(option.rect.x()+22,option.rect.y()+5+QFontMetricsF(font).ascent()),index.data().toString());painter->restore();return;}
         const bool small=index.data(Qt::UserRole+42).toBool();
@@ -19196,10 +19226,7 @@ protected:
 
         auto* presence = new desktop_ui::ContactPresenceController(
             list, [this] { return contact_update_context(); }, context_valid, [list, search] {
-                list->sortItems(Qt::AscendingOrder);
-                for (int index = 0; index < list->count(); ++index) {
-                    list->item(index)->setHidden(!list->item(index)->text().contains(search->text(), Qt::CaseInsensitive));
-                }
+                desktop_ui::refresh_contact_sections(list, search->text());
             });
         auto render_result = [this, dlg, context_valid, client = client_, list = QPointer<QListWidget>(list),
                               presence = QPointer<desktop_ui::ContactPresenceController>(presence),
@@ -19241,13 +19268,7 @@ protected:
                               qstr(contact.display_name.empty() ? contact.user_id : contact.display_name));
                 list->addItem(item);
             }
-            list->sortItems(Qt::AscendingOrder);
-            if (search) {
-                for (int index = 0; index < list->count(); ++index) {
-                    list->item(index)->setHidden(
-                        !list->item(index)->text().contains(search->text(), Qt::CaseInsensitive));
-                }
-            }
+            desktop_ui::refresh_contact_sections(list, search ? search->text() : QString{});
             if (result.contacts.empty()) {
                 auto* empty =
                     new QListWidgetItem(line_icon("search", 28, QColor("#7d8790")), QStringLiteral("No contacts yet"));
@@ -19439,14 +19460,12 @@ protected:
                     false);
             });
         QObject::connect(search, &QLineEdit::textChanged, list, [list](const QString& text) {
-            for (int i = 0; i < list->count(); ++i) {
-                list->item(i)->setHidden(!list->item(i)->text().contains(text, Qt::CaseInsensitive));
-            }
+            desktop_ui::refresh_contact_sections(list, text);
         });
-        QObject::connect(sort, &QToolButton::clicked, dlg, [sort, list] {
+        QObject::connect(sort, &QToolButton::clicked, dlg, [sort, list, search] {
             const bool online = !list->property("sortOnline").toBool();
             list->setProperty("sortOnline", online);
-            list->sortItems(Qt::AscendingOrder);
+            desktop_ui::refresh_contact_sections(list, search->text());
             sort->setNativeIconKey(online ? "contacts_sort_alphabet" : "contacts_sort_online");
             sort->setAccessibleName(online ? "Sort contacts by name" : "Sort contacts by online status");
             sort->setToolTip(online ? "Sort by name" : "Sort by online status");
