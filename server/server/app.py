@@ -55,6 +55,8 @@ from .protocol import (
     AutoDeleteResponsePayload,
     GroupPolicyRequestPayload,
     SavedMessagesHistoryUpdateRequestPayload,
+    SavedMessageGroupsRequestPayload,
+    SavedMessageGroupHistoryRequestPayload,
     ChannelLookupRequestPayload,
     ChannelUsernameUpdateRequestPayload,
     ChannelProfileUpdateRequestPayload,
@@ -3020,6 +3022,25 @@ class ServerApplication:
                 return self._error_response(
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
+
+        if message_type in (MessageType.SAVED_MESSAGES_GROUPS_REQUEST,
+                            MessageType.SAVED_MESSAGES_GROUP_HISTORY_REQUEST):
+            try:
+                if message_type == MessageType.SAVED_MESSAGES_GROUPS_REQUEST:
+                    assert isinstance(payload, SavedMessageGroupsRequestPayload)
+                    result = self.chat_service.list_saved_message_groups(session.user_id, payload.before, payload.limit)
+                    response_type = MessageType.SAVED_MESSAGES_GROUPS_RESPONSE
+                else:
+                    assert isinstance(payload, SavedMessageGroupHistoryRequestPayload)
+                    result = self.chat_service.saved_message_group_history(
+                        session.user_id, payload.group_id, payload.before_message_id, payload.limit,
+                    )
+                    response_type = MessageType.SAVED_MESSAGES_GROUP_HISTORY_RESPONSE
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
 
         if message_type == MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST:
             try:

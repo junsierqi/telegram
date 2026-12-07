@@ -427,6 +427,38 @@ struct SyncResult {
     std::vector<std::string> removed_conversation_ids;
 };
 
+enum class SavedMessageGroupKind { Notes, Chat, Author, HiddenAuthor };
+
+struct SavedMessageGroup {
+    std::string group_id;
+    SavedMessageGroupKind kind {SavedMessageGroupKind::Notes};
+    std::string title;
+    long long message_count {0};
+    SyncedMessage last_message;
+    std::string source_conversation_id;
+    std::string peer_user_id;
+    bool can_open_source {false};
+};
+
+struct SavedMessageGroupsResult {
+    bool ok {false};
+    std::string conversation_id;
+    std::vector<SavedMessageGroup> groups;
+    std::string next_before;
+    long long version {0};
+    std::string error_code;
+    std::string error_message;
+};
+
+// A selected subset, deliberately distinct from ordinary synchronization.
+struct SavedMessageGroupHistoryResult {
+    bool ok {false};
+    SavedMessageGroup group;
+    SyncedConversation conversation;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct ConversationActionResult {
     bool ok {false};
     SyncedConversation conversation;

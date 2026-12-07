@@ -319,6 +319,10 @@ public:
     [[nodiscard]] DeviceListResult list_devices();
     [[nodiscard]] DeviceListResult revoke_device(const std::string& device_id);
     [[nodiscard]] DeviceListResult update_device_trust(const std::string& device_id, bool trusted);
+    [[nodiscard]] backend::SavedMessageGroupsResult saved_message_groups(
+        const std::string& before = {}, int limit = 50) override;
+    [[nodiscard]] backend::SavedMessageGroupHistoryResult saved_message_group_history(
+        const std::string& group_id, const std::string& before_message_id = {}, int limit = 50) override;
     [[nodiscard]] PresenceResult presence_query(const std::vector<std::string>& user_ids);
     [[nodiscard]] AckResult heartbeat_ping();
 

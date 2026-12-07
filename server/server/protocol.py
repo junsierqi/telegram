@@ -406,6 +406,10 @@ class MessageType(StrEnum):
     SUPPORT_CHAT_REQUEST = "support_chat_request"
     SAVED_MESSAGES_HISTORY_UPDATE_REQUEST = "saved_messages_history_update_request"
     SAVED_MESSAGES_HISTORY_UPDATED = "saved_messages_history_updated"
+    SAVED_MESSAGES_GROUPS_REQUEST = "saved_messages_groups_request"
+    SAVED_MESSAGES_GROUPS_RESPONSE = "saved_messages_groups_response"
+    SAVED_MESSAGES_GROUP_HISTORY_REQUEST = "saved_messages_group_history_request"
+    SAVED_MESSAGES_GROUP_HISTORY_RESPONSE = "saved_messages_group_history_response"
     CONVERSATION_HISTORY_UPDATE_REQUEST = "conversation_history_update_request"
     CONVERSATION_HISTORY_UPDATED = "conversation_history_updated"
     CHANNEL_DELETE_REQUEST = "channel_delete_request"
@@ -2042,6 +2046,19 @@ class SavedMessagesHistoryUpdateRequestPayload:
 
 
 @dataclass(slots=True)
+class SavedMessageGroupsRequestPayload:
+    before: str = ""
+    limit: int = 50
+
+
+@dataclass(slots=True)
+class SavedMessageGroupHistoryRequestPayload:
+    group_id: str
+    before_message_id: str = ""
+    limit: int = 50
+
+
+@dataclass(slots=True)
 class ConversationHistoryUpdateRequestPayload:
     conversation_id: str
     remove_conversation: bool
@@ -2072,6 +2089,33 @@ class SavedMessagesHistoryUpdatedPayload:
     conversation_id: str
     removed: bool
     conversation: ConversationDescriptor | None = None
+
+
+@dataclass(slots=True)
+class SavedMessageGroupDescriptor:
+    group_id: str
+    kind: str
+    title: str
+    message_count: int
+    last_message: MessageDescriptor
+    source_conversation_id: str = ""
+    peer_user_id: str = ""
+    can_open_source: bool = False
+
+
+@dataclass(slots=True)
+class SavedMessageGroupsResponsePayload:
+    conversation_id: str
+    groups: list[SavedMessageGroupDescriptor]
+    next_before: str = ""
+    version: int = 0
+
+
+@dataclass(slots=True)
+class SavedMessageGroupHistoryResponsePayload:
+    group_id: str
+    group: SavedMessageGroupDescriptor
+    conversation: ConversationDescriptor
 
 
 @dataclass(slots=True)
@@ -3105,6 +3149,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.CONVERSATION_OPEN_DIRECT_REQUEST:
         return ConversationOpenDirectRequestPayload(target_user_id=payload["target_user_id"])
+    if message_type == MessageType.SAVED_MESSAGES_GROUPS_REQUEST:
+        return SavedMessageGroupsRequestPayload(before=payload.get("before", ""), limit=payload.get("limit", 50))
+    if message_type == MessageType.SAVED_MESSAGES_GROUP_HISTORY_REQUEST:
+        return SavedMessageGroupHistoryRequestPayload(
+            group_id=payload.get("group_id", ""), before_message_id=payload.get("before_message_id", ""),
+            limit=payload.get("limit", 50),
+        )
     if message_type == MessageType.SAVED_MESSAGES_HISTORY_UPDATE_REQUEST:
         return SavedMessagesHistoryUpdateRequestPayload(
             conversation_id=payload["conversation_id"], remove_conversation=payload.get("remove_conversation", False),

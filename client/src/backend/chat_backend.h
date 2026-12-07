@@ -132,6 +132,19 @@ public:
     }
     virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
     virtual MessageSearchResult search_messages(const std::string& query, const std::string& conversation_id = {}, int limit = 50, int offset = 0) = 0;
+    virtual SavedMessageGroupsResult saved_message_groups(const std::string& = {}, int = 50) {
+        SavedMessageGroupsResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Saved message groups are unavailable.";
+        return result;
+    }
+    virtual SavedMessageGroupHistoryResult saved_message_group_history(
+        const std::string&, const std::string& = {}, int = 50) {
+        SavedMessageGroupHistoryResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Saved message group history is unavailable.";
+        return result;
+    }
     virtual SyncResult conversation_sync() = 0;
     virtual SyncResult conversation_sync_since(const std::vector<SyncCursor>& cursors) = 0;
     virtual SyncResult conversation_history_page(const std::string& conversation_id, const std::string& before_message_id = {}, int limit = 50) = 0;

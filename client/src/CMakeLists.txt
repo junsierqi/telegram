@@ -75,6 +75,9 @@ else()
     message(STATUS "Mobile application disabled or Qt6 Qml/Quick/QuickControls2 unavailable")
 endif()
 
+add_executable(saved_message_groups_test transport/saved_message_groups_test.cpp)
+target_link_libraries(saved_message_groups_test PRIVATE client_core)
+
 add_executable(core_service_chain_test chat/core_service_chain_test.cpp)
 target_link_libraries(core_service_chain_test PRIVATE client_core)
 

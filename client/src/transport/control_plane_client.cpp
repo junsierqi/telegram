@@ -2822,6 +2822,241 @@ SharedMediaPageResult ControlPlaneClient::shared_media_page(const std::string& c
     return parse_shared_media_page(*response);
 }
 
+namespace {
+bool saved_group_string(const JsonObject& object, std::string_view key, bool empty = true) {
+    const auto* value = find_member(object, key);
+    return value && value->is_string() && (empty || !value->as_string()->empty());
+}
+
+bool saved_group_integer(const JsonObject& object, std::string_view key, long long& result) {
+    const auto* value = find_member(object, key);
+    const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+    if (!number || !std::isfinite(*number) || *number < 0 || *number > 9007199254740991.0 ||
+        std::floor(*number) != *number) {
+        return false;
+    }
+    result = static_cast<long long>(*number);
+    return true;
+}
+
+bool saved_group_message(const JsonObject& message, const std::string& actor) {
+    long long timestamp = 0;
+    const auto* deleted = find_member(message, "deleted");
+    const auto* scheduled = find_member(message, "scheduled");
+    return saved_group_string(message, "message_id", false) && saved_group_string(message, "sender_user_id", false) &&
+        extract_string(message, "sender_user_id") == actor && saved_group_string(message, "text") &&
+        saved_group_integer(message, "created_at_ms", timestamp) &&
+        deleted && std::holds_alternative<bool>(deleted->storage) && !extract_bool(message, "deleted") &&
+        scheduled && std::holds_alternative<bool>(scheduled->storage) && !extract_bool(message, "scheduled");
+}
+
+std::optional<backend::SavedMessageGroup> parse_saved_group(const JsonObject& object,
+                                                          const std::string& conversation_id,
+                                                          const std::string& actor) {
+    if (!saved_group_string(object, "group_id", false) || extract_string(object, "group_id").size() > 128 ||
+        !saved_group_string(object, "kind", false) || !saved_group_string(object, "title", false) ||
+        !saved_group_string(object, "source_conversation_id") || !saved_group_string(object, "peer_user_id")) {
+        return {};
+    }
+    backend::SavedMessageGroup group;
+    group.group_id = extract_string(object, "group_id");
+    group.title = extract_string(object, "title");
+    group.source_conversation_id = extract_string(object, "source_conversation_id");
+    group.peer_user_id = extract_string(object, "peer_user_id");
+    const auto* opened = find_member(object, "can_open_source");
+    const auto* last = find_member(object, "last_message");
+    if (!opened || !std::holds_alternative<bool>(opened->storage) || !last || !last->is_object() ||
+        !saved_group_integer(object, "message_count", group.message_count) || group.message_count < 1 ||
+        !saved_group_message(*last->as_object(), actor)) {
+        return {};
+    }
+    group.can_open_source = extract_bool(object, "can_open_source");
+    const auto kind = extract_string(object, "kind");
+    using Kind = backend::SavedMessageGroupKind;
+    if (kind == "notes") {
+        group.kind = Kind::Notes;
+        if (group.peer_user_id != actor || group.can_open_source || !group.source_conversation_id.empty()) {
+            return {};
+        }
+    } else if (kind == "chat") {
+        group.kind = Kind::Chat;
+        if (group.can_open_source != !group.source_conversation_id.empty() ||
+            group.source_conversation_id == conversation_id) {
+            return {};
+        }
+    } else if (kind == "author") {
+        group.kind = Kind::Author;
+        if (group.peer_user_id.empty() || group.peer_user_id == actor || group.can_open_source ||
+            !group.source_conversation_id.empty()) {
+            return {};
+        }
+    } else if (kind == "hidden_author") {
+        group.kind = Kind::HiddenAuthor;
+        if (!group.peer_user_id.empty() || group.can_open_source || !group.source_conversation_id.empty()) {
+            return {};
+        }
+    } else {
+        return {};
+    }
+    JsonObject wrapper;
+    wrapper.emplace("conversation_id", JsonValue{conversation_id});
+    wrapper.emplace("messages", JsonValue{JsonArray{*last}});
+    const auto parsed = parse_conversation_descriptor(wrapper);
+    if (!parsed || parsed->messages.size() != 1) {
+        return {};
+    }
+    group.last_message = parsed->messages.front();
+    return group;
+}
+
+template <typename Result>
+std::optional<JsonObject> saved_groups_payload(Result& result, const std::optional<std::string>& response,
+                                              std::string_view type, const std::string& actor,
+                                              const std::string& session) {
+    result.error_code = response ? "bad_response" : "transport_error";
+    if (!response) {
+        return {};
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()) {
+        return {};
+    }
+    const auto& envelope = *root.as_object();
+    if (!saved_group_string(envelope, "actor_user_id", false) || extract_string(envelope, "actor_user_id") != actor ||
+        !saved_group_string(envelope, "session_id", false) || extract_string(envelope, "session_id") != session) {
+        return {};
+    }
+    const auto* payload = find_member(envelope, "payload");
+    if (!payload || !payload->is_object()) {
+        return {};
+    }
+    if (extract_string(envelope, "type") == "error") {
+        if (saved_group_string(*payload->as_object(), "code", false)) {
+            result.error_code = extract_string(*payload->as_object(), "code");
+            result.error_message = extract_string(*payload->as_object(), "message");
+        }
+        return {};
+    }
+    if (extract_string(envelope, "type") != type) {
+        return {};
+    }
+    return *payload->as_object();
+}
+} // namespace
+
+backend::SavedMessageGroupsResult ControlPlaneClient::saved_message_groups(const std::string& before, int limit) {
+    backend::SavedMessageGroupsResult result;
+    if (before.size() > 512 || limit < 1 || limit > 100) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    const auto response = send_and_wait("saved_messages_groups_request",
+        "{\"before\":" + quote(before) + ",\"limit\":" + std::to_string(limit) + "}");
+    const auto payload = saved_groups_payload(result, response, "saved_messages_groups_response", actor, session);
+    if (!payload || actor != user_id_ || session != session_id_ || !saved_group_string(*payload, "conversation_id") ||
+        !saved_group_string(*payload, "next_before") || extract_string(*payload, "next_before").size() > 512) {
+        return result;
+    }
+    const auto* rows = find_member(*payload, "groups");
+    if (!rows || !rows->is_array() || rows->as_array()->size() > static_cast<std::size_t>(limit)) {
+        return result;
+    }
+    long long version = 0;
+    if (!saved_group_integer(*payload, "version", version)) {
+        return result;
+    }
+    const auto conversation = extract_string(*payload, "conversation_id");
+    const auto next = extract_string(*payload, "next_before");
+    if (conversation.empty() && version != 0) {
+        return result;
+    }
+    if ((conversation.empty() && !rows->as_array()->empty()) ||
+        (!next.empty() && (rows->as_array()->empty() || next == before))) {
+        return result;
+    }
+    std::set<std::string> unique;
+    std::vector<backend::SavedMessageGroup> groups;
+    for (const auto& row : *rows->as_array()) {
+        const auto group = row.is_object() ? parse_saved_group(*row.as_object(), conversation, actor) : std::nullopt;
+        if (!group || !unique.insert(group->group_id).second) {
+            return result;
+        }
+        groups.push_back(*group);
+    }
+    result.ok = true;
+    result.error_code.clear();
+    result.conversation_id = conversation;
+    result.next_before = next;
+    result.version = version;
+    result.groups = std::move(groups);
+    return result;
+}
+
+backend::SavedMessageGroupHistoryResult ControlPlaneClient::saved_message_group_history(
+    const std::string& group_id, const std::string& before_message_id, int limit) {
+    backend::SavedMessageGroupHistoryResult result;
+    if (group_id.empty() || group_id.size() > 128 || before_message_id.size() > 128 || limit < 1 || limit > 100) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    const auto response = send_and_wait("saved_messages_group_history_request", "{\"group_id\":" + quote(group_id)
+        + ",\"before_message_id\":" + quote(before_message_id) + ",\"limit\":" + std::to_string(limit) + "}");
+    const auto payload = saved_groups_payload(result, response, "saved_messages_group_history_response", actor, session);
+    if (!payload || actor != user_id_ || session != session_id_ || !saved_group_string(*payload, "group_id", false) ||
+        extract_string(*payload, "group_id") != group_id) {
+        return result;
+    }
+    const auto* row = find_member(*payload, "group");
+    const auto* raw = find_member(*payload, "conversation");
+    if (!row || !row->is_object() || !raw || !raw->is_object()) {
+        return result;
+    }
+    const auto& object = *raw->as_object();
+    const auto* participants = find_member(object, "participant_user_ids");
+    const auto* messages = find_member(object, "messages");
+    const auto* full = find_member(object, "full_snapshot");
+    const auto* more = find_member(object, "has_more");
+    if (!saved_group_string(object, "conversation_id", false) || !saved_group_string(object, "peer_kind", false) ||
+        extract_string(object, "peer_kind") != "user" || !participants || !participants->is_array() ||
+        participants->as_array()->size() != 1 || !participants->as_array()->front().is_string() ||
+        *participants->as_array()->front().as_string() != actor || !messages || !messages->is_array() ||
+        messages->as_array()->size() > static_cast<std::size_t>(limit) || !full ||
+        !std::holds_alternative<bool>(full->storage) || extract_bool(object, "full_snapshot") ||
+        !more || !std::holds_alternative<bool>(more->storage) || !saved_group_string(object, "next_before_message_id")) {
+        return result;
+    }
+    const auto conversation_id = extract_string(object, "conversation_id");
+    const auto group = parse_saved_group(*row->as_object(), conversation_id, actor);
+    if (!group || group->group_id != group_id ||
+        group->message_count < static_cast<long long>(messages->as_array()->size())) {
+        return result;
+    }
+    std::set<std::string> unique;
+    for (const auto& message : *messages->as_array()) {
+        if (!message.is_object() || !saved_group_message(*message.as_object(), actor) ||
+            !unique.insert(extract_string(*message.as_object(), "message_id")).second) {
+            return result;
+        }
+    }
+    const auto conversation = parse_conversation_descriptor(object);
+    if (!conversation || conversation->messages.size() != messages->as_array()->size() ||
+        conversation->has_more != !conversation->next_before_message_id.empty() ||
+        (conversation->has_more && (conversation->messages.empty() ||
+         conversation->next_before_message_id != conversation->messages.front().message_id)) ||
+        (!before_message_id.empty() && unique.contains(before_message_id))) {
+        return result;
+    }
+    result.ok = true;
+    result.error_code.clear();
+    result.group = *group;
+    result.conversation = *conversation;
+    return result;
+}
+
 DeviceListResult ControlPlaneClient::list_devices() {
     auto response = send_and_wait("device_list_request", "{}");
     if (!response) {

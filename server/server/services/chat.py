@@ -48,6 +48,9 @@ from ..protocol import (
     MessageSearchResultDescriptor,
     ScheduledMessagesResponsePayload,
     SavedMessagesHistoryUpdatedPayload,
+    SavedMessageGroupDescriptor,
+    SavedMessageGroupsResponsePayload,
+    SavedMessageGroupHistoryResponsePayload,
     MessageReadUpdatePayload,
     MessageReactionUpdatedPayload,
     PersonalChannelDescriptor,
@@ -77,6 +80,10 @@ from .rich_text import message_formatting
 from .voice_privacy import VoicePrivacyService
 from .business_automation import BusinessAutomationService
 from .people_privacy import PeoplePrivacy
+from .saved_messages import (
+    SavedMessageGroupRecords, invalid_saved_page, saved_group_history_page, saved_group_page,
+    saved_message_groups, saved_page_limit,
+)
 from .message_privacy import MessagePrivacy
 from .notification_activity import NotificationActivityService
 from .message_deletion_receipts import MessageDeletionReceipts
@@ -2600,6 +2607,81 @@ class ChatService:
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not open the chat. Try again.") from None
             updates = [(user, self._descriptor(conversation, viewer_user_id=user)) for user in participants]
             return updates[0][1], updates
+
+    def _saved_messages_owner(self, actor: str) -> ConversationRecord | None:
+        return min((conversation for conversation in self._state.conversations.values()
+                    if conversation.effective_peer_kind == "user"
+                    and conversation.participant_user_ids == [actor]),
+                   key=lambda conversation: conversation.conversation_id, default=None)
+
+    def _saved_group_descriptor(self, actor: str, conversation: ConversationRecord,
+                                group: SavedMessageGroupRecords) -> SavedMessageGroupDescriptor:
+        source_id = ""
+        peer_id = ""
+        can_open = False
+        if group.kind == "notes":
+            title = "My Notes"
+            peer_id = actor
+        elif group.kind == "hidden_author":
+            title = "Hidden Author"
+        elif group.kind == "author":
+            user = self._state.users.get(group.source)
+            title = user.public_display_name if user is not None else "Deleted Account"
+            peer_id = group.source
+        else:
+            source = self._state.conversations.get(group.source)
+            if source is not None and actor in source.participant_user_ids and self.conversation_visible(actor, group.source):
+                title = self._viewer_title(source, actor)
+                source_id = source.conversation_id
+                can_open = True
+                if source.effective_peer_kind == "user":
+                    peer_id = next((user for user in source.participant_user_ids if user != actor), actor)
+            else:
+                title = "Unavailable chat"
+        last = self._descriptor(conversation, viewer_user_id=actor, messages=[group.messages[-1]]).messages[0]
+        return SavedMessageGroupDescriptor(
+            group_id=group.group_id, kind=group.kind, title=title, message_count=len(group.messages),
+            last_message=last, source_conversation_id=source_id, peer_user_id=peer_id,
+            can_open_source=can_open,
+        )
+
+    def list_saved_message_groups(self, actor: str, before: str = "",
+                                  limit: int = 50) -> SavedMessageGroupsResponsePayload:
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
+            saved_page_limit(limit)
+            conversation = self._saved_messages_owner(actor)
+            if conversation is None:
+                if before:
+                    raise invalid_saved_page()
+                if not isinstance(before, str):
+                    raise invalid_saved_page()
+                return SavedMessageGroupsResponsePayload("", [], "")
+            records = saved_message_groups(conversation, actor, self._visible_history(conversation, actor))
+            page, next_before = saved_group_page(records, actor, conversation.conversation_id, before, limit)
+            return SavedMessageGroupsResponsePayload(
+                conversation.conversation_id,
+                [self._saved_group_descriptor(actor, conversation, group) for group in page], next_before,
+                version=conversation.change_seq,
+            )
+
+    def saved_message_group_history(self, actor: str, group_id: str, before_message_id: str = "",
+                                     limit: int = 50) -> SavedMessageGroupHistoryResponsePayload:
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
+            saved_page_limit(limit)
+            if not isinstance(group_id, str) or not group_id or len(group_id) > 128:
+                raise invalid_saved_page()
+            conversation = self._saved_messages_owner(actor)
+            groups = (saved_message_groups(conversation, actor, self._visible_history(conversation, actor))
+                      if conversation is not None else [])
+            group = next((candidate for candidate in groups if candidate.group_id == group_id), None)
+            if group is None:
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE, "These saved messages are no longer available.")
+            page, before, more = saved_group_history_page(group, before_message_id, limit)
+            descriptor = self._descriptor(conversation, viewer_user_id=actor, messages=page,
+                                          next_before_message_id=before, has_more=more)
+            return SavedMessageGroupHistoryResponsePayload(
+                group_id, self._saved_group_descriptor(actor, conversation, group), descriptor,
+            )
 
     def clear_saved_messages(self, conversation_id: str, actor: str, remove: bool) -> SavedMessagesHistoryUpdatedPayload:
         if type(remove) is not bool:
