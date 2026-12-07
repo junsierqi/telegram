@@ -89,7 +89,7 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
             more_->hide();
             return;
         }
-        if (page_->isVisible()) {
+        if (page_->isVisible() && !pending_) {
             refresh();
         }
     });
@@ -98,6 +98,10 @@ ProfileStoriesController::ProfileStoriesController(QDialog* page,
 }
 
 void ProfileStoriesController::refresh() {
+    if (pending_) {
+        refresh_requested_ = true;
+        return;
+    }
     load(false);
 }
 
@@ -175,6 +179,12 @@ void ProfileStoriesController::load(bool append) {
             }
             owner->pending_ = false;
             if (!owner->context_valid_()) {
+                owner->refresh_requested_ = false;
+                return;
+            }
+            if (owner->refresh_requested_) {
+                owner->refresh_requested_ = false;
+                owner->load(false);
                 return;
             }
             std::set<std::string> ids;

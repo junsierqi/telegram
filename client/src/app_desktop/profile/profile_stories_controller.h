@@ -45,6 +45,7 @@ private:
     std::vector<QImage> photos_;
     std::string next_before_;
     bool pending_ = false;
+    bool refresh_requested_ = false;
     bool retry_append_ = false;
 };
 

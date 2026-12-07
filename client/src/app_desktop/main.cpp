@@ -43,6 +43,7 @@
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
+#include "app_desktop/tests/profile_stories_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -476,6 +477,7 @@ struct Args {
     bool ui_account_runtime_smoke = false;
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
+    bool ui_profile_stories_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3642,6 +3644,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-gif-runtime-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_gif_runtime_smoke = true;
+        } else if (arg == "--ui-profile-stories-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_profile_stories_smoke = true;
         } else if (arg == "--ui-contact-selection-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_contact_selection_smoke = true;
@@ -10230,6 +10235,8 @@ public:
                         run_scheduled_snapshot_workflow_smoke();
                     } else if (args_.ui_gif_runtime_smoke) {
                         run_gif_runtime_workflow_smoke();
+                    } else if (args_.ui_profile_stories_smoke) {
+                        run_profile_stories_workflow_smoke();
                     } else if (args_.ui_contact_selection_smoke) {
                         run_contact_selection_workflow_smoke();
                     } else if (args_.ui_text_outbox_smoke) {
@@ -43913,6 +43920,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             qApp->exit(0);
         } catch (const std::exception& error) {
             std::cerr << "Scheduled snapshot workflow failed: " << error.what() << std::endl;
+            qApp->exit(1);
+        }
+    }
+
+    void run_profile_stories_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::ProfileStoriesSmokeActions actions;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open_profile = [this]() -> QDialog* {
+                show_profile_reference_dialog();
+                return qobject_cast<QDialog*>(first_top_level("profileModal"));
+            };
+            desktop_ui::verify_profile_stories(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop profile Stories workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
