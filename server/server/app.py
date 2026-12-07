@@ -1135,18 +1135,22 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_ADD:
             try:
                 assert isinstance(payload, ContactTargetRequestPayload)
-                with self._presence_updates:
-                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    profile_values = self._profile_values(session.user_id, payload.target_user_id)
-                    with self.contacts_service.track_changes(session.user_id) as change:
-                        contacts = self.contacts_service.add(
-                            owner_user_id=session.user_id,
-                            target_user_id=payload.target_user_id,
-                            display_name=payload.display_name,
-                            note=payload.note,
-                        )
-                    self._refresh_presence_visibility(before)
-                    self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                with self.stories_service.track_feed_changes(
+                    (session.user_id,), viewers=(session.user_id,),
+                ) as story_changes:
+                    with self._presence_updates:
+                        before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                        profile_values = self._profile_values(session.user_id, payload.target_user_id)
+                        with self.contacts_service.track_changes(session.user_id) as change:
+                            contacts = self.contacts_service.add(
+                                owner_user_id=session.user_id,
+                                target_user_id=payload.target_user_id,
+                                display_name=payload.display_name,
+                                note=payload.note,
+                            )
+                        self._refresh_presence_visibility(before)
+                        self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                self._push_story_feed_changes(story_changes)
                 if change.changed:
                     self._fanout_to_users(
                         user_ids=[session.user_id],
@@ -1174,16 +1178,20 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_REMOVE:
             try:
                 assert isinstance(payload, ContactTargetRequestPayload)
-                with self._presence_updates:
-                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    profile_values = self._profile_values(session.user_id, payload.target_user_id)
-                    with self.contacts_service.track_changes(session.user_id) as change:
-                        contacts = self.contacts_service.remove(
-                            owner_user_id=session.user_id,
-                            target_user_id=payload.target_user_id,
-                        )
-                    self._refresh_presence_visibility(before)
-                    self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                with self.stories_service.track_feed_changes(
+                    (session.user_id,), viewers=(session.user_id,),
+                ) as story_changes:
+                    with self._presence_updates:
+                        before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                        profile_values = self._profile_values(session.user_id, payload.target_user_id)
+                        with self.contacts_service.track_changes(session.user_id) as change:
+                            contacts = self.contacts_service.remove(
+                                owner_user_id=session.user_id,
+                                target_user_id=payload.target_user_id,
+                            )
+                        self._refresh_presence_visibility(before)
+                        self._refresh_profile_visibility({(session.user_id, payload.target_user_id): profile_values})
+                self._push_story_feed_changes(story_changes)
                 if change.changed:
                     self._fanout_to_users(
                         user_ids=[session.user_id],
@@ -1211,20 +1219,24 @@ class ServerApplication:
         if message_type == MessageType.CONTACT_REMOVE_MANY:
             try:
                 assert isinstance(payload, ContactSelectionRequestPayload)
-                with self._presence_updates:
-                    before = self._presence_visibility(session.user_id, payload.target_user_ids)
-                    profile_values = {
-                        (session.user_id, target): self._profile_values(session.user_id, target)
-                        for target in payload.target_user_ids
-                        if target in self.state.users
-                    }
-                    with self.contacts_service.track_changes(session.user_id) as change:
-                        contacts = self.contacts_service.remove_many(
-                            owner_user_id=session.user_id,
-                            target_user_ids=payload.target_user_ids,
-                        )
-                    self._refresh_presence_visibility(before)
-                    self._refresh_profile_visibility(profile_values)
+                with self.stories_service.track_feed_changes(
+                    (session.user_id,), viewers=(session.user_id,),
+                ) as story_changes:
+                    with self._presence_updates:
+                        before = self._presence_visibility(session.user_id, payload.target_user_ids)
+                        profile_values = {
+                            (session.user_id, target): self._profile_values(session.user_id, target)
+                            for target in payload.target_user_ids
+                            if target in self.state.users
+                        }
+                        with self.contacts_service.track_changes(session.user_id) as change:
+                            contacts = self.contacts_service.remove_many(
+                                owner_user_id=session.user_id,
+                                target_user_ids=payload.target_user_ids,
+                            )
+                        self._refresh_presence_visibility(before)
+                        self._refresh_profile_visibility(profile_values)
+                self._push_story_feed_changes(story_changes)
                 if change.changed:
                     self._fanout_to_users(
                         user_ids=[session.user_id],
@@ -1526,36 +1538,47 @@ class ServerApplication:
                             MessageType.STORY_VIEWERS_REQUEST, MessageType.STORY_MEDIA_REQUEST,
                             MessageType.STORY_DETAILS_REQUEST):
             try:
-                if message_type == MessageType.STORY_PUBLISH_REQUEST:
-                    assert isinstance(payload, StoryPublishRequestPayload)
-                    story = self.stories_service.publish(session.user_id, payload.caption, payload.audience,
-                        payload.selected_user_ids, payload.duration_hours, payload.on_profile,
-                        payload.content_b64, payload.mime_type)
-                    result, kind = story, MessageType.STORY_UPDATED
-                elif message_type == MessageType.STORY_LIST_REQUEST:
-                    assert isinstance(payload, StoryListRequestPayload)
-                    result = self.stories_service.list(session.user_id, payload.owner_user_id, payload.section, payload.before)
-                    kind = MessageType.STORY_LIST_RESPONSE
-                elif message_type == MessageType.STORY_PHOTO_REQUEST:
-                    assert isinstance(payload, StoryPhotoRequestPayload)
-                    contents = self.stories_service.photo(session.user_id, payload.story_id, payload.mark_viewed)
-                    result, kind = {"story_id": payload.story_id, "content_b64": contents}, MessageType.STORY_PHOTO_RESPONSE
-                elif message_type == MessageType.STORY_MEDIA_REQUEST:
-                    result = self.stories_service.media(session.user_id, payload.story_id, payload.mark_viewed)
-                    kind = MessageType.STORY_MEDIA_RESPONSE
-                elif message_type == MessageType.STORY_DETAILS_REQUEST:
-                    result = self.stories_service.details(session.user_id, payload.story_id)
-                    kind = MessageType.STORY_UPDATED
-                elif message_type == MessageType.STORY_LIKE_REQUEST:
-                    result = self.stories_service.set_like(session.user_id, payload.story_id, payload.liked)
-                    kind = MessageType.STORY_UPDATED
-                elif message_type == MessageType.STORY_VIEWERS_REQUEST:
-                    result = self.stories_service.viewers(session.user_id, payload.story_id, payload.liked_only, payload.before)
-                    kind = MessageType.STORY_VIEWERS_RESPONSE
-                else:
-                    assert isinstance(payload, StoryManageRequestPayload)
-                    result = self.stories_service.manage(session.user_id, payload.story_id, payload.operation)
-                    kind = MessageType.STORY_UPDATED
+                changes_feed = message_type in (
+                    MessageType.STORY_PUBLISH_REQUEST, MessageType.STORY_MANAGE_REQUEST,
+                    MessageType.STORY_LIKE_REQUEST,
+                ) or (message_type in (MessageType.STORY_PHOTO_REQUEST, MessageType.STORY_MEDIA_REQUEST)
+                      and payload.mark_viewed)
+                tracking = self.stories_service.track_feed_changes(
+                    (session.user_id,) if message_type == MessageType.STORY_PUBLISH_REQUEST else (),
+                    story_id=getattr(payload, "story_id", ""),
+                ) if changes_feed else nullcontext(set())
+                with tracking as story_changes:
+                    if message_type == MessageType.STORY_PUBLISH_REQUEST:
+                        assert isinstance(payload, StoryPublishRequestPayload)
+                        story = self.stories_service.publish(session.user_id, payload.caption, payload.audience,
+                            payload.selected_user_ids, payload.duration_hours, payload.on_profile,
+                            payload.content_b64, payload.mime_type)
+                        result, kind = story, MessageType.STORY_UPDATED
+                    elif message_type == MessageType.STORY_LIST_REQUEST:
+                        assert isinstance(payload, StoryListRequestPayload)
+                        result = self.stories_service.list(session.user_id, payload.owner_user_id, payload.section, payload.before)
+                        kind = MessageType.STORY_LIST_RESPONSE
+                    elif message_type == MessageType.STORY_PHOTO_REQUEST:
+                        assert isinstance(payload, StoryPhotoRequestPayload)
+                        contents = self.stories_service.photo(session.user_id, payload.story_id, payload.mark_viewed)
+                        result, kind = {"story_id": payload.story_id, "content_b64": contents}, MessageType.STORY_PHOTO_RESPONSE
+                    elif message_type == MessageType.STORY_MEDIA_REQUEST:
+                        result = self.stories_service.media(session.user_id, payload.story_id, payload.mark_viewed)
+                        kind = MessageType.STORY_MEDIA_RESPONSE
+                    elif message_type == MessageType.STORY_DETAILS_REQUEST:
+                        result = self.stories_service.details(session.user_id, payload.story_id)
+                        kind = MessageType.STORY_UPDATED
+                    elif message_type == MessageType.STORY_LIKE_REQUEST:
+                        result = self.stories_service.set_like(session.user_id, payload.story_id, payload.liked)
+                        kind = MessageType.STORY_UPDATED
+                    elif message_type == MessageType.STORY_VIEWERS_REQUEST:
+                        result = self.stories_service.viewers(session.user_id, payload.story_id, payload.liked_only, payload.before)
+                        kind = MessageType.STORY_VIEWERS_RESPONSE
+                    else:
+                        assert isinstance(payload, StoryManageRequestPayload)
+                        result = self.stories_service.manage(session.user_id, payload.story_id, payload.operation)
+                        kind = MessageType.STORY_UPDATED
+                self._push_story_feed_changes(story_changes)
                 return make_response(kind, correlation_id=correlation_id, session_id=session_id,
                                      actor_user_id=session.user_id, payload=result).to_dict()
             except ServiceError as exc:
@@ -4178,12 +4201,16 @@ class ServerApplication:
         if message_type == MessageType.BLOCK_USER_REQUEST:
             try:
                 assert isinstance(payload, BlockUserRequestPayload)
-                with self._presence_updates:
-                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    profile_values = {pair: self._profile_values(*pair) for pair in before}
-                    self.block_mute_service.block(session.user_id, payload.target_user_id)
-                    self._refresh_presence_visibility(before)
-                    self._refresh_profile_visibility(profile_values)
+                with self.stories_service.track_feed_changes(
+                    (session.user_id, payload.target_user_id), viewers=(session.user_id, payload.target_user_id),
+                ) as story_changes:
+                    with self._presence_updates:
+                        before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                        profile_values = {pair: self._profile_values(*pair) for pair in before}
+                        self.block_mute_service.block(session.user_id, payload.target_user_id)
+                        self._refresh_presence_visibility(before)
+                        self._refresh_profile_visibility(profile_values)
+                self._push_story_feed_changes(story_changes)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -4205,12 +4232,16 @@ class ServerApplication:
         if message_type == MessageType.UNBLOCK_USER_REQUEST:
             try:
                 assert isinstance(payload, BlockUserRequestPayload)
-                with self._presence_updates:
-                    before = self._presence_visibility(session.user_id, (payload.target_user_id,))
-                    profile_values = {pair: self._profile_values(*pair) for pair in before}
-                    self.block_mute_service.unblock(session.user_id, payload.target_user_id)
-                    self._refresh_presence_visibility(before)
-                    self._refresh_profile_visibility(profile_values)
+                with self.stories_service.track_feed_changes(
+                    (session.user_id, payload.target_user_id), viewers=(session.user_id, payload.target_user_id),
+                ) as story_changes:
+                    with self._presence_updates:
+                        before = self._presence_visibility(session.user_id, (payload.target_user_id,))
+                        profile_values = {pair: self._profile_values(*pair) for pair in before}
+                        self.block_mute_service.unblock(session.user_id, payload.target_user_id)
+                        self._refresh_presence_visibility(before)
+                        self._refresh_profile_visibility(profile_values)
+                self._push_story_feed_changes(story_changes)
                 return make_response(
                     MessageType.BLOCK_USER_ACK,
                     correlation_id=correlation_id,
@@ -4830,6 +4861,14 @@ class ServerApplication:
             correlation_id=f"push_{payload.call_id}_{payload.state}",
             devices=devices,
         )
+
+    def _push_story_feed_changes(self, user_ids: Iterable[str]) -> None:
+        for user_id in sorted(user_ids):
+            self._fanout_to_users(
+                user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
+                message_type=MessageType.STORY_FEED_CHANGED,
+                payload={"user_id": user_id}, correlation_id=f"push_story_feed_{time.time_ns()}",
+            )
 
     def _fanout_to_users(
         self,

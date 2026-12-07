@@ -64,11 +64,14 @@ enum class MessageType : std::uint16_t {
     kMessageDeleteBatchResponse = 56,
     kSupportChatRequest = 57,
     kContactRemoveMany = 58,
-    kContactsChanged = 59
+    kContactsChanged = 59,
+    kStoryFeedChanged = 60
 };
 
 [[nodiscard]] constexpr std::string_view to_string(MessageType type) {
     switch (type) {
+    case MessageType::kStoryFeedChanged:
+        return "story_feed_changed";
     case MessageType::kContactsChanged:
         return "contacts_changed";
     case MessageType::kContactRemoveMany:

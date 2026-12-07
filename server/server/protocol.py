@@ -489,6 +489,7 @@ class MessageType(StrEnum):
     CONTACT_REMOVE_MANY = "contact_remove_many"
     CONTACT_EDIT = "contact_edit"
     CONTACTS_CHANGED = "contacts_changed"
+    STORY_FEED_CHANGED = "story_feed_changed"
     CONTACT_SHARE_REQUEST = "contact_share_request"
     CONTACT_SHARE_RESPONSE = "contact_share_response"
     CONTACT_LIST_REQUEST = "contact_list_request"

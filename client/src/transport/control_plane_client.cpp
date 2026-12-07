@@ -5287,8 +5287,11 @@ PollActionResult ControlPlaneClient::close_poll(const std::string& conversation_
     return parse_poll_action(send_and_wait("poll_close_request", payload));
 }
 
-bool is_contacts_changed_event(
-    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+namespace {
+
+bool is_owner_invalidation_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id,
+    const std::string& expected_type) {
     if (session_id.empty() || !backend::valid_contact_user_id(user_id)) {
         return false;
     }
@@ -5299,11 +5302,23 @@ bool is_contacts_changed_event(
     }
     const auto& root = *value.as_object();
     const auto* payload = find_member(root, "payload");
-    return extract_string(root, "type") == "contacts_changed" &&
+    return extract_string(root, "type") == expected_type &&
            extract_string(root, "session_id") == session_id &&
            extract_string(root, "actor_user_id") == user_id &&
            extract_string(root, "correlation_id").starts_with("push_") && payload && payload->is_object() &&
            extract_string(*payload->as_object(), "user_id") == user_id;
+}
+
+}  // namespace
+
+bool is_contacts_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    return is_owner_invalidation_event(envelope, session_id, user_id, "contacts_changed");
+}
+
+bool is_story_feed_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    return is_owner_invalidation_event(envelope, session_id, user_id, "story_feed_changed");
 }
 
 void ControlPlaneClient::dispatcher_loop() {
@@ -5322,6 +5337,13 @@ void ControlPlaneClient::dispatcher_loop() {
                 continue;
             }
             ++contacts_change_sequence_;
+        }
+        if (type == "story_feed_changed") {
+            std::lock_guard lock(conference_membership_mutex_);
+            if (!is_story_feed_changed_event(*frame, session_id_, user_id_)) {
+                continue;
+            }
+            ++story_feed_change_sequence_;
         }
         if (type == "gif_library_changed") {
             ++gif_catalog_change_sequence_;
@@ -6100,6 +6122,7 @@ void ControlPlaneClient::bind_authenticated_session(const std::string& session_i
         push_subscriptions_.clear();
         conference_memberships_.clear();
         ++contacts_change_sequence_;
+        ++story_feed_change_sequence_;
     }
     session_id_ = session_id;
     user_id_ = user_id;

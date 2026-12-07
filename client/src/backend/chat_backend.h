@@ -60,6 +60,7 @@ public:
     }
     // Local invalidation sequences; durable server revisions remain in domain models.
     [[nodiscard]] virtual std::uint64_t contacts_change_sequence() const noexcept { return 0; }
+    [[nodiscard]] virtual std::uint64_t story_feed_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual std::uint64_t gif_catalog_change_sequence() const noexcept { return 0; }
     [[nodiscard]] virtual BackendCapabilities capabilities() const noexcept = 0;
     virtual bool connect(const std::string& host, unsigned short port) = 0;

@@ -160,3 +160,6 @@ target_link_libraries(user_names_test PRIVATE client_core)
 
 add_executable(notification_policy_test "${core_sources}/notifications/notification_policy_test.cpp")
 target_link_libraries(notification_policy_test PRIVATE client_core)
+
+add_executable(story_feed_updates_test "${core_sources}/transport/story_feed_updates_test.cpp")
+target_link_libraries(story_feed_updates_test PRIVATE client_core)

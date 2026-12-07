@@ -43,6 +43,8 @@ class MutationRequestCache;
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] std::optional<backend::NotificationToneCatalog> parse_notification_tones_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
+[[nodiscard]] bool is_story_feed_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] bool is_contacts_changed_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 
@@ -74,6 +76,9 @@ public:
         std::uint64_t revision, const media::GifItem& item, bool saved) override;
     [[nodiscard]] std::uint64_t gif_catalog_change_sequence() const noexcept override {
         return gif_catalog_change_sequence_.load();
+    }
+    [[nodiscard]] std::uint64_t story_feed_change_sequence() const noexcept override {
+        return story_feed_change_sequence_.load();
     }
     [[nodiscard]] std::uint64_t contacts_change_sequence() const noexcept override {
         return contacts_change_sequence_.load();
@@ -600,6 +605,7 @@ private:
     std::atomic<int> correlation_counter_ {0};
     std::atomic<int> sequence_counter_ {0};
     std::atomic<std::uint64_t> contacts_change_sequence_ {0};
+    std::atomic<std::uint64_t> story_feed_change_sequence_ {0};
     std::atomic<std::uint64_t> gif_catalog_change_sequence_ {0};
     std::atomic<std::uint64_t> sticker_catalog_change_sequence_ {0};
 

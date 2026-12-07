@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 
 import base64
 import binascii
@@ -20,6 +22,59 @@ class StoriesService:
         self._state = state
         self._blobs = blobs
         self._clock = clock
+
+    def _feed_projection(
+        self, owners: set[str], viewers: set[str],
+    ) -> dict[str, frozenset[tuple[str, bool]]]:
+        if not owners and not viewers:
+            return {}
+        with self._state.stories_lock, self._state.persistence_guard():
+            owners = owners.intersection(self._state.users)
+            viewers = viewers.intersection(self._state.users)
+            candidates = owners | viewers | {
+                viewer for viewer, contacts in self._state.contacts.items()
+                if owners.intersection(contacts) and viewer in self._state.users
+            }
+            subscriptions = {
+                viewer: set(self._state.contacts.get(viewer, ())) | {viewer}
+                for viewer in candidates
+            }
+            wanted_owners = owners | {
+                owner for viewer in viewers for owner in subscriptions[viewer]
+            }
+            result: dict[str, set[tuple[str, bool]]] = {viewer: set() for viewer in candidates}
+            now = self._now()
+            for story in self._state.stories.values():
+                if story.owner_user_id not in wanted_owners or now >= story.expires_at_ms:
+                    continue
+                for viewer in candidates:
+                    if viewer not in viewers and story.owner_user_id not in owners:
+                        continue
+                    if story.owner_user_id in subscriptions[viewer] and self._visible(story, viewer, now):
+                        result[viewer].add((
+                            story.story_id, viewer == story.owner_user_id or viewer in story.views,
+                        ))
+            return {viewer: frozenset(rows) for viewer, rows in result.items() if rows}
+
+    @contextmanager
+    def track_feed_changes(
+        self, owners: Iterable[str] = (), *, viewers: Iterable[str] = (), story_id: str = "",
+    ) -> Iterator[set[str]]:
+        """Collect private feed invalidations without holding locks during mutations."""
+        owner_ids = {owner for owner in owners if isinstance(owner, str) and owner}
+        viewer_ids = {viewer for viewer in viewers if isinstance(viewer, str) and viewer}
+        if isinstance(story_id, str) and len(story_id) == 38:
+            with self._state.stories_lock, self._state.persistence_guard():
+                if story := self._state.stories.get(story_id):
+                    owner_ids.add(story.owner_user_id)
+        before = self._feed_projection(owner_ids, viewer_ids)
+        changed: set[str] = set()
+        yield changed
+        after = self._feed_projection(owner_ids, viewer_ids)
+        changed.update(
+            viewer for viewer in before.keys() | after.keys()
+            if before.get(viewer) != after.get(viewer)
+        )
 
     def _now(self) -> int:
         return int(self._clock() * 1000)
