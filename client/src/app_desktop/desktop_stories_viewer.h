@@ -300,6 +300,8 @@ public:
     [[nodiscard]] bool closed() const {return closed_;}
     [[nodiscard]] QString counterText() const;
     void step(int delta);
+    void set_owner_name(const QString& name);
+    void set_embedded_layout(bool enabled);
     void setPaused(bool paused);
     void setMenuPaused(bool paused);
     void setLayerPaused(bool paused);
@@ -340,6 +342,8 @@ private:
     void syncLoading();
     std::vector<NativeStoryPhoto> photos_;
     int index_=0;
+    QString owner_name_ = QStringLiteral("My Story");
+    bool embedded_layout_ = false;
     QImage avatar_;
     QImage bottomShadow_;
     Clock clock_;

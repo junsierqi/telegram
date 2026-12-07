@@ -549,3 +549,15 @@ add_executable(contact_sections_widget_test
 target_include_directories(contact_sections_widget_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(contact_sections_widget_test PRIVATE Qt6::Widgets client_core)
 target_compile_features(contact_sections_widget_test PRIVATE cxx_std_20)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/contacts/contact_stories.cpp
+    app_desktop/contacts/contact_stories.h
+    app_desktop/tests/contact_stories_smoke.cpp
+    app_desktop/tests/contact_stories_smoke.h)
+add_executable(contact_stories_test
+    app_desktop/contacts/contact_stories.cpp
+    app_desktop/tests/contact_stories_test.cpp)
+target_include_directories(contact_stories_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(contact_stories_test PRIVATE Qt6::Widgets client_core)
+target_compile_features(contact_stories_test PRIVATE cxx_std_20)

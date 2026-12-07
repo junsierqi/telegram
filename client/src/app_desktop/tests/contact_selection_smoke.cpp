@@ -1,4 +1,5 @@
 #include "app_desktop/tests/contact_selection_smoke.h"
+#include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/contacts/contact_sections.h"
 #include "app_desktop/tests/contact_updates_smoke.h"
 
@@ -113,6 +114,10 @@ void verify_contact_selection(const ContactSelectionSmokeActions& actions) {
         return nullptr;
     };
     require(wait([&] { return row(first) && row(second) && row(kept); }), "Service contacts did not populate");
+    if (mode == "stories") {
+        verify_contact_stories(actions, page, config);
+        return;
+    }
     if (mode == "remote-updates") {
         verify_contact_updates(actions, page, config);
         return;

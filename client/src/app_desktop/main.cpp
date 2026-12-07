@@ -41,6 +41,7 @@
 #include "app_desktop/tests/owned_conversations_smoke.h"
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/contacts/contact_sections.h"
+#include "app_desktop/contacts/contact_stories.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/contacts/contact_presence_controller.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
@@ -4340,10 +4341,22 @@ public:
         painter->save(); painter->setRenderHint(QPainter::Antialiasing); painter->setRenderHint(QPainter::SmoothPixmapTransform);
         painter->fillRect(option.rect,native_contact_color(NativeContactColor::Background)); painter->fillRect(row,native_contact_color(over ? NativeContactColor::Hover : NativeContactColor::Background));
         const QRect photo(row.left()+(small ? 13 : standard ? 16 : 18),row.top()+(small ? 5 : standard ? 7 : 5),small?34:42,small?34:42);
-        const qreal center=small?17:21;const qreal radius=qRound(3*(center-3*level))/3.;
+        const bool has_stories = list && list->property("nativeContactsStories").toBool() &&
+                                 !index.data(Qt::UserRole + 3).toBool() &&
+                                 index.data(desktop_ui::contact_story_count_role).toInt() > 0;
+        const qreal center = small ? 17 : 21;
+        const qreal radius = qRound(3 * (center - 3 * std::max(level, has_stories ? 1. : 0.))) / 3.;
         const auto icon=index.data(Qt::DecorationRole).value<QIcon>();
         const QRectF avatar(photo.x()+center-radius,photo.y()+center-radius,2*radius,2*radius);
         const auto avatarPixmap=icon.pixmap(QSize(126,126)); painter->drawPixmap(avatar,avatarPixmap,QRectF(avatarPixmap.rect()));
+        if (has_stories) {
+            desktop_ui::paint_contact_story_outline(*painter, QRectF(photo),
+                {index.data(desktop_ui::contact_story_count_role).toInt(),
+                 index.data(desktop_ui::contact_story_unread_role).toInt()},
+                native_resolved_color("groupCallLive1", QColor("#0dcc39")),
+                native_resolved_color("groupCallMuted1", QColor("#0992ef")),
+                native_resolved_color("dialogsUnreadBgMuted", QColor("#bbbbbb")));
+        }
         if(level>0.) { painter->save(); painter->setOpacity(std::clamp(level,0.,1.)); painter->setBrush(Qt::NoBrush); painter->setPen(QPen(QColor(desktop_ui::design::native_settings_colors().checkbox_active),2)); painter->drawEllipse(QRectF(photo)); painter->restore(); }
         const auto lines=index.data(Qt::DisplayRole).toString().split('\n');
         QFont name("Open Sans"); name.setPixelSize(13); name.setWeight(QFont::DemiBold); painter->setFont(name); const auto from=native_contact_color(NativeContactColor::Name),to=native_contact_color(NativeContactColor::CheckedName); const qreal ratio=std::clamp(level,0.,1.); painter->setPen(QColor::fromRgbF(from.redF()+(to.redF()-from.redF())*ratio,from.greenF()+(to.greenF()-from.greenF())*ratio,from.blueF()+(to.blueF()-from.blueF())*ratio));
@@ -19228,7 +19241,37 @@ protected:
             list, [this] { return contact_update_context(); }, context_valid, [list, search] {
                 desktop_ui::refresh_contact_sections(list, search->text());
             });
+        auto* stories = new desktop_ui::ContactStoriesController(dlg, [this, context_valid] {
+            return context_valid() ? contact_update_context() : desktop_ui::ContactUpdateContext{};
+        });
+        list->setProperty("nativeContactsStories", true);
+        stories->changed = [list = QPointer<QListWidget>(list),
+                            stories = QPointer<desktop_ui::ContactStoriesController>(stories)] {
+            if (stories && list) {
+                stories->apply_to(list);
+            }
+        };
+        desktop_ui::install_contact_story_avatar_handler(list,
+            [list](const QListWidgetItem* item) { return list->peerRowRect(item); },
+            [context_valid, selection, stories](QListWidgetItem* item) {
+                return context_valid() && !selection->blocks_navigation() &&
+                       stories->first_story(str(item->data(Qt::UserRole).toString())).has_value();
+            }, [this, context_valid, stories](QListWidgetItem* item) {
+                if (!context_valid()) {
+                    return;
+                }
+                if (const auto story = stories->first_story(str(item->data(Qt::UserRole).toString()))) {
+                    show_project_story_photo(*story,
+                        [stories = QPointer<desktop_ui::ContactStoriesController>(stories)] {
+                            if (stories) {
+                                stories->request_refresh();
+                            }
+                        });
+                }
+            });
+        stories->request_refresh();
         auto render_result = [this, dlg, context_valid, client = client_, list = QPointer<QListWidget>(list),
+                              stories = QPointer<desktop_ui::ContactStoriesController>(stories),
                               presence = QPointer<desktop_ui::ContactPresenceController>(presence),
                               status = QPointer<QLabel>(status),
                               selection = QPointer<desktop_ui::ContactSelectionController>(selection),
@@ -19269,6 +19312,9 @@ protected:
                 list->addItem(item);
             }
             desktop_ui::refresh_contact_sections(list, search ? search->text() : QString{});
+            if (stories) {
+                stories->apply_to(list);
+            }
             if (result.contacts.empty()) {
                 auto* empty =
                     new QListWidgetItem(line_icon("search", 28, QColor("#7d8790")), QStringLiteral("No contacts yet"));
@@ -32727,8 +32773,14 @@ protected:
                 photo.posted = QDateTime::fromMSecsSinceEpoch(item.created_at_ms);
                 photo.caption.text = qstr(item.caption);
                 if (item.view_count >= 0) photo.views = item.view_count;
-                auto* viewer = new desktop_ui::NativeStoriesPhotoViewer({photo}, 0, {}, page);
+                const auto owner_name = own ? QStringLiteral("My Story")
+                    : sender_names_.value(qstr(item.owner_user_id), QStringLiteral("Story"));
+                const auto avatar_name = own ? display_name_->text() : owner_name;
+                auto* viewer = new desktop_ui::NativeStoriesPhotoViewer({photo}, 0,
+                    avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), page);
+                viewer->set_owner_name(owner_name);
                 viewer->setObjectName("projectStoryViewer");
+                viewer->set_embedded_layout(true);
                 viewer->setMinimumHeight(390);
                 viewer->contextValid = valid;
                 viewer->closedRequested = [page] { if (page) page->reject(); };

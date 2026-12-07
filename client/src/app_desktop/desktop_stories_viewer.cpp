@@ -515,30 +515,43 @@ void NativeStoriesPhotoViewer::replacePhotos(std::vector<NativeStoryPhoto> photo
     if(!same)resetVideo();photos_=std::move(photos);index_=next;if(!same){elapsed_=0;if(!completed)paused_=false;}last_=clock_();refreshIdentity();syncVideo();if(selectionChanged)selectionChanged();
 }
 
-NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size,int topNotch){
-    size=size.expandedTo(QSize(480,360));topNotch=std::max(0,topNotch);
+namespace {
+NativeStoryLayout story_layout_for_size(QSize size, int top_notch, bool embedded) {
+    size = size.expandedTo(QSize(embedded ? 1 : 480, 360));
+    const auto topNotch = std::max(0, top_notch);
     constexpr int header=40,slider=15,outside=header+slider+4,field=72;
     NativeStoryLayout result;result.outsideHeader=size.height()>=12+outside+960+field;
     const auto top=topNotch+12+(result.outsideHeader?outside:0);
     const auto available=std::max(1,size.height()-top-field);
     const auto maxHeight=std::min(available,960),nowWidth=maxHeight*540/960;
-    const auto width=std::max(1,std::min(nowWidth,size.width()-290));
+    const auto side_skip = embedded ? std::min(24, size.width() - 1) : 290;
+    const auto width = std::max(1, std::min(nowWidth, size.width() - side_skip));
     const auto height=width<nowWidth?width*960/540:maxHeight;
     result.content=QRect((size.width()-width)/2,top+(available-height)/2,width,height);
     const auto headerTop=result.outsideHeader?result.content.y()-outside:result.content.y()+slider;
     result.header=QRect(result.content.x(),headerTop,width,result.outsideHeader?outside:header);
     result.slider=QRect(result.content.x(),result.outsideHeader?headerTop+header:result.content.y(),width,slider);
-    const auto controls=std::max(width+8,280);
+    const auto controls = embedded
+        ? std::min(std::max(width + 8, 280), size.width())
+        : std::max(width + 8, 280);
     result.views=QRect((size.width()-controls)/2,result.content.y()+height-12,controls,field);
     return result;
 }
-NativeStoryLayout NativeStoriesPhotoViewer::storyLayout()const{return layoutFor(size());}
+}  // namespace
+
+NativeStoryLayout NativeStoriesPhotoViewer::layoutFor(QSize size, int topNotch) {
+    return story_layout_for_size(size, topNotch, false);
+}
+
+NativeStoryLayout NativeStoriesPhotoViewer::storyLayout() const {
+    return story_layout_for_size(size(), 0, embedded_layout_);
+}
 QRect NativeStoriesPhotoViewer::headerInfoRect()const{
     const auto header=storyLayout().header;auto normal=font();normal.setPixelSize(13);normal.setWeight(QFont::Normal);auto bold=normal;bold.setWeight(QFont::DemiBold);
     const auto width=[](const QFont& f,const QString& s){return int(std::ceil(QFontMetricsF(f).horizontalAdvance(s)));};
     const auto right=header.width()-(currentPhoto().video?94:12);
     const auto available=right-50-width(normal,counterText())-width(normal," ");
-    const auto name=std::max(0,std::min(available,width(bold,"My Story")));
+    const auto name=std::max(0,std::min(available,width(bold,owner_name_)));
     const auto date=std::max(0,std::min(right-50,width(normal,timestamp(currentPhoto().posted,QDateTime::currentDateTime()))));
     return QRect(header.topLeft(),QSize(std::min(header.width(),50+std::max(name,date)),40));
 }
@@ -558,7 +571,22 @@ double NativeStoriesPhotoViewer::progress()const{if(currentPhoto().video)return 
 bool NativeStoriesPhotoViewer::playing()const{return imageReady()&&playbackAllowed()&&(!currentPhoto().video||(video_&&!video_->error&&!video_->ended));}
 bool NativeStoriesPhotoViewer::playbackRunning()const{return timer_.isActive()&&playing();}
 QString NativeStoriesPhotoViewer::counterText()const{return QString::fromUtf8(" • %1/%2").arg(index_+1).arg(photos_.size());}
-void NativeStoriesPhotoViewer::refreshIdentity(){syncLoading();setAccessibleName("My Story"+counterText());setAccessibleDescription(currentPhoto().video&&video_&&video_->error?QStringLiteral("Video playback is unavailable."):timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
+void NativeStoriesPhotoViewer::set_embedded_layout(bool enabled) {
+    embedded_layout_ = enabled;
+    setMinimumWidth(enabled ? 0 : 480);
+    updateGeometry();
+    update();
+    if (geometryChanged) {
+        geometryChanged();
+    }
+}
+
+void NativeStoriesPhotoViewer::set_owner_name(const QString& name) {
+    owner_name_ = name.trimmed().isEmpty() ? QStringLiteral("My Story") : name;
+    refreshIdentity();
+}
+
+void NativeStoriesPhotoViewer::refreshIdentity(){syncLoading();setAccessibleName(owner_name_+counterText());setAccessibleDescription(currentPhoto().video&&video_&&video_->error?QStringLiteral("Video playback is unavailable."):timestamp(currentPhoto().posted,QDateTime::currentDateTime()));update();}
 void NativeStoriesPhotoViewer::poll(){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
@@ -658,8 +686,8 @@ void NativeStoriesPhotoViewer::paintEvent(QPaintEvent*){
     const auto headerRight=layout.header.width()-(photo.video?94:12);
     const auto nameAvailable=headerRight-50-counterWidth-space;
     painter.save();painter.setClipRect(layout.header);font.setWeight(QFont::DemiBold);painter.setFont(font);const auto left=layout.header.x()+50;
-    const auto nameWidth=std::max(0,std::min(nameAvailable,int(std::ceil(QFontMetricsF(font).horizontalAdvance("My Story")))));
-    if(nameAvailable>0)painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText("My Story",Qt::ElideRight,nameWidth));
+    const auto nameWidth=std::max(0,std::min(nameAvailable,int(std::ceil(QFontMetricsF(font).horizontalAdvance(owner_name_)))));
+    if(nameAvailable>0)painter.drawText(QRect(left,layout.header.y(),nameWidth,20),Qt::AlignLeft|Qt::AlignVCenter,QFontMetricsF(font).elidedText(owner_name_,Qt::ElideRight,nameWidth));
     font.setWeight(QFont::Normal);painter.setFont(font);const auto counterLeft=left+(nameAvailable>0?nameWidth+space:0);
     painter.drawText(QRect(counterLeft,layout.header.y(),counterWidth,20),Qt::AlignLeft|Qt::AlignVCenter,counter);
     painter.setOpacity(.8);const auto date=timestamp(currentPhoto().posted,QDateTime::currentDateTime());const auto dateWidth=std::max(0,headerRight-50);
