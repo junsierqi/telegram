@@ -19,6 +19,7 @@ from .sticker_library import (
 from .repositories import PostgresStateRepository
 from .notification_tones import NotificationToneRecord
 from .message_sends import MessageSendReceipt
+from .sqlite_snapshot import replace_snapshot_rows
 
 TOMBSTONE_USER_ID = "u_deleted"
 
@@ -974,22 +975,18 @@ class InMemoryState:
             self._ensure_sqlite_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("INSERT OR IGNORE INTO runtime_snapshots (snapshot_key) VALUES ('main')")
-            for table in ("users", "devices", "sessions", "conversations", "remote_sessions",
-                          "contacts", "attachments", "notification_tones", "blocked_users", "conversation_mutes",
-                          "drafts", "conversation_flags", "conversation_unread_marks", "conversation_preference_versions", "contact_aliases", "contact_notes",
-                          "conversation_reports", "account_settings", "account_features", "gif_libraries",
-                          "sticker_catalog", "sticker_libraries", "stories", "call_history", "conferences", "history_views", "push_tokens",
-                          "message_send_receipts"):
-                conn.execute(f"DELETE FROM {table}")
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO contact_aliases (owner_user_id, target_user_id, display_name) VALUES (?, ?, ?)",
                 [(owner, target, name) for owner, aliases in self.contact_aliases.items() for target, name in aliases.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO contact_notes (owner_user_id, target_user_id, payload) VALUES (?, ?, ?)",
                 [(owner, target, json.dumps(note)) for owner, notes in self.contact_notes.items() for target, note in notes.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """INSERT INTO conversation_reports
                    (report_index, conversation_id, reporter_user_id, reason, comment, created_at_ms, message_ids_json)
                    VALUES (?, ?, ?, ?, ?, ?, ?)""",
@@ -997,77 +994,94 @@ class InMemoryState:
                   item.get("created_at_ms", 0), json.dumps(item.get("message_ids", [])))
                  for i, item in enumerate(self.conversation_reports)],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO account_settings (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(value)) for uid, value in self.account_settings.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO account_features (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(value)) for uid, value in self.account_features.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO gif_libraries (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(asdict(value))) for uid, value in self.gif_libraries.copy().items()],
             )
-            conn.execute(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO sticker_catalog (catalog_id, payload) VALUES (?, ?)",
-                ("global", json.dumps(asdict(self.sticker_catalog))),
+                [("global", json.dumps(asdict(self.sticker_catalog)))],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO sticker_libraries (user_id, payload) VALUES (?, ?)",
                 [(uid, json.dumps(asdict(value))) for uid, value in self.sticker_libraries.copy().items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO stories (story_id, owner_user_id, payload) VALUES (?, ?, ?)",
                 [(story.story_id, story.owner_user_id, json.dumps(asdict(story))) for story in self.stories.copy().values()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO call_history (call_id, payload) VALUES (?, ?)",
                 [(key, json.dumps(asdict(call))) for key, call in self.call_history.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO conferences (conference_id, payload) VALUES (?, ?)",
                 [(key, json.dumps(asdict(record))) for key, record in self.conferences.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO history_views (user_id, conversation_id, payload) VALUES (?, ?, ?)",
                 [(user_id, cid, json.dumps(view.to_payload())) for (user_id, cid), view in self.history_views.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO push_tokens (user_id, device_id, platform, token, registered_at_ms) VALUES (?, ?, ?, ?, ?)",
                 [(row.user_id, row.device_id, row.platform, row.token, row.registered_at_ms)
                  for row in self.push_tokens],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """INSERT INTO drafts (user_id, conversation_id, text, reply_to_message_id, updated_at_ms, formatting_json)
                 VALUES (?, ?, ?, ?, ?, ?)""",
                 [(draft.user_id, draft.conversation_id, draft.text, draft.reply_to_message_id, draft.updated_at_ms,
                   json.dumps(draft.formatting)) for draft in self.drafts.values()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO conversation_flags (user_id, conversation_id, flag) VALUES (?, ?, ?)",
                 [(row["user_id"], row["conversation_id"], row["flag"]) for row in self._conversation_flag_rows()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO conversation_unread_marks VALUES (?, ?)",
                 [(owner, peer) for owner, peers in self.conversation_unread_marks.items() for peer in peers],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO conversation_preference_versions VALUES (?, ?, ?)",
                 [(owner, peer, version)
                  for (owner, peer), version in self.conversation_preference_versions.items()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO blocked_users VALUES (?, ?, ?)",
                 [(owner, entry.target_user_id, entry.blocked_at_ms)
                  for owner, entries in self.blocked_users.items() for entry in entries],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO conversation_mutes VALUES (?, ?, ?)",
                 [(entry.user_id, entry.conversation_id, entry.muted_until_ms)
                  for entry in self.conversation_mutes.values()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO users (user_id, username, password_hash, display_name, two_fa_secret, "
                 "avatar_attachment_id, email, bio, profile_username, profile_photos, "
                 "profile_photo_revision, personal_channel_id, personal_channel_revision) "
@@ -1083,7 +1097,8 @@ class InMemoryState:
                     for user in self.users.values()
                 ],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """
                 INSERT INTO devices
                 (device_id, user_id, label, platform, trusted, active, can_host, can_view)
@@ -1103,11 +1118,13 @@ class InMemoryState:
                     for d in self.devices.values()
                 ],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO sessions (session_id, user_id, device_id, last_seen_at) VALUES (?, ?, ?, ?)",
                 [(s.session_id, s.user_id, s.device_id, s.last_seen_at) for s in self.sessions.values()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """
                 INSERT INTO conversations
                 (conversation_id, participant_user_ids_json, messages_json, title, read_markers_json,
@@ -1137,7 +1154,8 @@ class InMemoryState:
                     for c in self.conversations.values()
                 ],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """
                 INSERT INTO remote_sessions
                 (remote_session_id, requester_user_id, requester_device_id, target_user_id,
@@ -1159,11 +1177,13 @@ class InMemoryState:
                     for r in self.remote_sessions.values()
                 ],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 "INSERT INTO contacts (owner_user_id, target_user_id) VALUES (?, ?)",
                 [(owner, target) for owner, targets in self.contacts.items() for target in targets],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """
                 INSERT INTO attachments
                 (attachment_id, conversation_id, uploader_user_id, filename, mime_type,
@@ -1184,21 +1204,22 @@ class InMemoryState:
                     for a in self.attachments.values()
                 ],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """INSERT INTO notification_tones
                    (tone_id, user_id, file_name, mime_type, size_bytes, duration_ms, sha256, storage_key, created_at_ms)
                    VALUES (:tone_id, :user_id, :file_name, :mime_type, :size_bytes, :duration_ms,
                            :sha256, :storage_key, :created_at_ms)""",
                 [asdict(tone) for tone in self.notification_tones.values()],
             )
-            conn.executemany(
+            replace_snapshot_rows(
+                conn,
                 """INSERT INTO message_send_receipts
                    (user_id, request_id, conversation_id, message_id, fingerprint)
                    VALUES (:user_id, :request_id, :conversation_id, :message_id, :fingerprint)""",
                 [asdict(row) for row in self.message_send_receipts.values()],
             )
-            conn.execute("DELETE FROM avatar_blobs")
-            conn.executemany("INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
+            replace_snapshot_rows(conn, "INSERT INTO avatar_blobs (photo_id, user_id, conversation_id, content_b64) VALUES (?, ?, ?, ?)",
                              [(p.photo_id, p.user_id, p.conversation_id, p.content_b64) for p in self.avatar_blobs.values()])
 
     def _load_sqlite_state(self) -> None:
