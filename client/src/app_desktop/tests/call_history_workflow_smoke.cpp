@@ -1,10 +1,15 @@
 #include "app_desktop/tests/call_history_workflow_smoke.h"
+#include "app_desktop/contacts/contact_presence_controller.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
 #include <QGraphicsOpacityEffect>
 #include <QLabel>
 #include <QListWidget>
@@ -46,6 +51,91 @@ QDialog* confirmation() {
     return nullptr;
 }
 
+void verify_new_call_picker(QDialog* history, const QString& output) {
+    QFile input(QDir(output).filePath("call-picker-input.json"));
+    if (!input.exists()) {
+        return;
+    }
+    require(input.open(QIODevice::ReadOnly), "Owned New Call input could not be read");
+    const auto config = QJsonDocument::fromJson(input.readAll()).object();
+    auto* start = history->findChild<QPushButton*>("callsStartNew");
+    require(start, "Actual Start New Call control missing");
+    start->click();
+    QPointer<QDialog> picker;
+    for (auto* widget : QApplication::allWidgets()) {
+        if (widget->objectName() == "newCallModal" && widget->isVisible()) {
+            picker = qobject_cast<QDialog*>(widget);
+            break;
+        }
+    }
+    auto* list = picker ? picker->findChild<QListWidget*>("newCallPeers") : nullptr;
+    auto* search = picker ? picker->findChild<QLineEdit*>("newCallSearch") : nullptr;
+    require(list && search, "Actual New Call picker controls missing");
+    const auto row = [&](const QString& id) -> QListWidgetItem* {
+        for (int index = 0; index < list->count(); ++index) {
+            if (list->item(index)->data(Qt::UserRole).toString() == id) {
+                return list->item(index);
+            }
+        }
+        return nullptr;
+    };
+    const auto bob = config["bob"].toString();
+    const auto carol = config["carol"].toString();
+    const auto dana = config["dana"].toString();
+    require(wait_for([&] {
+        return row(bob) && row(carol) && row(dana) && row(bob)->text().contains("minutes ago") &&
+            row(carol)->text().contains("hours ago") && row(dana)->text().endsWith("last seen within a week");
+    }), "New Call lacks actual precise/private contact Presence");
+    require(list->item(0) == row(carol) && list->item(1) == row(dana) && list->item(2) == row(bob),
+            "New Call is not in source-default alphabetical order");
+    require(row(bob)->data(Qt::UserRole + 1).toString() == "Zulu Bob" &&
+            row(dana)->data(contact_presence_sort_role).toLongLong() == 0 &&
+            !row(dana)->data(Qt::UserRole + 2).toBool(),
+            "New Call corrupted display name or hidden Presence precision");
+    QElapsedTimer settled;
+    settled.start();
+    require(wait_for([&] { return settled.elapsed() >= 240; }), "New Call initial frame did not settle");
+    require(picker->grab().save(QDir(output).filePath("calls-picker-presence.png")), "New Call frame failed");
+    search->setText("Zulu");
+    require(!row(bob)->isHidden() && row(carol)->isHidden() && row(dana)->isHidden(),
+            "New Call name filter failed");
+    const auto point = QPoint(list->viewport()->width() - 28, list->visualItemRect(row(bob)).center().y());
+    const auto global = list->viewport()->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, point, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, point, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(list->viewport(), &press);
+    QApplication::sendEvent(list->viewport(), &release);
+    require(row(bob)->isSelected() && row(bob)->data(Qt::UserRole + 11).toBool(),
+            "Actual New Call video action did not preserve peer selection");
+    ContactPresenceController* presence = nullptr;
+    for (auto* object : list->children()) {
+        if (auto* candidate = dynamic_cast<ContactPresenceController*>(object)) {
+            presence = candidate;
+            break;
+        }
+    }
+    require(presence, "New Call did not reuse existing scoped Presence controller");
+    // Visible placeholder only, to observe completion of another actual server request.
+    row(bob)->setText("Zulu Bob\npending refresh");
+    presence->request_refresh();
+    require(wait_for([&] { return row(bob)->text().contains("minutes ago"); }), "New Call actual refresh lost");
+    require(row(bob)->isSelected() && row(bob)->data(Qt::UserRole + 11).toBool() &&
+            row(bob)->data(Qt::UserRole).toString() == bob && !row(bob)->isHidden() &&
+            row(carol)->isHidden() && row(dana)->isHidden() && search->text() == "Zulu",
+            "Presence refresh changed peer/video selection, order or active filter");
+    bool chip = false;
+    for (auto* button : picker->findChildren<QAbstractButton*>()) {
+        chip = chip || button->property("peerUserId").toString() == bob;
+    }
+    require(chip, "Presence refresh discarded the selected peer chip");
+    settled.restart();
+    require(wait_for([&] { return settled.elapsed() >= 240; }), "New Call selected frame did not settle");
+    require(picker->grab().save(QDir(output).filePath("calls-picker-selected-video.png")), "New Call selected frame failed");
+    picker->reject();
+    require(!picker || !picker->isVisible(), "New Call Cancel did not close picker");
+    require(history->isVisible(), "New Call Cancel closed original Calls history");
+}
+
 } // namespace
 
 void verify_call_history_workflow(const CallHistoryWorkflowActions& actions) {
@@ -57,6 +147,7 @@ void verify_call_history_workflow(const CallHistoryWorkflowActions& actions) {
     auto* retry = page ? page->findChild<QPushButton*>("callsLoadMore") : nullptr;
     require(list && retry && wait_for([list] { return list->count() == 11; }),
             "Calls did not merge the group across automatically loaded pages");
+    verify_new_call_picker(page, actions.output);
     require(list->item(0)->text().contains("(110)"), "Calls did not display the full repeated-call count");
     require(!retry->isVisible(), "Successful history pagination added a Load More footer");
     auto* scroll = list->verticalScrollBar();

@@ -12173,7 +12173,19 @@ private:
         auto* title=new NativeSettingsTitle("New Call"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
         auto* searchWrap=new NativeMemberSearch([this](const QString& id,const QString& name) { return avatar_pixmap_for(str(id),name,32); },dialog); searchWrap->setObjectName("newCallSearchWrap"); auto* search=searchWrap->searchField(); search->setObjectName("newCallSearch"); root->addWidget(searchWrap);
         auto* link=new NativeCallStartButton("Create Call Link"); link->setObjectName("newCallCreateLink"); root->addWidget(link);
-        auto* list=new NativeConversationList(); list->setObjectName("newCallPeers"); list->setProperty("nativeCallPicker",true); list->setPeerListStyle(false); list->setSelectionMode(QAbstractItemView::MultiSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); list->setStatus("Loading..."); root->addWidget(list,1); searchWrap->bind(list);
+        auto* list = new NativeConversationList();
+        list->setObjectName("newCallPeers");
+        list->setProperty("nativeCallPicker", true);
+        list->setProperty("sortOnline", false);
+        list->setPeerListStyle(false);
+        list->setSelectionMode(QAbstractItemView::MultiSelection);
+        list->setItemDelegate(new ContactsDelegate(list));
+        list->setMouseTracking(true);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setStatus("Loading...");
+        root->addWidget(list, 1);
+        searchWrap->bind(list);
         auto* note=new QLabel(); note->setObjectName("newCallError"); note->setWordWrap(true); note->setTextFormat(Qt::PlainText); note->setContentsMargins(24,8,24,8); note->hide(); root->addWidget(note);
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->setSpacing(0); actions->addStretch(); auto* close=new NativeBoxButton("Close"); auto* create=new NativeBoxButton("Create"); create->setObjectName("newCallSubmit");
         for(auto* action:{close,create}) { action->setProperty("nativeCallFooter",true); action->setAutoDefault(false); action->setFixedHeight(34); actions->addWidget(action); } root->addLayout(actions);
@@ -12238,10 +12250,20 @@ private:
             });
         });
         present_dialog(dialog); refresh_calls_dialog_palette(dialog); search->setFocus();
+        auto* presence = new desktop_ui::ContactPresenceController(
+            list, [this] { return contact_update_context(); }, picker_valid,
+            [list, query = QPointer<QLineEdit>(search)] {
+                list->sortItems(Qt::AscendingOrder);
+                if (query) {
+                    QMetaObject::invokeMethod(query, "textChanged", Qt::DirectConnection, Q_ARG(QString, query->text()));
+                }
+            });
         if(!owner) { list->setStatus("Connect to load contacts."); create->setEnabled(false); return; }
-        std::thread([this,guard=QPointer<DesktopWindow>(this),page=QPointer<QDialog>(dialog),list=QPointer<NativeConversationList>(list),owner,generation,picker_valid] {
+        std::thread([this, guard = QPointer<DesktopWindow>(this), page = QPointer<QDialog>(dialog),
+                     list = QPointer<NativeConversationList>(list), owner, generation, picker_valid,
+                     presence = QPointer<desktop_ui::ContactPresenceController>(presence)] {
             const auto result=owner->list_contacts();
-            QMetaObject::invokeMethod(qApp,[this,guard,page,list,owner,generation,picker_valid,result] {
+            QMetaObject::invokeMethod(qApp,[this,guard,page,list,owner,generation,picker_valid,presence,result] {
                 if (!guard || !picker_valid() || !page || !list || owner != client_
                     || generation != session_generation_ || shutting_down_) {
                     return;
@@ -12251,8 +12273,20 @@ private:
                 for(const auto& contact:result.contacts) {
                     if(contact.user_id==store_.current_user_id()) continue;
                     const auto id=qstr(contact.user_id),name=qstr(contact.display_name.empty() ? contact.user_id : contact.display_name); sender_names_[id]=name;
-                    auto* item=new QListWidgetItem(QIcon(avatar_pixmap_for(contact.user_id,name,42)),name+"\n"+(contact.online ? "online" : "last seen recently"),list);
-                    item->setData(Qt::UserRole,id); item->setData(Qt::UserRole+1,id); item->setData(Qt::UserRole+2,contact.online); item->setData(Qt::UserRole+3,true); item->setSizeHint(QSize(0,52));
+                    const auto status = contact.online ? QStringLiteral("online")
+                        : desktop_ui::is_preview_backend(*owner) ? QStringLiteral("last seen recently")
+                                                                 : QStringLiteral("last seen unavailable");
+                    auto* item = new ContactListItem(QIcon(avatar_pixmap_for(contact.user_id, name, 42)),
+                                                     name + '\n' + status, list);
+                    item->setData(Qt::UserRole, id);
+                    item->setData(Qt::UserRole + 1, name);
+                    item->setData(Qt::UserRole + 2, contact.online);
+                    item->setData(Qt::UserRole + 3, true);
+                    item->setSizeHint(QSize(0, 52));
+                }
+                list->sortItems(Qt::AscendingOrder);
+                if (presence) {
+                    presence->request_refresh();
                 }
                 list->setStatus(list->count() ? QString() : QString("No contacts found"));
                 if(auto* query=page->findChild<QLineEdit*>("newCallSearch")) QMetaObject::invokeMethod(query,"textChanged",Qt::DirectConnection,Q_ARG(QString,query->text()));
