@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -53,6 +54,29 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         "--device", "saved-groups-desktop", "--conversation", manifest["conversation_id"],
         "--cache-file", "", "--smoke-save-dir", str(evidence),
     ]
+    stopped = threading.Event()
+    failures = []
+
+    def send_live_note() -> None:
+        try:
+            ready = evidence / "saved-live-refresh-ready.txt"
+            deadline = time.monotonic() + 120
+            while not ready.exists() and not stopped.wait(0.025):
+                if time.monotonic() >= deadline:
+                    raise AssertionError("Actual desktop never requested the live Saved mutation")
+            if stopped.is_set():
+                return
+            with Peer(endpoint) as writer:
+                writer.login("carol")
+                message = scenario.send(writer, manifest["conversation_id"], "Live note while browsing older Saved history")
+            temporary = evidence / "saved-live-refresh-receipt.tmp"
+            temporary.write_text(json.dumps(message), encoding="utf-8")
+            temporary.replace(evidence / "saved-live-refresh-receipt.json")
+        except (AssertionError, OSError, ValueError) as error:
+            failures.append(type(error).__name__ + ": " + str(error))
+
+    writer_thread = threading.Thread(target=send_live_note, name="owned-saved-live-writer")
+    writer_thread.start()
     try:
         result = subprocess.run(
             command, cwd=ROOT, env=environment, capture_output=True, text=True,
@@ -65,17 +89,27 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         )
         (evidence / "desktop-timeout.log").write_text(output, encoding="utf-8")
         raise
+    finally:
+        stopped.set()
+        writer_thread.join(6)
+        (evidence / "live-writer-errors.json").write_text(json.dumps(failures), encoding="utf-8")
+        assert not writer_thread.is_alive(), "Owned Saved writer did not finish"
     (evidence / "desktop.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+    assert not failures, failures
     assert result.returncode == 0, (result.stdout + result.stderr)[-6000:]
     version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout + result.stderr)
     assert version and version.groups() == (args.expected_qt_version, args.expected_qt_version)
     assert "Actual native Saved groups list/bubbles/paging/back/source/sync isolation/context passed" in result.stdout
     frames = sorted(path.name for path in evidence.glob("*.png"))
-    assert "saved-groups-info.png" in frames and "saved-group-hidden_author.png" in frames
+    assert all(name in frames for name in (
+        "saved-groups-info.png", "saved-group-hidden_author.png", "saved-group-live-range.png",
+    ))
     (evidence / "native-verification.json").write_text(json.dumps({
         "binary_sha256": hashlib.sha256(args.binary.read_bytes()).hexdigest(),
         "theme": args.theme, "platform": args.platform, "storage": args.storage,
         "groups": len(manifest["groups"]), "notes_messages": len(notes["message_ids"]),
+        "live_note_message_id": json.loads((evidence / "saved-live-refresh-receipt.json").read_text())["message_id"],
+        "live_refresh_range_and_viewport": True,
         "frames": frames, "return_code": result.returncode,
         "boundary": "Actual Qt window and real Python TCP service; independently retained message IDs. Read/navigation only, remaining Saved actions are not accepted here.",
     }, indent=2) + "\n", encoding="utf-8")

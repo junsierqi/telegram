@@ -4,6 +4,7 @@
 
 #include <QObject>
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -45,20 +46,25 @@ public:
     [[nodiscard]] const std::string& history_error() const { return history_error_; }
 
 private:
-    enum class Request { None, Refresh, More };
+    enum class Request { None, Refresh, RefreshMore, More };
     void clear();
+    void clear_refresh();
     bool update_context();
     void pump();
     void accept_groups(backend::SavedMessageGroupsResult result, const std::string& before);
-    void accept_history(backend::SavedMessageGroupHistoryResult result, const std::string& before);
+    void accept_history(backend::SavedMessageGroupHistoryResult result, const std::string& before,
+                        bool refreshing);
 
     Context context_;
     std::function<void()> changed_;
     SavedGroupsContext owner_;
     backend::SavedMessageGroupsResult groups_;
     backend::SavedMessageGroupHistoryResult history_;
+    backend::SavedMessageGroupHistoryResult refreshing_history_;
     std::set<std::string> group_cursors_;
     std::set<std::string> history_cursors_;
+    std::set<std::string> refresh_cursors_;
+    std::size_t refresh_target_ = 0;
     std::string selected_;
     std::string groups_error_;
     std::string history_error_;

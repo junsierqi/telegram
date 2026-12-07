@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <fstream>
@@ -332,6 +333,139 @@ void exercise() {
             && view.groups_error() == "not_authenticated", "Missing account left indefinite loading state");
 }
 
+void exercise_loaded_range() {
+    auto provider = std::make_shared<DelayedBackend>();
+    desktop::SavedGroupsContext context{provider, "alice", "range-account", 1};
+    desktop::SavedGroupsController view(nullptr, [&] { return context; }, [] {});
+    const auto ids = [](int first, int last, int omit = 0) {
+        std::vector<std::string> result;
+        for (int index = first; index <= last; ++index) {
+            if (index != omit) {
+                result.push_back("range-" + std::to_string(index));
+            }
+        }
+        return result;
+    };
+    const auto page = [&](int first, int last, bool more, int total, int version, int omit = 0) {
+        provider->set_history("notes", ids(first, last, omit),
+                              more ? "range-" + std::to_string(first) : std::string{}, version);
+        std::lock_guard lock(provider->mutex);
+        provider->history.group.message_count = total;
+    };
+    const auto entered = [&](int number) { wait([&] { return provider->calls == number; }); };
+    const auto finish = [&](int number) {
+        provider->release(number);
+        wait([&] { return provider->finished >= number && !view.history_loading() && !view.groups_loading(); });
+    };
+    provider->set_groups({"notes"});
+    view.open();
+    entered(1);
+    finish(1);
+    page(51, 100, true, 100, 1);
+    view.select_group("notes");
+    entered(2);
+    finish(2);
+    page(1, 50, false, 100, 1);
+    view.load_older();
+    entered(3);
+    finish(3);
+    require(view.history().conversation.messages.size() == 100, "Range fixture did not load older page");
+
+    page(52, 101, true, 101, 2);
+    view.refresh_history();
+    entered(4);
+    page(2, 51, true, 101, 2);
+    provider->release(4);
+    wait([&] { return provider->calls >= 5 || view.history().conversation.version == 2; });
+    require(view.history_loading() && view.history().conversation.messages.size() == 100
+            && view.history().conversation.messages.front().message_id == "range-1",
+            "Head refresh discarded loaded older range instead of staging coherent pages");
+    entered(5);
+    page(1, 1, false, 101, 2);
+    provider->release(5);
+    entered(6);
+    finish(6);
+    require(view.history().conversation.messages.size() == 101
+            && view.history().conversation.messages.front().message_id == "range-1"
+            && view.history().conversation.messages.back().message_id == "range-101"
+            && !view.history().conversation.has_more, "Coherent refresh lost retained range or new head");
+
+    page(52, 101, true, 100, 3);
+    view.refresh_history();
+    entered(7);
+    {
+        std::lock_guard lock(provider->mutex);
+        provider->history = {};
+        provider->history.error_code = "timeout";
+    }
+    provider->release(7);
+    entered(8);
+    finish(8);
+    require(view.history().conversation.messages.size() == 101 && view.history_error() == "timeout",
+            "Partial refresh failure replaced coherent history");
+    page(52, 101, true, 100, 3);
+    view.refresh_history();
+    entered(9);
+    page(1, 51, false, 100, 3, 10);
+    provider->release(9);
+    entered(10);
+    finish(10);
+    require(view.history_error().empty() && view.history().conversation.messages.size() == 100
+            && std::none_of(view.history().conversation.messages.begin(), view.history().conversation.messages.end(),
+                [](const auto& message) { return message.message_id == "range-10"; }),
+            "Retry retained stale deleted message or failed to restore range");
+    page(52, 101, true, 100, 4);
+    view.refresh_history();
+    entered(11);
+    page(1, 51, false, 100, 5, 10);
+    provider->release(11);
+    entered(12);
+    page(52, 101, true, 100, 5);
+    provider->release(12);
+    entered(13);
+    require(view.history().conversation.version == 3,
+            "Mixed-version staged history replaced the coherent display");
+    page(1, 51, false, 100, 5, 10);
+    provider->release(13);
+    entered(14);
+    finish(14);
+    require(view.history().conversation.version == 5 && view.history().conversation.messages.size() == 100,
+            "Changed staged revision did not restart from an authoritative head");
+
+    page(52, 101, true, 100, 6);
+    view.refresh_history();
+    entered(15);
+    page(1, 51, true, 100, 6, 10);
+    {
+        std::lock_guard lock(provider->mutex);
+        provider->history.conversation.next_before_message_id = "range-52";
+    }
+    provider->release(15);
+    entered(16);
+    finish(16);
+    require(view.history_error() == "invalid_response" && view.history().conversation.version == 5,
+            "Staged cursor loop replaced coherent history");
+
+    page(52, 101, true, 100, 7);
+    view.refresh_history();
+    entered(17);
+    page(1, 51, false, 100, 7, 10);
+    provider->release(17);
+    entered(18);
+    context.scope = "replacement-account";
+    ++context.generation;
+    provider->set_groups({"replacement"});
+    view.synchronize();
+    require(!view.history().ok && view.selected_group_id().empty(), "Context switch retained staged account history");
+    provider->release(18);
+    entered(19);
+    finish(19);
+    require(!view.history().ok && view.groups().groups.front().group_id == "replacement",
+            "Old staged page escaped its account generation");
+    view.close();
+    std::cout << "Saved loaded-range staging/head/removal/retry/version/cursor/context passed\n";
+}
+
 void actual_service(char** argv) {
     namespace transport = telegram_like::client::transport;
     std::ifstream stream(argv[5]);
@@ -402,6 +536,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         exercise();
+        exercise_loaded_range();
         std::cout << "Saved groups single-flight/selection/scope/paging/revision/retry/close/destruction fixtures passed\n";
         return 0;
     } catch (const std::exception& error) {

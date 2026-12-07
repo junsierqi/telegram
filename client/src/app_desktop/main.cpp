@@ -15757,6 +15757,14 @@ private:
             && peer->participant_user_ids == std::vector<std::string>{store_.current_user_id()};
     }
 
+    std::pair<std::size_t, std::string> saved_groups_head_state() const {
+        const auto* peer = store_.selected_conversation();
+        if (!peer) {
+            return {};
+        }
+        return {peer->messages.size(), peer->messages.empty() ? std::string{} : peer->messages.back().message_id};
+    }
+
     std::map<std::string, std::string> saved_groups_peer_state() const {
         std::map<std::string, std::string> result;
         for (const auto& peer : store_.conversation_view()) {
@@ -15829,6 +15837,7 @@ private:
         saved_groups_route_context_ = saved_groups_context();
         saved_groups_conversation_ = store_.selected_conversation_id();
         saved_groups_version_ = store_.selected_conversation()->sync_version;
+        saved_groups_head_ = saved_groups_head_state();
         saved_groups_peers_ = saved_groups_peer_state();
         saved_groups_info_open_ = true;
         details_stack_->setCurrentWidget(saved_groups_panel_);
@@ -15851,8 +15860,10 @@ private:
         saved_groups_->synchronize();
         const auto version = store_.selected_conversation()->sync_version;
         auto peers = saved_groups_peer_state();
-        if (version != saved_groups_version_ || peers != saved_groups_peers_) {
+        const auto head = saved_groups_head_state();
+        if (version != saved_groups_version_ || peers != saved_groups_peers_ || head != saved_groups_head_) {
             saved_groups_version_ = version;
+            saved_groups_head_ = head;
             saved_groups_peers_ = std::move(peers);
             saved_groups_->refresh_groups();
         }
@@ -63019,6 +63030,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     desktop_ui::SavedGroupsContext saved_groups_route_context_;
     std::string saved_groups_conversation_;
     std::map<std::string, std::string> saved_groups_peers_;
+    std::pair<std::size_t, std::string> saved_groups_head_;
     int saved_groups_version_ = -1;
     bool saved_groups_info_open_ = false;
     bool saved_groups_rendering_ = false;

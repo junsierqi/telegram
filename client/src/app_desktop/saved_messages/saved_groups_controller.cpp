@@ -13,11 +13,18 @@ SavedGroupsController::SavedGroupsController(QObject* parent, Context context,
     : QObject(parent), context_(std::move(context)), changed_(std::move(changed)) {
 }
 
+void SavedGroupsController::clear_refresh() {
+    refreshing_history_ = {};
+    refresh_cursors_.clear();
+    refresh_target_ = 0;
+}
+
 void SavedGroupsController::clear() {
     ++groups_epoch_;
     ++history_epoch_;
     groups_ = {};
     history_ = {};
+    clear_refresh();
     group_cursors_.clear();
     history_cursors_.clear();
     selected_.clear();
@@ -109,6 +116,7 @@ void SavedGroupsController::select_group(const std::string& group_id) {
     ++history_epoch_;
     selected_ = group_id;
     history_ = {};
+    clear_refresh();
     history_cursors_.clear();
     history_error_.clear();
     history_request_ = selected_.empty() ? Request::None : Request::Refresh;
@@ -125,6 +133,7 @@ void SavedGroupsController::refresh_history() {
         return;
     }
     ++history_epoch_;
+    clear_refresh();
     history_request_ = Request::Refresh;
     history_error_.clear();
     pump();
@@ -168,6 +177,7 @@ void SavedGroupsController::accept_groups(backend::SavedMessageGroupsResult resu
         if (!selected_.empty()) {
             // Absence from the first page is not proof that a selected group was removed.
             ++history_epoch_;
+            clear_refresh();
             history_request_ = Request::Refresh;
         }
     } else {
@@ -189,10 +199,13 @@ void SavedGroupsController::accept_groups(backend::SavedMessageGroupsResult resu
 }
 
 void SavedGroupsController::accept_history(backend::SavedMessageGroupHistoryResult result,
-                                           const std::string& before) {
+                                           const std::string& before, bool refreshing) {
     if (!result.ok) {
         history_error_ = result.error_code.empty() ? "request_failed" : result.error_code;
-        if (before.empty() || result.error_code == "unknown_message") {
+        clear_refresh();
+        if (result.error_code == "unknown_message" || result.error_code == "invalid_session"
+                || result.error_code == "session_actor_mismatch"
+                || result.error_code == "conversation_access_denied") {
             history_ = {};
             history_cursors_.clear();
         }
@@ -204,26 +217,45 @@ void SavedGroupsController::accept_history(backend::SavedMessageGroupHistoryResu
             || (!groups_.conversation_id.empty() && conversation.conversation_id != groups_.conversation_id)) {
         history_error_ = "invalid_response";
         history_ = {};
+        clear_refresh();
         return;
     }
-    if (!before.empty() && conversation.version != history_.conversation.version) {
+    auto& target = refreshing ? refreshing_history_ : history_;
+    auto& cursors = refreshing ? refresh_cursors_ : history_cursors_;
+    if (!before.empty() && conversation.version != target.conversation.version) {
         ++history_epoch_;
+        clear_refresh();
         history_request_ = Request::Refresh;
         return;
     }
     if (conversation.has_more && (conversation.messages.empty()
             || conversation.next_before_message_id.empty()
             || conversation.next_before_message_id == before
-            || (!before.empty() && history_cursors_.contains(conversation.next_before_message_id)))) {
+            || (!before.empty() && cursors.contains(conversation.next_before_message_id)))) {
         history_error_ = "invalid_response";
+        clear_refresh();
         return;
     }
     if (before.empty()) {
-        history_ = std::move(result);
-        history_cursors_.clear();
+        clear_refresh();
+        refresh_target_ = conversation.messages.size();
+        if (history_.ok && history_.group.message_count > 0 && result.group.message_count > 0) {
+            const auto total = static_cast<std::size_t>(result.group.message_count);
+            const auto previous_total = static_cast<std::size_t>(history_.group.message_count);
+            const auto added = total > previous_total ? total - previous_total : 0;
+            refresh_target_ = std::max(refresh_target_,
+                std::min(total, history_.conversation.messages.size() + added));
+        }
+        target = std::move(result);
+        cursors.clear();
     } else {
+        if (refreshing && result.group.message_count != target.group.message_count) {
+            history_error_ = "invalid_response";
+            clear_refresh();
+            return;
+        }
         std::set<std::string> ids;
-        for (const auto& message : history_.conversation.messages) {
+        for (const auto& message : target.conversation.messages) {
             ids.insert(message.message_id);
         }
         std::vector<backend::SyncedMessage> messages;
@@ -232,17 +264,31 @@ void SavedGroupsController::accept_history(backend::SavedMessageGroupHistoryResu
                 messages.push_back(std::move(message));
             }
         }
-        auto& existing = history_.conversation.messages;
+        if (refreshing && messages.empty()) {
+            history_error_ = "invalid_response";
+            clear_refresh();
+            return;
+        }
+        auto& existing = target.conversation.messages;
         messages.insert(messages.end(), existing.begin(), existing.end());
         existing = std::move(messages);
-        history_.conversation.has_more = conversation.has_more;
-        history_.conversation.next_before_message_id = conversation.next_before_message_id;
-        history_.group = std::move(result.group);
+        target.conversation.has_more = conversation.has_more;
+        target.conversation.next_before_message_id = conversation.next_before_message_id;
+        target.group = std::move(result.group);
     }
-    if (history_.conversation.has_more) {
-        history_cursors_.insert(history_.conversation.next_before_message_id);
+    if (target.conversation.has_more) {
+        cursors.insert(target.conversation.next_before_message_id);
     }
     history_error_.clear();
+    if (refreshing) {
+        if (target.conversation.has_more && target.conversation.messages.size() < refresh_target_) {
+            history_request_ = Request::RefreshMore;
+        } else {
+            history_ = std::move(refreshing_history_);
+            history_cursors_ = std::move(refresh_cursors_);
+            clear_refresh();
+        }
+    }
 }
 
 void SavedGroupsController::pump() {
@@ -262,13 +308,15 @@ void SavedGroupsController::pump() {
     const auto request = history ? history_request_ : groups_request_;
     const auto epoch = history ? history_epoch_ : groups_epoch_;
     const auto before = request == Request::Refresh ? std::string{}
+        : request == Request::RefreshMore ? refreshing_history_.conversation.next_before_message_id
         : history ? history_.conversation.next_before_message_id : groups_.next_before;
+    const bool refreshing = request == Request::Refresh || request == Request::RefreshMore;
     const auto group_id = selected_;
     const auto owner = owner_;
     (history ? history_request_ : groups_request_) = Request::None;
     pending_ = true;
     pending_history_ = history;
-    std::thread([guard = QPointer<SavedGroupsController>(this), owner, history, epoch, before, group_id] {
+    std::thread([guard = QPointer<SavedGroupsController>(this), owner, history, epoch, before, group_id, refreshing] {
         backend::SavedMessageGroupsResult groups_result;
         backend::SavedMessageGroupHistoryResult history_result;
         try {
@@ -282,7 +330,7 @@ void SavedGroupsController::pump() {
             history_result.error_code = "request_failed";
         }
         QMetaObject::invokeMethod(QCoreApplication::instance(),
-            [guard, owner, history, epoch, before, group_id,
+            [guard, owner, history, epoch, before, group_id, refreshing,
              groups_result = std::move(groups_result), history_result = std::move(history_result)]() mutable {
                 if (!guard) {
                     return;
@@ -294,7 +342,7 @@ void SavedGroupsController::pump() {
                 }
                 if (guard->open_ && guard->owner_ == owner) {
                     if (history && epoch == guard->history_epoch_ && group_id == guard->selected_) {
-                        guard->accept_history(std::move(history_result), before);
+                        guard->accept_history(std::move(history_result), before, refreshing);
                     } else if (!history && epoch == guard->groups_epoch_) {
                         guard->accept_groups(std::move(groups_result), before);
                     }

@@ -77,7 +77,7 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     require(rows->count() == groups.size(), "Actual Saved info rows differ from real service");
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-groups-info.png")),
             "Saved native Info frame failed");
-    const auto regular_cursors = actions.sync_cursors();
+    auto regular_cursors = actions.sync_cursors();
     QString available_source_group;
     int history_pages = 0;
     for (const auto& value : groups) {
@@ -124,6 +124,58 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
         }
         require(displayed == wanted, "Actual bubble model lost or mixed Saved group messages");
         if (group["kind"].toString() == "notes") {
+            const auto oldest = actions.controller->history().conversation.messages.front().message_id;
+            history->messages()->verticalScrollBar()->setValue(0);
+            QString visible_anchor;
+            int anchor_top = 0;
+            for (int row = 0; row < model->rowCount(); ++row) {
+                const auto index = model->index(row, 0);
+                const auto message = index.data(BubbleMessageModel::MessageIdRole).toString();
+                const auto rectangle = history->messages()->visualRect(index);
+                if (!message.isEmpty() && rectangle.intersects(history->messages()->viewport()->rect())) {
+                    visible_anchor = message;
+                    anchor_top = rectangle.top();
+                    break;
+                }
+            }
+            require(!visible_anchor.isEmpty(), "Native older Saved viewport has no anchor message");
+            QFile ready(QDir(actions.evidence).filePath("saved-live-refresh-ready.txt"));
+            require(ready.open(QIODevice::WriteOnly), "Could not signal owned live Saved fixture");
+            ready.write("ready\n");
+            ready.close();
+            const auto receipt_path = QDir(actions.evidence).filePath("saved-live-refresh-receipt.json");
+            wait([&] { return QFile::exists(receipt_path); });
+            QFile receipt(receipt_path);
+            require(receipt.open(QIODevice::ReadOnly), "Actual remote Saved receipt unavailable");
+            const auto sent = QJsonDocument::fromJson(receipt.readAll()).object();
+            const auto new_id = sent["message_id"].toString();
+            require(!new_id.isEmpty(), "Actual remote Saved mutation failed");
+            wanted.insert(new_id);
+            wait([&] {
+                std::set<QString> current;
+                for (int row = 0; row < model->rowCount(); ++row) {
+                    const auto message = model->index(row, 0).data(BubbleMessageModel::MessageIdRole).toString();
+                    if (!message.isEmpty()) {
+                        current.insert(message);
+                    }
+                }
+                return !actions.controller->history_loading() && current == wanted;
+            });
+            require(actions.controller->history().conversation.messages.front().message_id == oldest,
+                    "Real Saved push dropped previously loaded older range");
+            bool anchor_retained = false;
+            for (int row = 0; row < model->rowCount(); ++row) {
+                const auto index = model->index(row, 0);
+                if (index.data(BubbleMessageModel::MessageIdRole).toString() == visible_anchor) {
+                    anchor_retained = std::abs(history->messages()->visualRect(index).top() - anchor_top) <= 2;
+                    break;
+                }
+            }
+            require(anchor_retained, "Live Saved refresh moved the visible older-message anchor");
+            // The real push advances ordinary sync; grouped reads preserve its new cursor.
+            regular_cursors = actions.sync_cursors();
+            require(capture(actions.host, QDir(actions.evidence).filePath("saved-group-live-range.png")),
+                    "Actual live Saved range frame failed");
             const auto background = history->messages()->palette().color(QPalette::Base);
             actions.toggle_theme();
             wait([&] { return history->messages()->palette().color(QPalette::Base) != background; });
