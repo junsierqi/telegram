@@ -2997,22 +2997,23 @@ class ChatService:
 
     @contextmanager
     def _save_invite_changes(self, conversation: ConversationRecord, *, membership_changed: bool = False):
-        members = list(conversation.participant_user_ids)
-        links = dict(conversation.invite_links)
-        pending = dict(conversation.join_requests)
-        try:
-            yield
-            if membership_changed:
-                self._save_conversation_change(conversation)
-            else:
-                self._state.save_runtime_state()
-        except Exception as exc:
-            conversation.participant_user_ids = members
-            conversation.invite_links = links
-            conversation.join_requests = pending
-            if isinstance(exc, ServiceError):
-                raise
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the invitation change. Try again.") from None
+        with self._state.persistence_guard():
+            members = list(conversation.participant_user_ids)
+            links = dict(conversation.invite_links)
+            pending = dict(conversation.join_requests)
+            try:
+                yield
+                if membership_changed:
+                    self._save_conversation_change(conversation)
+                else:
+                    self._state.save_runtime_state()
+            except Exception as exc:
+                conversation.participant_user_ids = members
+                conversation.invite_links = links
+                conversation.join_requests = pending
+                if isinstance(exc, ServiceError):
+                    raise
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the invitation change. Try again.") from None
 
     def create_invite_link(
         self, conversation_id: str, actor: str, approval_required: bool, expires_at_ms: int,

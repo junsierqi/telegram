@@ -392,30 +392,30 @@ class ServerApplication:
         )
         self._state_access = Condition()
         self._active_state_users = 0
-        self._waiting_account_removals = 0
-        self._removing_account = False
+        self._waiting_state_writers = 0
+        self._writing_state = False
 
     @contextmanager
     def _access_state(self, *, exclusive: bool = False):
-        # Competing requests and route registration wait for session revocation.
+        # Readers wait for permission changes to commit or roll back.
         # Ordinary requests and scheduled work can run concurrently.
         with self._state_access:
             if exclusive:
-                self._waiting_account_removals += 1
+                self._waiting_state_writers += 1
                 try:
-                    self._state_access.wait_for(lambda: not self._active_state_users and not self._removing_account)
+                    self._state_access.wait_for(lambda: not self._active_state_users and not self._writing_state)
                 finally:
-                    self._waiting_account_removals -= 1
-                self._removing_account = True
+                    self._waiting_state_writers -= 1
+                self._writing_state = True
             else:
-                self._state_access.wait_for(lambda: not self._waiting_account_removals and not self._removing_account)
+                self._state_access.wait_for(lambda: not self._waiting_state_writers and not self._writing_state)
                 self._active_state_users += 1
         try:
             yield
         finally:
             with self._state_access:
                 if exclusive:
-                    self._removing_account = False
+                    self._writing_state = False
                 else:
                     self._active_state_users -= 1
                 if not self._active_state_users:
@@ -454,6 +454,8 @@ class ServerApplication:
             with self._access_state(exclusive=message_type in (
                 MessageType.ACCOUNT_DELETE_REQUEST.value, MessageType.DEVICE_REVOKE_REQUEST.value,
                 MessageType.DEVICE_TRUST_UPDATE_REQUEST.value, MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
+                MessageType.INVITE_LINK_REDEEM_REQUEST.value, MessageType.JOIN_REQUEST_RESOLVE_REQUEST.value,
+                MessageType.CHANNEL_JOIN_REQUEST.value, MessageType.CONVERSATION_ADD_PARTICIPANT.value,
             )):
                 response = self._dispatch_inner(message)
         except Exception:
