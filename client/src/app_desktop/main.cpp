@@ -44,6 +44,7 @@
 #include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "app_desktop/tests/profile_stories_smoke.h"
+#include "app_desktop/tests/channel_creation_smoke.h"
 #include "app_desktop/tests/gif_runtime_smoke.h"
 #include "app_desktop/tests/scheduled_snapshot_smoke.h"
 #include "app_desktop/tests/recurring_schedule_smoke.h"
@@ -478,6 +479,7 @@ struct Args {
     bool ui_text_outbox_smoke = false;
     bool ui_contact_selection_smoke = false;
     bool ui_profile_stories_smoke = false;
+    bool ui_channel_creation_smoke = false;
     bool ui_gif_runtime_smoke = false;
     bool ui_scheduled_snapshot_smoke = false;
     bool ui_recurring_schedule_smoke = false;
@@ -3644,6 +3646,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-gif-runtime-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_gif_runtime_smoke = true;
+        } else if (arg == "--ui-channel-creation-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_channel_creation_smoke = true;
         } else if (arg == "--ui-profile-stories-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_profile_stories_smoke = true;
@@ -10235,6 +10240,8 @@ public:
                         run_scheduled_snapshot_workflow_smoke();
                     } else if (args_.ui_gif_runtime_smoke) {
                         run_gif_runtime_workflow_smoke();
+                    } else if (args_.ui_channel_creation_smoke) {
+                        run_channel_creation_workflow_smoke();
                     } else if (args_.ui_profile_stories_smoke) {
                         run_profile_stories_workflow_smoke();
                     } else if (args_.ui_contact_selection_smoke) {
@@ -13662,6 +13669,12 @@ private:
             return;
         }
         if (has_project_direct_chat_service()) {
+            static const QRegularExpression invite_link(
+                R"(\btelegram-like://join/iv1_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_/-]))");
+            const auto invitation = invite_link.match(qstr(message->text));
+            if (invitation.hasMatch()) add("Open Invite Link", "link", [this, link = invitation.captured(0)] {
+                show_project_invite_redeem(link);
+            });
             static const QRegularExpression businessLink(R"(\btelegram-like://business/([0-9a-f]{32})(?![0-9A-Za-z/]))");
             const auto link = businessLink.match(qstr(message->text));
             if (link.hasMatch()) add("Open Chat Link", "link", [this, id = str(link.captured(1))] {
@@ -21046,13 +21059,14 @@ protected:
         list();
     }
 
-    void show_project_invite_redeem() {
+    void show_project_invite_redeem(const QString& initial = {}) {
         if (!client_ || !client_->is_connected() || args_.backend_provider != "project"
             || desktop_ui::is_preview_backend(*client_)) return;
         const auto sheet = native_settings_sheet("Join by Invite Code", "projectInviteRedeemModal", 520);
         auto* page = sheet.dialog;
         auto* token = new QLineEdit();
         token->setObjectName("projectInviteCodeInput");
+        token->setText(initial);
         token->setPlaceholderText("Invite code");
         token->setAccessibleName("Invite code");
         auto* status = new QLabel();
@@ -21067,8 +21081,16 @@ protected:
         sheet.body->addWidget(join);
         sheet.body->addStretch();
         connect(join, &QPushButton::clicked, page, [this, page, token, status, join] {
-            const auto value = str(token->text().trimmed());
-            if (value.empty() || !client_ || !client_->is_connected()) return;
+            const auto entered = token->text().trimmed();
+            static const QRegularExpression invite_pattern("^(?:telegram-like://join/)?(iv1_[A-Za-z0-9_-]{32})$");
+            const auto matched = invite_pattern.match(entered);
+            if (!matched.hasMatch()) {
+                status->setText("Enter a valid invitation code or link for this service.");
+                token->setFocus();
+                return;
+            }
+            const auto value = str(matched.captured(1));
+            if (!client_ || !client_->is_connected()) return;
             token->setEnabled(false);
             join->setEnabled(false);
             status->setText("Checking invitation...");
@@ -21584,6 +21606,35 @@ protected:
                 if(!ownerValid()) { dlg->reject(); return; }
                 if (channel_mode) {
                     if (name->toPlainText().trimmed().isEmpty()) { nameField->showError("Enter a channel name"); status->hide(); name->setFocus(); return; }
+                    if (client_ && args_.backend_provider == "project"
+                        && !desktop_ui::is_preview_backend(*client_)) {
+                        if (!create->isEnabled()) return;
+                        const auto title = name->toPlainText().trimmed();
+                        const auto about = description->editor()->toPlainText().trimmed();
+                        const auto photo = avatar->property("selectedAvatarImage").value<QImage>();
+                        create->setEnabled(false);
+                        status->setText("Creating…");
+                        status->show();
+                        run_project_invite_task(dlg, [title = str(title), about = str(about), photo](auto& api) {
+                            if (photo.isNull()) return api.create_channel(title, about, {});
+                            const auto png = encode_conversation_photo(photo);
+                            if (png.isEmpty()) return backend::ConversationActionResult{
+                                false, {}, "invalid_attachment_payload", "Could not prepare the channel photo."};
+                            return api.create_channel_with_avatar(title, about, {}, png.toStdString());
+                        }, [this, dlg, title, about, create, status](const auto& result) {
+                            create->setEnabled(true);
+                            if (!result.ok) {
+                                status->setText(result.error_message.empty()
+                                    ? "Could not create the channel." : qstr(result.error_message));
+                                return;
+                            }
+                            apply_conversation_action(result);
+                            narrow_show_list_ = false;
+                            dlg->accept();
+                            show_channel_type_dialog(title, about, nullptr, {}, result.conversation.conversation_id);
+                        });
+                        return;
+                    }
                     show_channel_type_dialog(name->toPlainText().trimmed(), description->editor()->toPlainText().trimmed(), dlg,avatar->property("selectedAvatarImage").value<QImage>());
                     return;
                 }
@@ -21709,7 +21760,174 @@ protected:
             },false);
     }
 
-    void show_channel_type_dialog(const QString& title,const QString& description,QDialog* previous,const QImage& photo={}) {
+    void show_project_channel_members(const std::string& identifier) {
+        const auto* channel = loaded_info_conversation(identifier);
+        if (!channel || !project_channel_owned(*channel) || !client_->is_connected()) return;
+        auto* page = new QDialog(this);
+        page->setObjectName("channelMembersModal");
+        page->setAttribute(Qt::WA_DeleteOnClose);
+        page->setProperty("projectCreatedChannelId", qstr(identifier));
+        page->setProperty("projectInviteManagedPeer", qstr(identifier));
+        auto* layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        auto* header = new QWidget(page);
+        header->setFixedHeight(54);
+        auto* header_layout = new QHBoxLayout(header);
+        header_layout->setContentsMargins(24, 18, 24, 14);
+        header_layout->addWidget(new NativeSettingsTitle("Add Members"));
+        layout->addWidget(header);
+        auto* search = new NativeMemberSearch([this](const QString& id, const QString& name) {
+            return avatar_pixmap_for(str(id), name, 32);
+        }, page);
+        layout->addWidget(search);
+        auto* list = new NativeConversationList(page);
+        list->setObjectName("channelMemberSelection");
+        list->setPeerListStyle(true);
+        list->setItemDelegate(new ContactsDelegate(list));
+        list->setSelectionMode(QAbstractItemView::MultiSelection);
+        list->setFrameShape(QFrame::NoFrame);
+        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        list->setStyleSheet("QListWidget {border:none;background:transparent;} "
+            "QListWidget::item {padding:0;margin:0;border:none;}");
+        search->bind(list);
+        layout->addWidget(list, 1);
+        auto* status = new QLabel(page);
+        status->setObjectName("channelMembersStatus");
+        status->setTextFormat(Qt::PlainText);
+        status->setWordWrap(true);
+        status->setContentsMargins(24, 0, 24, 0);
+        layout->addWidget(status);
+        auto* footer = new QWidget(page);
+        footer->setFixedHeight(54);
+        auto* actions = new QHBoxLayout(footer);
+        actions->setContentsMargins(24, 10, 24, 10);
+        auto* skip = new QPushButton("Skip", footer);
+        skip->setObjectName("channelMembersSkip");
+        style_native_box_button(skip);
+        skip->setFixedHeight(34);
+        auto* add = new QPushButton("Add", footer);
+        add->setObjectName("channelMembersAdd");
+        style_native_box_button(add);
+        add->setFixedHeight(34);
+        actions->addStretch();
+        actions->addWidget(skip);
+        actions->addWidget(add);
+        layout->addWidget(footer);
+        const auto stopped = std::make_shared<std::atomic_bool>(false);
+        QObject::connect(page, &QDialog::finished, page, [stopped] { stopped->store(true); });
+        QObject::connect(skip, &QPushButton::clicked, page, &QDialog::accept);
+        QObject::connect(list, &QListWidget::itemSelectionChanged, page, [list, add] {
+            add->setEnabled(list->isEnabled() && !list->selectedItems().isEmpty());
+        });
+        QObject::connect(search->searchField(), &QLineEdit::textChanged, page, [list](const QString& value) {
+            for (int row = 0; row < list->count(); ++row) {
+                auto* item = list->item(row);
+                item->setHidden(!item->text().contains(value.trimmed(), Qt::CaseInsensitive));
+            }
+        });
+        auto* retry = new QPushButton("Retry", page);
+        retry->setObjectName("channelMembersRetry");
+        style_native_box_button(retry);
+        actions->insertWidget(0, retry);
+        retry->setFixedHeight(34);
+        retry->hide();
+        const auto load = [this, page, identifier, list, status, add, retry] {
+            list->setEnabled(false);
+            add->setEnabled(false);
+            status->clear();
+            list->setStatus("Loading…");
+            retry->hide();
+            run_project_invite_task(page, [](auto& api) { return api.list_contacts(); },
+                [this, identifier, list, status, retry](const auto& result) {
+                    list->setEnabled(true);
+                    if (!result.ok) {
+                        retry->show();
+                        list->setStatus("Could not load contacts");
+                        status->setText(qstr(result.error_message));
+                        return;
+                    }
+                    const auto* peer = loaded_info_conversation(identifier);
+                    if (!peer) return;
+                    list->clear();
+                    for (const auto& contact : result.contacts) {
+                        if (contact.user_id == store_.current_user_id()
+                            || std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(),
+                                contact.user_id) != peer->participant_user_ids.end()) continue;
+                        const auto name = qstr(contact.display_name.empty() ? contact.user_id : contact.display_name);
+                        auto* item = new QListWidgetItem(QIcon(avatar_pixmap_for(contact.user_id, name, 42)),
+                            name + "\n" + (contact.online ? QStringLiteral("online")
+                                : QStringLiteral("last seen recently")), list);
+                        item->setData(Qt::UserRole, qstr(contact.user_id));
+                        item->setData(Qt::UserRole + 1, qstr(contact.user_id));
+                        item->setData(Qt::UserRole + 2, contact.online);
+                        item->setData(Qt::UserRole + 3, true);
+                        item->setSizeHint(QSize(0, 52));
+                    }
+                    list->setStatus(list->count() ? QString() : QStringLiteral("No contacts found"));
+                });
+        };
+        QObject::connect(retry, &QPushButton::clicked, page, load);
+        QObject::connect(add, &QPushButton::clicked, page, [this, page, identifier, list, status, add, retry, stopped] {
+            if (!list->isEnabled() || list->selectedItems().isEmpty()) return;
+            std::vector<std::string> selected;
+            for (const auto* item : list->selectedItems()) selected.push_back(str(item->data(Qt::UserRole).toString()));
+            list->setEnabled(false);
+            add->setEnabled(false);
+            retry->setEnabled(false);
+            status->setText("Adding members…");
+            run_project_invite_task(page, [identifier, selected, stopped](auto& api) {
+                std::vector<backend::ConversationActionResult> results;
+                for (const auto& user : selected) {
+                    if (stopped->load()) break;
+                    results.push_back(api.add_conversation_participant(identifier, user));
+                    if (!results.back().ok
+                        && results.back().error_code == "conversation_participant_already_present") {
+                        // A prior successful admission may have outlived its RPC deadline.
+                        const auto snapshot = api.conversation_history_page(identifier, {}, 1);
+                        const auto found = std::find_if(snapshot.conversations.begin(), snapshot.conversations.end(),
+                            [&](const auto& peer) { return peer.conversation_id == identifier; });
+                        if (snapshot.ok && found != snapshot.conversations.end()
+                            && std::find(found->participant_user_ids.begin(), found->participant_user_ids.end(), user)
+                                != found->participant_user_ids.end()) {
+                            results.back() = {true, *found, {}, {}};
+                        }
+                    }
+                    if (!results.back().ok) break;
+                }
+                return results;
+            }, [this, page, list, status, add, retry](const auto& results) {
+                list->setEnabled(true);
+                retry->setEnabled(true);
+                for (const auto& result : results) {
+                    if (!result.ok) {
+                        status->setText(qstr(result.error_message.empty()
+                            ? "Could not add the selected member." : result.error_message));
+                        add->setEnabled(!list->selectedItems().isEmpty());
+                        return;
+                    }
+                    apply_conversation_action(result);
+                    for (int row = list->count() - 1; row >= 0; --row) {
+                        if (std::find(result.conversation.participant_user_ids.begin(),
+                                result.conversation.participant_user_ids.end(),
+                                str(list->item(row)->data(Qt::UserRole).toString()))
+                            != result.conversation.participant_user_ids.end()) {
+                            delete list->takeItem(row);
+                        }
+                    }
+                }
+                page->accept();
+                request_open_chat_focus();
+            });
+        });
+        page->resize(364, 460);
+        present_dialog(page);
+        search->searchField()->setFocus();
+        load();
+    }
+
+    void show_channel_type_dialog(const QString& title, const QString& description, QDialog* previous,
+        const QImage& photo = {}, const std::string& created_channel = {}) {
         auto* dlg=new QDialog(this); dlg->setObjectName("channelTypeModal");
         dlg->setAttribute(Qt::WA_DeleteOnClose);
         const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();
@@ -21730,12 +21948,66 @@ protected:
         private_type->setGeometry(28,privateY-1,308,24); private_help->setGeometry(62,privateY+22,278,privateHeight);
         const int sectionY=privateY+22+privateHeight+27+3,linkY=sectionY+27;
         auto* link_title=new QLabel("Link",body); link_title->setObjectName("channelLinkTitle"); link_title->setGeometry(28,sectionY+3,308,22); link_title->setStyleSheet("background:transparent;font-size:16px;");
-        auto* link=new NativeFloatingLineEdit(body); link->setObjectName("channelPublicLink"); link->setAccessibleName("Public channel link"); link->setLinkPrefix("https://t.me/"); link->setGeometry(28,linkY,312,32);
+        auto* link=new NativeFloatingLineEdit(body); link->setObjectName("channelPublicLink"); link->setAccessibleName(created_channel.empty()
+            ? "Public channel link" : "Public channel link: telegram-like://channel/");
+        link->setLinkPrefix(created_channel.empty() ? "https://t.me/" : "telegram-like://channel/"); link->setGeometry(28,linkY,312,32);
         auto* invite=new QPushButton("Create an invite link",body); invite->setObjectName("channelInviteLink"); invite->setGeometry(28,linkY,312,32); invite->setEnabled(false); invite->setToolTip("Invite link generation requires channel service support."); invite->setStyleSheet(QString("QPushButton {background:transparent;border:none;padding:0;text-align:left;font-size:14px;color:%1;}").arg(theme.primary)); invite->hide();
         auto* status=new QLabel(body); status->setObjectName("channelLinkStatus"); status->setGeometry(110,sectionY+3,230,22); status->setAlignment(Qt::AlignRight|Qt::AlignVCenter); status->setStyleSheet("background:transparent;font-size:13px;color:#d14e4e;");
         body->setFixedHeight(linkY+32+21);
         QObject::connect(private_type,&QRadioButton::toggled,dlg,[link,invite,link_title,status,dlg](bool checked) { link->setVisible(!checked); invite->setVisible(checked); link_title->setText(checked ? "Invite link" : "Link"); status->clear(); if(!checked) link->setFocus(); else dlg->setFocus(); });
         QObject::connect(link,&QLineEdit::textChanged,status,&QLabel::clear);
+        const bool already_created = !created_channel.empty();
+        if (already_created) {
+            dlg->setProperty("projectCreatedChannelId", qstr(created_channel));
+            dlg->setProperty("projectInviteManagedPeer", qstr(created_channel));
+        }
+        const auto invite_url = std::make_shared<QString>();
+        const auto request_invite = [this, dlg, invite, status, invite_url, created_channel] {
+            if (!invite->isEnabled() || created_channel.empty()) return;
+            invite->setEnabled(false);
+            status->clear();
+            invite->setText("Creating invite link…");
+            run_project_invite_task(dlg, [created_channel](auto& api) {
+                return api.create_conversation_invite(created_channel, false, 0);
+            }, [invite, status, invite_url](const auto& result) {
+                invite->setEnabled(true);
+                if (!result.ok) {
+                    invite->setText("Create an invite link");
+                    status->setText("Couldn't create invite link");
+                    status->setToolTip(qstr(result.error_message));
+                    return;
+                }
+                *invite_url = "telegram-like://join/" + qstr(result.token);
+                invite->setProperty("projectInviteUrl", *invite_url);
+                invite->setAccessibleName(*invite_url);
+                invite->setToolTip(*invite_url);
+                invite->setText(invite->fontMetrics().elidedText(*invite_url, Qt::ElideMiddle, invite->width()));
+            });
+        };
+        if (already_created) {
+            invite->setEnabled(true);
+            invite->setToolTip({});
+            QObject::connect(private_type, &QRadioButton::toggled, dlg,
+                [invite_url, request_invite](bool checked) {
+                    if (checked && invite_url->isEmpty()) request_invite();
+                });
+            QObject::connect(invite, &QPushButton::clicked, dlg, [this, dlg, invite_url, request_invite] {
+                if (invite_url->isEmpty()) {
+                    request_invite();
+                } else {
+                    QApplication::clipboard()->setText(*invite_url);
+                    show_native_toast("Link copied to clipboard.", dlg);
+                }
+            });
+            QObject::connect(dlg, &QDialog::finished, this,
+                [this, provider, generation, actor, scope, created_channel] {
+                    if (provider == client_ && generation == session_generation_
+                        && actor == store_.current_user_id() && scope == store_.account_scope()
+                        && !shutting_down_ && !QCoreApplication::closingDown()) {
+                        show_project_channel_members(created_channel);
+                    }
+                });
+        }
         if(previous) {
             const QPointer<QDialog> draft(previous);
             QObject::connect(public_type,&QRadioButton::toggled,dlg,[draft](bool on) { if(draft) draft->setProperty("channelDraftPublic",on); });
@@ -21743,11 +22015,16 @@ protected:
             link->setText(previous->property("channelDraftUsername").toString());
             if(previous->property("channelDraftPublic").isValid() && !previous->property("channelDraftPublic").toBool()) private_type->setChecked(true);
         }
-        auto* footer=new QWidget(dlg); footer->setFixedHeight(54); root->addWidget(footer); auto* row=new QHBoxLayout(footer); row->setContentsMargins(24,10,24,10); row->setSpacing(0); auto* back=new QPushButton("Back"); back->setObjectName("ghost"); row->addWidget(back); row->addStretch();
-        auto* save=new QPushButton("Create"); save->setObjectName("ghost"); save->setProperty("channelTypeCreate",true); row->addWidget(save);
+        auto* footer=new QWidget(dlg); footer->setFixedHeight(54); root->addWidget(footer); auto* row=new QHBoxLayout(footer); row->setContentsMargins(24,10,24,10); row->setSpacing(0); auto* back=new QPushButton(already_created ? "Skip" : "Back"); back->setObjectName(already_created ? "channelSetupSkip" : "ghost"); style_native_box_button(back); row->addWidget(back); row->addStretch();
+        auto* save=new QPushButton(already_created ? "Save" : "Create"); save->setObjectName(already_created ? "channelSetupSave" : "ghost"); style_native_box_button(save); save->setProperty("channelTypeCreate",true); row->addWidget(save);
+        if (already_created) {
+            delete row->takeAt(1);
+            row->insertStretch(0);
+            row->setSpacing(8);
+        }
         QObject::connect(back,&QPushButton::clicked,dlg,&QDialog::reject);
         const QPointer<QDialog> previous_guard(previous);
-        QObject::connect(save,&QPushButton::clicked,dlg,[this,dlg,previous_guard,title,description,public_type,link,status,photo,provider,generation,actor,scope,save,back] {
+        QObject::connect(save,&QPushButton::clicked,dlg,[this,dlg,previous_guard,title,description,public_type,link,status,photo,provider,generation,actor,scope,save,back,created_channel] {
             if(provider!=client_ || generation!=session_generation_ || actor!=store_.current_user_id() || scope!=store_.account_scope() || shutting_down_) { dlg->reject(); return; }
             if(public_type->isChecked() && !QRegularExpression("^[A-Za-z][A-Za-z0-9_]{4,31}$").match(link->text().trimmed()).hasMatch()) { status->setText("Invalid link"); link->showError("Use 5–32 letters, numbers or underscores. Start with a letter."); return; }
             if(!client_ || !save->isEnabled()) return;
@@ -21768,6 +22045,15 @@ protected:
                 request_open_chat_focus();
             };
             const auto username=public_type->isChecked() ? str(link->text().trimmed()) : std::string();
+            if (!created_channel.empty()) {
+                save->setEnabled(false);
+                back->setEnabled(false);
+                status->setText("Saving…");
+                run_project_invite_task(dlg, [created_channel, title = str(title), description = str(description), username](auto& api) {
+                    return api.update_channel_profile(created_channel, title, description, username);
+                }, completed);
+                return;
+            }
             if(desktop_ui::is_preview_backend(*client_)) {
                 desktop_ui::PreviewChannelCreationRequest request;
                 request.actor=actor;
@@ -43924,6 +44210,29 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_channel_creation_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::ChannelCreationSmokeActions actions;
+            actions.evidence = qstr(args_.smoke_save_dir);
+            actions.open_creation = [this]() -> QDialog* {
+                show_conversation_create_dialog(true);
+                return qobject_cast<QDialog*>(first_top_level("newChannelModal"));
+            };
+            actions.open_invitation = [this](const QString& link) -> QDialog* {
+                show_project_invite_redeem(link);
+                return qobject_cast<QDialog*>(first_top_level("projectInviteRedeemModal"));
+            };
+            actions.selected_conversation = [this] { return qstr(store_.selected_conversation_id()); };
+            actions.retire_context = [this] { ++session_generation_; };
+            desktop_ui::verify_channel_creation(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Desktop channel creation workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_profile_stories_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -45826,30 +46135,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "group invitation privacy affected other account settings");
             modal_host_->dismissAll();
             std::cout << "[ok ] group invitation privacy updated without overwriting other preferences\n";
-            const auto createChannelThroughWizard=[this,&require](const QString& name,const QString& description,
-                                                         const QString& username,const QImage& photo) {
+            const auto createChannelThroughWizard = [this, &require](const QString& name,
+                const QString& description, const QString& username, const QImage& photo) {
                 show_conversation_create_dialog(true);
-                auto* creation=first_top_level("newChannelModal");
-                auto* title=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateInput") : nullptr;
-                auto* about=creation ? creation->findChild<NativeTaggedTextEdit*>("telegramCreateDescription") : nullptr;
-                auto* avatar=creation ? creation->findChild<QLabel*>("createAvatarCircle") : nullptr;
-                auto* next=creation ? creation->findChild<QPushButton*>("channelCreateAction") : nullptr;
-                require(title && about && avatar && next,"channel first step missed its fields");
-                title->setPlainText(name);
-                about->setPlainText(description);
-                avatar->setProperty("selectedAvatarImage",photo);
-                next->click();
-                auto* type=first_top_level("channelTypeModal");
-                auto* handle=type ? type->findChild<QLineEdit*>("channelPublicLink") : nullptr;
-                auto* privateType=type ? type->findChild<QRadioButton*>("channelPrivateType") : nullptr;
-                QPushButton* create=nullptr;
-                if(type) for(auto* button:type->findChildren<QPushButton*>()) {
-                    if(button->property("channelTypeCreate").toBool()) create=button;
-                }
-                require(handle && privateType && create,"channel second step missed its controls");
-                if(username.isEmpty()) privateType->click();
-                else handle->setText(username);
-                create->click();
+                const auto identifier = desktop_ui::complete_channel_creation(
+                    qobject_cast<QDialog*>(first_top_level("newChannelModal")), name, description, username, photo);
+                require(store_.selected_conversation_id() == str(identifier),
+                    "The channel wizard selected a different created identity");
             };
             {
                 const auto previous = store_.selected_conversation_id();

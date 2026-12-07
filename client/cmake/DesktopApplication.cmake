@@ -64,6 +64,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/profile_stories_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/profile_stories_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/channel_creation_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/channel_creation_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/profile_stories_controller.h"
 )
