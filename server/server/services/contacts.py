@@ -91,19 +91,20 @@ class ContactsService:
 
     def _save_owner(self, owner: str, contacts: list[str], aliases: dict[str, str],
                     notes: dict[str, dict[str, object]]) -> None:
-        changes = ((self._state.contacts, contacts), (self._state.contact_aliases, aliases), (self._state.contact_notes, notes))
-        previous = [(mapping, mapping.get(owner)) for mapping, _ in changes]
-        for mapping, replacement in changes:
-            mapping[owner] = replacement
-        try:
-            self._state.save_runtime_state()
-        except Exception:
-            for mapping, value in previous:
-                if value is None:
-                    mapping.pop(owner, None)
-                else:
-                    mapping[owner] = value
-            raise ServiceError(ErrorCode.UNKNOWN, "Could not save the contact change. Try again.") from None
+        with self._state.persistence_guard():
+            changes = ((self._state.contacts, contacts), (self._state.contact_aliases, aliases), (self._state.contact_notes, notes))
+            previous = [(mapping, mapping.get(owner)) for mapping, _ in changes]
+            for mapping, replacement in changes:
+                mapping[owner] = replacement
+            try:
+                self._state.save_runtime_state()
+            except Exception:
+                for mapping, value in previous:
+                    if value is None:
+                        mapping.pop(owner, None)
+                    else:
+                        mapping[owner] = value
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the contact change. Try again.") from None
 
     def add(self, *, owner_user_id: str, target_user_id: str, display_name: str | None = None,
             note: dict[str, object] | None = None) -> list[ContactDescriptor]:
