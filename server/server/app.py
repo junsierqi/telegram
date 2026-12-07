@@ -456,6 +456,8 @@ class ServerApplication:
                 MessageType.DEVICE_TRUST_UPDATE_REQUEST.value, MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
                 MessageType.INVITE_LINK_REDEEM_REQUEST.value, MessageType.JOIN_REQUEST_RESOLVE_REQUEST.value,
                 MessageType.CHANNEL_JOIN_REQUEST.value, MessageType.CONVERSATION_ADD_PARTICIPANT.value,
+                MessageType.CONTACT_ADD.value, MessageType.CONTACT_REMOVE.value,
+                MessageType.CONTACT_REMOVE_MANY.value,
             )):
                 response = self._dispatch_inner(message)
         except Exception:
