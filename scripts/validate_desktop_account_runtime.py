@@ -36,7 +36,8 @@ def main() -> int:
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
-                        "folder-old-ack", "folder-archive", "folder-locked", "folder-closed", "logout", "inactive-revoke",
+                        "folder-old-ack", "folder-archive", "folder-locked", "folder-closed",
+                        "mute-controls", "mute-failure", "mute-archive", "mute-legacy", "logout", "inactive-revoke",
                         "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     args = parser.parse_args()
     root = args.evidence_dir.resolve()
@@ -53,6 +54,8 @@ def main() -> int:
         roles={"u_alice": "owner"},
         messages=[],
     )
+    if args.case == "mute-legacy":
+        assert app.block_mute_service.set_mute("u_alice", "runtime_private_alice", -2) == -2
     if args.case == "archive-old-send":
         app.state.archived_conversations.setdefault("u_alice", set()).add("runtime_private_alice")
     scheduled_message_id = ""
@@ -175,6 +178,47 @@ def main() -> int:
                     (root / "runtime-folder-failed").write_text("ready", encoding="utf-8")
 
     app.chat_folders_service.update = controlled_folder_update
+
+    mute_failed_once = False
+    original_mute = app.block_mute_service.set_mute
+
+    def controlled_mute(user_id: str, conversation_id: str, muted_until_ms: int) -> int:
+        nonlocal mute_failed_once
+        with event_lock:
+            claimed = (args.case == "mute-failure" and phase == "prepare" and not mute_failed_once
+                       and user_id == "u_alice" and conversation_id == "runtime_private_alice"
+                       and (root / "runtime-mute-arm").exists())
+            if claimed:
+                mute_failed_once = True
+        if not claimed:
+            return original_mute(user_id, conversation_id, muted_until_ms)
+        key = (user_id, conversation_id)
+        before = {"muted_until_ms": app.block_mute_service.get_mute(*key),
+                  "preference_version": app.state.conversation_preference_versions.get(key, 0)}
+        thread_id = threading.get_ident()
+        save = app.state.save_runtime_state
+        triggered = False
+
+        def refuse_owned_save(*arguments: object, **options: object) -> None:
+            nonlocal triggered
+            if threading.get_ident() == thread_id and not triggered:
+                triggered = True
+                raise OSError("Owned clicked-peer mute durable-save interruption")
+            return save(*arguments, **options)
+
+        with patch.object(app.state, "save_runtime_state", refuse_owned_save):
+            try:
+                return original_mute(user_id, conversation_id, muted_until_ms)
+            finally:
+                if triggered:
+                    after = {"muted_until_ms": app.block_mute_service.get_mute(*key),
+                             "preference_version": app.state.conversation_preference_versions.get(key, 0)}
+                    assert before == after, "Refused actual mute save advanced accepted state"
+                    (root / "runtime-mute-failure.json").write_text(
+                        json.dumps({"before": before, "after": after}, indent=2) + "\n", encoding="utf-8")
+                    (root / "runtime-mute-failed").write_text("ready", encoding="utf-8")
+
+    app.block_mute_service.set_mute = controlled_mute
 
     def remote_folder_update() -> None:
         with Peer(server.server_address) as controller:
@@ -332,7 +376,7 @@ def main() -> int:
                 and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == "Runtime buffered adoption disconnect"):
             (root / "runtime-adoption-message-persisted").write_text("ready", encoding="utf-8")
-        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")))
+        if ((args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")))
                 and phase == "restart" and message.get("type") == "session_info_request"
                 and message.get("actor_user_id") == "u_alice"):
             (root / "runtime-startup-resume-held").write_text("ready", encoding="utf-8")
@@ -527,10 +571,17 @@ def main() -> int:
         remote.start()
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
-                          or args.case.startswith(("preferences", "unread-mark", "folder-")) else ("prepare",)):
+                          or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
+                                "mute_state": {
+                                    "muted_until_ms": app.block_mute_service.get_mute("u_alice", "runtime_private_alice"),
+                                    "preference_version": app.state.conversation_preference_versions.get(("u_alice", "runtime_private_alice"), 0),
+                                    "notification_revision": app.notification_rules.get("u_alice")["revision"],
+                                    "sound_enabled": next((entry["sound_enabled"] for entry in app.notification_rules.get("u_alice")["exceptions"]
+                                                           if entry["conversation_id"] == "runtime_private_alice"), True),
+                                },
                                 "unread_mark_states": [
                                     {"user_id": user, "conversation_id": peer,
                                      "unread_mark": peer in app.state.conversation_unread_marks.get(user, ()),
@@ -611,6 +662,33 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case.startswith("mute-"):
+        native = json.loads((root / "runtime-mute-native.json").read_text(encoding="utf-8"))
+        key = ("u_alice", "runtime_private_alice")
+        expected_version = 7
+        rules = durable.notification_rules.get("u_alice")
+        exception, = rules["exceptions"]
+        assert native["actor"] == "u_alice" and native["target"] == key[1]
+        assert native["initial_version"] == (1 if args.case == "mute-legacy" else 0)
+        assert native["final_version"] == expected_version
+        assert durable.state.conversation_preference_versions[key] == expected_version
+        assert native["muted_until_ms"] == durable.block_mute_service.get_mute(*key) == -1
+        assert native["notification_revision"] == rules["revision"] == 2
+        assert native["sound_enabled"] is True and exception["sound_enabled"] is True
+        assert exception["conversation_id"] == key[1] and exception["inherit_sound"] is False
+        assert durable.notification_rules.get("u_bob")["exceptions"] == []
+        assert durable.block_mute_service.get_mute("u_bob", "conv_alice_bob") == 0
+        assert key[1] not in durable.state.archived_conversations.get("u_alice", ())
+        private = durable.state.conversations[key[1]]
+        assert not private.messages and not any(private.read_markers.values())
+        assert not any(operation["conversation_id"] == key[1] for operation in read_operations)
+        if args.case == "mute-controls":
+            assert len(list(root.glob("runtime-mute-stale-menu-*.png"))) == 1
+        if args.case == "mute-failure":
+            failed = json.loads((root / "runtime-mute-failure.json").read_text(encoding="utf-8"))
+            assert mute_failed_once and failed["before"] == failed["after"] == {
+                "muted_until_ms": 0, "preference_version": 0,
+            }
     if args.case.startswith("folder-"):
         native = json.loads((root / "runtime-folder-native.json").read_text(encoding="utf-8"))
         current = asdict(durable.chat_folders_service.get("u_alice"))
@@ -747,7 +825,7 @@ def main() -> int:
         assert peer.read_markers["u_bob"] == peer.messages[0]["message_id"]
         assert durable.chat_service.conversation_unread_state("conv_alice_bob", "u_bob").unread_count == 0
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")):
+    if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")):
         incoming = [message for peer in durable.state.conversations.values() for message in peer.messages
                     if message.get("text") == "Runtime startup unseen Alice message"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
@@ -763,8 +841,12 @@ def main() -> int:
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")
-    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark", "folder-")):
+    if args.case in ("switch", "startup-adopt-disconnect") or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")):
         captures += ("runtime-restarted-bob",)
+        if args.case.startswith("mute-"):
+            captures += ("runtime-after-" + args.case, "runtime-mute-picker")
+            if args.case == "mute-failure":
+                captures += ("runtime-mute-failed",)
         if args.case.startswith("folder-"):
             captures += ("runtime-after-" + args.case, "runtime-folder-restarted-alice")
             if args.case not in ("folder-race", "folder-old-ack"):
@@ -799,7 +881,7 @@ def main() -> int:
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."
-            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-")) else "No restart in this scenario."
+            if args.case == "switch" or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-")) else "No restart in this scenario."
         ),
     }, indent=2) + "\n", encoding="utf-8")
     print("retained native accounts, provider reuse, background unread, drafts, cache and restart ok")

@@ -3360,7 +3360,7 @@ public:
                 const QFontMetrics metrics(menuFont());
                 int width=(withIcons(widget) ? 54 : 17)+metrics.size(Qt::TextHideMnemonic,item->text.section('\t',0,0)).width()+17;
                 if(item->menuItemType==QStyleOptionMenuItem::SubMenu) width+=30;
-                else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=folder_membership_menu(widget) ? 24 : 40;
+                else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) width+=folder_membership_menu(widget) ? 27 : 40;
                 else if(item->text.contains('\t')) width+=6+metrics.horizontalAdvance(item->text.section('\t',1));
                 return QSize(std::max(1,std::clamp(width,156,300)-tabWidth+(widget->property("nativeReactionStrip").toBool() ? 60 : 0)),metrics.height()+(withIcons(widget) ? 16 : 15));
             }
@@ -3400,7 +3400,7 @@ public:
         const int left=withIcons(widget) ? 54 : 17;
         int reserve=17;
         if(item->menuItemType==QStyleOptionMenuItem::SubMenu) reserve=47;
-        else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) reserve=folder_membership_menu(widget) ? 41 : 57;
+        else if(item->checkType!=QStyleOptionMenuItem::NotCheckable) reserve=folder_membership_menu(widget) ? 44 : 57;
         else if(item->text.contains('\t')) reserve+=6+QFontMetrics(menuFont()).horizontalAdvance(item->text.section('\t',1));
         painter->setFont(menuFont()); painter->setPen(ink);
         const int available=std::max(0,item->rect.width()-left-reserve);
@@ -3409,7 +3409,8 @@ public:
         if(!pollTimer.isEmpty()) { painter->save(); const auto bounds=visual(QRect(item->rect.left()+18,item->rect.top()+12,16,16)); QFont timerFont("Open Sans"); timerFont.setPixelSize(9); timerFont.setWeight(QFont::DemiBold); painter->setFont(timerFont); const auto timerInk=native_resolved_color("menuIconColor",native_settings_muted_ink()); painter->setPen(timerInk); painter->drawText(bounds,Qt::AlignCenter,pollTimer.left(2)); QPen pen(timerInk,1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin); painter->setPen(pen); painter->setBrush(Qt::NoBrush); painter->drawArc(bounds,90*16,180*16); painter->setClipRect(bounds-QMargins(bounds.width()/2,-1,-1,-1),Qt::IntersectClip); pen.setStyle(Qt::DotLine); painter->setPen(pen); painter->drawEllipse(bounds); painter->restore(); }
         else if (folder_membership_menu(widget) && item->checked) {
             const QRect check_rect = visual(QRect(item->rect.left() + 15, item->rect.top() + 5, 24, 24));
-            desktop_assets::native_icon("favorite_reaction_check", 24, ink).paint(painter, check_rect);
+            desktop_assets::native_icon("favorite_reaction_check", 24,
+                enabled ? native_resolved_color("mediaPlayerActiveFg", QColor(theme.primary)) : ink).paint(painter, check_rect);
         }
         else if(withIcons(widget) && !item->icon.isNull()) {
             const auto nativeKey=action ? action->property("nativeMenuIconKey").toString() : QString();
@@ -13630,6 +13631,137 @@ private:
         return prefs.value("notifications/sound/"+peer_notification_sound_category(peer.conversation_id),prefs.value("notifications/sound/"+category,true)).toBool();
     }
 
+    void populate_peer_mute_menu(QMenu* menu, const desktop_ui::DesktopConversation& peer,
+            const std::function<bool()>& valid) {
+        if (is_saved_messages_peer(peer)) {
+            return;
+        }
+        const QPointer<DesktopWindow> window(this);
+        const auto current = [window, valid] {
+            return window && !window->shutting_down_ && !window->local_desktop_locked_ && valid();
+        };
+        const auto id = peer.conversation_id;
+        const auto apply = [this, current, id](int seconds) {
+            if (!current()) {
+                return;
+            }
+            bool pinned = false;
+            bool archived = false;
+            long long previous_mute = 0;
+            conversation_flag_snapshot(id, pinned, archived, previous_mute);
+            const auto muted_until_ms = seconds < 0 ? -1LL : seconds == 0 ? 0LL
+                : QDateTime::currentMSecsSinceEpoch() + qint64(seconds) * 1000;
+            run_conversation_flag_action(id, ConversationFlagOp::Mute, pinned, archived, muted_until_ms);
+        };
+        const bool muted = peer.muted_until_ms < 0
+            || peer.muted_until_ms > QDateTime::currentMSecsSinceEpoch();
+        if (muted) {
+            const auto remaining = peer.muted_until_ms < 0 ? QString()
+                : native_peer_mute_remaining((peer.muted_until_ms - QDateTime::currentMSecsSinceEpoch()) / 1000.);
+            auto* action = add_peer_menu_action(menu,
+                remaining.isEmpty() ? QStringLiteral("Unmute") : "Unmute\t" + remaining,
+                "unmute", [apply] { apply(0); });
+            action->setObjectName("peerMuteAction");
+            return;
+        }
+        const bool sound = peer_notification_sound_enabled(peer);
+        auto* action = add_peer_menu_action(menu, "Mute notifications", sound ? "mute" : "silent");
+        action->setObjectName("peerMuteAction");
+        action->setEnabled(true);
+        action->setToolTip({});
+        auto* submenu = new QMenu(menu);
+        submenu->setObjectName("peerMuteSubmenu");
+        configure_telegram_menu(submenu);
+        action->setMenu(submenu);
+        const auto sound_category = peer_notification_sound_category(id);
+        const std::string service_category = peer.peer_kind == "channel" ? "channels"
+            : peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
+        const auto apply_sound = [this, current, sound_category, id, service_category](bool enabled) {
+            if (!current()) {
+                return;
+            }
+            if (uses_project_backend()) {
+                commit_project_notification_sound(nullptr, service_category, id, enabled,
+                    [this, current](bool ok, const QString& error) {
+                        if (!ok && current()) {
+                            show_native_toast(error);
+                        }
+                    });
+            } else if (client_ && desktop_ui::is_preview_backend(*client_)) {
+                QSettings().setValue("notifications/sound/" + sound_category, enabled);
+            } else {
+                show_native_toast("Notification sound is unavailable for this provider.");
+            }
+        };
+        auto* tone_action = add_peer_menu_action(submenu, "Select tone", "notify_sound_select",
+            [this, current, sound_category, apply_sound, sound, id, service_category] {
+                if (!current()) {
+                    return;
+                }
+                NotificationSoundCommit commit;
+                if (uses_project_backend()) {
+                    commit = [this, current, category = service_category, id](QDialog* page, bool enabled, auto complete) {
+                        if (current()) {
+                            commit_project_notification_sound(page, category, id, enabled, std::move(complete));
+                        }
+                    };
+                }
+                show_notification_tone_box(this, sound_category, apply_sound, sound,
+                    current, std::move(commit), qstr(id));
+            });
+        auto* sound_action = add_peer_menu_action(submenu, sound ? "Disable sound" : "Enable sound",
+            sound ? "notify_sound_disable" : "notify_tone", [apply_sound, sound] { apply_sound(!sound); });
+        const bool sound_supported = uses_project_backend()
+            || (client_ && desktop_ui::is_preview_backend(*client_));
+        if (!sound_supported || (uses_project_backend() && !project_notification_rules())) {
+            tone_action->setEnabled(false);
+            sound_action->setEnabled(false);
+            if (uses_project_backend()) {
+                refresh_project_notification_rules();
+            }
+        }
+        for (const auto& period : QSettings().value("notifications/mute_periods").toList()) {
+            const int seconds = period.toInt();
+            if (seconds <= 0 || seconds > 366 * 86400) {
+                continue;
+            }
+            auto* duration_action = add_native_icon_menu_action(submenu,
+                "Mute for " + native_mute_duration_label(seconds), "notify_mute_plain",
+                [apply, seconds] { apply(seconds); });
+            duration_action->setProperty("nativeMenuIconText", native_mute_duration_label(seconds, true));
+        }
+        add_peer_menu_action(submenu, "Mute for...", "notify_mute_for", [this, current, apply] {
+            if (current()) {
+                show_notification_mute_picker(this, apply);
+            }
+        });
+        const auto displayed_muted = std::make_shared<bool>(false);
+        auto* forever_action = add_native_icon_menu_action(submenu, "Mute forever", "mute",
+            [apply, displayed_muted] { apply(*displayed_muted ? 0 : -1); }, true);
+        const auto refresh = [this, current, id, forever_action, displayed_muted] {
+            if (!current()) {
+                forever_action->setEnabled(false);
+                return;
+            }
+            bool pinned = false;
+            bool archived = false;
+            long long muted_until_ms = 0;
+            conversation_flag_snapshot(id, pinned, archived, muted_until_ms);
+            const bool muted = muted_until_ms < 0 || muted_until_ms > QDateTime::currentMSecsSinceEpoch();
+            *displayed_muted = muted;
+            forever_action->setProperty("nativeMenuInk", muted
+                ? native_resolved_color("boxTextFgGood", QColor("#4ab44a")) : native_attention_ink());
+            forever_action->setProperty("nativeMenuIcon", muted ? "unmute" : "mute");
+            forever_action->setText(muted ? "Unmute" : "Mute forever");
+        };
+        refresh();
+        auto* timer = new QTimer(submenu);
+        timer->setObjectName("peerMuteRefreshTimer");
+        timer->setInterval(1000);
+        QObject::connect(timer, &QTimer::timeout, submenu, refresh);
+        timer->start();
+    }
+
     void populate_header_peer_menu(QMenu* menu,const desktop_ui::DesktopConversation& peer,const HeaderPeerMenuOptions& options) {
         configure_telegram_menu(menu); menu->setProperty("nativeExpandedSeparator",true);
         const auto id=peer.conversation_id; const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
@@ -13641,61 +13773,8 @@ private:
             return add_peer_menu_action(menu,text,icon,callback ? std::function<void()>([valid,callback=std::move(callback)] { if(valid()) callback(); }) : std::function<void()>{},attention);
         };
         if(scheduled_history_active()) { if(!options.skip_creation) { if(header_has_creation(peer)) add("Create poll","poll",[this] { show_native_poll_dialog(); }); if(options.premium && !channel && (!group || desktop_ui::preview_peer_details(*provider,id).can_send.value_or(true))) add("Create Checklist","header_checklist",[this] { show_native_checklist_dialog(); }); } return; }
-        if(!self) {
-            const bool muted=peer.muted_until_ms==-1 || peer.muted_until_ms>QDateTime::currentMSecsSinceEpoch();
-            const auto apply=[this,valid,id](int seconds) { if(!valid()) return; bool pinned=false,archived=false; long long oldMute=0; conversation_flag_snapshot(id,pinned,archived,oldMute); run_conversation_flag_action(id,ConversationFlagOp::Mute,pinned,archived,seconds<0 ? -1 : seconds==0 ? 0 : QDateTime::currentMSecsSinceEpoch()+qint64(seconds)*1000); };
-            if(muted) { const auto remaining=peer.muted_until_ms<0 ? QString() : native_peer_mute_remaining((peer.muted_until_ms-QDateTime::currentMSecsSinceEpoch())/1000.); add(remaining.isEmpty() ? QStringLiteral("Unmute") : "Unmute\t"+remaining,"unmute",[apply] { apply(0); }); }
-            else {
-                auto* action=add("Mute notifications","mute"); action->setEnabled(true); action->setToolTip({});
-                auto* submenu=new QMenu(menu); submenu->setObjectName("peerMuteSubmenu"); configure_telegram_menu(submenu); action->setMenu(submenu);
-                const auto soundCategory=peer_notification_sound_category(id);
-                const bool sound=peer_notification_sound_enabled(peer);
-                const std::string service_category = peer.peer_kind == "channel" ? "channels" :
-                    peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "groups" : "private";
-                const auto applySound = [this, valid, soundCategory, id, service_category](bool on) {
-                    if (!valid()) {
-                        return;
-                    }
-                    if (uses_project_backend()) {
-                        commit_project_notification_sound(nullptr, service_category, id, on, [this, valid](bool ok, const QString& error) {
-                            if (!ok && valid()) {
-                                show_native_toast(error);
-                            }
-                        });
-                    } else {
-                        QSettings().setValue("notifications/sound/" + soundCategory, on);
-                    }
-                };
-                auto* tone_action = add_peer_menu_action(submenu, "Select tone", "notify_sound_select",
-                    [this, valid, soundCategory, applySound, sound, id, service_category] {
-                        if (!valid()) {
-                            return;
-                        }
-                        NotificationSoundCommit commit;
-                        if (uses_project_backend()) {
-                            commit = [this, valid, category = service_category, id](QDialog* page, bool on, auto complete) {
-                                if (valid()) {
-                                    commit_project_notification_sound(page, category, id, on, std::move(complete));
-                                }
-                            };
-                        }
-                        show_notification_tone_box(this, soundCategory, applySound, sound, valid, std::move(commit), qstr(id));
-                    });
-                auto* sound_action = add_peer_menu_action(submenu, sound ? "Disable sound" : "Enable sound",
-                    sound ? "notify_sound_disable" : "notify_tone", [valid, applySound, sound] {
-                        if (valid()) {
-                            applySound(!sound);
-                        }
-                    });
-                if (uses_project_backend() && !project_notification_rules()) {
-                    tone_action->setEnabled(false);
-                    sound_action->setEnabled(false);
-                    refresh_project_notification_rules();
-                }
-                for(const auto& period:QSettings().value("notifications/mute_periods").toList()) { const int seconds=period.toInt(); if(seconds>0 && seconds<=366*86400) add_peer_menu_action(submenu,"Mute for "+native_mute_duration_label(seconds),"notify_mute_plain",[apply,seconds] { apply(seconds); }); }
-                add_peer_menu_action(submenu,"Mute for...","notify_mute_for",[this,valid,apply] { if(valid()) show_notification_mute_picker(this,apply); });
-                add_peer_menu_action(submenu,"Mute forever","mute",[apply] { apply(-1); });
-            }
+        if (!self) {
+            populate_peer_mute_menu(menu, peer, valid);
             menu->addSeparator();
         }
         if(!self && !options.info_visible) add(channel ? "View channel info" : group ? "View group info" : "View profile",group || channel ? "info" : "account",[this] { show_chat_info_dialog(); });
@@ -25359,7 +25438,7 @@ protected:
                 && view->client_ == provider && view->session_generation_ == view_generation
                 && view->store_.current_user_id() == actor && view->store_.account_scope() == scope;
         };
-        auto* submenu = menu->addMenu(desktop_assets::native_icon("folder", 24, native_settings_muted_ink()),
+        auto* submenu = menu->addMenu(desktop_assets::native_icon("add_to_folder", 24, native_settings_muted_ink()),
             "Add to folder");
         submenu->setObjectName("conversationFolderMenu");
         submenu->setProperty("nativeFolderMembershipMenu", true);
@@ -43241,7 +43320,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     desktop_ui::NotificationSoundPlayer& notification_sound_player() {
         if (!notification_sound_player_) {
             notification_sound_player_ = std::make_unique<desktop_ui::NotificationSoundPlayer>(
-                args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke);
+                args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke || args_.ui_account_runtime_smoke);
         }
         return *notification_sound_player_;
     }
@@ -43783,6 +43862,137 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                 }
                 throw std::runtime_error("Actual requested folder tab is unavailable");
+            };
+            actions.mute_menu = [this](QWidget* target, QString peer, QString label) {
+                auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
+                if (!window) {
+                    throw std::runtime_error("Owned mute menu window is unavailable");
+                }
+                bool visible_peer = false;
+                for (int row = 0; row < window->conversations_->count(); ++row) {
+                    if (window->conversations_->item(row)->data(Qt::UserRole).toString() == peer) {
+                        visible_peer = true;
+                        break;
+                    }
+                }
+                if (!visible_peer) {
+                    throw std::runtime_error("Actual mute menu target is not in its visible list");
+                }
+                const QPointer<DesktopWindow> guard(window);
+                const auto observed = std::make_shared<desktop_ui::PeerMuteMenuState>();
+                const auto activated = std::make_shared<bool>(false);
+                QTimer timeout;
+                timeout.setSingleShot(true);
+                QObject::connect(&timeout, &QTimer::timeout, window, [guard] {
+                    if (guard) {
+                        if (auto* menu = guard->findChild<QMenu*>("conversationQuickMenu")) {
+                            menu->close();
+                        }
+                    }
+                });
+                QTimer::singleShot(0, window, [guard, label, observed, activated] {
+                    auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                    if (!guard || !menu || menu->parentWidget() != guard
+                            || menu->objectName() != "conversationQuickMenu") {
+                        return;
+                    }
+                    const QPointer<QMenu> parent(menu);
+                    const QPointer<QAction> root_action(menu->findChild<QAction*>("peerMuteAction", Qt::FindDirectChildrenOnly));
+                    const QPointer<QMenu> submenu(root_action ? root_action->menu() : nullptr);
+                    QPointer<QAction> found;
+                    if (root_action) {
+                        observed->root_text = root_action->text();
+                        if (!submenu && root_action->text().section('\t', 0, 0) == label) {
+                            found = root_action;
+                        }
+                    }
+                    if (submenu) {
+                        for (auto* action : submenu->actions()) {
+                            const auto text = action->text().remove('&');
+                            observed->labels.push_back(text);
+                            if (text == "Select tone") {
+                                observed->can_select_tone = action->isEnabled();
+                            }
+                            if (text == "Enable sound" || text == "Disable sound") {
+                                observed->can_toggle_sound = action->isEnabled();
+                            }
+                            if (text == label) {
+                                found = action;
+                            }
+                        }
+                        menu->setActiveAction(root_action);
+                        submenu->popup(menu->mapToGlobal(QPoint(menu->width() - 2,
+                            menu->actionGeometry(root_action).top())));
+                        qApp->processEvents();
+                    }
+                    if (!guard || !parent || (root_action && root_action->icon().isNull())) {
+                        if (parent) {
+                            parent->close();
+                        }
+                        return;
+                    }
+                    const auto owner = guard->account_owner_ ? guard->account_owner_ : guard;
+                    const int count = owner->property("muteMenuCaptureCount").toInt() + 1;
+                    owner->setProperty("muteMenuCaptureCount", count);
+                    const QDir folder(qstr(guard->args_.smoke_save_dir));
+                    const bool captured = parent->grab().save(folder.filePath(QString("runtime-mute-parent-%1.png").arg(count)))
+                        && (!submenu || submenu->grab().save(folder.filePath(QString("runtime-mute-menu-%1.png").arg(count))));
+                    if (captured && submenu && found && guard->property("runtimeMuteBeforeTrigger").toBool()) {
+                        guard->setProperty("runtimeMuteBeforeTrigger", false);
+                        auto* refresh_timer = submenu->findChild<QTimer*>("peerMuteRefreshTimer");
+                        if (!refresh_timer || found->text() != "Mute forever") {
+                            submenu->close();
+                            parent->close();
+                            return;
+                        }
+                        // Fixture-only ordering: hold this menu's label refresh,
+                        // then accept an actual SDK/service preference mutation.
+                        refresh_timer->stop();
+                        const auto peer = guard->property("runtimeMuteIntentPeer").toString().toStdString();
+                        bool pinned = false;
+                        bool archived = false;
+                        long long old_mute = 0;
+                        guard->conversation_flag_snapshot(peer, pinned, archived, old_mute);
+                        const int finished = guard->property("accountFlagFinished").toInt();
+                        guard->run_conversation_flag_action(peer, ConversationFlagOp::Mute, pinned, archived, -1);
+                        QElapsedTimer elapsed;
+                        elapsed.start();
+                        while (guard && elapsed.elapsed() < 1000
+                                && guard->property("accountFlagFinished").toInt() != finished + 1) {
+                            qApp->processEvents(QEventLoop::AllEvents, 20);
+                        }
+                        const auto* live = guard ? guard->loaded_info_conversation(peer) : nullptr;
+                        if (!guard || !parent || !submenu || !found || !parent->isVisible() || !submenu->isVisible()
+                                || !live || live->muted_until_ms != -1
+                                || !guard->property("accountFlagAccepted").toBool()
+                                || found->text() != "Mute forever"
+                                || !submenu->grab().save(folder.filePath(QString("runtime-mute-stale-menu-%1.png").arg(count)))) {
+                            if (submenu) {
+                                submenu->close();
+                            }
+                            if (parent) {
+                                parent->close();
+                            }
+                            return;
+                        }
+                    }
+                    if (submenu) {
+                        submenu->close();
+                    }
+                    parent->close();
+                    if (captured && found && found->isEnabled()) {
+                        *activated = true;
+                        found->trigger();
+                    }
+                });
+                timeout.start(1500);
+                window->show_conversation_quick_menu(str(peer),
+                    window->conversations_->viewport()->mapToGlobal(QPoint(20, 20)));
+                timeout.stop();
+                if (!label.isEmpty() && !*activated) {
+                    throw std::runtime_error("Actual owned mute menu action was not activated");
+                }
+                return *observed;
             };
             actions.folder_menu = [this](QWidget* target, QString peer, QString folder_id, bool trigger) {
                 auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
@@ -57585,16 +57795,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                !archived,
                                muted_until_ms);
                        });
-        menu.addAction(line_icon("muted", 22, QColor("#7d8790")),
-                       muted_until_ms != 0 ? "Unmute chat" : "Mute chat",
-                       [this, conversation_id, pinned, archived, muted_until_ms] {
-                           run_conversation_flag_action(
-                               conversation_id,
-                               ConversationFlagOp::Mute,
-                               pinned,
-                               archived,
-                               muted_until_ms == 0 ? -1 : 0);
-                       });
+        if (const auto* peer = loaded_info_conversation(conversation_id)) {
+            const QPointer<DesktopWindow> window(this);
+            const auto provider = client_;
+            const auto generation = session_generation_;
+            const auto actor = store_.current_user_id();
+            const auto scope = store_.account_scope();
+            const auto valid = [window, provider, generation, actor, scope, conversation_id] {
+                return window && !window->shutting_down_ && !window->local_desktop_locked_
+                    && window->client_ == provider && window->session_generation_ == generation
+                    && window->store_.current_user_id() == actor && window->store_.account_scope() == scope
+                    && window->loaded_info_conversation(conversation_id);
+            };
+            populate_peer_mute_menu(&menu, *peer, valid);
+        }
         menu.addSeparator();
         populate_conversation_folder_menu(&menu, conversation_id);
         auto* read_action = menu.addAction(

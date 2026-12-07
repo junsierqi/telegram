@@ -81,6 +81,8 @@ const QHash<QString, QString>& icon_paths() {
 }
 
 QString icon_resource_base(const QString& key) {
+    if (key == QLatin1String("add_to_folder")) return QStringLiteral(":/controls/menu_add_to_folder");
+    if (key == QLatin1String("silent")) return QStringLiteral(":/controls/menu_silent");
     if (key == QLatin1String("music")) return QStringLiteral(":/application/shared_media/music");
     if (key == QLatin1String("gifs")) return QStringLiteral(":/application/shared_media/gifs");
     if(key==QLatin1String("story_video_pause")) return QStringLiteral(":/controls/story_video_pause");

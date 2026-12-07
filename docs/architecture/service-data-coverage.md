@@ -320,3 +320,28 @@ are recorded in [chat-folder membership](../development/chat-folders.md).
 This node does not complete every conditional chat-list/header/profile menu or
 whole service/provider parity. Native mobile shares the service in stage three;
 Wallet remains stage four. External PostgreSQL and hosted CI need their own proof.
+
+### Chat-list target mute and sound controls (TASK168, REQ-5)
+
+Desktop row and header menus reuse one target-scoped projection over the existing
+conversation-mute and private notification-rules/tone APIs. Python remains the
+permission/revision/durable-data authority; `client_core` and public protocol
+fields are unchanged. Preview retains its explicit local path; unsupported sound
+adapters do not claim a local authenticated save. No new endpoint is introduced
+for an existing feature. Native owned-account scenarios cover unselected targets,
+real picker/tone buttons, cancel/save, refused durable mute/retry, independent
+Archive, accepted legacy values and cold SQLite/service reload. Relevant real
+notification/preferences/rollback regressions and current frames/overall are
+required before this node is accepted. This does not establish completion of
+other context menus, independent chat windows, full pages or all providers.
+
+The explicit-peer mute controls above are a bounded node. Inherited category
+defaults and notification-exception mute state still need coherent menu/list/
+folder projection and unmute intent acceptance. Existing real JSON/SQLite TCP
+evidence confirms that mute-update0 alone retains a disabled category, while the
+existing notification-rule exception0 can override it. This is not evidence that
+a new endpoint is required. Complete that existing-API/Core/service interaction
+before accepting the entire mute feature or moving to final page layout.
+The permanent action preserves its displayed intent when accepted state changes
+between paint and click; its owned native timing fixture holds only the menu's
+label refresh around an actual typed SDK/service preference update.

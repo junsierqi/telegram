@@ -5,6 +5,7 @@
 #include "app_desktop/desktop_local_passcode.h"
 
 #include <QAction>
+#include <QAbstractButton>
 #include <QApplication>
 #include <QMenu>
 #include <QTimer>
@@ -20,6 +21,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QKeyEvent>
 #include <QPushButton>
 #include <QPointer>
 #include <QSaveFile>
@@ -270,6 +272,19 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(actions.user() == "u_bob" && actions.client() == bob && actions.canonical_shared()
                     && !alice->session()->store().selected_read_active(),
                 "Background recovery or incoming push changed the selected desktop account");
+        if (scenario.startsWith("mute-")) {
+            const auto expected = config["mute_state"].toObject();
+            const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+            require(peer && peer->muted_until_ms == expected["muted_until_ms"].toVariant().toLongLong()
+                && peer->preference_version == expected["preference_version"].toInt(),
+                "Cold saved account lost its durable clicked-peer mute state");
+            const auto rules = alice->session()->provider()->notification_rules();
+            require(rules.ok && rules.revision == expected["notification_revision"].toInt()
+                && rules.conversation_sound_enabled("runtime_private_alice", "groups") == expected["sound_enabled"].toBool(),
+                "Cold saved account lost its durable clicked-peer sound rule");
+            require(actions.user() == "u_bob" && actions.client() == bob,
+                "Private mute/sound reload changed the active unrelated account");
+        }
         if (scenario.startsWith("folder-")) {
             const auto expected = config["folder_state"].toObject();
             const auto rows = expected["folders"].toArray();
@@ -558,6 +573,193 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         "The automatic read replaced the retained Bob provider on return");
             }
         }
+    }
+    if (scenario.startsWith("mute-")) {
+        const bool failure = scenario == "mute-failure";
+        const bool legacy = scenario == "mute-legacy";
+        const bool intent_case = scenario == "mute-controls";
+        const bool archive_case = scenario == "mute-archive";
+        const QString target("runtime_private_alice");
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+            "Mute workflow did not activate its retained owning account");
+        actions.select_peer("conv_alice_bob");
+        actions.focus();
+        const auto current = [&] { return conversation(alice->session()->store(), target.toStdString()); };
+        require(current(), "Owned private mute target is unavailable");
+        const auto initial_version = current()->preference_version;
+        const auto read_before = read_marker(alice, target.toStdString());
+        QPointer<QWidget> archive;
+        QWidget* source = nullptr;
+        if (archive_case) {
+            actions.flag_menu(nullptr, target, "Archive chat");
+            require(wait_for([&] { return current()->archived; }), "Mute target did not reach real Archive");
+            archive = actions.open_archive_peer(target);
+            source = archive;
+        }
+        const auto select = [&](const QString& label) { return actions.mute_menu(source, target, label); };
+        if (legacy) {
+            require(current()->muted_until_ms == -2 && select({}).root_text == "Unmute",
+                "Accepted legacy indefinite mute was misrepresented as unmuted or timed");
+            select("Unmute");
+            require(wait_for([&] { return current()->muted_until_ms == 0; }),
+                "Actual legacy indefinite unmute did not persist");
+        }
+        PeerMuteMenuState menu;
+        require(wait_for([&] {
+            menu = select({});
+            return menu.can_select_tone && menu.can_toggle_sound;
+        }), "Actual target mute menu did not load its private sound controls");
+        require(menu.root_text == "Mute notifications"
+            && menu.labels == QStringList{"Select tone", "Disable sound", "Mute for...", "Mute forever"},
+            "Actual row mute submenu differs from source conditional labels/order");
+        const int ready_menu_capture = actions.host->property("muteMenuCaptureCount").toInt();
+        if (intent_case) {
+            const int finished = actions.host->property("accountFlagFinished").toInt();
+            actions.host->setProperty("runtimeMuteBeforeTrigger", true);
+            actions.host->setProperty("runtimeMuteIntentPeer", target);
+            select("Mute forever");
+            require(wait_for([&] {
+                return actions.host->property("accountFlagFinished").toInt() == finished + 2;
+            }), "Actual displayed-intent preference actions did not complete");
+            require(current()->muted_until_ms == -1 && current()->preference_version == initial_version + 1,
+                "Visible Mute forever reversed an accepted background mute instead of preserving its displayed intent");
+            select("Unmute");
+            require(wait_for([&] { return current()->muted_until_ms == 0; }),
+                "Displayed-intent fixture did not cleanly unmute through the actual menu");
+        }
+        const auto version_before_controls = current()->preference_version;
+        if (failure) {
+            const auto finished = actions.host->property("accountFlagFinished").toInt();
+            mark("runtime-mute-arm");
+            select("Mute forever");
+            require(wait_for([&] {
+                return actions.host->property("accountFlagFinished").toInt() == finished + 1
+                    && QFile::exists(folder.filePath("runtime-mute-failed"));
+            }), "Refused actual mute save did not complete its real error path");
+            require(!actions.host->property("accountFlagAccepted").toBool()
+                && current()->muted_until_ms == 0 && current()->preference_version == initial_version
+                && select({}).root_text == "Mute notifications",
+                "Refused mute save changed accepted state or its actual menu");
+            capture("runtime-mute-failed");
+            select("Mute forever");
+            require(wait_for([&] { return current()->muted_until_ms == -1; }), "Actual mute retry did not persist");
+            select("Unmute");
+            require(wait_for([&] { return current()->muted_until_ms == 0; }), "Actual retry cleanup did not unmute");
+        }
+        const auto sound_enabled = [&] {
+            const auto rules = alice_provider->notification_rules();
+            require(rules.ok, "Real clicked-peer notification policy read failed");
+            return rules.conversation_sound_enabled(target.toStdString(), "groups");
+        };
+        const auto notification_revision = alice_provider->notification_rules().revision;
+        select("Disable sound");
+        require(wait_for([&] { return !sound_enabled(); }), "Actual clicked-peer sound action did not persist");
+        require(current()->muted_until_ms == 0 && current()->preference_version == version_before_controls + (failure ? 2 : 0),
+            "Sound disabling also muted the conversation or altered its private preference version");
+        require(wait_for([&] { return select({}).labels.contains("Enable sound"); }),
+            "Accepted peer sound state did not reach the actual mute submenu");
+        const auto dialog = [&](const QString& object_name) -> QDialog* {
+            auto* owner = source ? source : actions.host;
+            for (auto* page : owner->findChildren<QDialog*>(object_name)) {
+                if (page->isVisible()) {
+                    return page;
+                }
+            }
+            return nullptr;
+        };
+        const auto press = [](QDialog* page, const QString& label) {
+            require(page, "Owned mute/tone dialog is unavailable");
+            for (auto* button : page->findChildren<QAbstractButton*>()) {
+                if (button->isVisible() && button->text().remove('&') == label) {
+                    button->click();
+                    return;
+                }
+            }
+            throw std::runtime_error("Actual dialog button is unavailable");
+        };
+        select("Select tone");
+        require(wait_for([&] { return dialog("notificationToneModal"); }), "Actual peer tone dialog did not open");
+        QPointer<QDialog> tone = dialog("notificationToneModal");
+        auto* default_tone = tone->findChild<QAbstractButton*>("notificationToneDefault");
+        require(default_tone, "Actual Default tone option is unavailable");
+        default_tone->click();
+        press(tone, "Cancel");
+        require(wait_for([&] { return !tone || !tone->isVisible(); }), "Actual tone Cancel did not close its card");
+        require(!sound_enabled() && alice_provider->notification_rules().revision == notification_revision + 1,
+            "Actual tone Cancel saved its draft or changed the private revision");
+        select("Select tone");
+        require(wait_for([&] { return dialog("notificationToneModal"); }), "Actual peer tone dialog did not reopen");
+        tone = dialog("notificationToneModal");
+        default_tone = tone->findChild<QAbstractButton*>("notificationToneDefault");
+        require(default_tone, "Actual reopened Default option is unavailable");
+        default_tone->click();
+        press(tone, "Save");
+        require(wait_for([&] { return sound_enabled() && (!tone || !tone->isVisible()); }),
+            "Actual tone Save did not persist and close its owning card");
+        require(alice_provider->notification_rules().revision == notification_revision + 2,
+            "Actual peer tone Save advanced an unexpected private revision");
+        select("Mute for...");
+        require(wait_for([&] { return dialog("notificationMutePickerModal"); }), "Actual mute picker did not open");
+        QPointer<QDialog> picker = dialog("notificationMutePickerModal");
+        press(picker, "Cancel");
+        require(wait_for([&] { return !picker || !picker->isVisible(); }), "Actual mute picker Cancel did not close");
+        require(current()->muted_until_ms == 0, "Actual mute picker Cancel saved a duration");
+        select("Mute for...");
+        require(wait_for([&] { return dialog("notificationMutePickerModal"); }), "Actual mute picker did not reopen");
+        picker = dialog("notificationMutePickerModal");
+        auto* drum = picker->findChild<QWidget*>("notificationMuteDrum");
+        require(drum, "Actual mute duration drum is unavailable");
+        drum->setFocus();
+        QKeyEvent down(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+        QApplication::sendEvent(drum, &down);
+        require(wait_for([&] { return drum->accessibleDescription() == "30 minutes"; }, 1500),
+            "Actual keyboard duration selection did not reach the centered30-minute value");
+        require(picker->grab().save(folder.filePath("runtime-mute-picker.png")), "Actual mute picker capture failed");
+        const auto duration_started = QDateTime::currentMSecsSinceEpoch();
+        press(picker, "Mute");
+        require(wait_for([&] { return current()->muted_until_ms >= duration_started + 1800000; }),
+            "Actual30-minute picker choice did not reach its durable absolute deadline");
+        require(current()->muted_until_ms <= QDateTime::currentMSecsSinceEpoch() + 1800000
+            && select({}).root_text.startsWith("Unmute\t"),
+            "Actual timed mute lost remaining-time presentation or used an unexpected deadline");
+        select("Unmute");
+        require(wait_for([&] { return current()->muted_until_ms == 0; }), "Actual timed unmute did not persist");
+        menu = select({});
+        require(menu.labels.contains("Mute for 30 minutes"),
+            "Actual remembered duration is absent from the mute submenu");
+        const auto remembered_started = QDateTime::currentMSecsSinceEpoch();
+        select("Mute for 30 minutes");
+        require(wait_for([&] { return current()->muted_until_ms >= remembered_started + 1800000; }),
+            "Actual remembered-duration action did not persist its deadline");
+        select("Unmute");
+        require(wait_for([&] { return current()->muted_until_ms == 0; }), "Actual remembered mute did not unmute");
+        select("Mute forever");
+        require(wait_for([&] { return current()->muted_until_ms == -1; }), "Actual permanent mute did not persist");
+        require(select({}).root_text == "Unmute", "Actual indefinite mute retained a misleading time suffix");
+        if (archive_case) {
+            actions.flag_menu(archive, target, "Unarchive chat");
+            require(wait_for([&] { return !current()->archived; }), "Actual mute Archive cleanup did not persist");
+            archive->close();
+            actions.focus();
+        }
+        const auto expected_version = initial_version + 5 + (failure || archive_case || intent_case ? 2 : 0) + (legacy ? 1 : 0);
+        require(current()->preference_version == expected_version && read_marker(alice, target.toStdString()) == read_before
+            && actions.store().selected_conversation_id() == "conv_alice_bob"
+            && !conversation(bob->session()->store(), target.toStdString()),
+            "Clicked-peer mute changed selected chat, draft/read state, ownership or private revision");
+        capture("runtime-after-" + scenario);
+        QSaveFile proof(folder.filePath("runtime-mute-native.json"));
+        const auto bytes = QJsonDocument(QJsonObject{{"actor", "u_alice"}, {"target", target},
+            {"initial_version", initial_version}, {"final_version", current()->preference_version},
+            {"muted_until_ms", double(current()->muted_until_ms)},
+            {"notification_revision", alice_provider->notification_rules().revision},
+            {"ready_menu_capture", ready_menu_capture}, {"sound_enabled", sound_enabled()}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+            "Actual private mute proof was not published");
+        click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+            "Actual mute flow replaced the unrelated retained provider");
     }
     if (scenario.startsWith("folder-")) {
         const bool switched = scenario == "folder-race";
@@ -1004,7 +1206,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                         return muted && !*muted;
                     }, 3000), "Actual chat list retained muted presentation after its absolute deadline");
                     capture("runtime-preferences-expired-list");
-                    actions.flag_menu(nullptr, "conv_alice_bob", "Mute chat");
+                    actions.mute_menu(nullptr, "conv_alice_bob", "Mute forever");
                     require(wait_for([&] {
                         return current()->muted_until_ms == -1
                             && current()->preference_version == initial_version + 3;
@@ -1025,7 +1227,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             actions.select_peer("conv_alice_bob");
             actions.flag_menu(nullptr, "conv_alice_bob", "Unpin chat");
             require(wait_for([&] { return !current()->pinned; }), "Actual unpin menu action failed");
-            actions.flag_menu(nullptr, "conv_alice_bob", "Unmute chat");
+            actions.mute_menu(nullptr, "conv_alice_bob", "Unmute");
             require(wait_for([&] {
                 return current()->muted_until_ms == 0 && current()->preference_version == initial_version + 6 + local_offset;
             }), "Actual unmute menu action did not preserve canonical flags");

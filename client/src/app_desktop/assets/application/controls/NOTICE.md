@@ -19,3 +19,5 @@ Recent Stories uses unchanged info/info_stories_recent masks at1x/2x/3x, consume
 Story Archive uses unchanged info/info_stories_archive masks at1x/2x/3x, consumed by infoIconMediaStoriesArchive in info.style.
 Story viewer rows use unchanged menu/read_ticks_s, mediaview/mini_repost and statistics/mini_stats_share masks at1x/2x/3x, consumed by whoReadDateChecks, whoRepostedDateHeart and whoForwardedDateHeart in ui/chat/chat.style.
 See https://github.com/telegramdesktop/tdesktop/blob/bf4f714036f21c750d535dab199c811b3f9bfdd4/LEGAL and the embedded Open Sans license records.
+
+Chat-list and header menus retain original menu/add_to_folder and menu/silent PNG masks at1x/2x/3x from the same pinned Telegram source; chat_menus.json records exact upstream paths, byte sizes and SHA-256 hashes. These files are unchanged source bytes and use the existing controls resource prefix; the older native archive is preserved.

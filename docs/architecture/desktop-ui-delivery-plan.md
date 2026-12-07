@@ -1086,3 +1086,31 @@ argument-routing gaps are separately recorded, not fixed by this node. Remaining
 mute, independent-window and conditional destructive/menu/page work continues
 after this feature; complete desktop/service acceptance, native mobile3 and
 Wallet4 remain open. See [the contract](../development/chat-folders.md).
+
+### Shared target-scoped mute menu node (TASK168)
+
+Replace the chat-list permanent-only action with source-conditional mute/sound/
+duration controls shared with the header. Preserve clicked-peer identity without
+opening its history, existing Python authority and real private revisions/data.
+Exercise actual Main/Archive widgets and failure/reload paths, retain selected
+header validation, inspect current light/dark frames, then run full native-audio
+overall. Pin exact add-folder/silent masks in the version-neutral controls overlay
+and correct the adjacent folder-check active palette/right text reserve.
+
+The earlier folder membership node is functionally verified. Its generic parent
+icon, check tint and reserve are addressed by this shared menu node; existing
+folder-tab pill selection/contrast, overflow and full-page layout remain a later
+layout pass. Other conditional actions and independent windows remain functional
+work. Native mobile is stage3 and Wallet remains stage4; no global acceptance or
+hosted CI/PostgreSQL/physical speaker claim follows from these local nodes.
+
+The explicit-peer mute controls above are a bounded node. Inherited category
+defaults and notification-exception mute state still need coherent menu/list/
+folder projection and unmute intent acceptance. Existing real JSON/SQLite TCP
+evidence confirms that mute-update0 alone retains a disabled category, while the
+existing notification-rule exception0 can override it. This is not evidence that
+a new endpoint is required. Complete that existing-API/Core/service interaction
+before accepting the entire mute feature or moving to final page layout.
+The permanent action preserves its displayed intent when accepted state changes
+between paint and click; its owned native timing fixture holds only the menu's
+label refresh around an actual typed SDK/service preference update.

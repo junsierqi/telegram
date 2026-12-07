@@ -3,6 +3,7 @@
 #include "app_desktop/accounts/account_runtime.h"
 
 #include <QString>
+#include <QStringList>
 #include <functional>
 #include <optional>
 
@@ -10,6 +11,13 @@ class QWidget;
 class QDialog;
 namespace telegram_like::client::app_desktop {
 class BubbleListView;
+struct PeerMuteMenuState {
+    QString root_text;
+    QStringList labels;
+    bool can_select_tone = false;
+    bool can_toggle_sound = false;
+};
+
 struct FolderMembershipMenuState {
     bool present = false;
     bool checked = false;
@@ -40,6 +48,7 @@ struct RetainedAccountsSmokeActions {
     std::function<void()> refresh_unread;
     std::function<void(QString, QString)> mark_read;
     std::function<void(QWidget*, QString, QString)> flag_menu;
+    std::function<PeerMuteMenuState(QWidget*, QString, QString)> mute_menu;
     std::function<std::optional<bool>(QString)> list_muted;
     std::function<std::optional<bool>(QWidget*, QString)> list_unread_mark;
     std::function<int()> unread_folder_count;

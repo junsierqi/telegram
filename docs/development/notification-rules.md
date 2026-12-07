@@ -22,8 +22,9 @@ Callbacks and retry timers from an old account cannot update a new account.
 
 Device-local master/category/peer volumes remain separate; see
 `notification-sound.md` for their account/server isolation and playback precedence.
-Custom tones and reaction/poll notification functionality remain unfinished work,
-not implied by policy synchronization.
+Custom-tone implementation and its separate acceptance are described in
+`notification-tones.md`. Reaction/poll notification completeness is not implied
+by policy synchronization.
 
 Run `scripts/validate_notification_rules.py` for real TCP JSON/SQLite policy,
 version, no-op, rollback and reload checks. Pass `--binary` naming the Qt-free
@@ -71,3 +72,50 @@ ownership, optional rule IDs and desktop acceptance are tracked in
 `notification-tones.md`. That local feature milestone passes its native and
 overall regressions; reaction/poll notification preferences and delivery remain
 separate required work.
+
+## Target-scoped chat-list mute controls
+
+The chat-list and header menus share `populate_peer_mute_menu`. The header keeps
+its selected-peer predicate; Main and independent Archive rows capture their
+clicked peer, provider, generation, authenticated actor and account scope.
+Opening or changing a row's mute controls does not select or read that row.
+The helper adds its window/lock lifetime checks before executing caller predicates.
+Self peers omit the action. Expired positive deadlines are unmuted; accepted
+negative legacy values remain indefinite rather than becoming an enabled submenu.
+
+Unmuted rows expose Select tone, Enable/Disable sound, remembered durations,
+the existing duration picker and the attention-colored permanent mute action.
+Muted rows expose Unmute with a remaining-time suffix for finite durations.
+Sound and tone still use private revisioned notification rules; mute durations
+still use the typed conversation-preference API. Their meanings stay separate.
+Production writes never fall back to preview QSettings. Unsupported sound
+adapters disable those controls. The existing retained account/session settlement
+continues to handle accepted asynchronous preference state.
+
+`validate_desktop_account_runtime.py` cases `mute-controls`, `mute-failure`,
+`mute-archive` and `mute-legacy` drive actual Windows-owned menus, radio/buttons,
+keyboard duration choice, remembered duration, permanent mute/unmute and real
+SQLite reload. The failure fixture refuses one actual durable save, then verifies
+rollback and healthy retry; it does not fabricate a successful/error response.
+Existing preference cases use the same real nested menu. General draft, private
+history/read, credential and unrelated-account invariants remain enabled.
+Account-runtime smoke output uses the existing muted-output player mode; actual
+QtMultimedia playback and full native-audio overall requirements remain intact.
+Physical audibility is separate acceptance.
+
+Exact add-folder/silent masks are preserved at three scales in the established
+application controls overlay. `controls/chat_menus.json` records pinned source
+paths/hashes; the older native resource archive is unchanged. Folder membership
+uses the active check palette and source44px text reserve. Whole-page folder-tab
+layout/contrast/overflow and remaining conditional actions/windows are still open.
+
+The explicit-peer mute controls above are a bounded node. Inherited category
+defaults and notification-exception mute state still need coherent menu/list/
+folder projection and unmute intent acceptance. Existing real JSON/SQLite TCP
+evidence confirms that mute-update0 alone retains a disabled category, while the
+existing notification-rule exception0 can override it. This is not evidence that
+a new endpoint is required. Complete that existing-API/Core/service interaction
+before accepting the entire mute feature or moving to final page layout.
+The permanent action preserves its displayed intent when accepted state changes
+between paint and click; its owned native timing fixture holds only the menu's
+label refresh around an actual typed SDK/service preference update.

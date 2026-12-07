@@ -1,0 +1,42 @@
+{
+  "commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+  "license": "GPL-3.0-or-later",
+  "assets": [
+    {
+      "path": "menu_add_to_folder.png",
+      "source": "Telegram/Resources/icons/menu/add_to_folder.png",
+      "sha256": "26332f5de04d2ab7f3a84430dd9b34e803f6a7b0e47c7358852e2a50a373d74c",
+      "bytes": 608
+    },
+    {
+      "path": "menu_add_to_folder@2x.png",
+      "source": "Telegram/Resources/icons/menu/add_to_folder@2x.png",
+      "sha256": "18fef6ec89322ae823699c4934db7fcfb3c8f2ab2d5f700e9d1a4bbefa894aee",
+      "bytes": 1003
+    },
+    {
+      "path": "menu_add_to_folder@3x.png",
+      "source": "Telegram/Resources/icons/menu/add_to_folder@3x.png",
+      "sha256": "0541c6219817d1440e2efaabcf8fbee204992a1a6e7c98cea5825df31b552d9c",
+      "bytes": 1413
+    },
+    {
+      "path": "menu_silent.png",
+      "source": "Telegram/Resources/icons/menu/silent.png",
+      "sha256": "abadc4fa732b8577382a0879bfb1064164b581f11ab5d8139548ab0315659d51",
+      "bytes": 576
+    },
+    {
+      "path": "menu_silent@2x.png",
+      "source": "Telegram/Resources/icons/menu/silent@2x.png",
+      "sha256": "4fb1d2f18089400b1cd9f50914206974a290b0122790f9eac654e76d4ed1d3a7",
+      "bytes": 1007
+    },
+    {
+      "path": "menu_silent@3x.png",
+      "source": "Telegram/Resources/icons/menu/silent@3x.png",
+      "sha256": "cae96f2973ce166457071122b5e6b1a715e38b06fee98e639479189f37a20a2b",
+      "bytes": 1445
+    }
+  ]
+}
