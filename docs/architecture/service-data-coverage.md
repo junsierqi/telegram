@@ -679,3 +679,8 @@ See [notification rules](../development/notification-rules.md#retained-account-n
 for ownership, negative fixtures and acceptance boundaries. The actual account SDK
 and retained desktop `badge-policy` scenario exercise this feature; physical shell
 appearance and the remaining overall desktop/service/mobile/Wallet work stay open.
+
+
+### TASK-186: Desktop Saved groups view ownership
+
+The desktop `saved_messages/SavedGroupsController` consumes the committed owner-scoped group APIs through the portable backend. It owns list and selected partial history separately from ordinary ChatStore and never advances account synchronization cursors. Context, selection and refresh epochs guard asynchronous completion; one request is in flight per controller. Pagination detects revision changes and cursor loops and supports retry without mixing groups. Source744 Sublist bottom controls expose Open Chat or hidden-author explanation. The actual Qt6.11.3 desktop target and separate controller test compile successfully. Deterministic event-loop fixtures pass for delayed selection/account/provider changes, revision/cursor paging, retry, missing account, deletion, close and destruction. The compiled desktop controller also passes real TCP group/history verification against both JSON and SQLite Python services; the final current-code overall regression passes 130/130 native desktop workflows and its parent service assertions. This proves the controller boundary, not an implemented group page: actual native list/history binding, presentation, actions and full desktop/service acceptance remain mandatory next. Existing WASAPI shutdown and SQLite latency failures remain recorded as local failures.

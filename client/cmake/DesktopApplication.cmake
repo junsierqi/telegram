@@ -522,3 +522,13 @@ endif()
 target_sources(app_desktop PRIVATE
     app_desktop/tests/recurring_schedule_smoke.cpp
     app_desktop/tests/recurring_schedule_smoke.h)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/saved_messages/saved_groups_controller.cpp
+    app_desktop/saved_messages/saved_groups_controller.h)
+add_executable(saved_groups_controller_test
+    app_desktop/saved_messages/saved_groups_controller.cpp
+    app_desktop/tests/saved_groups_controller_test.cpp)
+target_include_directories(saved_groups_controller_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(saved_groups_controller_test PRIVATE Qt6::Core client_core)
+target_compile_features(saved_groups_controller_test PRIVATE cxx_std_20)
