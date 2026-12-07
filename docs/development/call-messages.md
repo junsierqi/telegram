@@ -47,6 +47,17 @@ fixed path visits 1000. This is deterministic algorithmic evidence, not a
 network-latency or large-production-deployment benchmark. Private/shared delete
 and subsequent reads independently verify that visibility cannot become stale.
 
+An unchanged1000-record deletion regression later found4000 visits instead of its
+2000 limit. The extra2000 came from deriving unread state while publishing an
+event with no receiving sessions, rather than the operation-local call index.
+Fanout now waits until a session survives origin/device/duplicate filters before
+loading that user's unread snapshot, and still loads it once for all eligible
+devices. The same calculation, membership-error fallback and event fields remain
+for real receivers. No unread cache or increased scan limit is introduced. Keep
+the original full call-message driver, actual SDK, active-device/private/shared
+deletion and current desktop call/navigation regressions as acceptance evidence.
+This fixture counts algorithmic work; it is not a production latency benchmark.
+
 ## Desktop presentation
 
 The reference is Telegram Desktop 7.4.4 at bf4f714036f21c750d535dab199c811b3f9bfdd4:
@@ -88,3 +99,26 @@ server dispatch/write diagnostics are separate evidence; a passing diagnostic
 run cannot close this intermittent issue. Whole-application acceptance remains
 open pending investigation, alongside the previously documented integration
 issues. No enlarged deadline or suppressed assertion is used as a fix.
+
+
+### No-receiver unread work: local verification
+
+The unchanged counted-call fixture now records2000 visits for1000 messages at
+the original2000 limit; a separate read-only HEAD comparison still records4000.
+The complete original call-message driver passes, including real3000-call TCP
+batching, private/shared deletion, rollback/receipt replay/export/reload and the
+actually built Qt-free call SDK. All14 affected service drivers and four actual
+Qt/NoQt notification/account SDK drivers pass against the current service.
+
+Actual Qt call-card/menu/navigation/redial/deletion workflows pass in both themes
+with normal exits; these owned offscreen Widgets checks do not establish physical
+Windows/display/device or whole-page pixel acceptance. Current captures were
+inspected. The full required-native-audio desktop/service driver also passes
+130/130 with normal exits, including later email registration, password recovery
+and verified-address change through its owned delivery fixture. Physical mail/
+speaker delivery is separate. Earlier intermittent Qt6.11.3/device exit failures
+remain retained; this passing run neither diagnoses nor claims to repair them.
+
+This verifies the bounded fanout work removal. Remaining desktop menus/windows/
+full-page/provider review, inactive-account tray classification, complete Python
+service acceptance, native Android/iOS stage3 and Wallet stage4 remain open.

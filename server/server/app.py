@@ -4854,12 +4854,7 @@ class ServerApplication:
                 if preferences_state is None:
                     continue
             unread_state = None
-            if isinstance(conversation_id, str) and conversation_id:
-                try:
-                    unread_state = self.chat_service.conversation_unread_state(conversation_id, user_id)
-                except ServiceError:
-                    # Removal events can outlive the recipient's membership.
-                    pass
+            unread_state_loaded = False
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
                     continue
@@ -4868,6 +4863,14 @@ class ServerApplication:
                 if session.session_id in seen_sessions:
                     continue
                 seen_sessions.add(session.session_id)
+                if not unread_state_loaded:
+                    unread_state_loaded = True
+                    if isinstance(conversation_id, str) and conversation_id:
+                        try:
+                            unread_state = self.chat_service.conversation_unread_state(conversation_id, user_id)
+                        except ServiceError:
+                            # Removal events can outlive the recipient's membership.
+                            pass
                 session_payload = user_payload
                 if message_type == MessageType.CONFERENCE_INVITATION:
                     session_payload = {
