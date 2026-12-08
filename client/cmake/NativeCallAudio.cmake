@@ -13,6 +13,10 @@ if(WIN32 AND TARGET Qt6::Multimedia)
         set_property(SOURCE app_desktop/main.cpp APPEND PROPERTY COMPILE_DEFINITIONS TELEGRAM_NATIVE_CALL_AUDIO)
         target_link_libraries(app_desktop PRIVATE chat_desktop_call_audio)
         add_library(chat_desktop_conference STATIC
+            app_desktop/calls/conversation_calls_controller.cpp
+            app_desktop/calls/conversation_calls_controller.h
+            app_desktop/calls/conversation_calls_section.cpp
+            app_desktop/calls/conversation_calls_section.h
             app_desktop/calls/conference_window.cpp
             app_desktop/calls/conference_window.h
             app_desktop/calls/conference_link_box.cpp

@@ -1,6 +1,7 @@
 #include "presentation/message_media_summary.h"
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
+#include "app_desktop/tests/conversation_calls_smoke.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_local_passcode.h"
@@ -69,6 +70,8 @@
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
 #include "app_desktop/calls/conference_window.h"
+#include "app_desktop/calls/conversation_calls_controller.h"
+#include "app_desktop/calls/conversation_calls_section.h"
 #include "app_desktop/calls/conference_link_box.h"
 #include "app_desktop/calls/conference_join_box.h"
 #include "app_desktop/calls/conference_invitation_controller.h"
@@ -464,6 +467,7 @@ struct Args {
     bool preview_notifications = false;
     bool ui_workflow_smoke = false;
     bool ui_call_history_smoke = false;
+    bool ui_conversation_calls_smoke = false;
     bool ui_message_anchor_smoke = false;
     bool ui_session_end_smoke = false;
     bool ui_message_deletion_smoke = false;
@@ -3727,6 +3731,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-message-anchor-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_message_anchor_smoke = true;
+        } else if (arg == "--ui-conversation-calls-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_conversation_calls_smoke = true;
         } else if (arg == "--ui-call-history-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_call_history_smoke = true;
@@ -8959,6 +8966,14 @@ public:
         header_call->setAccessibleName("Call");
         header_call->setToolTip("Call");
         QObject::connect(header_call, &QToolButton::clicked, this, [this] {
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            const auto* peer = store_.selected_conversation();
+            if (peer && has_project_direct_chat_service()
+                    && (peer->peer_kind == "group" || peer->peer_kind == "supergroup" || peer->peer_kind == "channel")) {
+                activate_conversation_call(peer->conversation_id);
+                return;
+            }
+#endif
             show_call_window();
         });
         header_actions_=new NativeHeaderActions(header_search,header_call,details_toggle_btn_,chat_info_btn_,chat_header);
@@ -10349,6 +10364,8 @@ public:
                         run_session_end_workflow_smoke();
                     } else if (args_.ui_message_anchor_smoke) {
                         run_message_anchor_workflow_smoke();
+                    } else if (args_.ui_conversation_calls_smoke) {
+                        run_conversation_calls_workflow_smoke();
                     } else if (args_.ui_call_history_smoke) {
                         run_call_history_workflow_smoke();
                     } else {
@@ -12072,7 +12089,64 @@ private:
         present_dialog(box);
     }
 
-    void open_native_conference(backend::ConferenceResult result) {
+    desktop_ui::ConversationCallsController* conversation_calls_controller() {
+        if (!client_ || !logged_in_ || !has_project_direct_chat_service()) {
+            return nullptr;
+        }
+        if (conversation_calls_ && !conversation_calls_->valid()) {
+            conversation_calls_->deleteLater();
+            conversation_calls_ = nullptr;
+        }
+        if (!conversation_calls_) {
+            const auto window_options = conference_window_options();
+            desktop_ui::ConversationCallsOptions options;
+            options.provider = window_options.provider;
+            options.account_valid = window_options.account_valid;
+            options.prepare_replacement = window_options.prepare_call_replacement;
+            const QPointer guard(this);
+            options.opened = [guard](backend::ConversationCallResult result) {
+                if (guard && result.call) {
+                    guard->open_native_conference(std::move(*result.call), result.can_manage);
+                }
+            };
+            options.failed = [guard](backend::AckResult result) {
+                if (guard) {
+                    guard->show_native_toast(result.error_message.empty()
+                        ? qstr(result.error_code) : qstr(result.error_message), guard);
+                }
+            };
+            conversation_calls_ = new desktop_ui::ConversationCallsController(std::move(options), this);
+            conversation_calls_->observe(this, [guard] {
+                if (guard && !guard->shutting_down_) {
+                    guard->update_chat_header();
+                }
+            });
+        }
+        return conversation_calls_;
+    }
+
+    void activate_conversation_call(const std::string& conversation) {
+        if (auto* window = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
+            const auto* controller = conversation_calls_controller();
+            if (controller) {
+                const auto& calls = controller->calls().calls;
+                const auto current = std::find_if(calls.begin(), calls.end(), [&](const auto& call) {
+                    return call.conversation_id == conversation && call.conference_id == window->conference_id();
+                });
+                if (current != calls.end()) {
+                    window->showNormal();
+                    window->raise();
+                    window->activateWindow();
+                    return;
+                }
+            }
+        }
+        if (auto* controller = conversation_calls_controller()) {
+            controller->activate(conversation);
+        }
+    }
+
+    void open_native_conference(backend::ConferenceResult result, bool conversation_can_manage = false) {
         if (auto* existing = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
             if (existing->conference_id() == result.conference_id) {
                 existing->update_invitation(result);
@@ -12093,29 +12167,32 @@ private:
             return;
         }
         auto options = conference_window_options();
+        options.conversation_can_manage = conversation_can_manage;
         const auto valid = options.account_valid;
         const auto provider = options.provider;
         const QPointer guard(this);
         auto* window = new desktop_ui::ConferenceWindow(std::move(options), this);
         const QPointer session(window);
-        window->invite_requested = [guard, session, provider, valid](std::string id, std::string token, long long) {
-            if (!valid()) {
-                return;
-            }
-            std::thread([guard, session, provider, valid, id, token] {
-                auto invitation = provider->get_conference(id);
-                invitation.link_token = token;
-                QMetaObject::invokeMethod(qApp, [guard, session, valid, invitation] {
-                    if (valid() && session && invitation.ok) {
-                        if (invitation.link_token.empty() && invitation.owner_user_id != guard->store_.current_user_id()) {
-                            QMessageBox::information(guard, "Call Link", "Ask the call owner to share an invitation link.");
-                        } else {
-                            guard->show_conference_link_box(invitation, session);
+        if (result.conversation_id.empty()) {
+            window->invite_requested = [guard, session, provider, valid](std::string id, std::string token, long long) {
+                if (!valid()) {
+                    return;
+                }
+                std::thread([guard, session, provider, valid, id, token] {
+                    auto invitation = provider->get_conference(id);
+                    invitation.link_token = token;
+                    QMetaObject::invokeMethod(qApp, [guard, session, valid, invitation] {
+                        if (valid() && session && invitation.ok) {
+                            if (invitation.link_token.empty() && invitation.owner_user_id != guard->store_.current_user_id()) {
+                                QMessageBox::information(guard, "Call Link", "Ask the call owner to share an invitation link.");
+                            } else {
+                                guard->show_conference_link_box(invitation, session);
+                            }
                         }
-                    }
-                }, Qt::QueuedConnection);
-            }).detach();
-        };
+                    }, Qt::QueuedConnection);
+                }).detach();
+            };
+        }
         window->setWindowIcon(native_application_icon());
         if (!window->open_conference(result, result.link_token)) {
             delete window;
@@ -12365,6 +12442,38 @@ private:
         auto* start=new NativeCallStartButton("Start New Call"); start->setObjectName("callsStartNew"); root->addWidget(start); root->addSpacing(6);
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         auto* help=new NativeSettingsHelpDivider(preview ? "You can add up to 100 participants to a call." : "Choose contacts to start a call."); root->addWidget(help);
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        if (!preview) {
+            if (auto* controller = conversation_calls_controller()) {
+                desktop_ui::ConversationCallsSectionOptions options;
+                options.background = native_resolved_color("boxBg", Qt::white);
+                options.text = native_resolved_color("windowFg", Qt::black);
+                options.muted = native_resolved_color("windowSubTextFg", QColor("#999999"));
+                options.hover = native_resolved_color("windowBgOver", QColor("#f1f1f1"));
+                options.join_icon = desktop_assets::native_icon("group_call", 24,
+                    native_resolved_color("menuIconFg", QColor("#999999")));
+                options.avatar = [this](const auto& id, const auto& title, int size) {
+                    return avatar_pixmap_for(id, title, size);
+                };
+                const QPointer page(dialog);
+                const auto valid = account_dialog_context(dialog);
+                options.open_chat = [this, page, valid](const std::string& conversation) {
+                    if (page && valid()) {
+                        CallHistoryEntry entry;
+                        entry.conversation = qstr(conversation);
+                        open_call_history_peer(entry);
+                    }
+                };
+                options.join = [this, page, valid](const std::string& conversation) {
+                    if (page && valid()) {
+                        page->accept();
+                        activate_conversation_call(conversation);
+                    }
+                };
+                root->addWidget(new desktop_ui::ConversationCallsSection(controller, std::move(options), dialog));
+            }
+        }
+#endif
         auto* list=new NativeConversationList(); list->setObjectName("callsHistoryList"); list->setProperty("nativeCallHistory",true); list->setPeerListStyle(true); list->setSelectionMode(QAbstractItemView::NoSelection); list->setItemDelegate(new ContactsDelegate(list)); list->setMouseTracking(true); list->setFrameShape(QFrame::NoFrame); list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff); root->addWidget(list,1);
         auto* more = new NativeBoxButton("Load More");
         more->setObjectName("callsLoadMore"); more->setProperty("nativeCallFooter", true);
@@ -46147,6 +46256,38 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_conversation_calls_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            desktop_ui::ConversationCallsSmokeActions actions;
+            actions.provider = client_;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.open = [this] {
+                show_calls_dialog();
+                return qobject_cast<QDialog*>(first_top_level("callsModal"));
+            };
+            actions.select = [this](const std::string& conversation) {
+                store_.set_selected_conversation(conversation);
+                conversation_->setText(qstr(conversation));
+                render_store();
+            };
+            actions.selected = [this] { return store_.selected_conversation_id(); };
+            actions.header = [this] { return header_call_; };
+            const auto saved_store = store_;
+            actions.invalidate = [this] { store_.set_account_scope(store_.account_scope() + "/stale-conversation-call"); };
+            actions.restore = [this, saved_store] {
+                store_ = saved_store;
+                render_store();
+            };
+            desktop_ui::verify_conversation_calls(actions);
+            std::cout << "[ok] real production group/channel Calls navigation, membership, admin and retry\n";
+            QApplication::exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Conversation Calls workflow failed: " << error.what() << '\n';
+            QApplication::exit(1);
+        }
+    }
+
     void run_call_history_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -55480,10 +55621,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool group=is_group_detail_kind(peer_kind);
         if(header_call_) {
             const bool private_call=peer_kind==DetailPeerKind::User && peer_user_id_for(*conversation)!=qstr(store_.current_user_id());
-            // Group-call administration is preview-only until provider capabilities are mapped.
-            header_call_->setVisible(private_call || (group && (args_.gui_smoke || args_.ui_preview)));
-            header_call_->setNativeIconKey(group ? "group_call" : "call");
-            header_call_->setAccessibleName(group ? "Video Chat" : "Call"); header_call_->setToolTip(header_call_->accessibleName());
+            bool conversation_call = false;
+            bool join = false;
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            if (conversation_calls_ && conversation_calls_->valid()) {
+                const auto& state = conversation_calls_->selected();
+                if (state && state->ok && state->conversation_id == conversation->conversation_id) {
+                    join = state->call.has_value();
+                    conversation_call = join || state->can_start;
+                }
+            }
+#endif
+            const bool call_icon = group || conversation_call;
+            header_call_->setVisible(private_call || conversation_call || (group && (args_.gui_smoke || args_.ui_preview)));
+            header_call_->setNativeIconKey(call_icon ? "group_call" : "call");
+            const auto title = conversation_call
+                ? (join ? QStringLiteral("Join Call") : QStringLiteral("Start Call"))
+                : group ? QStringLiteral("Video Chat") : QStringLiteral("Call");
+            header_call_->setAccessibleName(title);
+            header_call_->setToolTip(title);
+            header_call_->setProperty("conversationCall", conversation_call);
+            header_call_->setProperty("conversationCallJoin", join);
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+            header_call_->setEnabled(!conversation_call || !conversation_calls_ || !conversation_calls_->activating());
+#endif
         }
         if(header_actions_) header_actions_->sync();
         chat_header_title_->setText(title);
@@ -55961,6 +56122,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         ensure_incoming_call_controller();
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
         ensure_conference_invitation_controller();
+        if (auto* controller = conversation_calls_controller()) {
+            const auto* peer = store_.selected_conversation();
+            const bool group_call = peer && (peer->peer_kind == "group" || peer->peer_kind == "supergroup"
+                                            || peer->peer_kind == "channel");
+            controller->select_conversation(group_call ? peer->conversation_id : std::string());
+        }
 #endif
         if (quick_reply_suggestions_ && !project_quick_reply_chat()) quick_reply_suggestions_->hide();
         if (quick_reply_suggestions_ && store_.selected_conversation_id() != quick_reply_suggestion_conversation_)
@@ -62917,6 +63084,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::string incoming_calls_actor_;
     std::string incoming_calls_session_;
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
+    QPointer<desktop_ui::ConversationCallsController> conversation_calls_;
     QPointer<desktop_ui::ConferenceInvitationController> conference_invitation_controller_;
     std::weak_ptr<backend::ChatBackend> conference_invitation_owner_;
     quint64 conference_invitation_generation_ = 0;

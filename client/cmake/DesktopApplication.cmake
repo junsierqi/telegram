@@ -60,6 +60,8 @@ target_sources(app_desktop PRIVATE
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/message_deletion_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_history_workflow_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_history_workflow_smoke.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/conversation_calls_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/conversation_calls_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/personal_channel_card.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/profile_stories_smoke.cpp"

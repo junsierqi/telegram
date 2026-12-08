@@ -101,7 +101,8 @@ struct ConferenceWindow::State {
         title->setText(snapshot.title.empty() ? QStringLiteral("Group Call") : text(snapshot.title));
         owner->setWindowTitle(title->text());
         subtitle->setText(QStringLiteral("%1 participants").arg(snapshot.participants.size()));
-        end->setVisible(snapshot.owner_user_id == options.actor_user_id);
+        end->setVisible(snapshot.conversation_id.empty()
+            ? snapshot.owner_user_id == options.actor_user_id : options.conversation_can_manage);
         rows->clear();
         row_status.clear();
         std::set<std::string> joined;
@@ -115,6 +116,7 @@ struct ConferenceWindow::State {
             item->setData(Qt::UserRole, text(user_id));
             item->setSizeHint(QSize(0, 56));
             auto* row = new QWidget(rows);
+            row->setStyleSheet("background:transparent;");
             auto* layout = new QHBoxLayout(row);
             layout->setContentsMargins(16, 6, 20, 6);
             layout->setSpacing(12);
@@ -463,6 +465,7 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
     auto* heading = new QWidget(body);
+    heading->setStyleSheet("background:transparent;");
     heading->setFixedHeight(51);
     auto* heading_layout = new QVBoxLayout(heading);
     heading_layout->setContentsMargins(20, 8, 20, 5);
@@ -612,7 +615,19 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
             if (!active->load()) {
                 return;
             }
-            const auto result = provider->end_conference(snapshot.conference_id, snapshot.revision);
+            backend::ConferenceResult result;
+            if (snapshot.conversation_id.empty()) {
+                result = provider->end_conference(snapshot.conference_id, snapshot.revision);
+            } else {
+                const auto ended = provider->end_conversation_call(
+                    snapshot.conversation_id, snapshot.conference_id, snapshot.revision);
+                if (ended.ok && ended.call) {
+                    result = *ended.call;
+                } else {
+                    result.error_code = ended.error_code;
+                    result.error_message = ended.error_message;
+                }
+            }
             QMetaObject::invokeMethod(
                 qApp,
                 [guard, result] {
@@ -746,6 +761,7 @@ bool ConferenceWindow::open_conference(backend::ConferenceResult initial, std::s
     state_->local_membership_id->store(state_->snapshot.local_membership_id);
     state_->invitation_token = std::move(invitation_token);
     state_->render_roster();
+    findChild<QToolButton*>("conferenceInvite")->setVisible(state_->snapshot.conversation_id.empty());
     findChild<QToolButton*>("conferenceInvite")->setEnabled(bool(invite_requested));
     show();
     state_->poll.start();
@@ -770,6 +786,7 @@ void ConferenceWindow::refresh() {
     const auto provider = state.options.provider;
     const auto actor = state.options.actor_user_id;
     const auto id = state.snapshot.conference_id;
+    const auto conversation = state.snapshot.conversation_id;
     const auto token = state.invitation_token;
     const auto restart = state.restart_media;
     const auto request_lock = state.request_lock;
@@ -780,13 +797,26 @@ void ConferenceWindow::refresh() {
     const bool muted = state.muted;
     const bool camera_enabled = state.camera_enabled;
     const QPointer guard(this);
-    std::thread([provider, actor, id, token, restart, guard, request_lock, active, local_membership_id, session,
+    std::thread([provider, actor, id, conversation, token, restart, guard, request_lock, active, local_membership_id, session,
                  generation, muted, camera_enabled] {
         std::lock_guard lock(*request_lock);
         if (!active->load() || provider->session_id() != session || provider->user_id() != actor) {
             return;
         }
         auto snapshot = provider->get_conference(id);
+        std::optional<bool> can_manage;
+        if (!conversation.empty() && snapshot.ok && !snapshot.ended) {
+            const auto current = provider->get_conversation_call(conversation);
+            if (!current.ok) {
+                snapshot = {};
+                snapshot.error_code = current.error_code;
+                snapshot.error_message = current.error_message;
+            } else if (!current.call || current.call->conference_id != id) {
+                snapshot.ended = true;
+            } else {
+                can_manage = current.can_manage;
+            }
+        }
         backend::ConferenceMediaResult routes;
         QString media_state_error;
         if (!snapshot.ok && snapshot.error_code == "call_participant_denied" && !token.empty()) {
@@ -832,7 +862,7 @@ void ConferenceWindow::refresh() {
         }
         QMetaObject::invokeMethod(
             qApp,
-            [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation,
+            [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation, can_manage,
              media_state_error = std::move(media_state_error)] {
                 if (!guard || !guard->state_->valid() || guard->state_->replacement_pending ||
                     guard->state_->request_generation != generation) {
@@ -846,6 +876,9 @@ void ConferenceWindow::refresh() {
                     return;
                 }
                 if (snapshot.ok) {
+                    if (can_manage) {
+                        state.options.conversation_can_manage = *can_manage;
+                    }
                     if (snapshot.revision < state.snapshot.revision) {
                         state.refresh_again = true;
                     } else {
@@ -866,7 +899,8 @@ void ConferenceWindow::refresh() {
                     state.show_error(
                         text(snapshot.error_message.empty() ? snapshot.error_code : snapshot.error_message));
                     if (snapshot.error_code == "call_participant_denied" || snapshot.error_code == "unknown_call" ||
-                        snapshot.error_code == "call_already_terminal" || snapshot.error_code == "invalid_session") {
+                        snapshot.error_code == "call_already_terminal" || snapshot.error_code == "invalid_session" ||
+                        snapshot.error_code == "conversation_access_denied") {
                         state.ended = true;
                         guard->close();
                         return;
