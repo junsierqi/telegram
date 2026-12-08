@@ -9,6 +9,8 @@
 #include "calls/conference_link.h"
 
 #include <QContextMenuEvent>
+#include <QHideEvent>
+#include <QShowEvent>
 #include <QHelpEvent>
 #include <QToolTip>
 #include <QPointer>
@@ -281,7 +283,7 @@ int contact_card_width(const QVariantMap& body) {
 }
 
 void paint_contact_card(QPainter& painter, const QRect& card, const QVariantMap& body,
-                        QColor accent, const QColor& text) {
+                        const QImage& photo, QColor accent, const QColor& text) {
     painter.save();
     auto wash = accent;
     wash.setAlpha(20);
@@ -292,12 +294,23 @@ void paint_contact_card(QPainter& painter, const QRect& card, const QVariantMap&
     painter.fillRect(QRect(card.topLeft(), QSize(3, card.height())), accent);
     const QRect avatar(card.left() + kContactLeft, card.top() + kContactTop,
                        kContactPhotoSize, kContactPhotoSize);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(design::native_avatar_gradient(body.value("user_id").toString(), avatar));
-    painter.drawEllipse(avatar);
-    painter.setFont(base_font(14, true));
-    painter.setPen(Qt::white);
-    painter.drawText(avatar, Qt::AlignCenter, initials_for(body.value("display_name").toString()));
+    if (!photo.isNull()) {
+        painter.save();
+        QPainterPath circle;
+        circle.addEllipse(avatar);
+        painter.setClipPath(circle, Qt::IntersectClip);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        const auto edge = std::min(photo.width(), photo.height());
+        painter.drawImage(avatar, photo, QRectF((photo.width() - edge) / 2., (photo.height() - edge) / 2., edge, edge));
+        painter.restore();
+    } else {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(design::native_avatar_gradient(body.value("user_id").toString(), avatar));
+        painter.drawEllipse(avatar);
+        painter.setFont(base_font(14, true));
+        painter.setPen(Qt::white);
+        painter.drawText(avatar, Qt::AlignCenter, initials_for(body.value("display_name").toString()));
+    }
     const int left = avatar.right() + 1 + kContactLeft;
     const int width = std::max(0, card.right() + 1 - kContactRight - left);
     painter.setFont(base_font(13, true));
@@ -721,6 +734,7 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
     const bool account_changed = store && account_scope_ != store->account_scope();
     if (!store || account_changed || current_user_id_ != current_user_id) {
         contact_ids_.clear();
+        contact_images_.clear();
         contacts_known_ = false;
     }
     if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); sticker_frames_.clear(); available_documents_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
@@ -834,6 +848,18 @@ void BubbleMessageModel::set_contact_state(const std::string& actor, const std::
     contact_ids_ = next;
     if (rowCount() > 0) {
         emit dataChanged(index(0), index(rowCount() - 1), {ContactBodyRole});
+    }
+}
+
+void BubbleMessageModel::set_contact_images(const std::string& actor, const std::string& scope,
+                                           const QHash<QString, QImage>& images) {
+    const auto next = store_ && current_user_id_ == actor && account_scope_ == scope
+        ? images : QHash<QString, QImage>{};
+    if (contact_images_ != next) {
+        contact_images_ = next;
+        if (rowCount() > 0) {
+            emit dataChanged(index(0), index(rowCount() - 1), {ContactAvatarRole});
+        }
     }
 }
 
@@ -998,6 +1024,9 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
+        case ContactAvatarRole:
+            return !m.deleted && !m.scheduled && !scheduled_mode_ && m.contact_card
+                ? QVariant::fromValue(contact_images_.value(QString::fromStdString(m.contact_card->user_id))) : QVariant{};
         case ContactBodyRole: {
             if (m.deleted || m.scheduled || scheduled_mode_ || !m.contact_card || m.contact_card->user_id.empty()) {
                 return {};
@@ -1247,6 +1276,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {VideoNoteDocumentRole, "videoNoteDocument"},
         {MediaUnreadRole, "mediaUnread"},
         {ContactBodyRole, "contactBody"},
+        {ContactAvatarRole, "contactAvatar"},
         {CallMessageRole, "callMessage"},
         {CallKindRole, "callKind"},
         {CallOutcomeRole, "callOutcome"},
@@ -2244,7 +2274,8 @@ void BubbleDelegate::paint(QPainter* painter,
     if (!contact.isEmpty()) {
         const auto user = contact.value("user_id").toString();
         const auto accent = outgoing ? accentText : peer_colors_.value(user, design::native_peer_name_color(user));
-        paint_contact_card(*painter, QRect(content.left(), y, content.width(), layout.textHeight), contact, accent, primaryText);
+        paint_contact_card(*painter, QRect(content.left(), y, content.width(), layout.textHeight), contact,
+                           index.data(BubbleMessageModel::ContactAvatarRole).value<QImage>(), accent, primaryText);
         y += layout.textHeight;
     } else {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
@@ -2685,6 +2716,30 @@ void BubbleListView::set_contact_state(const std::string& actor, const std::stri
     model_->set_contact_state(actor, scope, contacts, known);
 }
 
+void BubbleListView::set_contact_images(const std::string& actor, const std::string& scope,
+                                       const QHash<QString, QImage>& images) {
+    model_->set_contact_images(actor, scope, images);
+}
+
+QSet<QString> BubbleListView::visible_contact_users() const {
+    QSet<QString> users;
+    if (!isVisible() || window()->isMinimized()) {
+        return users;
+    }
+    const auto visible = viewport()->rect();
+    for (int row = 0; row < model_->rowCount(); ++row) {
+        const auto index = model_->index(row, 0);
+        if (visible.intersects(visualRect(index))) {
+            const auto body = index.data(BubbleMessageModel::ContactBodyRole).toMap();
+            const auto user = body.value("user_id").toString();
+            if (!user.isEmpty()) {
+                users.insert(user);
+            }
+        }
+    }
+    return users;
+}
+
 void BubbleListView::setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration) { model_->setVoicePlayback(id,playing,position,duration); }
 
 void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
@@ -2769,6 +2824,16 @@ void BubbleListView::resizeEvent(QResizeEvent* event) {
         });
     }
     positionCornerNavigation(); QTimer::singleShot(0,this,[this] { updateCornerNavigation(); emit readingPositionChanged(); });
+}
+
+void BubbleListView::showEvent(QShowEvent* event) {
+    QListView::showEvent(event);
+    QTimer::singleShot(0, this, [this] { emit readingPositionChanged(); });
+}
+
+void BubbleListView::hideEvent(QHideEvent* event) {
+    QListView::hideEvent(event);
+    emit readingPositionChanged();
 }
 
 void BubbleListView::changeEvent(QEvent* event) {

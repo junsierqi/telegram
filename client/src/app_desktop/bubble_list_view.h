@@ -25,6 +25,7 @@
 
 #include <QAbstractListModel>
 #include <QHash>
+#include <QImage>
 #include <QListView>
 #include <QPixmap>
 #include <QColor>
@@ -132,6 +133,7 @@ public:
         DocumentTotalBytesRole,
         MediaUnreadRole,
         ContactBodyRole,
+        ContactAvatarRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -155,6 +157,8 @@ public:
     void setSenderNames(const QHash<QString,QString>& names);
     void set_contact_state(const std::string& actor, const std::string& scope,
                            const QSet<QString>& contacts, bool known);
+    void set_contact_images(const std::string& actor, const std::string& scope,
+                            const QHash<QString, QImage>& images);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});
@@ -182,6 +186,7 @@ private:
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;
     QSet<QString> contact_ids_;
+    QHash<QString, QImage> contact_images_;
     bool contacts_known_ = false;
     std::string conversation_id_;
     std::string unread_anchor_;
@@ -320,6 +325,9 @@ public:
     void setSenderNames(const QHash<QString,QString>& names);
     void set_contact_state(const std::string& actor, const std::string& scope,
                            const QSet<QString>& contacts, bool known);
+    void set_contact_images(const std::string& actor, const std::string& scope,
+                            const QHash<QString, QImage>& images);
+    QSet<QString> visible_contact_users() const;
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148
@@ -349,6 +357,8 @@ signals:
     void replyTargetUnavailable(const QString& message_id);
 
 protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
     void changeEvent(QEvent* event) override;

@@ -47,6 +47,7 @@
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/contacts/contact_presence_controller.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
+#include "app_desktop/profile/user_avatar_images.h"
 #include "app_desktop/tests/saved_groups_smoke.h"
 #include "sync/snapshot_read_state.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
@@ -10744,7 +10745,13 @@ public:
             show_conversation_quick_menu(conversation_id, conversations_->viewport()->mapToGlobal(pos));
         });
         QObject::connect(toggle_details_, &QPushButton::clicked, [this] { show_settings_dialog(); });
-        connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] { refresh_selected_read_visibility(); if(activity_notifications_) activity_notifications_->mark_visible(); });
+        connect(messages_,&desktop_ui::BubbleListView::readingPositionChanged,this,[this] {
+            refresh_selected_read_visibility();
+            if (activity_notifications_) {
+                activity_notifications_->mark_visible();
+            }
+            schedule_contact_avatar_targets();
+        });
         initialize_native_shortcuts();
         desktop_ui::installNativeKeysLegendHotkey(this,[this]{if(!shutting_down_)show_keys_legend();});
     }
@@ -15895,6 +15902,9 @@ private:
             || type == "peer_emoji_status_changed") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto user = payload.value("user_id").toString();
+            if (type == "peer_profile_photo_changed" && user_avatar_images_) {
+                user_avatar_images_->invalidate(user);
+            }
             if (type == "peer_emoji_status_changed") {
                 if (const auto* selected = store_.selected_conversation(); selected && peer_user_id_for(*selected) == user)
                     refresh_chat_header_emoji(true);
@@ -16423,6 +16433,8 @@ private:
         details_stack_->addWidget(saved_groups_panel_);
         saved_group_history_ = new desktop_ui::SavedGroupHistoryWidget();
         chat_pages_->addWidget(saved_group_history_);
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::readingPositionChanged,
+                this, [this] { schedule_contact_avatar_targets(); });
         auto* selection = new NativeTimelineSelectionBar(saved_group_history_);
         selection->setObjectName("savedGroupSelectionHeader");
         saved_group_history_->set_selection_header(selection);
@@ -56032,13 +56044,58 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void refresh_contact_card_images() {
+        const auto images = user_avatar_images_
+            ? user_avatar_images_->images(client_, store_.current_user_id(), store_.account_scope(), session_generation_)
+            : QHash<QString, QImage>{};
+        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+            if (view) {
+                view->set_contact_images(store_.current_user_id(), store_.account_scope(), images);
+            }
+        }
+    }
+
+    void schedule_contact_avatar_targets() {
+        if (contact_avatar_refresh_queued_) {
+            return;
+        }
+        contact_avatar_refresh_queued_ = true;
+        QTimer::singleShot(0, this, [this] {
+            contact_avatar_refresh_queued_ = false;
+            if (!user_avatar_images_) {
+                return;
+            }
+            QSet<QString> targets;
+            if (!shutting_down_ && logged_in_ && client_ && args_.backend_provider == "project"
+                    && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_)) {
+                for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+                    if (view) {
+                        targets.unite(view->visible_contact_users());
+                    }
+                }
+            }
+            user_avatar_images_->set_targets(std::move(targets));
+        });
+    }
+
     void refresh_contact_card_context() {
+        if (!user_avatar_images_) {
+            user_avatar_images_ = new desktop_ui::UserAvatarImages(this);
+            connect(user_avatar_images_, &desktop_ui::UserAvatarImages::images_changed,
+                    this, [this] { refresh_contact_card_images(); });
+        }
+        const bool real = client_ && logged_in_ && args_.backend_provider == "project"
+            && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_);
+        user_avatar_images_->set_context(real ? client_ : nullptr, store_.current_user_id(),
+                                        store_.account_scope(), session_generation_);
         const bool known = client_ && logged_in_ && contact_cache_loaded_ && contact_cache_owner_.lock() == client_;
         for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
             if (view) {
                 view->set_contact_state(store_.current_user_id(), store_.account_scope(), contact_ids_, known);
             }
         }
+        refresh_contact_card_images();
+        schedule_contact_avatar_targets();
     }
 
     void remember_contacts(const transport::ContactListResult& result, bool from_updates = false) {
@@ -56457,17 +56514,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     static QImage decode_project_avatar(const backend::AttachmentFetchResult& result) {
-        if (!result.ok || !result.mime_type.starts_with("image/") || result.content.empty()
-            || result.content.size()>8*1024*1024) return {};
-        QByteArray bytes(result.content.data(), qsizetype(result.content.size()));
-        QBuffer buffer(&bytes);
-        if (!buffer.open(QIODevice::ReadOnly)) return {};
-        QImageReader reader(&buffer);
-        reader.setAutoTransform(true);
-        const auto dimensions = reader.size();
-        if (!dimensions.isValid() || dimensions.width()>8192 || dimensions.height()>8192) return {};
-        if (dimensions.width()>512 || dimensions.height()>512) reader.setScaledSize(dimensions.scaled(512, 512, Qt::KeepAspectRatio));
-        return reader.read();
+        return desktop_ui::decode_avatar_image(result);
     }
 
     static QPixmap project_avatar_pixmap(const QImage& photo, int side) {
@@ -64393,6 +64440,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     QPointer<NativeWalletPanel> wallet_panel_;
+    desktop_ui::UserAvatarImages* user_avatar_images_ = nullptr;
+    bool contact_avatar_refresh_queued_ = false;
     QHash<QString,QString> preview_wallet_currencies_;
     QPointer<QMainWindow> native_call_window_;
     std::shared_ptr<CallWindowSession> native_call_session_;

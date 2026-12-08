@@ -10,11 +10,13 @@ import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import threading
 import time
 import wave
+import zlib
 from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
@@ -26,9 +28,20 @@ from scripts import validate_saved_message_groups as scenario
 from scripts.validate_connection_resume import Peer, local_server
 from scripts.validate_sticker_library import DOCUMENT
 from scripts.validation_media import upload_document
+from scripts.validate_user_avatar import privacy as update_photo_privacy
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
+
+
+def contact_photo_png(color: tuple[int, int, int]) -> str:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack("!I", len(data)) + kind + data + struct.pack("!I", zlib.crc32(kind + data))
+
+    rows = b"".join(b"\x00" + bytes(color) * 16 for _ in range(16))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack("!2I5B", 16, 16, 8, 2, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    return base64.b64encode(png).decode("ascii")
 
 
 def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Path,
@@ -112,6 +125,40 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     contact_attempts = []
     contact_failed_save = threading.Event()
     contact_rollback_verified = threading.Event()
+    contact_photo_held = threading.Event()
+    contact_photo_returned = threading.Event()
+    contact_photo_release = threading.Event()
+    contact_photo_state: dict[str, str] = {}
+    contact_photo_fetches: list[str] = []
+
+    def publish_photo(name: str, payload: dict) -> None:
+        temporary = evidence / ("contact-photo-" + name + ".tmp")
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        temporary.replace(evidence / ("contact-photo-" + name + ".json"))
+
+    def photo_owner() -> Peer:
+        peer = Peer(endpoint)
+        try:
+            response = peer.request(MessageType.LOGIN_REQUEST, {
+                "username": "savedcard", "password": "savedcard_fixture_pw",
+                "device_id": "saved-card-photo-owner",
+            })
+            assert response["type"] == "login_response", response
+            peer.credential = response["payload"]["session_id"]
+            peer.actor = response["payload"]["user_id"]
+            return peer
+        except Exception:
+            peer.close()
+            raise
+
+    def upload_photo(owner: Peer, color: tuple[int, int, int]) -> str:
+        encoded = contact_photo_png(color)
+        response = owner.request(MessageType.AVATAR_UPLOAD_REQUEST, {"content_b64": encoded})
+        assert response["type"] == "avatar_upload_response", response
+        attachment = response["payload"]["avatar_attachment_id"]
+        contact_photo_state[attachment] = encoded
+        return attachment
+
     if args.contacts:
         source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
                             and group["can_open_source"] and len(group["message_ids"]) > 1)
@@ -119,6 +166,10 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             username="savedcard", password="savedcard_fixture_pw", display_name="Saved Contact Person",
             device_id="saved-contact-fixture",
         )["user_id"]
+        if args.contact_photos:
+            with photo_owner() as owner:
+                contact_photo_state["primary"] = upload_photo(owner, (224, 75, 51))
+                update_photo_privacy(owner, "everybody")
         with Peer(endpoint) as bob:
             bob.login("bob")
             scenario.expect(bob, MessageType.CONTACT_ADD, {
@@ -204,6 +255,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "display_name": public_card["display_name"], "sender_private_alias": "Sender Only Alias",
                 "destination": source_group["source_conversation_id"],
                 "cancel_after_failure": args.contact_cancel_retry,
+                "photos": args.contact_photos,
             }
         if args.polls:
             copied = scenario.forward(carol, source_group["source_conversation_id"], poll["message_id"],
@@ -392,6 +444,23 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return add_contact(**options)
 
         app.contacts_service.add = observed_contact_add
+        if args.contact_photos:
+            fetch_photo = app.chat_service.fetch_attachment
+
+            def observed_photo_fetch(**options):
+                result = fetch_photo(**options)
+                if options["requester_user_id"] != carol.actor or options["attachment_id"] not in contact_photo_state:
+                    return result
+                assert result.content_b64 == contact_photo_state[result.attachment_id]
+                contact_photo_fetches.append(result.attachment_id)
+                if result.attachment_id == contact_photo_state.get("late") and not contact_photo_held.is_set():
+                    contact_photo_held.set()
+                    publish_photo("held", {"actual_authorized_bytes": True})
+                    assert contact_photo_release.wait(2), "Owned photo hold exceeded the original RPC budget"
+                    contact_photo_returned.set()
+                return result
+
+            app.chat_service.fetch_attachment = observed_photo_fetch
     if args.polls:
         vote_poll = app.polls_service.vote
 
@@ -632,6 +701,40 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     stopped = threading.Event()
     failures = []
 
+    def change_contact_photos() -> None:
+        try:
+            deadline = time.monotonic() + 120
+            with photo_owner() as owner:
+                for stage in ("hide", "public", "primary", "hold", "retire"):
+                    ready = evidence / ("contact-photo-" + stage + ".json")
+                    while not ready.exists() and not stopped.wait(0.025):
+                        assert time.monotonic() < deadline, "Native contact photo stage was not requested"
+                    if stopped.is_set():
+                        return
+                    assert not any(target in peer.participant_user_ids and carol.actor in peer.participant_user_ids
+                                   for peer in app.state.conversations.values()), "Photo rendering implicitly created a chat"
+                    if stage == "hide":
+                        update_photo_privacy(owner, "nobody")
+                    elif stage == "public":
+                        encoded = contact_photo_png((40, 164, 107))
+                        public = update_photo_privacy(owner, "nobody", public=encoded)["public_avatar_attachment_id"]
+                        contact_photo_state[public] = encoded
+                        contact_photo_state["public"] = public
+                    elif stage == "primary":
+                        contact_photo_state["changed"] = upload_photo(owner, (46, 116, 216))
+                        update_photo_privacy(owner, "everybody")
+                    elif stage == "hold":
+                        contact_photo_state["late"] = upload_photo(owner, (240, 161, 45))
+                    else:
+                        assert contact_photo_held.is_set(), "No old authorized photo response was held"
+                        contact_photo_state["final"] = upload_photo(owner, (46, 116, 216))
+                        contact_photo_release.set()
+                    publish_photo(stage + "-ack", {"actual_service_change": True, "no_implicit_chat": True})
+        except (AssertionError, OSError, ValueError) as error:
+            failures.append(type(error).__name__ + ": " + str(error))
+        finally:
+            contact_photo_release.set()
+
     def send_live_note() -> None:
         try:
             ready = evidence / "saved-live-refresh-ready.txt"
@@ -740,6 +843,10 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 
     writer_thread = threading.Thread(target=send_live_note, name="owned-saved-live-writer")
     writer_thread.start()
+    photo_thread = None
+    if args.contact_photos:
+        photo_thread = threading.Thread(target=change_contact_photos, name="owned-contact-photo-writer")
+        photo_thread.start()
     try:
         result = subprocess.run(
             command, cwd=ROOT, env=environment, capture_output=True, text=True,
@@ -754,7 +861,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         raise
     finally:
         stopped.set()
+        contact_photo_release.set()
         writer_thread.join(6)
+        if photo_thread:
+            photo_thread.join(6)
+            assert not photo_thread.is_alive(), "Owned contact photo writer did not finish"
         (evidence / "live-writer-errors.json").write_text(json.dumps(failures), encoding="utf-8")
         if args.media_read:
             (evidence / "media-read-attempts.json").write_text(json.dumps({
@@ -1084,6 +1195,29 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "failed_save_rolled_back": True, "private_aliases_isolated": True, "actual_direct_message": True,
             "public_card_preserved": True, "durable_reload": True, "ordinary_history_window": 50,
         }, indent=2) + "\n", encoding="utf-8")
+        if args.contact_photos:
+            assert contact_photo_held.is_set() and contact_photo_returned.is_set() and contact_photo_state.get("final")
+            assert contact_photo_state["late"] in contact_photo_fetches
+            assert contact_photo_state["final"] in contact_photo_fetches
+            assert all(json.loads((evidence / "saved-contact-photos-native.json").read_text()).values())
+            for state in (app.state, reloaded.state):
+                assert state.users[target].avatar_attachment_id == contact_photo_state["final"]
+            with photo_owner() as owner, Peer(endpoint) as reader:
+                reader.login("carol")
+                metadata = scenario.expect(reader, MessageType.USER_AVATAR_GET_REQUEST, {
+                    "user_id": target,
+                }, "user_avatar_response")
+                assert metadata["avatar_attachment_id"] == contact_photo_state["final"]
+                content = scenario.expect(reader, MessageType.ATTACHMENT_FETCH_REQUEST, {
+                    "attachment_id": metadata["avatar_attachment_id"],
+                }, "attachment_fetch_response")
+                assert content["content_b64"] == contact_photo_state[contact_photo_state["final"]]
+            (evidence / "saved-contact-photos-service.json").write_text(json.dumps({
+                "no_implicit_chat_before_action": True, "actual_privacy_and_public_fallback": True,
+                "authorized_old_reply_held": True, "old_authorized_read_returned": True,
+                "actual_changed_image_bytes": True,
+                "current_blob_and_reload": True, "public_contact_body_unchanged": True,
+            }, indent=2) + "\n", encoding="utf-8")
     if args.polls:
         config = manifest["poll"]
         assert poll_failed_save.is_set() and poll_rollback_verified.is_set() and poll_attempts == [[1], [1]]
@@ -1192,6 +1326,7 @@ def main() -> None:
     parser.add_argument("--media-read", action="store_true")
     parser.add_argument("--contacts", action="store_true")
     parser.add_argument("--contact-cancel-retry", action="store_true")
+    parser.add_argument("--contact-photos", action="store_true")
     parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
@@ -1207,6 +1342,7 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
     assert not args.contact_cancel_retry or args.contacts, "Contact cancel/retry requires --contacts"
+    assert not args.contact_photos or args.contacts, "Contact photos require --contacts"
     assert not (args.media_read and (args.animation or args.audio or args.contacts or args.polls or args.checklists
                                    or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.animation and (args.audio or args.contacts or args.polls or args.checklists or args.media or args.actions

@@ -11,6 +11,7 @@
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QScopeGuard>
+#include <QSaveFile>
 #include <QSettings>
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -1527,6 +1528,38 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     const auto saved_contact = [&] {
         return index_for(history->messages(), id).data(BubbleMessageModel::ContactBodyRole).toMap();
     };
+    const bool photos = config["photos"].toBool();
+    const auto photo_at = [&](BubbleListView* view, const QString& message) {
+        return index_for(view, message).data(BubbleMessageModel::ContactAvatarRole).value<QImage>();
+    };
+    const auto assert_photo = [&](BubbleListView* view, const QString& message, const QColor& color,
+                                  const QString& frame) {
+        view->scrollTo(index_for(view, message), QAbstractItemView::PositionAtCenter);
+        wait([&] {
+            const auto image = photo_at(view, message);
+            return !image.isNull() && image.pixelColor(image.rect().center()).rgb() == color.rgb();
+        }, "Actual contact avatar pixels did not reach the current model");
+        auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+        require(delegate, "Actual contact avatar painter missing");
+        QStyleOptionViewItem option;
+        option.initFrom(view);
+        option.rect = view->visualRect(index_for(view, message));
+        const auto card = delegate->contactCardRect(option, index_for(view, message));
+        const QPoint center(card.left() + 10 + 21, card.top() + 5 + 21);
+        require(view->viewport()->rect().contains(center), "Contact photo is outside the actual viewport");
+        const auto painted = view->viewport()->grab();
+        const auto pixel = painted.toImage().pixelColor(qRound(center.x() * painted.devicePixelRatio()),
+                                                        qRound(center.y() * painted.devicePixelRatio()));
+        require(pixel.rgb() == color.rgb(), "Actual contact circle did not paint the authorized image");
+        require(capture(actions.host, QDir(actions.evidence).filePath(frame)), "Contact photo frame unavailable");
+    };
+    const auto photo_command = [&](const QString& name) {
+        QSaveFile signal(QDir(actions.evidence).filePath("contact-photo-" + name + ".json"));
+        require(signal.open(QIODevice::WriteOnly) && signal.write("{}") == 2 && signal.commit(),
+                "Contact photo coordination publication failed");
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("contact-photo-" + name + "-ack.json")); },
+             "Actual contact photo service change did not complete");
+    };
     const auto open_group = [&] {
         actions.restore_saved();
         actions.open_info();
@@ -1547,6 +1580,36 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         return false;
     };
     open_group();
+    if (photos) {
+        assert_photo(history->messages(), id, QColor("#e04b33"), "saved-contact-photo-public.png");
+        photo_command("hide");
+        wait([&] { return photo_at(history->messages(), id).isNull(); },
+             "Unrelated Saved target kept a photo after privacy revocation");
+        require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-photo-hidden.png")),
+                "Hidden contact fallback frame unavailable");
+        photo_command("public");
+        assert_photo(history->messages(), id, QColor("#28a46b"), "saved-contact-photo-fallback.png");
+        photo_command("primary");
+        assert_photo(history->messages(), id, QColor("#2e74d8"), "saved-contact-photo-changed.png");
+        photo_command("hold");
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("contact-photo-held.json")); },
+             "Actual old contact photo fetch was not held");
+        bool stale_orange = false;
+        const auto watch = QObject::connect(history->messages()->model(), &QAbstractItemModel::dataChanged,
+            history->messages(), [&] {
+                const auto image = photo_at(history->messages(), id);
+                if (!image.isNull() && image.pixelColor(image.rect().center()).rgb() == QColor("#f0a12d").rgb()) {
+                    stale_orange = true;
+                }
+            });
+        const auto disconnect_watch = qScopeGuard([&] { QObject::disconnect(watch); });
+        actions.invalidate_context();
+        require(photo_at(history->messages(), id).isNull(), "Retired UI retained its old contact image");
+        photo_command("retire");
+        open_group();
+        assert_photo(history->messages(), id, QColor("#2e74d8"), "saved-contact-photo-retired.png");
+        require(!stale_orange, "Late old-generation contact bytes repopulated the current model");
+    }
     require(!ordinary_contains_source(), "Older Saved contact merged into ordinary history");
     const auto cursors = actions.sync_cursors();
     click_message_card(history->messages(), id, BubbleMessageModel::ContactProfileRole,
@@ -1711,6 +1774,9 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     auto* recipient_view = actions.host->findChild<BubbleListView*>("chatMessages");
     require(recipient_view && button_rect(recipient_view, recipient_id, true).isEmpty(),
             "Ordinary known-contact card offered Add Contact");
+    if (photos) {
+        assert_photo(recipient_view, recipient_id, QColor("#2e74d8"), "ordinary-contact-photo-forwarded.png");
+    }
     click_button(recipient_view, recipient_id, false);
     wait(target_chat, "Ordinary registered contact primary did not open its actual private chat");
     require(capture(actions.host, QDir(actions.evidence).filePath("ordinary-contact-primary-chat.png")),
@@ -1750,6 +1816,9 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
                 && incoming.data(BubbleMessageModel::ContactBodyRole).toMap().value("display_name").toString() == public_name,
             "Actual older incoming contact lost its public card body");
     ordinary->scrollTo(incoming, QAbstractItemView::PositionAtCenter);
+    if (photos) {
+        assert_photo(ordinary, original, QColor("#2e74d8"), "ordinary-contact-photo-incoming.png");
+    }
     require(capture(actions.host, QDir(actions.evidence).filePath("ordinary-contact-card-incoming.png")),
             "Incoming contact card frame failed");
     require(button_rect(ordinary, original, true).isEmpty(), "Incoming known-contact card offered Add Contact");
@@ -1764,6 +1833,14 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         {"owned_failure_feedback_retired", true},
         {"sender_private_alias_hidden", true}, {"contact_save_retry", true}, {"direct_message_sent", true},
         {"native_recipient_card", true}, {"public_card_preserved", true}}).toJson());
+    if (photos) {
+        QSaveFile result(QDir(actions.evidence).filePath("saved-contact-photos-native.json"));
+        require(result.open(QIODevice::WriteOnly), "Contact photo native proof unavailable");
+        result.write(QJsonDocument(QJsonObject{{"actual_saved_photo_pixels", true}, {"privacy_hidden", true},
+            {"public_fallback_pixels", true}, {"primary_change_pixels", true}, {"late_generation_retired", true},
+            {"ordinary_forwarded_pixels", true}, {"older_incoming_pixels", true}}).toJson());
+        require(result.commit(), "Contact photo native proof publication failed");
+    }
 }
 
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
