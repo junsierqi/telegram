@@ -10,6 +10,7 @@ from dataclasses import asdict, replace
 from threading import Condition, RLock
 from typing import Any, Callable
 
+from .contact_cards import ContactCardIntent
 from .message_sends import validate_send_request_id
 from .poll_records import poll_message_references
 from .protocol import (
@@ -117,6 +118,7 @@ from .protocol import (
     MessageSendAttachmentRequestPayload,
     MessageSendRequestPayload,
     MessageSendContactRequestPayload,
+    MessageSendContactOnceRequestPayload,
     ScheduledMessageRescheduleRequestPayload,
     ScheduledMessagesListRequestPayload,
     MessageType,
@@ -2175,6 +2177,41 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
+                )
+
+        if message_type == MessageType.MESSAGE_SEND_CONTACT_ONCE:
+            limited = self._rate_check(
+                op="message_send", key=session_id, correlation_id=correlation_id,
+                session_id=session_id, actor_user_id=session.user_id,
+            )
+            if limited is not None:
+                return limited
+            try:
+                assert isinstance(payload, MessageSendContactOnceRequestPayload)
+                intent = ContactCardIntent.from_payload(payload)
+                delivery, replayed = self.chat_service.send_contact_card_once(
+                    session.user_id, intent,
+                    lambda: self.contacts_service.contact_detail_card(session.user_id, intent),
+                )
+                if not replayed:
+                    self._fanout_to_conversation(
+                        conversation_id=delivery.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                        payload=delivery, correlation_id=f"push_{delivery.message_id}",
+                    )
+                    self._enqueue_mock_pushes_for_offline_recipients(
+                        conversation_id=delivery.conversation_id, sender_user_id=session.user_id,
+                        body_summary=delivery.text[:80],
+                    )
+                return make_response(
+                    MessageType.MESSAGE_DELIVER, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id,
+                    payload=dict(asdict(delivery), request_id=intent.request_id, replayed=replayed),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.MESSAGE_SEND_CONTACT:

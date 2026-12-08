@@ -478,6 +478,7 @@ class MessageType(StrEnum):
     MESSAGE_SEARCH_REQUEST = "message_search_request"
     MESSAGE_SEARCH_RESPONSE = "message_search_response"
     MESSAGE_SEND_ATTACHMENT = "message_send_attachment"
+    MESSAGE_SEND_CONTACT_ONCE = "message_send_contact_once"
     MESSAGE_SEND_CONTACT = "message_send_contact"
     ATTACHMENT_FETCH_REQUEST = "attachment_fetch_request"
     ATTACHMENT_FETCH_RESPONSE = "attachment_fetch_response"
@@ -1031,10 +1032,24 @@ class MessageSendContactRequestPayload:
 
 
 @dataclass(slots=True)
+class MessageSendContactOnceRequestPayload:
+    conversation_id: str
+    request_id: str
+    target_user_id: str = ""
+    display_name: str = ""
+    vcard: str = ""
+
+
+@dataclass(slots=True)
 class ContactCardPayload:
     user_id: str
     display_name: str
     username: str
+
+
+@dataclass(slots=True)
+class ContactVcardPayload(ContactCardPayload):
+    vcard: str
 
 
 @dataclass(slots=True)
@@ -3359,6 +3374,14 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             kind=payload.get("kind", "media"),
             offset=int(payload.get("offset", 0)),
             limit=int(payload.get("limit", 30)),
+        )
+    if message_type == MessageType.MESSAGE_SEND_CONTACT_ONCE:
+        return MessageSendContactOnceRequestPayload(
+            conversation_id=payload.get("conversation_id"),
+            request_id=payload.get("request_id"),
+            target_user_id=payload.get("target_user_id", ""),
+            display_name=payload.get("display_name", ""),
+            vcard=payload.get("vcard", ""),
         )
     if message_type == MessageType.MESSAGE_SEND_CONTACT:
         return MessageSendContactRequestPayload(conversation_id=payload["conversation_id"],

@@ -7,11 +7,13 @@ from typing import Iterator
 
 from ..protocol import (
     ContactCardPayload,
+    ContactVcardPayload,
     ContactDescriptor,
     ErrorCode,
     ServiceError,
     contact_selection_ids,
 )
+from ..contact_cards import ContactCardIntent
 from ..state import InMemoryState
 from .presence import PresenceService
 
@@ -198,6 +200,15 @@ class ContactsService:
             if target is None:
                 raise ServiceError(ErrorCode.UNKNOWN_USER)
             return ContactCardPayload(target.public_user_id, target.public_display_name, target.public_username)
+
+    def contact_detail_card(self, owner_user_id: str, intent: ContactCardIntent) -> ContactCardPayload:
+        if intent.target_user_id:
+            card = self.contact_card(owner_user_id, intent.target_user_id)
+        else:
+            card = ContactCardPayload("", intent.display_name, "")
+        if intent.vcard:
+            return ContactVcardPayload(card.user_id, card.display_name, card.username, intent.vcard)
+        return card
 
     def list(self, owner_user_id: str) -> list[ContactDescriptor]:
         descriptors: list[ContactDescriptor] = []

@@ -16,6 +16,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Callable
 
+from ..contact_cards import ContactCardIntent
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
 from ..media_read import (
     MEDIA_READ_USERS, initialize_media_read, media_read_recipients, media_unread,
@@ -30,6 +31,7 @@ from ..protocol import (
     ChecklistDescriptor,
     ChecklistTask,
     ContactCardPayload,
+    ContactVcardPayload,
     ConversationChangeDescriptor,
     ConversationDescriptor,
     ConversationUnreadStatePayload,
@@ -980,10 +982,90 @@ class ChatService:
         }, now)
         return MessageDeliverPayload(conversation_id, mid, actor, text, created_at_ms=now, contact_card=contact)
 
+    def send_contact_card_once(
+        self,
+        actor: str,
+        intent: ContactCardIntent,
+        resolve_contact: Callable[[], ContactCardPayload],
+    ) -> tuple[MessageDeliverPayload, bool]:
+        with self._membership_lock, self._delivery_lock:
+            previous = self._contact_card_receipt(actor, intent)
+            if previous is not None:
+                return previous, True
+        # Contacts owns a separate lock. Never acquire it under chat locks.
+        try:
+            contact = resolve_contact()
+        except ServiceError:
+            # A concurrent identical request may commit before contact removal.
+            with self._membership_lock, self._delivery_lock:
+                previous = self._contact_card_receipt(actor, intent)
+                if previous is not None:
+                    return previous, True
+            raise
+        with self._membership_lock, self._delivery_lock:
+            previous = self._contact_card_receipt(actor, intent)
+            if previous is not None:
+                return previous, True
+            conversation = self.require_message_delivery(intent.conversation_id, actor)
+            text = (
+                f"{contact.display_name} (@{contact.username})"
+                if contact.username else contact.display_name
+            )
+            now_ms = self._now_ms()
+            message = {
+                "message_id": self._allocate_message_id(conversation),
+                "sender_user_id": actor,
+                "text": text,
+                "created_at_ms": now_ms,
+                "contact_card": asdict(contact),
+                "send_request_id": intent.request_id,
+            }
+            receipt = MessageSendReceipt(
+                actor, intent.request_id, intent.conversation_id,
+                message["message_id"], intent.fingerprint(),
+            )
+            self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
+            delivery = self._text_delivery(intent.conversation_id, message)
+            delivery.contact_card = contact
+            return delivery, False
+
+    def _contact_card_receipt(
+        self, actor: str, intent: ContactCardIntent,
+    ) -> MessageDeliverPayload | None:
+        previous = self._state.message_send_receipts.get((actor, intent.request_id))
+        if previous is None:
+            return None
+        conversation = self._require_participant(intent.conversation_id, actor)
+        if previous.conversation_id != intent.conversation_id or previous.fingerprint != intent.fingerprint():
+            raise ServiceError(
+                ErrorCode.INVALID_INPUT_PAYLOAD,
+                "This message operation was already used for different content.",
+            )
+        try:
+            message = self._find_visible_message(conversation, previous.message_id, actor)
+        except ServiceError as error:
+            if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                raise
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
+        if (
+            message.get("deleted")
+            or message.get("send_request_id") != intent.request_id
+            or message.get("sender_user_id") != actor
+        ):
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        contact = self._contact_card(message)
+        if contact is None:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        delivery = self._text_delivery(intent.conversation_id, message)
+        delivery.contact_card = contact
+        return delivery
+
     @staticmethod
     def _contact_card(message: dict) -> ContactCardPayload | None:
         card = message.get("contact_card")
-        return ContactCardPayload(**card) if card and not message.get("deleted") else None
+        if not card or message.get("deleted"):
+            return None
+        return ContactVcardPayload(**card) if "vcard" in card else ContactCardPayload(**card)
 
     def _commit_new_message(self, conversation: ConversationRecord, message: dict, now_ms: int,
                             *, send_receipt: MessageSendReceipt | None = None) -> None:
