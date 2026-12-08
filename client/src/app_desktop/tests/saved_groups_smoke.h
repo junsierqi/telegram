@@ -5,6 +5,9 @@
 #include <functional>
 
 class QWidget;
+namespace telegram_like::client::chat {
+class ChatStore;
+}
 namespace telegram_like::client::app_desktop {
 class SavedGroupsController;
 struct SavedGroupsSmokeActions {
@@ -16,6 +19,7 @@ struct SavedGroupsSmokeActions {
     std::function<void()> invalidate_context;
     std::function<QStringList()> sync_cursors;
     SavedGroupsController* controller = nullptr;
+    std::function<const telegram_like::client::chat::ChatStore&()> store;
 };
 void verify_saved_groups(const SavedGroupsSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

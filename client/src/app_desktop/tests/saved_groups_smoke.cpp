@@ -99,6 +99,126 @@ void choose_forward_recipient(QDialog* page, const QString& destination) {
     click(peers, destination);
 }
 
+telegram_like::client::chat::PendingTextSend pending_forward_comment(
+        const SavedGroupsSmokeActions& actions, const QString& destination, const QString& text) {
+    require(bool(actions.store), "Native comment store boundary missing");
+    for (const auto& peer : actions.store().conversation_view()) {
+        if (QString::fromStdString(peer.conversation_id) != destination) {
+            continue;
+        }
+        for (const auto& message : peer.messages) {
+            if (QString::fromStdString(message.text) == text && message.delivery_state == "failed") {
+                const auto intent = actions.store().pending_text_send(peer.conversation_id, message.message_id);
+                if (intent) {
+                    return *intent;
+                }
+            }
+        }
+    }
+    throw std::runtime_error("Actual failed protected forward comment is missing from the outbox");
+}
+
+void activate_forward_outbox_action(const SavedGroupsSmokeActions& actions, const std::string& local,
+                                   const QString& action_name) {
+    auto* view = actions.host->findChild<BubbleListView*>("chatMessages");
+    QModelIndex selected;
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        if (view->messageIdAtRow(row) == QString::fromStdString(local)) {
+            selected = view->model()->index(row, 0);
+            break;
+        }
+    }
+    require(selected.isValid(), "Actual forward comment outbox bubble missing");
+    view->scrollTo(selected, QAbstractItemView::PositionAtCenter);
+    wait([&] { return view->viewport()->rect().contains(view->visualRect(selected).center()); });
+    const auto chosen = std::make_shared<bool>(false);
+    const auto owned = std::make_shared<QPointer<QMenu>>();
+    QTimer::singleShot(0, actions.host, [chosen, owned, action_name] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        *owned = menu;
+        if (menu && menu->objectName() == "messageContextMenu") {
+            for (auto* action : menu->actions()) {
+                if (action->objectName() == action_name) {
+                    action->trigger();
+                    *chosen = true;
+                    break;
+                }
+            }
+            menu->close();
+        }
+    });
+    QTimer::singleShot(1000, actions.host, [owned] {
+        if (*owned) {
+            (*owned)->close();
+        }
+    });
+    const auto point = view->visualRect(selected).center();
+    QContextMenuEvent event(QContextMenuEvent::Mouse, point, view->viewport()->mapToGlobal(point));
+    QApplication::sendEvent(view->viewport(), &event);
+    require(*chosen, "Actual native outbox Retry/Remove action was not reached");
+}
+
+void verify_forward_comment_outbox(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                                  SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto destination = config["destination"].toString();
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    const auto stage = [&](const QString& text) {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (!actions.controller->history().conversation.next_before_message_id.empty()) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+        history->messages()->clearMessageSelection();
+        for (const auto& id : config["targets"].toArray()) {
+            require(history->messages()->selectMessage(id.toString(), true), "Outbox comment forwarding source missing");
+        }
+        auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+        auto* forward = bar->findChild<QAbstractButton*>("selectionSendNow");
+        wait([&] { return forward->isVisible() && forward->isEnabled(); });
+        forward->click();
+        choose_forward_recipient(saved_forward_dialog(actions.host, "forwardRecipientModal"), destination);
+        wait([&] { return preview->isVisible() && composer->isVisible(); });
+        composer->setText(text);
+    };
+    stage("Forward comment retried from outbox");
+    send->click();
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("forward-comment-outbox-dropped.json")); });
+    wait([&] { return send->isEnabled(); });
+    const auto intent = pending_forward_comment(actions, destination, "Forward comment retried from outbox");
+    activate_forward_outbox_action(actions, intent.local_message_id, "retryTextSendAction");
+    wait([&] { return !actions.store().pending_text_send(intent.conversation_id, intent.local_message_id); });
+    require(preview->isVisible(), "Ordinary outbox Retry changed the forward parent prematurely");
+    composer->setText("Newer outbox recipient input");
+    send->click();
+    wait([&] { return send->isEnabled() && !preview->isVisible(); }, "Confirmed outbox comment did not unblock its forward parent");
+    require(composer->text() == "Newer outbox recipient input", "Outbox recovery cleared newer recipient input");
+    stage("Forward comment removed from outbox");
+    send->click();
+    wait([&] { return send->isEnabled(); });
+    const auto removed = pending_forward_comment(actions, destination, "Forward comment removed from outbox");
+    activate_forward_outbox_action(actions, removed.local_message_id, "removeTextOutboxAction");
+    require(!actions.store().pending_text_send(removed.conversation_id, removed.local_message_id), "Native outbox removal retained its intent");
+    send->click();
+    QElapsedTimer settled;
+    settled.start();
+    wait([&] { return settled.elapsed() >= 250; });
+    require(send->isEnabled() && preview->isVisible() && composer->text() == "Forward comment removed from outbox",
+            "Removed unconfirmed comment was resent or its parent/input was discarded");
+    preview->findChild<QAbstractButton*>("composerReplyCancel")->click();
+    require(capture(actions.host, QDir(actions.evidence).filePath("forward-comment-outbox.png")), "Forward comment outbox frame failed");
+    QFile proof(QDir(actions.evidence).filePath("forward-comment-outbox.json"));
+    require(proof.open(QIODevice::WriteOnly), "Native forward outbox proof failed");
+    proof.write(QJsonDocument(QJsonObject{{"native_retry_observed", true}, {"newer_input_preserved", true},
+        {"removed_intent_not_recreated", true}, {"direct_harness_cache_disabled", true}}).toJson());
+}
+
 void verify_saved_forward(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                           SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -196,10 +316,44 @@ void verify_saved_forward(const SavedGroupsSmokeActions& actions, const QJsonObj
     wait([&] { return preview->isVisible() && composer->text() == "Saved recipient comment"; });
     require(preview->accessibleDescription() == "2 forwarded messages", "Recipient draft restoration lost older preview");
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-forward-recipient.png")), "Saved recipient frame failed");
-    send->click();
-    composer->setText("Newer recipient input");
-    wait([&] { return send->isEnabled() && !preview->isVisible(); }, "Older Saved forwarding did not deliver");
+    if (config["comment_recovery"].toBool()) {
+        auto original_comment = composer->richState();
+        original_comment.spans = {{0, 5, "**"}};
+        composer->setRichState(original_comment);
+        send->click();
+        wait([&] { return send->isEnabled(); });
+        require(preview->isVisible() && composer->text() == "Saved recipient comment", "Failed comment save discarded the forward draft");
+        const auto first = pending_forward_comment(actions, destination, "Saved recipient comment");
+        require(first.formatting.spans.size() == 1 && first.formatting.spans.front().tags == "**",
+                "Protected forward comment lost its original formatting");
+        require(capture(actions.host, QDir(actions.evidence).filePath("forward-comment-failed-save.png")), "Failed comment frame missing");
+        send->click();
+        composer->setText("Newer recipient input");
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("forward-comment-dropped.json")); });
+        wait([&] { return send->isEnabled(); });
+        const auto retry = pending_forward_comment(actions, destination, "Saved recipient comment");
+        require(retry.request_id == first.request_id && retry.local_message_id == first.local_message_id,
+                "Unknown comment outcome replaced its protected intent");
+        require(retry.formatting.spans.size() == 1 && retry.formatting.spans.front().tags == "**",
+                "Unknown comment outcome replaced the original formatting");
+        require(preview->isVisible() && composer->text() == "Newer recipient input", "Lost comment reply cleared newer input or its parent");
+        require(capture(actions.host, QDir(actions.evidence).filePath("forward-comment-uncertain.png")), "Unknown comment frame missing");
+        send->click();
+        wait([&] { return send->isEnabled() && !preview->isVisible(); }, "Protected comment recovery did not complete the forward batch");
+        require(!actions.store().pending_text_send(first.conversation_id, first.local_message_id), "Confirmed comment left a stale outbox row");
+        QFile proof(QDir(actions.evidence).filePath("forward-comment-recovery.json"));
+        require(proof.open(QIODevice::WriteOnly), "Native protected comment proof failed");
+        proof.write(QJsonDocument(QJsonObject{{"failed_save_retained", true}, {"lost_reply_original_key", true},
+            {"newer_input_preserved", true}, {"direct_harness_cache_disabled", true}}).toJson());
+    } else {
+        send->click();
+        composer->setText("Newer recipient input");
+        wait([&] { return send->isEnabled() && !preview->isVisible(); }, "Older Saved forwarding did not deliver");
+    }
     require(composer->text() == "Newer recipient input", "Saved forwarding completion erased newer input");
+    if (config["comment_recovery"].toBool()) {
+        verify_forward_comment_outbox(actions, config, panel, history);
+    }
     open();
     require(composer->text() == "Saved source draft", "Delivered forwarding lost source draft");
     choose_forward_recipient(start({deleted}), destination);

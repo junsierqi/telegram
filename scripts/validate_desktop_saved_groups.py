@@ -171,6 +171,59 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 self.wfile = ForwardStream(self.wfile)
 
         server.RequestHandlerClass = ForwardHandler
+    comment_attempts = []
+    comment_save_failures = set()
+    comment_drops = {text: threading.Event() for text in (
+        "Saved recipient comment", "Forward comment retried from outbox",
+    )}
+    if args.forward_comments:
+        manifest["forward"]["comment_recovery"] = True
+        send_once = app.chat_service.send_message_once
+        tracked_comments = {*comment_drops, "Forward comment removed from outbox"}
+
+        def observe_comment(**options):
+            text = options["text"]
+            if (options["conversation_id"] != destination or options["sender_user_id"] != carol.actor
+                    or text not in tracked_comments):
+                return send_once(**options)
+            comment_attempts.append(dict(options))
+            if text in ("Saved recipient comment", "Forward comment removed from outbox") and text not in comment_save_failures:
+                comment_save_failures.add(text)
+                with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned comment durable write failure")):
+                    return send_once(**options)
+            return send_once(**options)
+
+        app.chat_service.send_message_once = observe_comment
+        base = server.RequestHandlerClass
+
+        class CommentStream:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def write(self, frame):
+                envelope = json.loads(frame)
+                payload = envelope.get("payload", {})
+                text = payload.get("text", "")
+                event = comment_drops.get(text)
+                if (event is not None and not event.is_set() and envelope.get("type") == "message_deliver"
+                        and envelope.get("correlation_id", "").startswith("rpc_") and payload.get("request_id")):
+                    event.set()
+                    filename = "forward-comment-dropped.json" if text == "Saved recipient comment" else "forward-comment-outbox-dropped.json"
+                    (evidence / filename).write_text(json.dumps({
+                        "message_id": payload["message_id"], "request_id": payload["request_id"],
+                    }), encoding="utf-8")
+                    return len(frame)
+                return self.stream.write(frame)
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        class CommentHandler(base):
+            def setup(self):
+                super().setup()
+                self.wfile = CommentStream(self.wfile)
+
+        server.RequestHandlerClass = CommentHandler
     (evidence / "saved-groups-input.json").write_text(
         json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
     )
@@ -275,6 +328,12 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                                 if message["message_id"] in targets and message.get("deleted")],
             "ordinary_history_window": 50,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.forward_comments:
+        (evidence / "forward-comment-attempts.json").write_text(json.dumps({
+            "requests": comment_attempts, "failed_saves": sorted(comment_save_failures),
+            "dropped": {text: event.is_set() for text, event in comment_drops.items()},
+            "direct_harness_cache_disabled": True,
+        }, indent=2) + "\n", encoding="utf-8")
     assert not failures, failures
     assert result.returncode == 0, (result.stdout + result.stderr)[-6000:]
     if args.actions:
@@ -303,8 +362,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
     if args.forward:
-        assert len(forward_attempts) == (7 if args.forward_options else 3), forward_attempts
-        assert [row["source_message_id"] for row in forward_attempts[:3]] == [*targets, deleted_target]
+        assert len(forward_attempts) == (5 if args.forward_comments else 7 if args.forward_options else 3), forward_attempts
+        if args.forward_comments:
+            assert [row["source_message_id"] for row in forward_attempts] == [*targets, *targets, deleted_target]
+        else:
+            assert [row["source_message_id"] for row in forward_attempts[:3]] == [*targets, deleted_target]
         assert all(row["source_conversation_id"] == own and row["target_conversation_id"] == destination
                    for row in forward_attempts)
         after_originals = {(peer.conversation_id, message["message_id"]):
@@ -318,7 +380,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         restored = ServerApplication(**storage)
         delivered = [message for message in restored.state.conversations[destination].messages
                      if message["message_id"] not in old_destination_ids]
-        assert len(delivered) == (6 if args.forward_options else 3), delivered
+        assert len(delivered) == (6 if args.forward_options or args.forward_comments else 3), delivered
         assert delivered[0]["text"] == "Saved recipient comment"
         assert [message.get("forwarded_from_message_id") for message in delivered[1:3]] == targets
         assert all(message.get("forwarded_from_conversation_id") == own for message in delivered[1:3])
@@ -351,6 +413,37 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "intentional_repeat_new_copy": True, "caption_removed_media_retained": True,
                 "source_unchanged": True, "durable_reload": True,
             }, indent=2) + "\n", encoding="utf-8")
+        if args.forward_comments:
+            assert delivered[0]["formatting"] == {
+                "spans": [{"offset": 0, "length": 5, "tags": "**"}], "blocks": [],
+            }
+            expected_counts = {"Saved recipient comment": 3, "Forward comment retried from outbox": 2,
+                               "Forward comment removed from outbox": 1}
+            keys = []
+            for text, count in expected_counts.items():
+                requests = [entry for entry in comment_attempts if entry["text"] == text]
+                assert len(requests) == count, requests
+                assert len({entry["request_id"] for entry in requests}) == 1
+                assert all(entry["request_id"] and entry["conversation_id"] == destination
+                           and entry["sender_user_id"] == carol.actor for entry in requests)
+                assert all(entry == requests[0] for entry in requests)
+                keys.append(requests[0]["request_id"])
+            assert len(set(keys)) == 3 and all(event.is_set() for event in comment_drops.values())
+            assert comment_save_failures == {"Saved recipient comment", "Forward comment removed from outbox"}
+            assert delivered[3]["text"] == "Forward comment retried from outbox"
+            assert [message.get("forwarded_from_message_id") for message in delivered[4:]] == targets
+            assert all(message.get("forwarded_from_conversation_id") == own for message in delivered[4:])
+            assert not any(message["text"] in ("Forward comment removed from outbox", "Newer recipient input",
+                                              "Newer outbox recipient input") for message in delivered)
+            assert all(json.loads((evidence / "forward-comment-recovery.json").read_text()).values())
+            assert all(json.loads((evidence / "forward-comment-outbox.json").read_text()).values())
+            (evidence / "forward-comment-service.json").write_text(json.dumps({
+                "requests": comment_attempts, "durable_comments": 2, "durable_forward_copies": 4,
+                "same_key_recovery": True, "native_outbox_retry_without_parent_resend": True,
+                "removed_comment_not_resent": True, "newer_input_not_sent": True,
+                "source_originals_unchanged": True, "durable_server_reload": True,
+                "direct_harness_cache_disabled": True,
+            }, indent=2) + "\n", encoding="utf-8")
         (evidence / "saved-forward-service.json").write_text(json.dumps({
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
@@ -379,6 +472,7 @@ def main() -> None:
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--forward", action="store_true")
     parser.add_argument("--forward-options", action="store_true")
+    parser.add_argument("--forward-comments", action="store_true")
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--expected-qt-version", default="6.11.3")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
@@ -386,7 +480,8 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
-    args.forward = args.forward or args.forward_options
+    args.forward = args.forward or args.forward_options or args.forward_comments
+    assert not (args.forward_comments and args.forward_options), "Run independent forwarding fault scenarios separately"
     assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"
     evidence = args.evidence_dir.resolve()
     assert not evidence.exists(), "Use fresh evidence; existing verification is preserved"

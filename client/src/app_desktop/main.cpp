@@ -329,6 +329,7 @@
 #include <thread>
 #include <utility>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -16366,6 +16367,7 @@ private:
                 return result;
             };
             actions.controller = saved_groups_;
+            actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
             desktop_ui::verify_saved_groups(actions);
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -57721,8 +57723,76 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         connect(create,&QPushButton::clicked,box,commit);connect(cancel,&QPushButton::clicked,box,&QDialog::reject);connect(box,&QDialog::finished,this,[restoreFocus] {restoreFocus();});fit();present_dialog(box);if(selected.text.isEmpty()) text->editor->setFocus();else {url->editor->setFocus();if(!initial.isEmpty()) url->editor->selectAll();}
     }
 
+    struct ForwardCommentState {
+        QString source;
+        QStringList targets;
+        std::string scope;
+        std::optional<telegram_like::client::chat::PendingTextSend> intent;
+        NativeRichTextState submitted_state;
+        bool acknowledged = false;
+    };
+
+    static std::shared_ptr<ForwardCommentState> forward_comment_for_recipient(
+            const std::shared_ptr<ForwardCommentState>& retained, const std::string& destination,
+            const QString& source, const QStringList& targets) {
+        if (retained && retained->source == source && retained->targets == targets
+                && (!retained->intent || retained->intent->conversation_id == destination)) {
+            return retained;
+        }
+        auto result = std::make_shared<ForwardCommentState>();
+        result->source = source;
+        result->targets = targets;
+        return result;
+    }
+
+    static bool same_forward_comment_formatting(const backend::TextFormatting& left,
+                                               const backend::TextFormatting& right) {
+        return std::equal(left.spans.begin(), left.spans.end(), right.spans.begin(), right.spans.end(),
+            [](const auto& first, const auto& second) {
+                return first.offset == second.offset && first.length == second.length && first.tags == second.tags;
+            }) && std::equal(left.blocks.begin(), left.blocks.end(), right.blocks.begin(), right.blocks.end(),
+            [](const auto& first, const auto& second) {
+                return first.position == second.position && first.length == second.length
+                    && first.tag == second.tag && first.quote_id == second.quote_id;
+            });
+    }
+
+    void track_forward_comment(const std::shared_ptr<ForwardCommentState>& state) {
+        if (account_owner_) {
+            account_owner_->track_forward_comment(state);
+            return;
+        }
+        std::erase_if(forward_comment_states_, [](const auto& entry) {
+            const auto current = entry.second.lock();
+            return !current || !current->intent || current->intent->request_id != entry.first;
+        });
+        if (state && state->intent) {
+            forward_comment_states_[state->intent->request_id] = state;
+        }
+    }
+
+    void observe_forward_comment(const telegram_like::client::chat::PendingTextSend& intent,
+                                 const std::string& scope, const backend::MessageResult& result) {
+        if (account_owner_) {
+            account_owner_->observe_forward_comment(intent, scope, result);
+            return;
+        }
+        const auto found = forward_comment_states_.find(intent.request_id);
+        const auto state = found == forward_comment_states_.end() ? nullptr : found->second.lock();
+        if (!state || !state->intent || state->scope != scope
+                || state->intent->request_id != intent.request_id
+                || state->intent->sender_user_id != intent.sender_user_id
+                || state->intent->conversation_id != intent.conversation_id
+                || !result.ok || result.request_id != intent.request_id
+                || result.sender_user_id != intent.sender_user_id
+                || result.conversation_id != intent.conversation_id || result.message_id.empty()) {
+            return;
+        }
+        state->acknowledged = true;
+    }
+
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich; std::shared_ptr<const ForwardMessageSource> forward_rows;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich; std::shared_ptr<const ForwardMessageSource> forward_rows; std::shared_ptr<ForwardCommentState> forward_comment;
     };
     static NativeRichTextState composer_snapshot_state(const ComposerSnapshot& snapshot) {
         if(snapshot.rich.text==snapshot.text) return snapshot.rich;
@@ -57895,7 +57965,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_,composer_->richState(),composer_forward_rows_};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_,composer_->richState(),composer_forward_rows_,composer_forward_comment_};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
@@ -57910,7 +57980,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setRichState(composer_snapshot_state(snapshot));
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
-        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options; composer_forward_rows_=snapshot.forward_rows;
+        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options; composer_forward_rows_=snapshot.forward_rows; composer_forward_comment_=snapshot.forward_comment;
         if(snapshot.mode=="Forward" && !snapshot.forward_source.isEmpty()) show_composer_reply_bar(snapshot.target,snapshot.mode);
         else if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
@@ -58389,8 +58459,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void show_composer_reply_bar(const QString& message_id, const QString& mode) {
         if (!composer_reply_bar_ || !composer_reply_preview_) return;
         if(!composer_restoring_ && mode=="Edit" && composer_reply_mode_!="Edit") composer_before_edit_=composer_snapshot();
-        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset(); }
+        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset(); composer_forward_comment_.reset(); }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
+        if (mode == "Forward") {
+            const auto targets = composer_forward_targets_.isEmpty() ? QStringList{message_id} : composer_forward_targets_;
+            composer_forward_comment_ = forward_comment_for_recipient(
+                composer_forward_comment_, store_.selected_conversation_id(), composer_forward_source_, targets);
+        }
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
         if (mode == "Reply") queue_server_draft();
     }
@@ -58400,7 +58475,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         composer_before_edit_.reset();
         composer_reply_target_id_.clear();
         composer_reply_mode_.clear();
-        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset();
+        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset(); composer_forward_comment_.reset();
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
@@ -59570,6 +59645,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             account_owner_->settle_retained_text_send(provider, scope, intent, result, submitted);
             return;
         }
+        observe_forward_comment(intent, scope, result);
         const auto runtime = account_runtimes_ ? account_runtimes_->find(provider) : nullptr;
         if (shutting_down_ || !runtime || !runtime->session()->settle_text_send(scope, intent, result)) {
             return;
@@ -59648,6 +59724,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         window->statusBar()->showMessage(result.error_message.empty() ? "Send failed"
                                                                                       : qstr(result.error_message));
                     }
+                    window->observe_forward_comment(intent, scope, result);
                     window->save_cache();
                     window->render_store();
                 },
@@ -59967,6 +60044,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (movingToken && !captured) {
             captured = composer_forward_rows_;
         }
+        const auto retained_comment = movingToken ? composer_forward_comment_ : std::shared_ptr<ForwardCommentState>{};
         const auto valid=[this,owner,generation,user,source,origin,ids,movingToken,captured] {
             if(!owner || preview_content_sharing_disabled(source) || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
             if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
@@ -59993,14 +60071,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
         connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
-        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin,captured](QListWidgetItem* row) {
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin,captured,retained_comment](QListWidgetItem* row) {
             if(!page || !page->isVisible() || !row || !valid()) return;
             const auto destination=str(row->data(Qt::UserRole).toString());
             const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
             const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
             if(is_saved_messages_peer(*target) && destination!=source && options==0) {
                 if(forward_inflight_) return;
-                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=movingToken ? movingToken : ++forward_token_sequence_; draft.forward_targets=ids; draft.forward_rows=captured;
+                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=movingToken ? movingToken : ++forward_token_sequence_; draft.forward_targets=ids; draft.forward_rows=captured; draft.forward_comment=forward_comment_for_recipient(retained_comment,destination,qstr(source),ids);
                 page->accept(); submit_forward_draft(destination,draft,movingToken ? origin : std::string()); return;
             }
             const auto details=desktop_ui::preview_peer_details(*owner,destination);
@@ -60016,7 +60094,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
             // Leave an active edit before staging a forward, restoring its previous text.
             if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
-            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; composer_forward_options_=options; composer_forward_rows_=captured; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
+            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; composer_forward_options_=options; composer_forward_rows_=captured; composer_forward_comment_=forward_comment_for_recipient(retained_comment,destination,qstr(source),ids); show_composer_reply_bar(id,"Forward"); composer_->setFocus();
         };
         connect(list,&QListWidget::itemClicked,dialog,choose);
         connect(list,&QListWidget::itemActivated,dialog,choose);
@@ -60109,65 +60187,224 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         submit_forward_draft(store_.selected_conversation_id(),composer_snapshot());
     }
 
-    void submit_forward_draft(const std::string& destination,const ComposerSnapshot& submitted,const std::string& previousDraftPeer={},const std::function<void(const ComposerSnapshot&)>& stashedCompletion={}) {
-        if(!client_ || destination.empty() || forward_inflight_) return;
-        const auto raw=composer_snapshot_state(submitted);
-        const bool rich=native_requires_rich_submission(raw);
-        if(rich && desktop_ui::is_preview_backend(*client_)) {
+    void submit_forward_draft(const std::string& destination, const ComposerSnapshot& submitted,
+            const std::string& previousDraftPeer = {},
+            const std::function<void(const ComposerSnapshot&)>& stashedCompletion = {}) {
+        if (!client_ || destination.empty() || forward_inflight_) {
+            return;
+        }
+        const bool reliable = uses_project_text_outbox();
+        const auto targets = submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
+        auto comment_state = forward_comment_for_recipient(
+            submitted.forward_comment, destination, submitted.forward_source, targets);
+        if (reliable && comment_state->intent && (comment_state->scope != store_.account_scope()
+                || comment_state->intent->sender_user_id != store_.current_user_id())) {
+            return;
+        }
+        const auto raw = reliable && comment_state->intent ? comment_state->submitted_state : composer_snapshot_state(submitted);
+        const bool rich = native_requires_rich_submission(raw);
+        if (rich && desktop_ui::is_preview_backend(*client_)) {
             show_native_toast("Sending a formatted forward comment isn't available here. Your draft has been kept.");
             return;
         }
-        const auto formatted=rich ? desktop_ui::native_apply_typed_markdown(raw) : NativeRichTextState{};
-        if(rich && formatted.text.trimmed().isEmpty()) return;
-        const auto text=str(rich ? formatted.text : submitted.text);
-        const auto formatting=project_text_formatting(formatted);
-        const bool hasComment=!(rich ? formatted.text : submitted.text).trimmed().isEmpty();
-        if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
-        if(submitted.forward_options!=0 && !client_->capabilities().message_forward_options) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
-        const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
-        if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
-        const auto draftPeer=previousDraftPeer.empty() ? destination : previousDraftPeer;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(); const auto scope=store_.account_scope();
-        forward_generation_=generation; forward_inflight_=true; send_->setEnabled(false); update_message_selection_bar();
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,destination,draftPeer,submitted,targets,stashedCompletion,scope,hasComment,rich,text,formatting] {
+        const auto formatted = rich ? desktop_ui::native_apply_typed_markdown(raw) : NativeRichTextState{};
+        if (rich && formatted.text.trimmed().isEmpty()) {
+            return;
+        }
+        const auto text = str(rich ? formatted.text : raw.text);
+        const auto formatting = project_text_formatting(formatted);
+        const bool has_comment = (reliable && comment_state->intent) || !(rich ? formatted.text : raw.text).trimmed().isEmpty();
+        if (preview_content_sharing_disabled(str(submitted.forward_source))) {
+            show_native_toast("Forwarding is disabled in this chat. Your draft has been kept.");
+            return;
+        }
+        if (submitted.forward_options != 0 && !client_->capabilities().message_forward_options) {
+            show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept.");
+            return;
+        }
+        if (targets.isEmpty() || targets.size() > 100 || submitted.forward_source.isEmpty() || targets.contains(QString())) {
+            return;
+        }
+        const auto draft_peer = previousDraftPeer.empty() ? destination : previousDraftPeer;
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        std::optional<PendingTextSend> comment_intent;
+        if (has_comment && reliable) {
+            if (comment_state->intent) {
+                comment_intent = comment_state->intent;
+                if (!comment_state->acknowledged) {
+                    const auto current = store_.pending_text_send(destination, comment_intent->local_message_id);
+                    if (!current || current->request_id != comment_intent->request_id
+                            || current->text != comment_intent->text
+                            || !same_forward_comment_formatting(current->formatting, comment_intent->formatting)
+                            || current->options != comment_intent->options) {
+                        show_native_toast("That comment is no longer in your outbox. Start forwarding again.");
+                        return;
+                    }
+                    if (!store_.retry_pending_text_send(destination, comment_intent->local_message_id)) {
+                        show_native_toast("Your comment is still sending.");
+                        return;
+                    }
+                    if (!active_cache_file_.empty() && !save_cache()) {
+                        store_.fail_pending_message(destination, comment_intent->local_message_id, "cache_save_failed");
+                        render_store();
+                        show_native_toast("Could not save this message. Your draft has been kept.");
+                        return;
+                    }
+                }
+            } else {
+                comment_intent = start_project_text_send(destination, text, {}, formatting);
+                if (!comment_intent) {
+                    return;
+                }
+                comment_state->intent = comment_intent;
+                comment_state->scope = scope;
+                comment_state->submitted_state = raw;
+                comment_state->acknowledged = false;
+            }
+            track_forward_comment(comment_state);
+            if (composer_draft_peer_ == draft_peer && composer_reply_mode_ == "Forward"
+                    && composer_forward_token_ == submitted.forward_token && composer_forward_source_ == submitted.forward_source
+                    && (composer_forward_targets_.isEmpty() ? QStringList{composer_reply_target_id_} : composer_forward_targets_) == targets) {
+                composer_forward_comment_ = comment_state;
+            }
+        }
+        const bool known_comment = comment_intent && comment_state->acknowledged;
+        const bool submit_comment = has_comment && !known_comment;
+        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        forward_generation_ = generation;
+        forward_inflight_ = true;
+        send_->setEnabled(false);
+        update_message_selection_bar();
+        render_store();
+        std::thread([this, guard = QPointer<DesktopWindow>(this), retained_owner, owner, generation, user,
+                     destination, draft_peer, submitted, targets, stashedCompletion, scope, has_comment,
+                     submit_comment, known_comment, rich, text, formatting, comment_intent, comment_state, raw] {
             backend::MessageResult comment;
-            if(hasComment) comment=rich ? owner->send_formatted_message(destination,{},text,formatting,false,0)
-                                       : owner->send_message(destination,text,false,0);
-            std::vector<std::pair<QString,backend::MessageResult>> results;
-            if (!hasComment || comment.ok) {
-                const backend::MessageForwardOptions options{
-                    submitted.forward_options > 0, submitted.forward_options == 2,
-                };
+            bool comment_confirmed = !has_comment || known_comment;
+            if (submit_comment) {
+                comment = comment_intent
+                    ? owner->send_text_once(destination, comment_intent->text, comment_intent->request_id,
+                                            comment_intent->options, comment_intent->formatting)
+                    : rich ? owner->send_formatted_message(destination, {}, text, formatting, false, 0)
+                           : owner->send_message(destination, text, false, 0);
+                comment_confirmed = comment.ok;
+            }
+            std::vector<std::pair<QString, backend::MessageResult>> results;
+            if (comment_confirmed) {
+                const backend::MessageForwardOptions options{submitted.forward_options > 0, submitted.forward_options == 2};
                 for (const auto& id : targets) {
                     results.emplace_back(id, options.is_default()
                         ? owner->forward_message(str(submitted.forward_source), str(id), destination)
                         : owner->forward_message_with_options(str(submitted.forward_source), str(id), destination, options));
                 }
             }
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,stashedCompletion,scope,results=std::move(results)] {
-                if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.account_scope()!=scope || store_.current_user_id()!=user) return;
-                forward_inflight_=false; send_->setEnabled(true); QStringList remaining=targets,acknowledged;
-                if(hasComment && comment.ok) store_.apply_sent_message(destination,comment);
-                for(const auto& [id,result]:results) if(result.ok) { store_.apply_sent_message(destination,result); remaining.removeAll(id); acknowledged.push_back(id); }
-                // Only acknowledged items leave the captured draft. A retry
-                // cannot duplicate them or a separately acknowledged comment.
-                const auto finish=[&](ComposerSnapshot& draft) {
-                    const auto ids=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
-                    if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || ids!=targets) return false;
-                    if(hasComment && comment.ok && composer_snapshot_state(draft)==composer_snapshot_state(submitted)) {draft.text.clear();draft.rich={};}
-                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; draft.forward_options=0; draft.forward_rows.reset(); }
-                    else { draft.forward_targets=remaining; draft.target=remaining.front(); }
-                    return !acknowledged.isEmpty() || (hasComment && comment.ok);
+            QMetaObject::invokeMethod(qApp, [this, guard, retained_owner, owner, generation, user, destination,
+                    draft_peer, submitted, targets, has_comment, submit_comment, comment_confirmed, comment,
+                    comment_intent, comment_state, raw, stashedCompletion, scope, results = std::move(results)] {
+                if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
+                        || store_.account_scope() != scope || store_.current_user_id() != user) {
+                    if (retained_owner && submit_comment && comment_intent) {
+                        retained_owner->settle_retained_text_send(owner, scope, *comment_intent, comment);
+                    }
+                    return;
+                }
+                forward_inflight_ = false;
+                send_->setEnabled(true);
+                QStringList remaining = targets, acknowledged;
+                if (submit_comment && comment_intent) {
+                    if (comment.ok) {
+                        store_.resolve_pending_message(destination, comment_intent->local_message_id, comment);
+                    } else {
+                        store_.fail_pending_message(destination, comment_intent->local_message_id,
+                                                    comment.error_code + " " + comment.error_message);
+                    }
+                    observe_forward_comment(*comment_intent, scope, comment);
+                } else if (submit_comment && comment.ok) {
+                    store_.apply_sent_message(destination, comment);
+                }
+                for (const auto& [id, result] : results) {
+                    if (result.ok) {
+                        store_.apply_sent_message(destination, result);
+                        remaining.removeAll(id);
+                        acknowledged.push_back(id);
+                    }
+                }
+                bool parent_updated = false;
+                const auto finish = [&](ComposerSnapshot& draft) {
+                    const auto ids = draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
+                    if (draft.mode != "Forward" || draft.forward_token != submitted.forward_token
+                            || draft.forward_source != submitted.forward_source || ids != targets) {
+                        return false;
+                    }
+                    parent_updated = true;
+                    if (has_comment && comment_confirmed && composer_snapshot_state(draft) == raw) {
+                        draft.text.clear();
+                        draft.rich = {};
+                    }
+                    if (remaining.isEmpty()) {
+                        draft.mode.clear();
+                        draft.target.clear();
+                        draft.forward_source.clear();
+                        draft.forward_targets.clear();
+                        draft.forward_token = 0;
+                        draft.forward_options = 0;
+                        draft.forward_rows.reset();
+                        draft.forward_comment.reset();
+                    } else {
+                        draft.forward_targets = remaining;
+                        draft.target = remaining.front();
+                    }
+                    return !acknowledged.isEmpty() || (has_comment && comment_confirmed);
                 };
-                if(stashedCompletion) { auto remainingDraft=submitted; finish(remainingDraft); stashedCompletion(remainingDraft); }
-                else if(composer_draft_peer_==draftPeer && !scheduled_history_active()) { if(composer_before_edit_) finish(*composer_before_edit_); auto current=composer_snapshot(); if(finish(current)) apply_composer_snapshot(current); }
-                else if(scheduled_peer_==draftPeer) { finish(scheduled_regular_draft_); if(scheduled_regular_before_) finish(*scheduled_regular_before_); }
-                else { auto it=composer_drafts_.find(qstr(draftPeer)); if(it!=composer_drafts_.end()) { finish(it->current); if(it->before_edit) finish(*it->before_edit); } }
-                // Saved Messages forwards immediately. Preserve failed source
-                // selections; never replace a newer selection or another peer.
-                if(!stashedCompletion && store_.selected_conversation_id()==str(submitted.forward_source) && !scheduled_history_active() && messages_->selectedMessageIds()==targets) for(const auto& id:acknowledged) messages_->selectMessage(id,true);
-                save_cache(); render_store(); if(!remaining.isEmpty()) show_native_toast(draftPeer!=destination ? "Couldn't forward everything to Saved Messages. Your previous draft has been kept." : targets.size()>1 ? "Some messages couldn't be forwarded. Unsent items have been kept." : "Couldn't forward the message. Your draft has been kept.");
-            },Qt::QueuedConnection);
+                if (stashedCompletion) {
+                    auto draft = submitted;
+                    finish(draft);
+                    stashedCompletion(draft);
+                } else if (composer_draft_peer_ == draft_peer && !scheduled_history_active()) {
+                    if (composer_before_edit_) {
+                        finish(*composer_before_edit_);
+                    }
+                    auto current = composer_snapshot();
+                    if (finish(current)) {
+                        apply_composer_snapshot(current);
+                    }
+                } else if (scheduled_peer_ == draft_peer) {
+                    finish(scheduled_regular_draft_);
+                    if (scheduled_regular_before_) {
+                        finish(*scheduled_regular_before_);
+                    }
+                } else {
+                    auto found = composer_drafts_.find(qstr(draft_peer));
+                    if (found != composer_drafts_.end()) {
+                        finish(found->current);
+                        if (found->before_edit) {
+                            finish(*found->before_edit);
+                        }
+                    }
+                }
+                if (parent_updated && comment_confirmed && comment_intent && comment_state->intent
+                        && comment_state->intent->request_id == comment_intent->request_id) {
+                    comment_state->intent.reset();
+                    comment_state->acknowledged = false;
+                }
+                if (!stashedCompletion && store_.selected_conversation_id() == str(submitted.forward_source)
+                        && !scheduled_history_active() && messages_->selectedMessageIds() == targets) {
+                    for (const auto& id : acknowledged) {
+                        messages_->selectMessage(id, true);
+                    }
+                }
+                save_cache();
+                render_store();
+                if (!remaining.isEmpty()) {
+                    show_native_toast(draft_peer != destination
+                        ? "Couldn't forward everything to Saved Messages. Your previous draft has been kept."
+                        : targets.size() > 1 ? "Some messages couldn't be forwarded. Unsent items have been kept."
+                                             : "Couldn't forward the message. Your draft has been kept.");
+                }
+            }, Qt::QueuedConnection);
         }).detach();
     }
 
@@ -63648,6 +63885,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
     std::shared_ptr<const ForwardMessageSource> composer_forward_rows_;
+    std::shared_ptr<ForwardCommentState> composer_forward_comment_;
+    std::unordered_map<std::string, std::weak_ptr<ForwardCommentState>> forward_comment_states_;
     QString composer_forward_source_;
     QString chat_wallpaper_signature_;
     QStringList composer_forward_targets_;
