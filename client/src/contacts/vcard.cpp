@@ -88,8 +88,12 @@ bool has_token(const std::vector<std::string>& attributes, std::string_view valu
 bool quoted_printable(std::string_view line) {
     const auto colon = line.find(':');
     const auto attributes = tokens(line.substr(0, colon));
-    return has_token(attributes, "ENCODING=QUOTED-PRINTABLE")
-        || has_token(attributes, "ENCODING=\"QUOTED-PRINTABLE\"");
+    for (const auto& attribute : attributes) {
+        if (attribute == "ENCODING=QUOTED-PRINTABLE") {
+            return true;
+        }
+    }
+    return false;
 }
 
 int hex_value(char value) {

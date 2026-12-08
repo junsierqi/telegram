@@ -180,6 +180,31 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             }, "message_deliver")
         public_card = deepcopy(contact["contact_card"])
         assert public_card["display_name"] == "Saved Contact Person"
+        if args.contact_details:
+            detail_vcard = (
+                "BEGIN:VCARD\r\nVERSION:3.0\r\nTEL:+100000001\r\nTEL;PREF:+100000002\r\n"
+                "TEL;HOME:+100000003\r\nTEL;CELL:+100000004\r\nTEL;WORK:+100000005\r\nTEL;OTHER:+100000006\r\n"
+                "EMAIL:shared@example.com\r\nADR:;;Main Street;City;;123;Country\r\n"
+                "URL:https://example.com:8443/contact?a=b:c\r\nNOTE:<b>literal & text</b>\\nSecond\r\n"
+                "BDAY:2000-01-02\r\nORG:Company;Team\r\nFN:Shared Contact\r\n"
+                "UID:u_bob\r\nPHOTO;VALUE=uri:https://example.com/not-fetched\r\nEND:VCARD\r\n"
+            )
+            detail_user_ids = set(app.state.users)
+            with Peer(endpoint) as bob:
+                bob.login("bob")
+                raw_detail = scenario.expect(bob, MessageType.MESSAGE_SEND_CONTACT_ONCE, {
+                    "conversation_id": source_group["source_conversation_id"], "request_id": "native-detail-raw",
+                    "display_name": "Unregistered Contact", "vcard": detail_vcard,
+                }, "message_deliver")
+                known_detail = scenario.expect(bob, MessageType.MESSAGE_SEND_CONTACT_ONCE, {
+                    "conversation_id": source_group["source_conversation_id"], "request_id": "native-detail-known",
+                    "target_user_id": target, "display_name": "Ignored sender alias", "vcard": detail_vcard,
+                }, "message_deliver")
+            assert raw_detail["contact_card"] == {
+                "user_id": "", "display_name": "Unregistered Contact", "username": "", "vcard": detail_vcard,
+            }
+            assert known_detail["contact_card"] == {**public_card, "vcard": detail_vcard}
+
     poll_attempts = []
     poll_failed_save = threading.Event()
     poll_rollback_verified = threading.Event()
@@ -256,6 +281,20 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "destination": source_group["source_conversation_id"],
                 "cancel_after_failure": args.contact_cancel_retry,
                 "photos": args.contact_photos,
+            }
+        if args.contact_details:
+            detail_copies = []
+            for detail in (raw_detail, known_detail):
+                copied = scenario.forward(carol, source_group["source_conversation_id"], detail["message_id"],
+                                          manifest["conversation_id"])
+                assert copied["contact_card"] == detail["contact_card"]
+                source_group["message_ids"].append(copied["message_id"])
+                detail_copies.append(copied)
+            manifest["contact_details"] = {
+                "group_id": source_group["group_id"], "destination": source_group["source_conversation_id"],
+                "raw_id": detail_copies[0]["message_id"], "known_id": detail_copies[1]["message_id"],
+                "raw_source_id": raw_detail["message_id"], "known_source_id": known_detail["message_id"],
+                "target_user_id": target, "vcard": detail_vcard,
             }
         if args.polls:
             copied = scenario.forward(carol, source_group["source_conversation_id"], poll["message_id"],
@@ -1174,6 +1213,30 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "unauthorized_fetch_denied": True, "durable_reload": True, "ordinary_history_window": 50,
             "audio_sha256": hashlib.sha256(audio_bytes).hexdigest(),
         }, indent=2) + "\n", encoding="utf-8")
+    if args.contact_details:
+        proof = json.loads((evidence / "contact-details-native.json").read_text())
+        assert all(proof.values())
+        details = manifest["contact_details"]
+        received = [row for row in app.state.conversations[details["destination"]].messages
+                    if row.get("contact_card", {}).get("user_id") == ""
+                    and row.get("contact_card", {}).get("vcard") == detail_vcard
+                    and row["sender_user_id"] == carol.actor]
+        assert len(received) == 1, "Actual raw UI forward did not produce one recipient snapshot"
+        assert received[0]["contact_card"] == raw_detail["contact_card"]
+        assert set(app.state.users) == detail_user_ids, "Raw details unexpectedly registered an account"
+        restored = ServerApplication(**{
+            "state_file" if args.storage == "json" else "db_file":
+                str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3")),
+        })
+        for state in (app.state, restored.state):
+            for room, message in ((own, details["raw_id"]), (own, details["known_id"]),
+                                  (details["destination"], received[0]["message_id"])):
+                body = next(row for row in state.conversations[room].messages if row["message_id"] == message)
+                assert body["contact_card"]["vcard"] == detail_vcard
+        (evidence / "contact-details-service.json").write_text(json.dumps({
+            "actual_sender_snapshots": True, "raw_ui_forward_once": True,
+            "exact_durable_details": True, "no_implicit_account": True,
+        }, indent=2) + "\n", encoding="utf-8")
     if args.contacts:
         (evidence / "saved-contact-attempts.json").write_text(json.dumps({
             "attempts": contact_attempts, "failed_save": contact_failed_save.is_set(),
@@ -1346,6 +1409,7 @@ def main() -> None:
     parser.add_argument("--contacts", action="store_true")
     parser.add_argument("--contact-cancel-retry", action="store_true")
     parser.add_argument("--contact-photos", action="store_true")
+    parser.add_argument("--contact-details", action="store_true")
     parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
@@ -1362,6 +1426,8 @@ def main() -> None:
     args = parser.parse_args()
     assert not args.contact_cancel_retry or args.contacts, "Contact cancel/retry requires --contacts"
     assert not args.contact_photos or args.contacts, "Contact photos require --contacts"
+    assert not args.contact_details or args.contacts, "Contact details require --contacts"
+    assert not (args.contact_details and args.contact_photos), "Contact detail and photo fixtures have separate scopes"
     assert not (args.media_read and (args.animation or args.audio or args.contacts or args.polls or args.checklists
                                    or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.animation and (args.audio or args.contacts or args.polls or args.checklists or args.media or args.actions

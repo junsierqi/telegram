@@ -8,11 +8,18 @@ namespace telegram_like::client::transport {
 inline std::optional<backend::ContactCard> read_contact_card(const JsonObject& object) {
     const auto* value = find_member(object, "contact_card");
     const auto* card = value ? value->as_object() : nullptr;
-    if (!card) return std::nullopt;
+    if (!card) {
+        return std::nullopt;
+    }
+    const auto* details = find_member(*card, "vcard");
+    if (details && (!details->is_string() || details->as_string()->size() > 32 * 1024)) {
+        return std::nullopt;
+    }
     return backend::ContactCard{
         string_or_empty(*card, "user_id"),
         string_or_empty(*card, "display_name"),
         string_or_empty(*card, "username"),
+        details ? *details->as_string() : std::string{},
     };
 }
 

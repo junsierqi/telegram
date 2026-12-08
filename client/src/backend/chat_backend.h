@@ -178,6 +178,12 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual MessageResult send_contact_card_once(const std::string&, const ContactCard&, const std::string&) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Reliable contact sending is unavailable with this provider.";
+        return result;
+    }
     virtual MessageResult service_command(const std::string& conversation_id, const std::string& command) = 0;
     virtual MessageResult reply_message(const std::string& conversation_id, const std::string& reply_to_message_id, const std::string& text, bool silent = false, long long scheduled_at_ms = 0) = 0;
     virtual MessageResult forward_message(const std::string& source_conversation_id, const std::string& source_message_id, const std::string& target_conversation_id) = 0;

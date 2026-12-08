@@ -173,6 +173,8 @@ public:
     [[nodiscard]] MessageResult send_contact_card(const std::string& conversation_id, const std::string& target_user_id) override;
     [[nodiscard]] MessageResult send_formatted_message(const std::string& conversation_id, const std::string& reply_to,
         const std::string& text, const backend::TextFormatting& formatting, bool silent, long long scheduled_at_ms) override;
+    [[nodiscard]] MessageResult send_contact_card_once(const std::string& conversation_id,
+        const backend::ContactCard& card, const std::string& request_id) override;
     [[nodiscard]] MessageResult service_command(const std::string& conversation_id,
                                                 const std::string& command);
     [[nodiscard]] MessageResult reply_message(const std::string& conversation_id,

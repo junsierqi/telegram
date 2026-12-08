@@ -81,6 +81,7 @@ struct ContactCard {
     std::string user_id;
     std::string display_name;
     std::string username;
+    std::string vcard;
 };
 
 struct TextSpan {

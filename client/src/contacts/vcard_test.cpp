@@ -60,6 +60,8 @@ void encodings() {
     require(field(card("NOTE;ENCODING=QUOTED-PRINTABLE:=E7=95=8C=\r\n=E9=9D=A2"), VcardFieldType::Note)
             == "\xe7\x95\x8c\xe9\x9d\xa2", "Quoted printable UTF8/soft line failed");
     require(field(card("NOTE;encoding=\"quoted-printable\":one=3Atwo=3Dthree"), VcardFieldType::Note) == "one:two=three", "Quoted encoding failed");
+    require(field(card("NOTE;TYPE=ENCODING=QUOTED-PRINTABLE:one=3Atwo"), VcardFieldType::Note)
+            == "one=3Atwo", "TYPE parameter masqueraded as a transfer encoding");
     require(field(card("NOTE;ENCODING=QUOTED-PRINTABLE:literal=ZZ"), VcardFieldType::Note) == "literal=ZZ", "Invalid escape discarded");
     require(field(card("ORG:Company\\; Inc.;Team\\,West\r\nNOTE:C:\\\\Docs\\;x\\,y"), VcardFieldType::Organization)
             == "Company; Inc. Team,West", "Escaped component punctuation changed");

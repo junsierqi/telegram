@@ -1,6 +1,8 @@
 #include "app_desktop/tests/saved_groups_smoke.h"
 
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/design_tokens.h"
+#include "chat/chat_store.h"
 #include "app_desktop/desktop_auto_download.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
@@ -33,6 +35,8 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QScrollArea>
+#include <QLabel>
 #include <QTimer>
 #include <QWheelEvent>
 
@@ -1488,6 +1492,285 @@ void verify_saved_audio(const SavedGroupsSmokeActions& actions, const QJsonObjec
         {"ordinary_recipient_playback", true}, {"late_fetch_rejected", true}, {"actual_deletion_stops_player", true}}).toJson());
 }
 
+void verify_contact_details(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                            SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto raw_id = config["raw_id"].toString(), known_id = config["known_id"].toString();
+    const auto vcard = config["vcard"].toString(), destination = config["destination"].toString();
+    const auto target = config["target_user_id"].toString();
+    const auto index_for = [](BubbleListView* view, const QString& id) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            if (view->messageIdAtRow(row) == id) {
+                return view->model()->index(row, 0);
+            }
+        }
+        return QModelIndex{};
+    };
+    const auto click_card = [&](BubbleListView* view, const QString& id, bool footer) {
+        const auto selected_before = view->selectedMessageIds();
+        if (!selected_before.isEmpty()) {
+            QKeyEvent escape(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+            QApplication::sendEvent(view, &escape);
+            require(view->selectedMessageIds().isEmpty(), "Detail flow did not exit prior multi-selection");
+        }
+        const auto index = index_for(view, id);
+        auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+        require(index.isValid() && delegate, "Actual detail contact card missing");
+        view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        QStyleOptionViewItem option;
+        option.initFrom(view);
+        option.rect = view->visualRect(index);
+        const auto card = delegate->contactCardRect(option, index);
+        auto rectangle = footer ? delegate->contact_action_rect(option, index, false)
+            : QRect(card.left() + 4, card.top() + 2, card.width() - 8, 40);
+        require(!rectangle.isEmpty() && view->viewport()->rect().contains(rectangle.center()), "Detail contact action outside viewport");
+        if (!footer && (id == raw_id || id == known_id)) {
+            const auto name = id == raw_id ? "contact-details-raw-card.png" : "contact-details-known-card.png";
+            require(capture(actions.host, QDir(actions.evidence).filePath(name)), "Actual detail card frame missing");
+        }
+        // Capturing processes pending GUI work. Requery the visible row before dispatch.
+        const auto dispatch_index = index_for(view, id);
+        require(dispatch_index.isValid(), "Detail message retired before actual click");
+        option.rect = view->visualRect(dispatch_index);
+        const auto dispatch_card = delegate->contactCardRect(option, dispatch_index);
+        rectangle = footer ? delegate->contact_action_rect(option, dispatch_index, false)
+            : QRect(dispatch_card.left() + 4, dispatch_card.top() + 2, dispatch_card.width() - 8, 40);
+        const auto at = view->indexAt(rectangle.center());
+        require(at.isValid() && view->messageIdAtRow(at.row()) == id, "Detail hit rectangle belongs to another actual row");
+        int details_signals = 0;
+        const auto observer = QObject::connect(view, &BubbleListView::contactDetailsRequested, view,
+            [&](const QString& requested) { if (requested == id) { ++details_signals; } });
+        const QPointF local = rectangle.center(), global = view->viewport()->mapToGlobal(rectangle.center());
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &press);
+        QApplication::sendEvent(view->viewport(), &release);
+        QObject::disconnect(observer);
+        QFile diagnostic(QDir(actions.evidence).filePath("contact-details-clicks.jsonl"));
+        require(diagnostic.open(QIODevice::WriteOnly | QIODevice::Append), "Actual click diagnostic unavailable");
+        diagnostic.write(QJsonDocument(QJsonObject{{"message", id}, {"footer", footer},
+            {"selected_before", QJsonArray::fromStringList(selected_before)},
+            {"selected_after", QJsonArray::fromStringList(view->selectedMessageIds())},
+            {"details_signals", details_signals}, {"row_at_click", view->messageIdAtRow(at.row())},
+            {"card_x", dispatch_card.x()}, {"card_y", dispatch_card.y()},
+            {"card_width", dispatch_card.width()}, {"card_height", dispatch_card.height()}}).toJson(QJsonDocument::Compact));
+        diagnostic.write("\n");
+        const auto body = dispatch_index.data(BubbleMessageModel::ContactBodyRole).toMap();
+        if (!footer || body.value("user_id").toString().isEmpty()) {
+            require(details_signals == 1, "Actual contact click did not emit its detail action");
+        }
+    };
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, config["group_id"].toString());
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    const auto dialog_ready = [&] {
+        QDialog* result = nullptr;
+        wait([&] {
+            result = nullptr;
+            for (auto* dialog : actions.host->findChildren<QDialog*>("contactDetailsModal")) {
+                if (dialog->isVisible()) {
+                    result = dialog;
+                }
+            }
+            return result != nullptr;
+        }, "Actual contact details modal did not open");
+        require(result->width() == 320, "Contact details did not use source GenericBox width");
+        const auto values = result->findChildren<QLabel*>("contactDetailValue");
+        const auto captions = result->findChildren<QLabel*>("contactDetailCaption");
+        require(values.size() == 13 && captions.size() == 13, "Actual source field categories were lost");
+        QStringList expected{"Phone", "Main Phone", "Home Phone", "Mobile Phone", "Work Phone", "Other Phone",
+                             "Email", "Address", "URL", "Note", "Birthday", "Organization", "Name"};
+        for (int index = 0; index < captions.size(); ++index) {
+            require(captions[index]->text() == expected[index]
+                && values[index]->property("contactField").toInt() == index, "Actual source field order/caption mismatch");
+        }
+        require(values[6]->property("contactLinkTarget").toString() == "mailto:shared@example.com"
+            && values[8]->property("contactLinkTarget").toString() == "https://example.com:8443/contact?a=b:c",
+            "Actual guarded email/URL link intent lost colons or changed target");
+        require(values[9]->textFormat() == Qt::PlainText
+            && values[9]->property("contactRawValue").toString() == "<b>literal & text</b>\nSecond"
+            && values[9]->text() == "<b>literal & text</b>...",
+            "Contact note interpreted markup, clipped a partial line or lost the full copy value");
+        const auto link_ink = QColor(design::native_settings_colors().active_text);
+        for (const int field : {6, 8}) {
+            const auto pixels = values[field]->grab().toImage();
+            bool themed_glyph = false;
+            for (int y = 0; y < pixels.height() && !themed_glyph; ++y) {
+                for (int x = 0; x < pixels.width(); ++x) {
+                    const auto pixel = pixels.pixelColor(x, y);
+                    const int distance = std::abs(pixel.red() - link_ink.red())
+                        + std::abs(pixel.green() - link_ink.green()) + std::abs(pixel.blue() - link_ink.blue());
+                    if (distance < 30) {
+                        themed_glyph = true;
+                        break;
+                    }
+                }
+            }
+            require(themed_glyph && values[field]->text().contains("text-decoration:none"),
+                    "Actual contact link retained Qt default blue/underline instead of source palette");
+        }
+        const auto complete = values[9]->property("contactRawValue").toString();
+        values[9]->setSelection(0, values[9]->text().size());
+        QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+        QApplication::sendEvent(values[9], &copy);
+        require(QApplication::clipboard()->text() == complete, "Elided contact full keyboard selection lost hidden text");
+        values[9]->setSelection(0, 3);
+        QApplication::sendEvent(values[9], &copy);
+        require(QApplication::clipboard()->text() == "<b>", "Contact partial keyboard copy changed literal text");
+        values[9]->setSelection(0, 0);
+        return result;
+    };
+    const auto close_details = [&](QDialog* dialog) {
+        const QPointer<QDialog> page(dialog);
+        auto* close = dialog->findChild<QAbstractButton*>("contactDetailsClose");
+        require(close && close->isVisible(), "Actual Contact details Close unavailable");
+        close->click();
+        wait([&] { return !page || !page->isVisible(); });
+    };
+    const auto copy_value = [&](QDialog* dialog, int type, const QString& wanted, const QString& action_name) {
+        QLabel* label = nullptr;
+        for (auto* value : dialog->findChildren<QLabel*>("contactDetailValue")) {
+            if (value->property("contactField").toInt() == type) {
+                label = value;
+            }
+        }
+        require(label, "Actual copy field unavailable");
+        auto* scroll = dialog->findChild<QScrollArea*>("nativeMessageScroll");
+        require(scroll, "Actual GenericBox detail scroll missing");
+        scroll->ensureWidgetVisible(label);
+        QApplication::processEvents();
+        label->setSelection(0, 0);
+        bool invoked = false;
+        QTimer::singleShot(0, dialog, [&] {
+            for (auto* widget : QApplication::allWidgets()) {
+                auto* menu = qobject_cast<QMenu*>(widget);
+                if (!menu || menu->objectName() != "contactDetailsContextMenu") {
+                    continue;
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->text() == action_name) {
+                        action->trigger();
+                        invoked = true;
+                        break;
+                    }
+                }
+                menu->close();
+            }
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, label->rect().center(), label->mapToGlobal(label->rect().center()));
+        QApplication::sendEvent(label, &event);
+        require(invoked && QApplication::clipboard()->text() == wanted, "Actual contact field context copy failed");
+    };
+    open_group();
+    auto* view = history->messages();
+    const auto raw = index_for(view, raw_id).data(BubbleMessageModel::ContactBodyRole).toMap();
+    require(raw.value("user_id").toString().isEmpty() && raw.value("has_details").toBool()
+        && raw.value("phone").toString() == "+100000001", "Raw contact display projection missing");
+    auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+    QStyleOptionViewItem option;
+    option.initFrom(view);
+    option.rect = view->visualRect(index_for(view, raw_id));
+    require(delegate && delegate->contact_action_rect(option, index_for(view, raw_id), true).isEmpty(),
+            "Raw contact fabricated Add/account authority");
+    const auto selected = actions.store().selected_conversation_id();
+    std::set<std::string> conversations;
+    for (const auto& peer : actions.store().conversation_view()) {
+        conversations.insert(peer.conversation_id);
+    }
+    click_card(view, raw_id, false);
+    auto* page = dialog_ready();
+    require(capture(actions.host, QDir(actions.evidence).filePath("contact-details-raw-top.png")), "Raw detail frame missing");
+    copy_value(page, 6, "shared@example.com", "Copy Email Address");
+    copy_value(page, 9, "<b>literal & text</b>\nSecond", "Copy Text");
+    copy_value(page, 12, "Shared Contact", "Copy Full Name");
+    require(capture(actions.host, QDir(actions.evidence).filePath("contact-details-raw-bottom.png")), "Scrolled detail frame missing");
+    close_details(page);
+    require(actions.store().selected_conversation_id() == selected, "Raw details navigated to an account/chat");
+    std::set<std::string> after;
+    for (const auto& peer : actions.store().conversation_view()) {
+        after.insert(peer.conversation_id);
+    }
+    require(after == conversations, "Viewing a raw contact created an implicit conversation");
+    click_card(view, raw_id, true);
+    close_details(dialog_ready());
+    click_card(view, known_id, false);
+    page = dialog_ready();
+    require(capture(actions.host, QDir(actions.evidence).filePath("contact-details-registered.png")), "Known detail frame missing");
+    close_details(page);
+    click_card(view, known_id, true);
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        return peer && peer->peer_kind == "user" && peer->participant_user_ids.size() == 2
+            && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), target.toStdString())
+                != peer->participant_user_ids.end();
+    }, "Registered detail Send footer did not retain actual private chat action");
+    open_group();
+    require(view->selectMessage(raw_id, true), "Actual raw contact cannot be selected for forwarding");
+    auto* header = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = header ? header->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isVisible() && forward->isEnabled(), "Raw contact actual Forward control missing");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Raw contact recipient picker missing");
+    choose_forward_recipient(chooser, destination);
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    require(composer && send, "Raw contact actual forward composer missing");
+    composer->setText({});
+    send->click();
+    QString forwarded;
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        if (!peer || peer->conversation_id != destination.toStdString()) {
+            return false;
+        }
+        for (const auto& message : peer->messages) {
+            if (!message.deleted && message.contact_card && message.contact_card->user_id.empty()
+                    && message.contact_card->vcard == vcard.toStdString()
+                    && message.sender_user_id == actions.store().current_user_id()) {
+                forwarded = QString::fromStdString(message.message_id);
+                return true;
+            }
+        }
+        return false;
+    }, "Actual UI forward lost raw contact detail snapshot");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(ordinary, "Ordinary message view missing after raw forward");
+    click_card(ordinary, forwarded, false);
+    page = dialog_ready();
+    require(capture(actions.host, QDir(actions.evidence).filePath("contact-details-ordinary.png")), "Ordinary detail frame missing");
+    close_details(page);
+    const auto path = QDir(actions.evidence).filePath("contact-details-ui-store-cache.json");
+    require(actions.store().save_to_file(path.toStdString()), "Actual UI store cache save failed");
+    telegram_like::client::chat::ChatStore restored;
+    restored.set_account_scope(actions.store().account_scope());
+    restored.set_current_user(actions.store().current_user_id());
+    require(restored.load_from_file(path.toStdString()), "Actual UI store cache reload failed");
+    restored.set_selected_conversation(destination.toStdString());
+    const auto* loaded = restored.selected_conversation();
+    require(loaded && std::any_of(loaded->messages.begin(), loaded->messages.end(), [&](const auto& message) {
+        return message.message_id == forwarded.toStdString() && message.contact_card
+            && message.contact_card->vcard == vcard.toStdString() && message.contact_card->user_id.empty();
+    }), "Actual UI store cache codec discarded raw contact details");
+    click_card(ordinary, forwarded, false);
+    const QPointer<QDialog> retired(dialog_ready());
+    actions.invalidate_context();
+    wait([&] { return !retired || !retired->isVisible(); }, "Retired source kept Contact details open");
+    QFile proof(QDir(actions.evidence).filePath("contact-details-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Actual contact detail evidence unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"source_categories_and_geometry", true}, {"saved_raw_body_and_view_footer", true},
+        {"registered_body_and_send_footer", true}, {"actual_field_copy_plain_text_links", true},
+        {"no_implicit_chat_or_add", true}, {"actual_raw_forward_and_ordinary_details", true},
+        {"ui_store_cache_codec_reload", true}, {"source_generation_retired_dialog", true}}).toJson());
+}
+
 void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                           SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -2302,6 +2585,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["contact"].isObject()) {
         verify_saved_contact(actions, expected["contact"].toObject(), panel, history);
+    }
+    if (expected["contact_details"].isObject()) {
+        verify_contact_details(actions, expected["contact_details"].toObject(), panel, history);
     }
     if (expected["poll"].isObject()) {
         verify_saved_poll(actions, expected["poll"].toObject(), panel, history);

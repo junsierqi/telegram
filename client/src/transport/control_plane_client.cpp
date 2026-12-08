@@ -970,6 +970,102 @@ MessageResult ControlPlaneClient::send_contact_card(const std::string& conversat
     return result;
 }
 
+MessageResult ControlPlaneClient::send_contact_card_once(const std::string& conversation_id,
+    const backend::ContactCard& card, const std::string& request_id) {
+    MessageResult result;
+    const auto bounded = [](const std::string& value, std::size_t characters, bool required) {
+        const auto count = std::count_if(value.begin(), value.end(), [](unsigned char byte) {
+            return (byte & 0xc0) != 0x80;
+        });
+        return (!required || !value.empty()) && value.size() <= 4 * characters
+            && static_cast<std::size_t>(count) <= characters
+            && std::none_of(value.begin(), value.end(), [](unsigned char byte) { return byte < 32 || byte == 127; });
+    };
+    if (!backend::valid_text_send_request_id(request_id) || !bounded(conversation_id, 128, true)
+            || !bounded(card.user_id, 128, false) || !bounded(card.display_name, 256, card.user_id.empty())
+            || card.vcard.size() > 32 * 1024 || (card.user_id.empty() && card.vcard.empty())
+            || std::any_of(card.vcard.begin(), card.vcard.end(), [](unsigned char byte) {
+                return (byte < 32 && byte != '\r' && byte != '\n' && byte != '\t') || byte == 127;
+            })) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id(), session = session_id();
+    if (actor.empty() || session.empty()) {
+        result.error_code = "invalid_session";
+        return result;
+    }
+    const auto response = send_and_wait("message_send_contact_once",
+        "{\"conversation_id\":" + quote(conversation_id) + ",\"request_id\":" + quote(request_id)
+        + ",\"target_user_id\":" + quote(card.user_id) + ",\"display_name\":" + quote(card.display_name)
+        + ",\"vcard\":" + quote(card.vcard) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto fail = [] {
+        MessageResult failed;
+        failed.error_code = "bad_response";
+        failed.error_message = "The server did not confirm this contact send operation.";
+        return failed;
+    };
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || user_id() != actor || session_id() != session
+            || string_or_empty(*root.as_object(), "actor_user_id") != actor
+            || string_or_empty(*root.as_object(), "session_id") != session) {
+        return fail();
+    }
+    const auto& envelope = *root.as_object();
+    const auto* payload_value = find_member(envelope, "payload");
+    const auto* payload = payload_value ? payload_value->as_object() : nullptr;
+    if (!payload) {
+        return fail();
+    }
+    if (string_or_empty(envelope, "type") == "error") {
+        const auto* code = find_member(*payload, "code");
+        const auto* message = find_member(*payload, "message");
+        if (!code || !code->is_string() || code->as_string()->empty()
+                || (message && !message->is_string())) {
+            return fail();
+        }
+        result.error_code = *code->as_string();
+        result.error_message = message ? *message->as_string() : std::string{};
+        return result;
+    }
+    const auto* replay_value = find_member(*payload, "replayed");
+    const auto* replay = replay_value ? std::get_if<bool>(&replay_value->storage) : nullptr;
+    const auto* card_value = find_member(*payload, "contact_card");
+    const auto* confirmed_card = card_value ? card_value->as_object() : nullptr;
+    const auto* created_value = find_member(*payload, "created_at_ms");
+    const auto* created = created_value ? std::get_if<double>(&created_value->storage) : nullptr;
+    if (string_or_empty(envelope, "type") != "message_deliver" || !replay || !confirmed_card
+            || string_or_empty(*payload, "request_id") != request_id
+            || string_or_empty(*payload, "conversation_id") != conversation_id
+            || string_or_empty(*payload, "sender_user_id") != actor
+            || string_or_empty(*payload, "message_id").empty()
+            || !created || !std::isfinite(*created) || *created < 0 || *created > 253402300799999.
+            || std::floor(*created) != *created) {
+        return fail();
+    }
+    for (const auto field : {"user_id", "display_name", "username"}) {
+        const auto* value = find_member(*confirmed_card, field);
+        if (!value || !value->is_string()) {
+            return fail();
+        }
+    }
+    const auto confirmed = read_contact_card(*payload);
+    if (!confirmed || confirmed->user_id != card.user_id || confirmed->vcard != card.vcard
+            || (card.user_id.empty() && (confirmed->display_name != card.display_name || !confirmed->username.empty()))) {
+        return fail();
+    }
+    fill_message_result(result, *payload);
+    result.conversation_id = conversation_id;
+    result.request_id = request_id;
+    result.replayed = *replay;
+    return result;
+}
+
 MessageResult ControlPlaneClient::service_command(const std::string& conversation_id,
                                                   const std::string& command) {
     MessageResult result;
@@ -4124,6 +4220,9 @@ static backend::NotificationActivityPage read_notification_activity_page(const J
             }
             target.emplace("contact_card", *contact);
             activity.target_contact_card = read_contact_card(target);
+            if (!activity.target_contact_card) {
+                return fail();
+            }
         }
         result.items.push_back(std::move(activity));
     }

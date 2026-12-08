@@ -189,3 +189,6 @@ target_link_libraries(user_avatar_test PRIVATE client_core)
 
 add_executable(contact_vcard_test "${core_sources}/contacts/vcard_test.cpp")
 target_link_libraries(contact_vcard_test PRIVATE client_core)
+
+add_executable(contact_details_test "${core_sources}/transport/contact_details_test.cpp")
+target_link_libraries(contact_details_test PRIVATE client_core)

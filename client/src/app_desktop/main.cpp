@@ -1,4 +1,6 @@
 #include "presentation/message_media_summary.h"
+
+#include "contacts/vcard.h"
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
@@ -2463,6 +2465,92 @@ protected:
     void paintEvent(QPaintEvent* event)override{refreshColor();QLabel::paintEvent(event);}
 private:
     QString role_;int pixels_;bool bold_;
+};
+
+class NativeContactDetailLabel final : public QLabel {
+public:
+    NativeContactDetailLabel(QString text, QString target, QWidget* parent)
+        : QLabel(parent), raw_value_(std::move(text)), target_(std::move(target)) {
+        setProperty("contactRawValue", raw_value_);
+        setProperty("contactLinkTarget", target_);
+        setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        setFixedWidth(272);
+        setWordWrap(false);
+        setContextMenuPolicy(Qt::CustomContextMenu);
+        setTextFormat(target_.isEmpty() ? Qt::PlainText : Qt::RichText);
+        setOpenExternalLinks(false);
+        setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard
+            | (target_.isEmpty() ? Qt::TextInteractionFlags{} : Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard));
+        refresh_display();
+    }
+
+    std::function<bool()> context_valid;
+
+    bool partial_selection() const {
+        return hasSelectedText() && (selectionStart() != 0
+            || selectedText().replace(QChar(0x2029), QChar('\n')) != display_value_);
+    }
+
+    QString copy_text() const {
+        return partial_selection() ? selectedText().replace(QChar(0x2029), QChar('\n')) : raw_value_;
+    }
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        refresh_display();
+        QLabel::paintEvent(event);
+    }
+
+    void keyPressEvent(QKeyEvent* event) override {
+        if (event->matches(QKeySequence::Copy) && hasSelectedText()) {
+            if (context_valid && context_valid()) {
+                QApplication::clipboard()->setText(copy_text());
+            }
+            event->accept();
+            return;
+        }
+        QLabel::keyPressEvent(event);
+    }
+
+private:
+    void refresh_display() {
+        const auto ink = native_resolved_color("windowFg", native_settings_body_ink());
+        const auto link = QColor(desktop_ui::design::native_settings_colors().active_text);
+        const auto style = QString("background:transparent;font-family:'Open Sans';font-size:13px;color:%1;")
+            .arg(ink.name(QColor::HexArgb));
+        if (styleSheet() != style) {
+            setStyleSheet(style);
+        }
+        ensurePolished();
+        const QFontMetrics metrics(font());
+        const auto first_line = raw_value_.section('\n', 0, 0);
+        const bool elided = raw_value_.contains('\n') || metrics.horizontalAdvance(first_line) > width();
+        auto display = first_line;
+        if (elided) {
+            display = metrics.elidedText(first_line, Qt::ElideRight,
+                std::max(1, width() - metrics.horizontalAdvance("...")));
+            if (display.endsWith(QChar(0x2026))) {
+                display.chop(1);
+            }
+            display += "...";
+        }
+        display_value_ = display;
+        // FlatLabel reserves min(full height,30) while drawing complete elided lines.
+        const int desired_height = elided ? 30 : metrics.height();
+        if (height() != desired_height) {
+            setFixedHeight(desired_height);
+        }
+        const auto markup = target_.isEmpty() ? display
+            : "<a href=\"" + target_.toHtmlEscaped() + "\" style=\"color:" + link.name()
+                + ";text-decoration:none\">" + display.toHtmlEscaped() + "</a>";
+        if (text() != markup) {
+            setText(markup);
+        }
+    }
+
+    QString raw_value_;
+    QString target_;
+    QString display_value_;
 };
 
 class NativeSelfPhoneLabel final : public QWidget {
@@ -9184,9 +9272,14 @@ public:
                 activate_contact_card(id);
             }
         });
+        connect(messages_, &desktop_ui::BubbleListView::contactDetailsRequested, this, [this](const QString& id) {
+            if (!scheduled_history_active()) {
+                activate_contact_card(id, {}, ContactCardAction::Details);
+            }
+        });
         QObject::connect(messages_, &desktop_ui::BubbleListView::contactAddRequested, this, [this](const QString& id) {
             if (!scheduled_history_active()) {
-                activate_contact_card(id, {}, true);
+                activate_contact_card(id, {}, ContactCardAction::Add);
             }
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this,
@@ -16485,11 +16578,18 @@ private:
             }
             activate_contact_card(id, source);
         });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::contactDetailsRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (source) {
+                activate_contact_card(id, source, ContactCardAction::Details);
+            }
+        });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::contactAddRequested,
                 saved_group_history_, [this](const QString& id) {
             const auto source = capture_saved_group_source({id}, false);
             if (source) {
-                activate_contact_card(id, source, true);
+                activate_contact_card(id, source, ContactCardAction::Add);
             }
         });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::pollRequested,
@@ -32794,14 +32894,108 @@ protected:
         return true;
     }
 
-    void activate_contact_card(const QString& id, std::shared_ptr<MessageSourceSnapshot> captured = {}, bool adding = false) {
+    enum class ContactCardAction { OpenChat, Add, Details };
+
+    void show_contact_details(const backend::ContactCard& card, const std::function<bool()>& current) {
+        const auto fields = telegram_like::client::contacts::parse_vcard(card.vcard);
+        if (!current() || fields.empty()) {
+            return;
+        }
+        auto* dialog = new NativeMessageDialog(this, "Contact details", "", QMessageBox::Close,
+            QMessageBox::Close, {}, {}, false, "Contact details");
+        dialog->setObjectName("contactDetailsModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        const auto active = [page = QPointer<QDialog>(dialog), current] {
+            return page && page->isVisible() && current();
+        };
+        dialog->findChild<QTextBrowser*>("nativeMessageText")->hide();
+        auto* body = new QWidget(dialog);
+        body->setFixedWidth(272);
+        auto* layout = new QVBoxLayout(body);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(0);
+        const QStringList captions{"Phone", "Main Phone", "Home Phone", "Mobile Phone", "Work Phone",
+            "Other Phone", "Email", "Address", "URL", "Note", "Birthday", "Organization", "Name"};
+        using Type = telegram_like::client::contacts::VcardFieldType;
+        for (const auto& field : fields) {
+            if (layout->count()) {
+                layout->addSpacing(12);
+            }
+            const auto text = qstr(field.value);
+            QString target;
+            if (field.type == Type::Email || field.type == Type::Url) {
+                const QUrl url(field.type == Type::Email ? "mailto:" + text : text, QUrl::StrictMode);
+                if (url.isValid() && (field.type == Type::Email || url.scheme().compare("https", Qt::CaseInsensitive) == 0
+                        || url.scheme().compare("http", Qt::CaseInsensitive) == 0)) {
+                    target = url.toString(QUrl::FullyEncoded);
+                }
+            }
+            auto* value = new NativeContactDetailLabel(text, target, body);
+            value->context_valid = active;
+            value->setObjectName("contactDetailValue");
+            value->setProperty("contactField", int(field.type));
+            connect(value, &QLabel::linkActivated, dialog, [active, target](const QString& link) {
+                if (active() && !target.isEmpty() && link == target) {
+                    QDesktopServices::openUrl(QUrl(target));
+                }
+            });
+            const auto copy_label = field.type <= Type::PhoneOther ? QStringLiteral("Copy Phone Number")
+                : field.type == Type::Email ? QStringLiteral("Copy Email Address")
+                : field.type == Type::Url ? QStringLiteral("Copy Link")
+                : field.type == Type::Name ? QStringLiteral("Copy Full Name") : QStringLiteral("Copy Text");
+            connect(value, &QLabel::customContextMenuRequested, dialog,
+                [this, active, page = QPointer<QDialog>(dialog), label = QPointer<NativeContactDetailLabel>(value), text, copy_label](QPoint point) {
+                    if (!page || !label || !active()) {
+                        return;
+                    }
+                    auto* menu = new QMenu(page);
+                    menu->setObjectName("contactDetailsContextMenu");
+                    configure_telegram_menu(menu);
+                    const bool partial = label->partial_selection();
+                    const auto selected_text = label->copy_text();
+                    menu->addAction(partial ? "Copy Selected Text" : copy_label,
+                        menu, [active, selected_text] {
+                            if (active()) {
+                                QApplication::clipboard()->setText(selected_text);
+                            }
+                        });
+                    connect(page, &QDialog::finished, menu, &QMenu::close);
+                    const QPointer<QMenu> live(menu);
+                    menu->exec(label->mapToGlobal(point));
+                    if (live) {
+                        live->deleteLater();
+                    }
+                });
+            layout->addWidget(value);
+            auto* caption = new NativeSourceTextLabel(captions[int(field.type)], "windowSubTextFg", 13, false, body);
+            caption->setObjectName("contactDetailCaption");
+            caption->setProperty("contactField", int(field.type));
+            layout->addWidget(caption);
+        }
+        dialog->appendContent(body, 0);
+        dialog->standardButton(QMessageBox::Close)->setObjectName("contactDetailsClose");
+        auto* timer = new QTimer(dialog);
+        timer->setInterval(250);
+        connect(timer, &QTimer::timeout, dialog, [page = QPointer<QDialog>(dialog), current] {
+            if (page && !current()) {
+                page->reject();
+            }
+        });
+        connect(dialog, &QDialog::finished, timer, &QTimer::stop);
+        present_dialog(dialog);
+        timer->start();
+    }
+
+    void activate_contact_card(const QString& id, std::shared_ptr<MessageSourceSnapshot> captured = {},
+                               ContactCardAction action = ContactCardAction::OpenChat) {
         const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
         if (!peer || !client_ || !logged_in_ || shutting_down_ || local_desktop_locked_) {
             return;
         }
         const auto found = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
             return qstr(message.message_id) == id && !message.deleted && message.contact_card
-                && !message.contact_card->user_id.empty();
+                && (!message.contact_card->user_id.empty()
+                    || (action == ContactCardAction::Details && !message.contact_card->vcard.empty()));
         });
         if (found == peer->messages.end()) {
             return;
@@ -32832,13 +33026,18 @@ protected:
                     return qstr(message.message_id) == id && !message.deleted && message.contact_card
                         && message.contact_card->user_id == card.user_id
                         && message.contact_card->display_name == card.display_name
-                        && message.contact_card->username == card.username;
+                        && message.contact_card->username == card.username
+                        && message.contact_card->vcard == card.vcard;
                 });
         };
         if (!current()) {
             return;
         }
-        if (adding) {
+        if (action == ContactCardAction::Details) {
+            show_contact_details(card, current);
+            return;
+        }
+        if (action == ContactCardAction::Add) {
             if (card.user_id != actor && contact_cache_loaded_ && contact_cache_owner_.lock() == provider
                     && !contact_ids_.contains(qstr(card.user_id))) {
                 show_peer_contact_form(qstr(card.user_id), false, qstr(card.display_name));

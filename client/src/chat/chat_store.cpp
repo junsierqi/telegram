@@ -1744,6 +1744,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 write_string(out, card->display_name);
                 out << ",\"username\":";
                 write_string(out, card->username);
+                if (!card->vcard.empty()) {
+                    out << ",\"vcard\":";
+                    write_string(out, card->vcard);
+                }
                 out << '}';
             }
             if (!message.formatting.empty()) {

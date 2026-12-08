@@ -187,6 +187,12 @@ private:
     std::string current_user_id_;
     QSet<QString> contact_ids_;
     QHash<QString, QImage> contact_images_;
+    struct ContactPresentation {
+        std::string vcard;
+        QString phone;
+        bool has_details = false;
+    };
+    QHash<QString, ContactPresentation> contact_presentations_;
     bool contacts_known_ = false;
     std::string conversation_id_;
     std::string unread_anchor_;
@@ -350,6 +356,7 @@ signals:
     void attachmentDownloadCancelRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
     void contactAddRequested(const QString& message_id);
+    void contactDetailsRequested(const QString& message_id);
     void callRequested(const QString& message_id);
     void pollRequested(const QString& message_id);
     void checklistRequested(const QString& message_id);
