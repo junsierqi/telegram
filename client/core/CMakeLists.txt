@@ -37,6 +37,8 @@ add_library(client_core STATIC
     "${core_sources}/net/socket_subsystem.cpp"
     "${core_sources}/net/tcp_line_client.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
+    "${core_sources}/transport/message_media_read.cpp"
+    "${core_sources}/transport/message_media_read.h"
     "${core_sources}/transport/document_media_codec.cpp"
     "${core_sources}/transport/document_media_codec.h"
     "${core_sources}/transport/json_value.cpp"
@@ -176,3 +178,6 @@ target_link_libraries(story_read_state_test PRIVATE client_core)
 
 add_executable(conversation_calls_test "${core_sources}/transport/conversation_calls_test.cpp")
 target_link_libraries(conversation_calls_test PRIVATE client_core)
+
+add_executable(message_media_read_test "${core_sources}/transport/message_media_read_test.cpp")
+target_link_libraries(message_media_read_test PRIVATE client_core)

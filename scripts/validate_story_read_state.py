@@ -251,9 +251,10 @@ def verify_postgres_mapping() -> None:
     # This fixture checks emitted SQL/data mappings only. It is deliberately
     # separate from actual PostgreSQL acceptance, which needs an owned DSN.
     class Cursor:
-        def __init__(self):
+        def __init__(self, schema_version: int) -> None:
             self.last = ""
             self.commands = []
+            self.schema_version = schema_version
 
         def __enter__(self):
             return self
@@ -264,13 +265,15 @@ def verify_postgres_mapping() -> None:
         def execute(self, sql, params=None):
             self.last = " ".join(sql.split())
             self.commands.append((self.last, params))
+            if self.last.startswith("INSERT INTO schema_migrations "):
+                self.schema_version = max(self.schema_version, params[0])
 
         def executemany(self, sql, rows):
             self.commands.append((" ".join(sql.split()), list(rows)))
 
         def fetchone(self):
             if "MAX(version)" in self.last:
-                return (37,)
+                return (self.schema_version,)
             if "runtime_snapshots" in self.last:
                 return ({},)
             return None
@@ -297,23 +300,26 @@ def verify_postgres_mapping() -> None:
         def cursor(self):
             return self.instance
 
-    cursor = Cursor()
-    repository = PostgresStateRepository("fixture-only-no-connection")
-    with patch.object(repository, "_connect", return_value=Connection(cursor)):
-        repository.save({"story_source_orders": {"u_alice": 5}, "story_read_boundaries": [
+    for initial_version in (37, POSTGRES_SCHEMA_VERSION):
+        cursor = Cursor(initial_version)
+        repository = PostgresStateRepository("fixture-only-no-connection")
+        with patch.object(repository, "_connect", return_value=Connection(cursor)):
+            repository.save({"story_source_orders": {"u_alice": 5}, "story_read_boundaries": [
+                {"viewer_user_id": "u_bob", "owner_user_id": "u_alice", "last_order": 3},
+            ]})
+            loaded = repository.load()
+            assert repository.schema_version() == POSTGRES_SCHEMA_VERSION
+        assert any(sql.startswith("INSERT INTO schema_migrations ")
+                   and rows[0] == POSTGRES_SCHEMA_VERSION for sql, rows in cursor.commands)
+        assert loaded["story_source_orders"] == {"u_alice": 5}
+        assert loaded["story_read_boundaries"] == [
             {"viewer_user_id": "u_bob", "owner_user_id": "u_alice", "last_order": 3},
-        ]})
-        loaded = repository.load()
-    assert POSTGRES_SCHEMA_VERSION == 37
-    assert loaded["story_source_orders"] == {"u_alice": 5}
-    assert loaded["story_read_boundaries"] == [
-        {"viewer_user_id": "u_bob", "owner_user_id": "u_alice", "last_order": 3},
-    ]
-    assert any("INSERT INTO story_source_orders" in sql and rows == [("u_alice", 5)]
-               for sql, rows in cursor.commands)
-    assert any("INSERT INTO story_read_boundaries" in sql and rows == [("u_bob", "u_alice", 3)]
-               for sql, rows in cursor.commands)
-    print("[ok] fixture-only PostgreSQL37 SQL shape/mapping; physical database acceptance pending")
+        ]
+        assert any("INSERT INTO story_source_orders" in sql and rows == [("u_alice", 5)]
+                   for sql, rows in cursor.commands)
+        assert any("INSERT INTO story_read_boundaries" in sql and rows == [("u_bob", "u_alice", 3)]
+                   for sql, rows in cursor.commands)
+    print("[ok] fixture-only legacy37/current PostgreSQL metadata and exact Story SQL mappings; physical database acceptance pending")
 
 
 def verify_sdk(root: Path, binary: Path) -> None:

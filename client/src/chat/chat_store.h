@@ -55,6 +55,7 @@ struct Message {
         return media::inline_media_mime(document_media, mime_type);
     }
     int schedule_repeat_period{0};
+    std::optional<bool> media_unread;
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -149,6 +150,9 @@ public:
     void apply_scheduled_snapshot(const backend::ScheduledMessagesResult& result);
     void apply_sent_message(const std::string& conversation_id,
                             const backend::MessageResult& message);
+    [[nodiscard]] std::vector<backend::MessageMediaReadTarget> media_read_targets(
+        const std::string& attachment_id) const;
+    bool apply_media_read(const backend::MessageMediaReadResult& result);
     [[nodiscard]] std::string add_pending_message(const std::string& conversation_id,
                                                   const std::string& text,
                                                   long long created_at_ms = 0,

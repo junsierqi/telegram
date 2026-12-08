@@ -247,6 +247,11 @@ public:
     }
     virtual AttachmentFetchResult fetch_attachment(const std::string& attachment_id) = 0;
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
+    virtual MessageMediaReadResult mark_message_media_read(const MessageMediaReadTarget&) {
+        MessageMediaReadResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConversationReadResult mark_read_with_state(
             const std::string& conversation_id, const std::string& message_id) {
         ConversationReadResult result;

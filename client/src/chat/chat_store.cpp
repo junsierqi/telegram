@@ -10,6 +10,7 @@
 #include "transport/conversation_unread_state.h"
 #include "transport/conversation_preferences_state.h"
 #include "transport/document_media_codec.h"
+#include "transport/message_media_read.h"
 #include "transport/schedule_codec.h"
 
 #include <algorithm>
@@ -300,6 +301,49 @@ std::vector<std::string> readers_for(const Conversation& conversation,
 
 
 
+bool eligible_media_read(const Message& message) {
+    return !message.deleted && !message.scheduled && !message.attachment_id.empty()
+        && message.document_media
+        && media::valid_document_media_for_mime(*message.document_media, message.mime_type)
+        && (message.document_media->kind == media::DocumentMediaKind::Voice
+            || message.document_media->kind == media::DocumentMediaKind::VideoNote);
+}
+
+void preserve_media_read(Message& incoming, const Message& previous) {
+    if (eligible_media_read(incoming) && !previous.deleted
+            && previous.media_unread == std::optional<bool>(false)
+            && incoming.conversation_id == previous.conversation_id
+            && incoming.message_id == previous.message_id
+            && incoming.sender_user_id == previous.sender_user_id
+            && incoming.attachment_id == previous.attachment_id
+            && incoming.mime_type == previous.mime_type
+            && incoming.document_media == previous.document_media) {
+        incoming.media_unread = false;
+    }
+}
+
+using MediaReadIndex = std::unordered_map<std::string, const Message*>;
+
+MediaReadIndex media_read_index(const std::vector<Message>& messages) {
+    MediaReadIndex result;
+    for (const auto& message : messages) {
+        if (eligible_media_read(message) && message.media_unread == std::optional<bool>(false)) {
+            result.emplace(message.message_id, &message);
+        }
+    }
+    return result;
+}
+
+void preserve_media_read(Message& incoming, const MediaReadIndex& previous) {
+    if (!eligible_media_read(incoming) || incoming.media_unread == std::optional<bool>(false)) {
+        return;
+    }
+    const auto found = previous.find(incoming.message_id);
+    if (found != previous.end()) {
+        preserve_media_read(incoming, *found->second);
+    }
+}
+
 Message message_from_synced(const std::string& conversation_id,
                                    const backend::SyncedMessage& source) {
     Message message;
@@ -315,6 +359,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.filename = source.filename;
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
+    message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
@@ -349,6 +394,7 @@ Message message_from_result(const std::string& conversation_id,
     message.filename = source.filename;
     message.mime_type = source.mime_type;
     message.document_media = media::normalized_document_media(source.document_media);
+    message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
@@ -455,6 +501,7 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
             local_pending.emplace(conversation.conversation_id, std::move(pending));
         }
     }
+    auto previous_conversations = std::move(account_data().conversations);
     account_data().conversations.clear();
     for (const auto& source : sync.conversations) {
         Conversation conversation;
@@ -478,8 +525,15 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
         conversation.history_next_before_message_id = source.next_before_message_id;
         conversation.history_has_more = source.has_more;
         merge_preferences(conversation, source, true);
+        const auto previous = std::find_if(previous_conversations.begin(), previous_conversations.end(),
+            [&](const auto& item) { return item.conversation_id == source.conversation_id; });
+        const auto previous_media = previous == previous_conversations.end()
+            ? MediaReadIndex{} : media_read_index(previous->messages);
         for (const auto& message : source.messages) {
-            auto incoming=message_from_synced(source.conversation_id,message); preserve_message_deletion(incoming); conversation.messages.push_back(std::move(incoming));
+            auto incoming = message_from_synced(source.conversation_id, message);
+            preserve_media_read(incoming, previous_media);
+            preserve_message_deletion(incoming);
+            conversation.messages.push_back(std::move(incoming));
         }
         if (!conversation.messages.empty()) {
             conversation.last_message_id = conversation.messages.back().message_id;
@@ -502,6 +556,45 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
     }
 }
 
+std::vector<backend::MessageMediaReadTarget> ChatStore::media_read_targets(
+        const std::string& attachment_id) const {
+    std::vector<backend::MessageMediaReadTarget> result;
+    if (attachment_id.empty() || account_data().current_user_id.empty()) {
+        return result;
+    }
+    for (const auto& conversation : account_data().conversations) {
+        for (const auto& message : conversation.messages) {
+            if (message.attachment_id == attachment_id && eligible_media_read(message)
+                    && message.media_unread == std::optional<bool>(true)
+                    && !message.sender_user_id.empty()
+                    && message.sender_user_id != account_data().current_user_id) {
+                result.push_back({conversation.conversation_id, message.message_id, attachment_id});
+            }
+        }
+    }
+    return result;
+}
+
+bool ChatStore::apply_media_read(const backend::MessageMediaReadResult& result) {
+    if (!result.ok || account_data().current_user_id.empty()) {
+        return false;
+    }
+    const auto& target = result.target;
+    for (auto& conversation : account_data().conversations) {
+        if (conversation.conversation_id != target.conversation_id) {
+            continue;
+        }
+        for (auto& message : conversation.messages) {
+            if (message.message_id == target.message_id && message.attachment_id == target.attachment_id
+                    && eligible_media_read(message) && message.media_unread.has_value()) {
+                message.media_unread = false;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
     if (sync.full_snapshot) {
         apply_sync(sync);
@@ -517,6 +610,9 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         const auto previous_preferences = capture_preferences_state(conversation);
         const auto pending = source.full_snapshot
             ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
+        auto previous_messages = source.full_snapshot
+            ? std::move(conversation.messages) : std::vector<Message>{};
+        const auto previous_media = media_read_index(previous_messages);
         if (source.full_snapshot) {
             auto previous_names = std::move(conversation.user_display_names);
             const auto previous_names_version = conversation.user_names_version;
@@ -550,7 +646,9 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         }
         merge_preferences(conversation, source, false);
         for (const auto& message : source.messages) {
-            upsert_message(message_from_synced(source.conversation_id, message), false);
+            auto incoming = message_from_synced(source.conversation_id, message);
+            preserve_media_read(incoming, previous_media);
+            upsert_message(std::move(incoming), false);
         }
         if (source.unread_count) {
             conversation.unread_count = static_cast<std::size_t>((std::max)(0LL, *source.unread_count));
@@ -565,6 +663,12 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
                 apply_read_marker(source.conversation_id,
                                   change.reader_user_id,
                                   change.last_read_message_id);
+            } else if (change.kind == "media_read"
+                    && change.media_unread == std::optional<bool>(false)) {
+                backend::MessageMediaReadResult read;
+                read.ok = true;
+                read.target = {source.conversation_id, change.message_id, change.attachment_id};
+                apply_media_read(read);
             } else if (change.kind == "message_reaction_updated") {
                 apply_reaction_summary(source.conversation_id,
                                        change.message_id,
@@ -1061,6 +1165,15 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         !transport::valid_schedule_repeat_metadata(envelope_value)) {
         return;
     }
+    if (type == "message_media_read_update" && envelope_value.is_object()) {
+        if (const auto target = transport::read_media_read_update(*envelope_value.as_object())) {
+            backend::MessageMediaReadResult read;
+            read.ok = true;
+            read.target = *target;
+            apply_media_read(read);
+        }
+        return;
+    }
     if (type == "conversation_history_updated" || type == "saved_messages_history_updated") {
         const auto update = transport::parse_conversation_history_event(envelope_json);
         if (!update.ok || update.conversation_id.empty()) return;
@@ -1145,6 +1258,7 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.filename = string_or_empty(*fields, "filename");
         message.mime_type = string_or_empty(*fields, "mime_type");
         message.document_media = transport::read_document_media(*fields);
+        message.media_unread = transport::read_media_unread(*fields);
         message.call_action = transport::read_call_message(*fields);
         message.size_bytes = static_cast<long long>(extract_size(*fields, "size_bytes"));
         message.silent = extract_bool(*fields, "silent");
@@ -1597,6 +1711,9 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                 }
             }
             out << ",\"size_bytes\":" << message.size_bytes;
+            if (message.media_unread) {
+                out << ",\"media_unread\":" << (*message.media_unread ? "true" : "false");
+            }
             out << ",\"preview_text\":";
             write_string(out, message.preview_text);
             out << ",\"reply_to_message_id\":";
@@ -1829,6 +1946,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.filename = string_or_empty(msg_object, "filename");
                     message.mime_type = string_or_empty(msg_object, "mime_type");
                     message.document_media = transport::read_document_media(msg_object);
+                    message.media_unread = transport::read_media_unread(msg_object);
                     message.call_action = transport::read_call_message(msg_object);
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
                     message.preview_text = string_or_empty(msg_object, "preview_text");
@@ -1943,6 +2061,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
         message.formatting = {};
         message.poll.reset();
         message.checklist.reset();
+        message.media_unread.reset();
     }
 }
 
@@ -1959,6 +2078,7 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
         }
         if(count_unread && !conversation.messages.back().deleted) ++conversation.unread_count;
     } else {
+        preserve_media_read(message, *it);
         if (!message.deleted && it->poll) {
             if (!message.poll || message.poll->revision < it->poll->revision) message.poll = it->poll;
             else {

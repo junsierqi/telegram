@@ -228,6 +228,7 @@ struct MessageResult {
     bool replayed {false};
     int schedule_repeat_period{0};
     std::optional<PollSnapshot> poll;
+    std::optional<bool> media_unread;
 };
 
 struct MessageReactionResult {
@@ -325,6 +326,7 @@ struct SyncedMessage {
     std::string forwarded_from_name;
     std::optional<calls::CallMessage> call_action;
     int schedule_repeat_period{0};
+    std::optional<bool> media_unread;
 };
 
 struct ReadMarker {
@@ -354,6 +356,8 @@ struct SyncedChange {
     std::optional<ChecklistSnapshot> checklist;
     std::string forwarded_from_name;
     int schedule_repeat_period{0};
+    std::string attachment_id;
+    std::optional<bool> media_unread;
 };
 
 struct GroupPolicy {
@@ -629,6 +633,17 @@ struct AckResult {
     std::string error_code;
     std::string error_message;
     std::optional<ConversationPreferencesState> preferences_state;
+};
+
+struct MessageMediaReadTarget {
+    std::string conversation_id;
+    std::string message_id;
+    std::string attachment_id;
+    bool operator==(const MessageMediaReadTarget&) const = default;
+};
+
+struct MessageMediaReadResult : AckResult {
+    MessageMediaReadTarget target;
 };
 
 struct ConversationUnreadState {

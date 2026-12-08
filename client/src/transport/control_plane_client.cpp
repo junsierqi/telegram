@@ -8,6 +8,7 @@
 #include "transport/call_message_codec.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/document_media_codec.h"
+#include "transport/message_media_read.h"
 #include "transport/schedule_codec.h"
 
 #include "transport/json_value.h"
@@ -215,6 +216,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.filename = extract_string(payload, "filename");
     result.mime_type = extract_string(payload, "mime_type");
     result.document_media = read_document_media(payload);
+    result.media_unread = read_media_unread(payload);
     result.call_action = read_call_message(payload);
     result.size_bytes = extract_number(payload, "size_bytes");
     result.reply_to_message_id = extract_string(payload, "reply_to_message_id");
@@ -371,6 +373,7 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             m.filename = extract_string(*m_obj, "filename");
             m.mime_type = extract_string(*m_obj, "mime_type");
             m.document_media = read_document_media(*m_obj);
+            m.media_unread = read_media_unread(*m_obj);
             m.call_action = m.deleted ? std::nullopt : read_call_message(*m_obj);
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
@@ -415,6 +418,8 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             change.text = extract_string(*change_obj, "text");
             change.reader_user_id = extract_string(*change_obj, "reader_user_id");
             change.last_read_message_id = extract_string(*change_obj, "last_read_message_id");
+            change.attachment_id = extract_string(*change_obj, "attachment_id");
+            change.media_unread = read_media_unread(*change_obj);
             change.reply_to_message_id = extract_string(*change_obj, "reply_to_message_id");
             change.forwarded_from_conversation_id = extract_string(*change_obj, "forwarded_from_conversation_id");
             change.forwarded_from_message_id = extract_string(*change_obj, "forwarded_from_message_id");
@@ -1675,6 +1680,54 @@ AckResult ControlPlaneClient::mark_read(const std::string& conversation_id,
             result.error_code = "bad_response";
         }
     }
+    return result;
+}
+
+backend::MessageMediaReadResult ControlPlaneClient::mark_message_media_read(
+        const backend::MessageMediaReadTarget& target) {
+    backend::MessageMediaReadResult result;
+    if (target.conversation_id.empty() || target.conversation_id.size() > 256
+            || target.message_id.empty() || target.message_id.size() > 256
+            || target.attachment_id.empty() || target.attachment_id.size() > 256) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto expected_user = user_id();
+    const auto expected_session = session_id();
+    const auto response = send_and_wait("message_media_read", "{\"conversation_id\":" + quote(target.conversation_id)
+        + ",\"message_id\":" + quote(target.message_id) + ",\"attachment_id\":" + quote(target.attachment_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_user.empty() || expected_session.empty()
+            || user_id() != expected_user || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "session_id") != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_user) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    if (string_or_empty(envelope, "type") == "error") {
+        const auto* value = find_member(envelope, "payload");
+        const auto* fields = value ? value->as_object() : nullptr;
+        if (fields) {
+            fill_ack_error(result, *fields);
+        }
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto confirmed = read_media_read_update(envelope);
+    if (!confirmed || *confirmed != target) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.target = *confirmed;
+    result.ok = true;
     return result;
 }
 
