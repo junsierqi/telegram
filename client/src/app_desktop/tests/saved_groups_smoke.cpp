@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QImage>
 #include <QStyleOptionViewItem>
@@ -26,6 +27,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <set>
 #include <iostream>
@@ -463,7 +465,7 @@ void verify_saved_forward_options(const SavedGroupsSmokeActions& actions, const 
 }
 
 
-void click_saved_attachment(BubbleListView* view, const QString& id, bool photo) {
+void click_saved_attachment(BubbleListView* view, const QString& id, bool photo, qreal audio_progress = -2) {
     QModelIndex index;
     for (int row = 0; row < view->model()->rowCount(); ++row) {
         if (view->messageIdAtRow(row) == id) {
@@ -487,7 +489,13 @@ void click_saved_attachment(BubbleListView* view, const QString& id, bool photo)
     }
     const auto rectangle = photo ? delegate->photoRect(option, index) : delegate->attachmentCardRect(option, index);
     require(!rectangle.isEmpty(), "Actual Saved media hit rectangle missing");
-    const auto point = rectangle.center();
+    auto point = rectangle.center();
+    if (audio_progress >= -1) {
+        require(index.data(BubbleMessageModel::AttachmentMimeRole).toString().startsWith("audio/"),
+                "Actual audio card has no audio descriptor");
+        point.setX(rectangle.left() + (audio_progress < 0 ? 24
+            : 56 + qRound(audio_progress * qMax(1, rectangle.width() - 56))));
+    }
     const QPointF global = view->viewport()->mapToGlobal(point);
     QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -929,6 +937,157 @@ void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject
     proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_poll_loaded", true},
         {"failed_save_retry", true}, {"source_creator_permission", true}, {"remote_close", true},
         {"group_retired", true}, {"native_recipient_copy", true}}).toJson());
+}
+
+void verify_saved_audio(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                        SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto id = config["message_id"].toString();
+    const auto destination = config["destination"].toString();
+    const auto touch = [&](const QString& name) {
+        QFile marker(QDir(actions.evidence).filePath(name));
+        require(marker.open(QIODevice::WriteOnly), "Audio coordination marker unavailable");
+        marker.write("ready");
+    };
+    const auto index_for = [](BubbleListView* view, const QString& message) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            if (view->messageIdAtRow(row) == message) {
+                return view->model()->index(row, 0);
+            }
+        }
+        return QModelIndex{};
+    };
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    require(bool(actions.audio_state), "Actual audio state observation missing");
+    require(!actions.audio_state()["preview"].toBool(), "Audio acceptance used preview simulation");
+    open_group();
+    for (const auto& peer : actions.store().conversation_view()) {
+        require(std::none_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+            return QString::fromStdString(message.message_id) == id;
+        }), "Older Saved audio merged into ordinary history");
+    }
+    const auto cursors = actions.sync_cursors();
+    const auto initial_completions = actions.audio_state()["fetch_completions"].toInteger();
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] {
+        const auto state = actions.audio_state();
+        auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+        return state["fetch_completions"].toInteger() > initial_completions
+            && !state["loading"].toBool() && state["message_id"].toString().isEmpty()
+            && toast && toast->isVisible() && toast->text() == "Unable to download audio";
+    }, "Actual audio I/O failure did not leave visible retryable state");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-audio-failed-load.png")), "Audio error frame failed");
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] {
+        const auto state = actions.audio_state();
+        return state["message_id"].toString() == id && state["playing"].toBool()
+            && state["duration_ms"].toInteger() >= 15000
+            && index_for(history->messages(), id).data(BubbleMessageModel::VoicePlayingRole).toBool();
+    }, "Actual Saved audio did not decode and start after retry");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-audio-playing.png")), "Audio playing frame failed");
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] { return !actions.audio_state()["playing"].toBool()
+        && !index_for(history->messages(), id).data(BubbleMessageModel::VoicePlayingRole).toBool(); },
+        "Saved audio actual pause did not update the bubble");
+    click_saved_attachment(history->messages(), id, false, 0.5);
+    wait([&] {
+        const auto state = actions.audio_state();
+        const auto expected = state["duration_ms"].toInteger() / 2;
+        return !state["playing"].toBool() && expected > 0
+            && std::abs(state["position_ms"].toInteger() - expected) < 2000
+            && std::abs(index_for(history->messages(), id).data(BubbleMessageModel::VoicePositionRole).toLongLong() - expected) < 2000;
+    }, "Native Saved waveform seek did not update real paused playback");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-audio-seek.png")), "Audio seek frame failed");
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] { return actions.audio_state()["playing"].toBool(); }, "Saved audio did not resume");
+    require(actions.sync_cursors() == cursors, "Saved audio playback changed ordinary sync cursors");
+    QString other;
+    for (int row = 0; row < panel->rows->count(); ++row) {
+        const auto candidate = panel->rows->item(row)->data(Qt::UserRole).toString();
+        if (candidate != group) {
+            other = candidate;
+            break;
+        }
+    }
+    require(!other.isEmpty(), "Audio group retirement fixture missing");
+    click(panel->rows, other);
+    wait([&] { return actions.audio_state()["message_id"].toString().isEmpty()
+        && !actions.audio_state()["playing"].toBool() && actions.audio_state()["duration_ms"].toInteger() == 0; },
+        "Leaving Saved source group retained active audio");
+    open_group();
+    require(history->messages()->selectMessage(id, true), "Saved audio selection missing");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isEnabled(), "Saved audio Forward action unavailable");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Saved audio recipient chooser unavailable");
+    choose_forward_recipient(chooser, destination);
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(composer && send && preview && preview->isVisible(), "Saved audio recipient draft unavailable");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Saved audio recipient delivery failed");
+    QString recipient;
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        if (!peer || QString::fromStdString(peer->conversation_id) != destination) {
+            return false;
+        }
+        for (const auto& message : peer->messages) {
+            if (message.sender_user_id == actions.store().current_user_id()
+                    && QString::fromStdString(message.attachment_id) == config["attachment_id"].toString()) {
+                recipient = QString::fromStdString(message.message_id);
+            }
+        }
+        return !recipient.isEmpty();
+    }, "Recipient model lost the actual audio attachment");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    click_saved_attachment(ordinary, recipient, false, -1);
+    wait([&] { return actions.audio_state()["playing"].toBool()
+        && actions.audio_state()["duration_ms"].toInteger() >= 15000
+        && index_for(ordinary, recipient).data(BubbleMessageModel::VoicePlayingRole).toBool(); },
+        "Ordinary recipient audio no longer uses native playback");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-audio-recipient.png")), "Recipient audio frame failed");
+    open_group();
+    wait([&] { return actions.audio_state()["message_id"].toString().isEmpty(); }, "Ordinary audio survived source navigation");
+    const auto completed = actions.audio_state()["fetch_completions"].toInteger();
+    touch("saved-audio-hold-next.txt");
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] { return QFileInfo::exists(QDir(actions.evidence).filePath("saved-audio-fetch-held.txt")); },
+        "Actual scoped audio fetch was not held");
+    actions.invalidate_context();
+    touch("saved-audio-fetch-release.txt");
+    wait([&] { return actions.audio_state()["fetch_completions"].toInteger() > completed; },
+        "Retired actual audio fetch never returned to the client");
+    require(actions.audio_state()["message_id"].toString().isEmpty() && !actions.audio_state()["playing"].toBool()
+        && actions.audio_state()["duration_ms"].toInteger() == 0
+        && actions.audio_state()["last_fetch_ok"].toBool(), "Late successful audio fetch restarted a retired account context");
+    open_group();
+    click_saved_attachment(history->messages(), id, false, -1);
+    wait([&] { return actions.audio_state()["playing"].toBool(); }, "Audio did not restart under the new valid context");
+    touch("saved-audio-delete-ready.txt");
+    wait([&] { return actions.audio_state()["message_id"].toString().isEmpty()
+        && !actions.audio_state()["playing"].toBool() && !index_for(history->messages(), id).isValid(); },
+        "Actual Saved audio deletion did not retire active playback");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-audio-deleted.png")), "Deleted audio frame failed");
+    QFile proof(QDir(actions.evidence).filePath("saved-audio-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Native audio proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"native_nonpreview_player", true}, {"older_source_isolated", true},
+        {"real_io_failure_retry", true}, {"play_pause_seek_resume", true}, {"group_retirement", true},
+        {"ordinary_recipient_playback", true}, {"late_fetch_rejected", true}, {"actual_deletion_stops_player", true}}).toJson());
 }
 
 void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -1456,6 +1615,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["audio"].isObject()) {
+        verify_saved_audio(actions, expected["audio"].toObject(), panel, history);
     }
     if (expected["contact"].isObject()) {
         verify_saved_contact(actions, expected["contact"].toObject(), panel, history);

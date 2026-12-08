@@ -21,6 +21,7 @@ struct SavedGroupsSmokeActions {
     std::function<QStringList()> sync_cursors;
     SavedGroupsController* controller = nullptr;
     std::function<QJsonObject()> media_state;
+    std::function<QJsonObject()> audio_state;
     std::function<void(std::function<QString(QString)>)> set_save_picker;
     std::function<const telegram_like::client::chat::ChatStore&()> store;
 };

@@ -9148,10 +9148,13 @@ public:
         inline_gif_timer_->start();
         voice_capture_=new VoiceCapture(this);
         voice_playback_=new VoicePlayback(this);
-        auto update_voice=[this] { messages_->setVoicePlayback(voice_playback_id_,voice_playback_->playing(),voice_playback_->position(),voice_playback_->duration()); };
+        auto update_voice = [this] { refresh_voice_playback(); };
         QObject::connect(voice_playback_,&VoicePlayback::progressChanged,this,[this,update_voice](qint64,qint64 duration) { if(duration>0 && voice_playback_pending_seek_>=0) { const auto target=voice_playback_pending_seek_; voice_playback_pending_seek_=-1; voice_playback_->seek(qint64(target*duration)); } update_voice(); });
         QObject::connect(voice_playback_,&VoicePlayback::stateChanged,this,[update_voice](bool) { update_voice(); });
-        QObject::connect(voice_playback_,&VoicePlayback::failed,this,[this](const QString& error) { voice_playback_loading_=false; statusBar()->showMessage(error,5000); });
+        QObject::connect(voice_playback_, &VoicePlayback::failed, this, [this](const QString& error) {
+            voice_playback_loading_ = false;
+            show_native_toast(error, this, 5000);
+        });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::voicePlaybackRequested,this,[this](const QString& id,qreal progress) { toggle_voice_playback(id,progress); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::contactProfileRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
@@ -16237,6 +16240,13 @@ private:
                 cancel_current_download_task(task->id, owner);
             }
         });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::voicePlaybackRequested,
+                saved_group_history_, [this](const QString& id, qreal progress) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (source) {
+                toggle_voice_playback(id, progress, source);
+            }
+        });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::contactProfileRequested,
                 saved_group_history_, [this](const QString& id) {
             const auto source = capture_saved_group_source({id}, false);
@@ -16441,6 +16451,7 @@ private:
         const bool history = saved_groups_->is_open() && !saved_groups_->selected_group_id().empty();
         chat_pages_->setCurrentWidget(history ? static_cast<QWidget*>(saved_group_history_) : normal_chat_page_);
         saved_groups_rendering_ = false;
+        refresh_voice_playback();
         saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
         if (history && saved_groups_->history().ok) {
             const auto context = saved_groups_context();
@@ -16487,6 +16498,13 @@ private:
                     {"decoded", !photo_viewer_->currentImage().isNull()},
                     {"index", photo_viewer_->currentIndex()},
                     {"video", photo_viewer_->videoMode()}, {"duration_ms", photo_viewer_->videoDuration()}};
+            };
+            actions.audio_state = [this] {
+                return QJsonObject{{"message_id", voice_playback_id_}, {"loading", voice_playback_loading_},
+                    {"playing", voice_playback_->playing()}, {"position_ms", voice_playback_->position()},
+                    {"duration_ms", voice_playback_->duration()}, {"preview", args_.ui_preview},
+                    {"last_fetch_ok", voice_playback_last_fetch_ok_},
+                    {"fetch_completions", qint64(voice_playback_fetch_completions_)}};
             };
             actions.set_save_picker = [this](auto picker) { download_save_picker_ = std::move(picker); };
             desktop_ui::verify_saved_groups(actions);
@@ -56421,34 +56439,149 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return cached;
     }
 
-    void stop_voice_playback() {
-        ++voice_playback_generation_; voice_playback_loading_=false; voice_playback_pending_seek_=-1;
-        voice_playback_->stop(); voice_playback_id_.clear(); voice_playback_conversation_.clear(); voice_playback_client_.reset();
-        messages_->setVoicePlayback({},false,0,0);
+    bool voice_playback_current() const {
+        const auto& source = voice_playback_source_;
+        if (!source || shutting_down_ || source->provider.lock() != client_
+                || source->actor != store_.current_user_id() || source->scope != store_.account_scope()
+                || source->generation != session_generation_ || source->conversation.messages.empty()
+                || (source->source_valid && !source->source_valid())) {
+            return false;
+        }
+        const auto* peer = voice_playback_from_saved_
+            ? saved_group_history_->message_store().selected_conversation() : store_.selected_conversation();
+        if (!peer || peer->conversation_id != source->conversation.conversation_id) {
+            return false;
+        }
+        const auto& original = source->conversation.messages.front();
+        return std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+            return !message.deleted && message.message_id == original.message_id
+                && message.attachment_id == original.attachment_id && message.inline_mime().rfind("audio/", 0) == 0;
+        });
     }
 
-    void toggle_voice_playback(const QString& id,qreal progress=-1) {
-        const auto* conversation=store_.selected_conversation(); if(!client_ || !conversation) return;
-        const auto it=std::find_if(conversation->messages.begin(),conversation->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id; });
-        if(it==conversation->messages.end() || it->deleted || it->attachment_id.empty() || it->inline_mime().rfind("audio/",0)!=0) return;
-        if(voice_playback_id_==id && voice_playback_client_==client_ && voice_playback_conversation_==conversation->conversation_id) {
-            if(voice_playback_loading_) { if(progress>=0) voice_playback_pending_seek_=progress; return; }
-            if(progress>=0) { if(voice_playback_->duration()>0) voice_playback_->seek(qint64(progress*voice_playback_->duration())); else voice_playback_pending_seek_=progress; } else voice_playback_->togglePause();
+    void refresh_voice_playback() {
+        if (!voice_playback_ || !messages_) {
             return;
         }
-        stop_voice_playback(); voice_playback_id_=id; voice_playback_conversation_=conversation->conversation_id; voice_playback_client_=client_; voice_playback_loading_=true; voice_playback_pending_seek_=progress;
-        const auto generation=voice_playback_generation_; const auto client=client_; const auto aid=it->attachment_id;
-        std::thread([guard=QPointer<DesktopWindow>(this),client,aid,generation,progress] {
-            const auto result=client->fetch_attachment(aid);
-            QMetaObject::invokeMethod(qApp,[guard,client,result,generation,progress] {
-                if(!guard || guard->shutting_down_ || guard->client_!=client || guard->voice_playback_generation_!=generation) return;
-                guard->voice_playback_loading_=false;
-                if(!result.ok || result.content.empty()) { guard->stop_voice_playback(); guard->statusBar()->showMessage("Unable to download audio",4000); return; }
-                if(result.content.size()>64u*1024u*1024u) { guard->stop_voice_playback(); guard->statusBar()->showMessage("Audio file is too large to play",4000); return; }
-                const auto requested_progress=guard->voice_playback_pending_seek_;
-                if(!guard->voice_playback_->start(QByteArray::fromStdString(result.content),guard->args_.ui_preview)) { guard->stop_voice_playback(); return; }
-                if(requested_progress>=0 && guard->voice_playback_->duration()>0) { guard->voice_playback_pending_seek_=-1; guard->voice_playback_->seek(qint64(requested_progress*guard->voice_playback_->duration())); }
-            },Qt::QueuedConnection);
+        if (!voice_playback_id_.isEmpty() && !voice_playback_current()) {
+            stop_voice_playback();
+            return;
+        }
+        const auto playing = voice_playback_->playing();
+        const auto position = voice_playback_->position();
+        const auto duration = voice_playback_->duration();
+        messages_->setVoicePlayback(voice_playback_from_saved_ ? QString() : voice_playback_id_, playing, position, duration);
+        if (saved_group_history_) {
+            saved_group_history_->messages()->setVoicePlayback(
+                voice_playback_from_saved_ ? voice_playback_id_ : QString(), playing, position, duration);
+        }
+    }
+
+    void stop_voice_playback() {
+        ++voice_playback_generation_;
+        voice_playback_loading_ = false;
+        voice_playback_pending_seek_ = -1;
+        voice_playback_id_.clear();
+        voice_playback_source_.reset();
+        voice_playback_from_saved_ = false;
+        voice_playback_->stop();
+        refresh_voice_playback();
+    }
+
+    void toggle_voice_playback(const QString& id, qreal progress = -1,
+            std::shared_ptr<const MessageSourceSnapshot> captured = {}) {
+        if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                || !captured->source_valid || !captured->source_valid())) {
+            return;
+        }
+        const bool from_saved = bool(captured);
+        const auto* conversation = from_saved ? saved_group_history_->message_store().selected_conversation()
+                                              : store_.selected_conversation();
+        if (!client_ || !conversation) {
+            return;
+        }
+        const auto found = std::find_if(conversation->messages.begin(), conversation->messages.end(), [&](const auto& message) {
+            return qstr(message.message_id) == id;
+        });
+        if (found == conversation->messages.end() || found->deleted || found->attachment_id.empty()
+                || found->inline_mime().rfind("audio/", 0) != 0) {
+            return;
+        }
+        if (voice_playback_id_ == id && voice_playback_from_saved_ == from_saved && voice_playback_current()) {
+            if (voice_playback_loading_) {
+                if (progress >= 0) {
+                    voice_playback_pending_seek_ = progress;
+                }
+            } else if (progress >= 0) {
+                if (voice_playback_->duration() > 0) {
+                    voice_playback_->seek(qint64(progress * voice_playback_->duration()));
+                } else {
+                    voice_playback_pending_seek_ = progress;
+                }
+            } else {
+                voice_playback_->togglePause();
+            }
+            return;
+        }
+        if (!captured) {
+            auto source = std::make_shared<MessageSourceSnapshot>();
+            source->conversation = *conversation;
+            std::erase_if(source->conversation.messages, [&](const auto& message) {
+                return qstr(message.message_id) != id;
+            });
+            source->provider = client_;
+            source->actor = store_.current_user_id();
+            source->scope = store_.account_scope();
+            source->generation = session_generation_;
+            captured = std::move(source);
+        }
+        const auto attachment = found->attachment_id;
+        stop_voice_playback();
+        voice_playback_id_ = id;
+        voice_playback_source_ = std::move(captured);
+        voice_playback_from_saved_ = from_saved;
+        voice_playback_loading_ = true;
+        voice_playback_pending_seek_ = progress;
+        const auto generation = voice_playback_generation_;
+        const auto client = client_;
+        std::thread([guard = QPointer<DesktopWindow>(this), client, attachment, generation] {
+            const auto result = client->fetch_attachment(attachment);
+            QMetaObject::invokeMethod(qApp, [guard, client, result, generation] {
+                if (!guard) {
+                    return;
+                }
+                ++guard->voice_playback_fetch_completions_;
+                guard->voice_playback_last_fetch_ok_ = result.ok;
+                if (guard->shutting_down_ || guard->client_ != client || guard->voice_playback_generation_ != generation) {
+                    return;
+                }
+                if (!guard->voice_playback_current()) {
+                    guard->stop_voice_playback();
+                    return;
+                }
+                guard->voice_playback_loading_ = false;
+                if (!result.ok || result.content.empty()) {
+                    guard->stop_voice_playback();
+                    guard->show_native_toast("Unable to download audio", guard, 4000);
+                    return;
+                }
+                if (result.content.size() > 64u * 1024u * 1024u) {
+                    guard->stop_voice_playback();
+                    guard->show_native_toast("Audio file is too large to play", guard, 4000);
+                    return;
+                }
+                const auto requested_progress = guard->voice_playback_pending_seek_;
+                if (!guard->voice_playback_->start(QByteArray::fromStdString(result.content), guard->args_.ui_preview)) {
+                    guard->stop_voice_playback();
+                    return;
+                }
+                if (requested_progress >= 0 && guard->voice_playback_->duration() > 0) {
+                    guard->voice_playback_pending_seek_ = -1;
+                    guard->voice_playback_->seek(qint64(requested_progress * guard->voice_playback_->duration()));
+                }
+                guard->refresh_voice_playback();
+            }, Qt::QueuedConnection);
         }).detach();
     }
 
@@ -56572,11 +56705,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         apply_message_peer_colors(messages_);
         if(voice_recording_bar_ && voice_recording_bar_->isVisible() && (voice_target_!=store_.selected_conversation_id() || voice_client_!=client_)) finish_voice_capture(false);
-        if(!voice_playback_id_.isEmpty()) {
-            const auto* active=store_.selected_conversation();
-            const bool valid=active && active->conversation_id==voice_playback_conversation_ && client_==voice_playback_client_ && std::any_of(active->messages.begin(),active->messages.end(),[this](const auto& m) { return qstr(m.message_id)==voice_playback_id_ && !m.deleted; });
-            if(!valid) stop_voice_playback();
-        }
+        refresh_voice_playback();
         messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
         update_project_business_intro_card();
@@ -63814,8 +63943,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     quint64 preview_calls_generation_=0;
     VoicePlayback* voice_playback_=nullptr;
     QString voice_playback_id_;
-    std::string voice_playback_conversation_;
-    std::shared_ptr<backend::ChatBackend> voice_playback_client_;
+    std::shared_ptr<const MessageSourceSnapshot> voice_playback_source_;
+    bool voice_playback_from_saved_ = false;
+    quint64 voice_playback_fetch_completions_ = 0;
+    bool voice_playback_last_fetch_ok_ = false;
     bool voice_playback_loading_=false;
     qreal voice_playback_pending_seek_=-1;
     quint64 voice_playback_generation_=0;
