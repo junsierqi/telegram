@@ -203,6 +203,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "source_id": contact["message_id"], "target_user_id": target,
                 "display_name": public_card["display_name"], "sender_private_alias": "Sender Only Alias",
                 "destination": source_group["source_conversation_id"],
+                "cancel_after_failure": args.contact_cancel_retry,
             }
         if args.polls:
             copied = scenario.forward(carol, source_group["source_conversation_id"], poll["message_id"],
@@ -1190,6 +1191,7 @@ def main() -> None:
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--media-read", action="store_true")
     parser.add_argument("--contacts", action="store_true")
+    parser.add_argument("--contact-cancel-retry", action="store_true")
     parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
@@ -1204,6 +1206,7 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not args.contact_cancel_retry or args.contacts, "Contact cancel/retry requires --contacts"
     assert not (args.media_read and (args.animation or args.audio or args.contacts or args.polls or args.checklists
                                    or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.animation and (args.audio or args.contacts or args.polls or args.checklists or args.media or args.actions

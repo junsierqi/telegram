@@ -18,6 +18,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QJsonArray>
 #include <QImage>
 #include <QStyleOptionViewItem>
@@ -1592,13 +1593,14 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     NativeTaggedTextEdit* first = nullptr;
     NativeTaggedTextEdit* last = nullptr;
     QPushButton* done = nullptr;
-    wait([&] {
+    const auto form_ready = [&] {
         form = saved_forward_dialog(actions.host, "peerContactModal");
         first = form ? form->findChild<NativeTaggedTextEdit*>("peerContactFirstName") : nullptr;
         last = form ? form->findChild<NativeTaggedTextEdit*>("peerContactLastName") : nullptr;
         done = dialog_button(form, "Done");
         return first && last && done && done->isEnabled();
-    }, "Actual Add Contact form unavailable for Saved target");
+    };
+    wait(form_ready, "Actual Add Contact form unavailable for Saved target");
     first->setPlainText("Saved");
     last->setPlainText("Card Alias");
     done->click();
@@ -1606,10 +1608,38 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
          "Failed Add Contact write did not expose retryable form error");
     require(first->toPlainText() == "Saved" && last->toPlainText() == "Card Alias",
             "Contact write failure discarded the current alias draft");
+    auto* feedback = actions.host->findChild<QLabel*>("nativeToast");
+    const auto* effect = feedback ? qobject_cast<QGraphicsOpacityEffect*>(feedback->graphicsEffect()) : nullptr;
+    wait([&] { return feedback && feedback->isVisible() && feedback->text() == form->accessibleDescription()
+                    && effect && effect->opacity() >= 0.8; },
+         "Actual failed contact writer did not show its matching native feedback");
     require(capture(form, QDir(actions.evidence).filePath("saved-contact-failed-save.png")), "Contact error frame failed");
+    require(capture(actions.host, QDir(actions.evidence).filePath("contact-feedback-visible.png")),
+            "Actual contact feedback frame failed");
+    if (config["cancel_after_failure"].toBool()) {
+        auto* cancel = dialog_button(form, "Cancel");
+        require(cancel && cancel->isEnabled(), "Failed contact form has no actual Cancel action");
+        cancel->click();
+        require((!form || !form->isVisible()) && !feedback->isVisible(),
+                "Closing the failed contact form left its error on the owner window");
+        require(saved_contact().contains("is_contact") && !saved_contact().value("is_contact").toBool(),
+                "Cancelling a failed contact form fabricated membership");
+        require(capture(actions.host, QDir(actions.evidence).filePath("contact-feedback-cancelled.png")),
+                "Cancelled feedback frame failed");
+        click_button(history->messages(), id, true);
+        wait(form_ready, "Actual Saved Add did not reopen a fresh contact form");
+        require(form->accessibleDescription().isEmpty(), "Reopened contact form retained the retired error");
+        first->setPlainText("Saved");
+        last->setPlainText("Card Alias");
+        QFile cancelled(QDir(actions.evidence).filePath("contact-feedback-cancelled.json"));
+        require(cancelled.open(QIODevice::WriteOnly), "Cancelled contact feedback evidence unavailable");
+        cancelled.write(QJsonDocument(QJsonObject{{"actual_cancel_retired_feedback", true},
+            {"membership_unchanged", true}, {"actual_add_reopened", true}}).toJson());
+    }
     done->click();
     wait([&] { return (!form || !form->isVisible()) && saved_contact().value("is_contact").toBool(); },
          "Contact retry did not update the real card membership");
+    require(!feedback->isVisible(), "Successful contact retry left the previous form error visible");
     require(button_rect(history->messages(), id, true).isEmpty()
                 && !button_rect(history->messages(), id, false).isEmpty(),
             "Confirmed contact card did not become Send-only");
@@ -1731,6 +1761,7 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         {"actual_header_profile", true}, {"ordinary_primary_chat", true},
         {"actual_saved_add_action", true}, {"membership_row_transition", true}, {"actual_ordinary_send_action", true},
         {"actual_incoming_card", true}, {"actual_incoming_history_paging", true},
+        {"owned_failure_feedback_retired", true},
         {"sender_private_alias_hidden", true}, {"contact_save_retry", true}, {"direct_message_sent", true},
         {"native_recipient_card", true}, {"public_card_preserved", true}}).toJson());
 }

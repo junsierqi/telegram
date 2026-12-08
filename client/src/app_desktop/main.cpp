@@ -19539,7 +19539,9 @@ protected:
                     if(done) done->setEnabled(true); if(remove_contact) remove_contact->setEnabled(true);
                     if(!result.ok) {
                         const auto error=qstr(result.error_message.empty() ? "Could not save this contact. Please try again." : result.error_message);
-                        dialog->setAccessibleDescription(error); show_native_toast(error); return;
+                        dialog->setAccessibleDescription(error);
+                        show_native_toast(error, dialog);
+                        return;
                     }
                     *loadedNote = note_rich;
                     if (!projectNotes) {
