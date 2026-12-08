@@ -721,6 +721,8 @@ class MessageType(StrEnum):
     CONVERSATION_AVATAR_UPDATE_RESPONSE = "conversation_avatar_update_response"
     AVATAR_UPLOAD_REQUEST = "avatar_upload_request"
     AVATAR_UPLOAD_RESPONSE = "avatar_upload_response"
+    USER_AVATAR_GET_REQUEST = "user_avatar_get_request"
+    USER_AVATAR_RESPONSE = "user_avatar_response"
     # M102 polls (live as a special message type in conversation history)
     POLL_CREATE_REQUEST = "poll_create_request"
     POLL_CREATE_CONFIGURED_REQUEST = "poll_create_configured_request"
@@ -2863,6 +2865,17 @@ class AvatarUploadRequestPayload:
     conversation_id: str = ""
 
 
+@dataclass(slots=True)
+class UserAvatarGetRequestPayload:
+    user_id: str
+
+
+@dataclass(slots=True)
+class UserAvatarResponsePayload:
+    user_id: str
+    avatar_attachment_id: str
+
+
 # ---- M102 polls ----
 
 @dataclass(slots=True)
@@ -3790,6 +3803,8 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.AVATAR_UPLOAD_REQUEST:
         return AvatarUploadRequestPayload(content_b64=payload["content_b64"], conversation_id=payload.get("conversation_id", ""))
+    if message_type == MessageType.USER_AVATAR_GET_REQUEST:
+        return UserAvatarGetRequestPayload(user_id=payload.get("user_id", ""))
     if message_type == MessageType.CONVERSATION_AVATAR_UPDATE_REQUEST:
         return ConversationAvatarUpdateRequestPayload(
             conversation_id=payload.get("conversation_id", ""),

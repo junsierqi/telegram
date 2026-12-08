@@ -137,6 +137,8 @@ from .protocol import (
     AttachmentUploadChunkAckPayload,
     AttachmentUploadCompleteRequestPayload,
     AvatarUploadRequestPayload,
+    UserAvatarGetRequestPayload,
+    UserAvatarResponsePayload,
     PhoneOtpRequestPayload,
     PhoneOtpRequestResponsePayload,
     PhoneOtpVerifyRequestPayload,
@@ -954,6 +956,29 @@ class ServerApplication:
                     payload=ConversationAvatarUpdateResponsePayload(
                         conversation_id=conv.conversation_id,
                         avatar_attachment_id=conv.avatar_attachment_id,
+                    ),
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    message=exc,
+                )
+
+        if message_type == MessageType.USER_AVATAR_GET_REQUEST:
+            try:
+                assert isinstance(payload, UserAvatarGetRequestPayload)
+                if not isinstance(payload.user_id, str) or not payload.user_id or len(payload.user_id) > 128:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Invalid user identifier.")
+                return make_response(
+                    MessageType.USER_AVATAR_RESPONSE,
+                    correlation_id=correlation_id,
+                    session_id=session_id,
+                    actor_user_id=session.user_id,
+                    payload=UserAvatarResponsePayload(
+                        user_id=payload.user_id,
+                        avatar_attachment_id=self.chat_service.profile_photo_for(payload.user_id, session.user_id),
                     ),
                 ).to_dict()
             except ServiceError as exc:
