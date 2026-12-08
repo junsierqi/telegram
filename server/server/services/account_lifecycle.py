@@ -236,7 +236,7 @@ class AccountLifecycleService:
         with self._state.calls_lock, self._state.persistence_guard():
             message_index: CallMessageIndex = {}
             conferences = [
-                {key: value for key, value in asdict(record).items() if key != "link_hash"}
+                {key: value for key, value in asdict(record).items() if key not in {"link_hash", "start_key_hash"}}
                 for record in self._state.conferences.values()
                 if user_id == record.owner_user_id or user_id in record.invited_user_ids
             ]

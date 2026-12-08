@@ -16,6 +16,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, nullcontext
 from typing import Callable
 
+from ..conference import discard_conference_rooms, stage_conversation_calls_end
 from ..protocol import (
     AttachmentFetchResponsePayload,
     AttachmentFetchChunkResponsePayload,
@@ -217,6 +218,12 @@ class ChatService:
             if message.get("expires_at_ms") and not message.get("deleted")
         ]
         heapq.heapify(self._expiry)
+
+    @contextmanager
+    def conversation_membership_guard(self) -> Iterator[None]:
+        # Call services acquire calls_lock first, as call_history_mutation does.
+        with self._membership_lock, self._delivery_lock:
+            yield
 
     @contextmanager
     def call_history_mutation(self) -> Iterator[None]:
@@ -2828,12 +2835,13 @@ class ChatService:
         if confirmed is not True:
             raise ServiceError(ErrorCode.CHANNEL_DELETE_CONFIRMATION_REQUIRED)
         # Other whole-state saves must wait until removal commits or rolls back.
-        with (self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock,
+        with (self._state.calls_lock, self._membership_lock, self._delivery_lock, self._state.conversation_preferences_lock,
               self._state.persistence_guard()):
             channel = self._require_participant(conversation_id, actor)
             if channel.effective_peer_kind != "channel" or self._role_of(channel, actor) != "owner":
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
             self._state.conversations.pop(conversation_id)
+            ended_calls = stage_conversation_calls_end(self._state.conferences, conversation_id)
             keyed_records = (
                 (self._state.drafts, lambda key, _: key[1] == conversation_id),
                 (self._state.conversation_mutes, lambda key, _: key[1] == conversation_id),
@@ -2866,12 +2874,16 @@ class ChatService:
                 self._state.save_runtime_state()
             except Exception:
                 self._state.conversations[conversation_id] = channel
+                self._state.conferences.update(ended_calls)
                 for records, removed in removed_records:
                     records.update(removed)
                 for flags, user_id in flag_owners:
                     flags[user_id].add(conversation_id)
                 self._state.attachments.update(original_attachments)
                 raise ServiceError(ErrorCode.UNKNOWN, "Could not delete the channel. Try again.") from None
+            discard_conference_rooms(
+                self._state.conference_rooms, self._state.conference_media_routes, set(ended_calls),
+            )
             for upload_id, upload in self._uploads.copy().items():
                 if upload.conversation_id == conversation_id:
                     self._uploads.pop(upload_id, None)
@@ -3217,7 +3229,7 @@ class ChatService:
     def remove_participant(
         self, *, conversation_id: str, actor_user_id: str, target_user_id: str
     ) -> ConversationDescriptor:
-        with self._membership_lock:
+        with self._state.calls_lock, self._membership_lock, self._delivery_lock:
             conversation = self._require_participant(conversation_id, actor_user_id)
             if conversation.peer_kind == "user":
                 raise ServiceError(ErrorCode.INVALID_CONVERSATION_KIND)
@@ -3240,22 +3252,28 @@ class ChatService:
                 # Admins can't kick other admins; only the owner can.
                 if target_role == "admin" and actor_role != "owner":
                     raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-            participants, roles = list(conversation.participant_user_ids), dict(conversation.roles)
-            policy = conversation.group_policy
-            conversation.participant_user_ids.remove(target_user_id)
-            # Drop the role entry too — it's meaningless once they're gone.
-            conversation.roles.pop(target_user_id, None)
-            tags = policy.get("member_tags", {})
-            if target_user_id in tags:
-                conversation.group_policy = {**policy, "tag_revision": policy["tag_revision"] + 1,
-                    "member_tags": {user: tag for user, tag in tags.items() if user != target_user_id}}
-            try:
-                self._save_conversation_change(conversation)
-            except ServiceError:
-                conversation.participant_user_ids = participants
-                conversation.roles = roles
-                conversation.group_policy = policy
-                raise
+            with self._state.persistence_guard():
+                participants, roles = list(conversation.participant_user_ids), dict(conversation.roles)
+                policy = conversation.group_policy
+                conversation.participant_user_ids.remove(target_user_id)
+                conversation.roles.pop(target_user_id, None)
+                tags = policy.get("member_tags", {})
+                if target_user_id in tags:
+                    conversation.group_policy = {**policy, "tag_revision": policy["tag_revision"] + 1,
+                        "member_tags": {user: tag for user, tag in tags.items() if user != target_user_id}}
+                ended_calls = (stage_conversation_calls_end(self._state.conferences, conversation_id)
+                               if not conversation.participant_user_ids else {})
+                try:
+                    self._save_conversation_change(conversation)
+                except ServiceError:
+                    conversation.participant_user_ids = participants
+                    conversation.roles = roles
+                    conversation.group_policy = policy
+                    self._state.conferences.update(ended_calls)
+                    raise
+            discard_conference_rooms(
+                self._state.conference_rooms, self._state.conference_media_routes, set(ended_calls),
+            )
             return self._descriptor(conversation)
 
     def leave_conversation(

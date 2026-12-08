@@ -45,6 +45,8 @@ class MutationRequestCache;
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] bool is_story_feed_changed_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
+[[nodiscard]] bool is_conversation_calls_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id);
 [[nodiscard]] bool is_contacts_changed_event(
     const std::string& envelope, const std::string& session_id, const std::string& user_id);
 
@@ -79,6 +81,9 @@ public:
     }
     [[nodiscard]] std::uint64_t story_feed_change_sequence() const noexcept override {
         return story_feed_change_sequence_.load();
+    }
+    [[nodiscard]] std::uint64_t conversation_calls_change_sequence() const noexcept override {
+        return conversation_calls_change_sequence_.load();
     }
     [[nodiscard]] std::uint64_t contacts_change_sequence() const noexcept override {
         return contacts_change_sequence_.load();
@@ -497,6 +502,14 @@ public:
     [[nodiscard]] backend::CallHistoryResult list_call_history(const std::string& before, int limit) override;
     [[nodiscard]] backend::ConferenceResult create_conference(
         const std::string& title, const std::vector<std::string>& invited_user_ids) override;
+    [[nodiscard]] backend::ConversationCallsResult list_conversation_calls(const std::string& before = {}) override;
+    [[nodiscard]] backend::ConversationCallResult get_conversation_call(const std::string& conversation_id) override;
+    [[nodiscard]] backend::ConversationCallResult start_conversation_call(
+        const std::string& conversation_id, const std::string& send_key) override;
+    [[nodiscard]] backend::ConversationCallResult join_conversation_call(
+        const std::string& conversation_id, const std::string& conference_id) override;
+    [[nodiscard]] backend::ConversationCallResult end_conversation_call(
+        const std::string& conversation_id, const std::string& conference_id, long long revision) override;
     [[nodiscard]] backend::ConferenceResult join_conference(
         const std::string& conference_id, const std::string& link_token) override;
     [[nodiscard]] backend::ConferenceResult create_conference_with_options(
@@ -562,6 +575,9 @@ private:
                                                           bool archived_only);
     void bind_authenticated_session(const std::string& session_id, const std::string& user_id);
     void claim_conference_membership(backend::ConferenceResult& result);
+    [[nodiscard]] backend::ConversationCallResult operate_conversation_call(
+        const std::string& conversation_id, const std::string& operation,
+        const std::string& conference_id = {}, long long revision = 0, const std::string& send_key = {});
     [[nodiscard]] privacy::AccountInactivityResult request_account_inactivity(const std::string& payload);
     MessageResult upload_attachment(
         const std::string& conversation_id, const std::string& caption, const std::string& filename,
@@ -607,6 +623,7 @@ private:
     std::atomic<int> sequence_counter_ {0};
     std::atomic<std::uint64_t> contacts_change_sequence_ {0};
     std::atomic<std::uint64_t> story_feed_change_sequence_ {0};
+    std::atomic<std::uint64_t> conversation_calls_change_sequence_ {0};
     std::atomic<std::uint64_t> gif_catalog_change_sequence_ {0};
     std::atomic<std::uint64_t> sticker_catalog_change_sequence_ {0};
 

@@ -636,6 +636,32 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    [[nodiscard]] virtual std::uint64_t conversation_calls_change_sequence() const noexcept { return 0; }
+    virtual ConversationCallsResult list_conversation_calls(const std::string& = {}) {
+        ConversationCallsResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConversationCallResult get_conversation_call(const std::string&) {
+        ConversationCallResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConversationCallResult start_conversation_call(const std::string&, const std::string&) {
+        ConversationCallResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConversationCallResult join_conversation_call(const std::string&, const std::string&) {
+        ConversationCallResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual ConversationCallResult end_conversation_call(const std::string&, const std::string&, long long) {
+        ConversationCallResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual ConferenceResult create_conference(const std::string&, const std::vector<std::string>&) {
         ConferenceResult result;
         result.error_code = "unsupported_provider";

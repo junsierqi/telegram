@@ -1442,6 +1442,29 @@ struct ConferenceResult {
     bool member_here = false;
     bool membership_known = false;
     bool media_state_supported = false;
+    std::string conversation_id;
+};
+
+struct ConversationCallSummary {
+    std::string conversation_id;
+    std::string conference_id;
+    std::string title;
+    std::string peer_kind;
+    long long revision = 0;
+    int participant_count = 0;
+    bool can_manage = false;
+};
+
+struct ConversationCallsResult : AckResult {
+    std::vector<ConversationCallSummary> calls;
+    std::string next_before;
+};
+
+struct ConversationCallResult : AckResult {
+    std::string conversation_id;
+    bool can_start = false;
+    bool can_manage = false;
+    std::optional<ConferenceResult> call;
 };
 
 struct ConferenceMediaPeer {

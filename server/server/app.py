@@ -33,6 +33,8 @@ from .protocol import (
     CallInviteRequestPayload,
     CallStatePayload,
     ConferenceRequestPayload,
+    ConversationCallRequestPayload,
+    ConversationCallsRequestPayload,
     CallRequestGetPayload,
     ChecklistCreateRequestPayload,
     ChecklistUpdateRequestPayload,
@@ -247,6 +249,7 @@ from .services.push_dispatch import PushDispatchWorker
 from .services.push_tokens import PushTokenService
 from .services.call_session import CallSessionService
 from .services.conference import ConferenceService
+from .services.conversation_calls import ConversationCallsService, changes_conversation_calls
 from .services.remote_session import RemoteSessionService
 from .state import InMemoryState
 
@@ -348,7 +351,9 @@ class ServerApplication:
         self.conference_service = ConferenceService(
             self.state, clock=self.clock, relay_endpoint=call_relay_endpoint,
             membership_clock=call_membership_clock,
+            membership_guard=self.chat_service.conversation_membership_guard,
         )
+        self.conversation_calls_service = ConversationCallsService(self.state, self.chat_service, self.conference_service)
         self.input_service = InputService(self.state)
         self.contacts_service = ContactsService(self.state, self.presence_service)
         self.push_token_service = PushTokenService(self.state, clock=self.clock)
@@ -437,10 +442,12 @@ class ServerApplication:
                 check_accounts = bool(self.account_lifecycle_service.inactive_accounts())
         if check_accounts:
             with self._access_state(exclusive=True):
-                expired = self.account_lifecycle_service.expire_inactive_accounts()
+                with self.conversation_calls_service.track_changes() as call_changes:
+                    expired = self.account_lifecycle_service.expire_inactive_accounts()
             for sessions, summary in expired:
                 self._forget_revoked_sessions(sessions, summary["user_id"], "account_expired")
                 self._notify_account_removal(summary)
+            self._push_conversation_calls_changes(call_changes)
 
     def dispatch(self, message: dict[str, Any], *,
                  business_replies: list[MessageDeliverPayload] | None = None) -> dict[str, Any]:
@@ -461,8 +468,14 @@ class ServerApplication:
                 MessageType.CHANNEL_JOIN_REQUEST.value, MessageType.CONVERSATION_ADD_PARTICIPANT.value,
                 MessageType.CONTACT_ADD.value, MessageType.CONTACT_REMOVE.value,
                 MessageType.CONTACT_REMOVE_MANY.value,
+                MessageType.CONVERSATION_REMOVE_PARTICIPANT.value, MessageType.CONVERSATION_LEAVE_REQUEST.value,
+                MessageType.CONVERSATION_ROLE_UPDATE_REQUEST.value, MessageType.CHANNEL_DELETE_REQUEST.value,
             )):
-                response = self._dispatch_inner(message)
+                tracking = (self.conversation_calls_service.track_changes()
+                            if changes_conversation_calls(message_type) else nullcontext(set()))
+                with tracking as call_changes:
+                    response = self._dispatch_inner(message)
+                self._push_conversation_calls_changes(call_changes)
         except Exception:
             self.observability.metrics.inc(
                 "dispatch_requests_total",
@@ -3717,6 +3730,33 @@ class ServerApplication:
                     actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type in (MessageType.CONVERSATION_CALLS_REQUEST, MessageType.CONVERSATION_CALL_REQUEST):
+            try:
+                with self.state.calls_lock, self.chat_service.conversation_membership_guard():
+                    if message_type == MessageType.CONVERSATION_CALLS_REQUEST:
+                        assert isinstance(payload, ConversationCallsRequestPayload)
+                        result = self.conversation_calls_service.list(session.user_id, payload.before)
+                        response_type = MessageType.CONVERSATION_CALLS_RESPONSE
+                    else:
+                        assert isinstance(payload, ConversationCallRequestPayload)
+                        result = self.conversation_calls_service.operate(session.user_id, session_id, payload)
+                        response_type = MessageType.CONVERSATION_CALL_STATE
+                        if payload.operation != "get" and result["call"] is not None:
+                            state = {key: value for key, value in result["call"].items()
+                                     if key not in {"link_token", "member_here", "membership_known"}}
+                            conversation = self.state.conversations.get(payload.conversation_id)
+                            self._fanout_to_users(
+                                user_ids=list(conversation.participant_user_ids) if conversation else [],
+                                origin_session_id=session_id, actor_user_id=session.user_id,
+                                message_type=MessageType.CONFERENCE_STATE, payload=state,
+                                correlation_id=f"push_conversation_call_{correlation_id}",
+                            )
+                return make_response(response_type, correlation_id=correlation_id, session_id=session_id,
+                                     actor_user_id=session.user_id, payload=result).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type in (
             MessageType.CONFERENCE_CREATE_REQUEST,
             MessageType.CONFERENCE_JOIN_REQUEST,
@@ -3732,8 +3772,8 @@ class ServerApplication:
         ):
             try:
                 assert isinstance(payload, ConferenceRequestPayload)
-                with self.state.calls_lock:
-                    service = self.conference_service
+                service = self.conference_service
+                with self.state.calls_lock, service.conversation_access(payload.conference_id):
                     previous_users = set()
                     room = self.state.conference_rooms.get(payload.conference_id) if isinstance(payload.conference_id, str) else None
                     if room is not None:
@@ -3792,6 +3832,11 @@ class ServerApplication:
                         users = previous_users | set(public_state["invited_user_ids"])
                         users.add(public_state["owner_user_id"])
                         users.update(member["user_id"] for member in public_state["participants"])
+                        if public_state.get("conversation_id"):
+                            conversation = self.state.conversations.get(public_state["conversation_id"])
+                            users = set(conversation.participant_user_ids) if conversation else set()
+                            public_state = {key: value for key, value in public_state.items()
+                                            if key not in {"member_here", "membership_known"}}
                         self._fanout_to_users(
                             user_ids=sorted(users), origin_session_id=session_id,
                             actor_user_id=session.user_id, message_type=MessageType.CONFERENCE_STATE,
@@ -4833,20 +4878,25 @@ class ServerApplication:
             self._push_poll_update(self._poll_update_payload(conversation, message, "", False), "", message["sender_user_id"])
 
     def expire_ringing_calls(self) -> None:
-        with self.call_session_service.signaling_lock:
-            for payload in self.call_session_service.expire_ringing():
-                self._notify_call_state(payload, "", payload.caller_user_id)
-            for state, previous_users in self.conference_service.expire_members():
-                users = previous_users | set(state["invited_user_ids"])
-                users.add(state["owner_user_id"])
-                users.update(member["user_id"] for member in state["participants"])
-                self._fanout_to_users(
-                    user_ids=sorted(users), origin_session_id="",
-                    actor_user_id=state["owner_user_id"], message_type=MessageType.CONFERENCE_STATE,
-                    payload=state, correlation_id=f"push_conference_expired_{state['conference_id']}",
-                )
-            self.conference_service.invitations.expire()
-            self._notify_conference_invitations()
+        with self.conversation_calls_service.track_changes() as call_changes:
+            with self.call_session_service.signaling_lock:
+                for payload in self.call_session_service.expire_ringing():
+                    self._notify_call_state(payload, "", payload.caller_user_id)
+                for state, previous_users in self.conference_service.expire_members():
+                    users = previous_users | set(state["invited_user_ids"])
+                    users.add(state["owner_user_id"])
+                    users.update(member["user_id"] for member in state["participants"])
+                    if state.get("conversation_id"):
+                        conversation = self.state.conversations.get(state["conversation_id"])
+                        users = set(conversation.participant_user_ids) if conversation else set()
+                    self._fanout_to_users(
+                        user_ids=sorted(users), origin_session_id="",
+                        actor_user_id=state["owner_user_id"], message_type=MessageType.CONFERENCE_STATE,
+                        payload=state, correlation_id=f"push_conference_expired_{state['conference_id']}",
+                    )
+                self.conference_service.invitations.expire()
+                self._notify_conference_invitations()
+        self._push_conversation_calls_changes(call_changes)
 
     def _notify_conference_invitations(self) -> None:
         for invitation in self.conference_service.invitations.drain_changes():
@@ -4868,6 +4918,15 @@ class ServerApplication:
             correlation_id=f"push_{payload.call_id}_{payload.state}",
             devices=devices,
         )
+
+    def _push_conversation_calls_changes(self, user_ids: Iterable[str]) -> None:
+        for user_id in sorted(user_ids):
+            if user_id in self.state.users:
+                self._fanout_to_users(
+                    user_ids=[user_id], origin_session_id="", actor_user_id=user_id,
+                    message_type=MessageType.CONVERSATION_CALLS_CHANGED,
+                    payload={"user_id": user_id}, correlation_id=f"push_conversation_calls_{time.time_ns()}",
+                )
 
     def _push_story_feed_changes(self, user_ids: Iterable[str]) -> None:
         for user_id in sorted(user_ids):

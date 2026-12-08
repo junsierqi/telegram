@@ -177,6 +177,7 @@ class ErrorCode(StrEnum):
     CALLS_RESTRICTED = "calls_restricted"
     CALL_NOT_RINGING = "call_not_ringing"
     CALL_ALREADY_TERMINAL = "call_already_terminal"
+    CONVERSATION_CALL_ALREADY_ACTIVE = "conversation_call_already_active"
     CALL_NOT_ACTIVE = "call_not_active"
     CALL_MEDIA_UNAVAILABLE = "call_media_unavailable"
     CALL_INVALID_KIND = "call_invalid_kind"
@@ -344,6 +345,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.CALLS_RESTRICTED: "This person limits who can call them.",
     ErrorCode.CALL_NOT_RINGING: "This call is not in a ringing state.",
     ErrorCode.CALL_ALREADY_TERMINAL: "This call is already in a terminal state.",
+    ErrorCode.CONVERSATION_CALL_ALREADY_ACTIVE: "Join the call already active in this chat.",
     ErrorCode.CALL_NOT_ACTIVE: "This call is not in an active (accepted) state.",
     ErrorCode.CALL_MEDIA_UNAVAILABLE: "This service has no reachable call relay configured.",
     ErrorCode.CALL_INVALID_KIND: "Call kind must be 'audio' or 'video'.",
@@ -769,6 +771,11 @@ class MessageType(StrEnum):
     CALL_STATE = "call_state"
     CALL_RENDEZVOUS_INFO = "call_rendezvous_info"
     CONFERENCE_CREATE_REQUEST = "conference_create_request"
+    CONVERSATION_CALLS_REQUEST = "conversation_calls_request"
+    CONVERSATION_CALLS_RESPONSE = "conversation_calls_response"
+    CONVERSATION_CALL_REQUEST = "conversation_call_request"
+    CONVERSATION_CALL_STATE = "conversation_call_state"
+    CONVERSATION_CALLS_CHANGED = "conversation_calls_changed"
     CONFERENCE_JOIN_REQUEST = "conference_join_request"
     CONFERENCE_GET_REQUEST = "conference_get_request"
     CONFERENCE_MEMBERSHIP_REQUEST = "conference_membership_request"
@@ -1084,6 +1091,20 @@ class ConferenceRequestPayload:
     media_sequence: int | None = None
     muted: bool | None = None
     camera_enabled: bool | None = None
+
+
+@dataclass(slots=True)
+class ConversationCallsRequestPayload:
+    before: str = ""
+
+
+@dataclass(slots=True)
+class ConversationCallRequestPayload:
+    conversation_id: str = ""
+    operation: str = "get"
+    conference_id: str = ""
+    revision: int = 0
+    send_key: str = ""
 
 
 @dataclass(slots=True)
@@ -3765,6 +3786,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return ChecklistUpdateRequestPayload(
             payload.get("conversation_id", ""), payload.get("message_id", ""), payload.get("revision", 0),
             payload.get("task_id", 0), payload.get("done"), payload.get("new_task", ""),
+        )
+    if message_type == MessageType.CONVERSATION_CALLS_REQUEST:
+        return ConversationCallsRequestPayload(payload.get("before", ""))
+    if message_type == MessageType.CONVERSATION_CALL_REQUEST:
+        return ConversationCallRequestPayload(
+            payload.get("conversation_id", ""), payload.get("operation", "get"),
+            payload.get("conference_id", ""), payload.get("revision", 0), payload.get("send_key", ""),
         )
     if message_type == MessageType.STORY_READ_REQUEST:
         return StoryReadRequestPayload(payload.get("story_id", ""), payload.get("record_view", True))

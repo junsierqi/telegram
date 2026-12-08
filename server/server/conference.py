@@ -1,5 +1,5 @@
 """Portable conference records; live device membership is never persisted."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(slots=True)
@@ -12,6 +12,8 @@ class ConferenceRecord:
     link_hash: str
     revision: int = 1
     ended: bool = False
+    conversation_id: str = ""
+    start_key_hash: str = ""
 
 
 @dataclass(slots=True)
@@ -59,3 +61,30 @@ class ConferenceInviteRecord:
     accepted_session_id: str = ""
     finished_at_ms: int = 0
     other_participants: tuple[tuple[str, str], ...] = ()
+
+
+def stage_conversation_calls_end(
+    conferences: dict[str, ConferenceRecord], conversation_id: str,
+) -> dict[str, ConferenceRecord]:
+    """Stage terminal records inside the caller's call/persistence transaction."""
+    previous = {
+        identifier: record for identifier, record in conferences.items()
+        if record.conversation_id == conversation_id and not record.ended
+    }
+    for identifier, record in previous.items():
+        conferences[identifier] = replace(
+            record, ended=True, link_hash="", revision=min(record.revision + 1, (1 << 53) - 1),
+        )
+    return previous
+
+
+def discard_conference_rooms(
+    rooms: dict[str, ConferenceRoom], routes: dict[str, ConferenceMediaRoute],
+    conference_ids: set[str],
+) -> None:
+    """Release ephemeral transport state after the durable terminal commit."""
+    for identifier in conference_ids:
+        rooms.pop(identifier, None)
+    for identifier, route in list(routes.items()):
+        if route.conference_id in conference_ids:
+            routes.pop(identifier, None)

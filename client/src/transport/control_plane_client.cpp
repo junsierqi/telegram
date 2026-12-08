@@ -5354,6 +5354,11 @@ bool is_story_feed_changed_event(
     return is_owner_invalidation_event(envelope, session_id, user_id, "story_feed_changed");
 }
 
+bool is_conversation_calls_changed_event(
+    const std::string& envelope, const std::string& session_id, const std::string& user_id) {
+    return is_owner_invalidation_event(envelope, session_id, user_id, "conversation_calls_changed");
+}
+
 void ControlPlaneClient::dispatcher_loop() {
     auto push_predicate = [](const std::string& line) { return is_push_line(line); };
     while (running_.load()) {
@@ -5377,6 +5382,13 @@ void ControlPlaneClient::dispatcher_loop() {
                 continue;
             }
             ++story_feed_change_sequence_;
+        }
+        if (type == "conversation_calls_changed") {
+            std::lock_guard lock(conference_membership_mutex_);
+            if (!is_conversation_calls_changed_event(*frame, session_id_, user_id_)) {
+                continue;
+            }
+            ++conversation_calls_change_sequence_;
         }
         if (type == "gif_library_changed") {
             ++gif_catalog_change_sequence_;
@@ -5780,22 +5792,8 @@ backend::CallRendezvousResult ControlPlaneClient::call_media_rendezvous(const st
 
 namespace {
 
-backend::ConferenceResult parse_conference_response(const std::optional<std::string>& response) {
+backend::ConferenceResult parse_conference_payload(const JsonObject* payload) {
     backend::ConferenceResult result;
-    if (!response) {
-        result.error_code = "transport_error";
-        return result;
-    }
-    const auto payload = parse_payload(*response);
-    if (!payload || extract_type(*response) != "conference_state") {
-        if (payload && extract_type(*response) == "error") {
-            result.error_code = extract_string(*payload, "code");
-            result.error_message = extract_string(*payload, "message");
-        } else {
-            result.error_code = "bad_response";
-        }
-        return result;
-    }
     const auto valid_string = [](const JsonObject& object, std::string_view key) {
         const auto* value = find_member(object, key);
         return value && value->is_string();
@@ -5819,6 +5817,13 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
     if (!valid || invited->as_array()->size() > 15 || participants->as_array()->size() > 16) {
         result.error_code = "bad_response";
         return result;
+    }
+    if (const auto* binding = find_member(*payload, "conversation_id")) {
+        if (!binding->is_string()) {
+            result.error_code = "bad_response";
+            return result;
+        }
+        result.conversation_id = *binding->as_string();
     }
     result.conference_id = extract_string(*payload, "conference_id");
     result.owner_user_id = extract_string(*payload, "owner_user_id");
@@ -5923,6 +5928,25 @@ backend::ConferenceResult parse_conference_response(const std::optional<std::str
         result.error_code = "bad_response";
     }
     return result;
+}
+
+backend::ConferenceResult parse_conference_response(const std::optional<std::string>& response) {
+    backend::ConferenceResult result;
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    const auto payload = parse_payload(*response);
+    if (!payload || extract_type(*response) != "conference_state") {
+        if (payload && extract_type(*response) == "error") {
+            result.error_code = extract_string(*payload, "code");
+            result.error_message = extract_string(*payload, "message");
+        } else {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    return parse_conference_payload(&*payload);
 }
 
 } // namespace
@@ -6067,6 +6091,155 @@ backend::ConferenceResult ControlPlaneClient::accept_conference_invitation(const
     return result;
 }
 
+namespace {
+bool valid_conversation_conference_id(const std::string& id) {
+    return id.size() == 43 && id.starts_with("conference_") &&
+        std::all_of(id.begin() + 11, id.end(), [](unsigned char value) {
+            return (value >= '0' && value <= '9') || (value >= 'a' && value <= 'f');
+        });
+}
+
+const bool* conversation_call_flag(const JsonObject& body, std::string_view name) {
+    const auto* value = find_member(body, name);
+    return value ? std::get_if<bool>(&value->storage) : nullptr;
+}
+}  // namespace
+
+backend::ConversationCallsResult ControlPlaneClient::list_conversation_calls(const std::string& before) {
+    backend::ConversationCallsResult result;
+    const auto payload = parse_domain_response(send_and_wait("conversation_calls_request",
+        "{\"before\":" + quote(before) + '}'), "conversation_calls_response", result);
+    if (!payload) {
+        return result;
+    }
+    const auto bad = [] {
+        backend::ConversationCallsResult failure;
+        failure.error_code = "bad_response";
+        return failure;
+    };
+    const auto* calls = find_member(*payload, "calls");
+    const auto* next = find_member(*payload, "next_before");
+    if (!calls || !calls->is_array() || calls->as_array()->size() > 50 || !next ||
+        !next->is_string() || next->as_string()->size() > 1024 ||
+        (calls->as_array()->empty() && !next->as_string()->empty())) {
+        return bad();
+    }
+    std::set<std::string> conversations, conferences;
+    for (const auto& value : *calls->as_array()) {
+        const auto* row = value.as_object();
+        if (!row) {
+            return bad();
+        }
+        backend::ConversationCallSummary item;
+        for (const auto* key : {"conversation_id", "conference_id", "title", "peer_kind"}) {
+            const auto* field = find_member(*row, key);
+            if (!field || !field->is_string()) {
+                return bad();
+            }
+        }
+        item.conversation_id = extract_string(*row, "conversation_id");
+        item.conference_id = extract_string(*row, "conference_id");
+        item.title = extract_string(*row, "title");
+        item.peer_kind = extract_string(*row, "peer_kind");
+        const auto* manage = conversation_call_flag(*row, "can_manage");
+        const auto* revision = find_member(*row, "revision");
+        const auto* count = find_member(*row, "participant_count");
+        const auto* version = revision ? std::get_if<double>(&revision->storage) : nullptr;
+        const auto* participants = count ? std::get_if<double>(&count->storage) : nullptr;
+        if (!manage || !version || !participants || !std::isfinite(*version) || *version < 1 ||
+            *version > 9007199254740991. || std::floor(*version) != *version ||
+            !std::isfinite(*participants) || *participants < 0 || *participants > 16 ||
+            std::floor(*participants) != *participants || item.conversation_id.empty() ||
+            item.conversation_id.size() > 256 || !valid_conversation_conference_id(item.conference_id) ||
+            (item.peer_kind != "group" && item.peer_kind != "channel") ||
+            !conversations.insert(item.conversation_id).second || !conferences.insert(item.conference_id).second) {
+            return bad();
+        }
+        item.revision = static_cast<long long>(*version);
+        item.participant_count = static_cast<int>(*participants);
+        item.can_manage = *manage;
+        result.calls.push_back(std::move(item));
+    }
+    result.next_before = *next->as_string();
+    result.ok = true;
+    return result;
+}
+
+backend::ConversationCallResult ControlPlaneClient::operate_conversation_call(
+    const std::string& conversation_id, const std::string& operation,
+    const std::string& conference_id, long long revision, const std::string& send_key) {
+    std::lock_guard lock(conference_membership_mutex_);
+    backend::ConversationCallResult result;
+    const auto payload = parse_domain_response(send_and_wait("conversation_call_request",
+        "{\"conversation_id\":" + quote(conversation_id) + ",\"operation\":" + quote(operation) +
+        ",\"conference_id\":" + quote(conference_id) + ",\"revision\":" + std::to_string(revision) +
+        ",\"send_key\":" + quote(send_key) + '}'), "conversation_call_state", result);
+    if (!payload) {
+        return result;
+    }
+    const auto bad = [] {
+        backend::ConversationCallResult failure;
+        failure.error_code = "bad_response";
+        return failure;
+    };
+    const auto* id = find_member(*payload, "conversation_id");
+    const auto* start = conversation_call_flag(*payload, "can_start");
+    const auto* manage = conversation_call_flag(*payload, "can_manage");
+    const auto* call = find_member(*payload, "call");
+    if (!id || !id->is_string() || *id->as_string() != conversation_id || !start || !manage || !call) {
+        return bad();
+    }
+    if (const auto* body = call->as_object()) {
+        auto parsed = parse_conference_payload(body);
+        if (!parsed.ok || parsed.conversation_id != conversation_id ||
+            !valid_conversation_conference_id(parsed.conference_id) || parsed.link_available ||
+            !parsed.link_token.empty() || (!conference_id.empty() && parsed.conference_id != conference_id) ||
+            ((operation == "get" || operation == "join") && parsed.ended) ||
+            (operation == "end" && !parsed.ended)) {
+            return bad();
+        }
+        if ((operation == "start" || operation == "join") && !parsed.ended) {
+            if (!parsed.membership_known || !parsed.member_here) {
+                return bad();
+            }
+            claim_conference_membership(parsed);
+            if (!parsed.ok) {
+                return bad();
+            }
+        }
+        if (parsed.ended) {
+            conference_memberships_.erase(parsed.conference_id);
+        }
+        result.call = std::move(parsed);
+    } else if (operation != "get" || !std::holds_alternative<std::nullptr_t>(call->storage)) {
+        return bad();
+    }
+    result.conversation_id = conversation_id;
+    result.can_start = *start;
+    result.can_manage = *manage;
+    result.ok = true;
+    return result;
+}
+
+backend::ConversationCallResult ControlPlaneClient::get_conversation_call(const std::string& id) {
+    return operate_conversation_call(id, "get");
+}
+
+backend::ConversationCallResult ControlPlaneClient::start_conversation_call(
+    const std::string& id, const std::string& send_key) {
+    return operate_conversation_call(id, "start", {}, 0, send_key);
+}
+
+backend::ConversationCallResult ControlPlaneClient::join_conversation_call(
+    const std::string& id, const std::string& conference_id) {
+    return operate_conversation_call(id, "join", conference_id);
+}
+
+backend::ConversationCallResult ControlPlaneClient::end_conversation_call(
+    const std::string& id, const std::string& conference_id, long long revision) {
+    return operate_conversation_call(id, "end", conference_id, revision);
+}
+
 backend::ConferenceResult ControlPlaneClient::create_conference(
         const std::string& title, const std::vector<std::string>& invited_user_ids) {
     return create_conference_with_options(title, invited_user_ids, {});
@@ -6156,6 +6329,7 @@ void ControlPlaneClient::bind_authenticated_session(const std::string& session_i
         conference_memberships_.clear();
         ++contacts_change_sequence_;
         ++story_feed_change_sequence_;
+        ++conversation_calls_change_sequence_;
     }
     session_id_ = session_id;
     user_id_ = user_id;
