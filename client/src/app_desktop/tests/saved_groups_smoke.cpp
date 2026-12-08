@@ -12,6 +12,7 @@
 #include <QCryptographicHash>
 #include <QScopeGuard>
 #include <QSaveFile>
+#include <QPersistentModelIndex>
 #include <QSettings>
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -1580,6 +1581,7 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         return false;
     };
     open_group();
+    const auto saved_conversation = QString::fromStdString(actions.store().selected_conversation_id());
     if (photos) {
         assert_photo(history->messages(), id, QColor("#e04b33"), "saved-contact-photo-public.png");
         photo_command("hide");
@@ -1621,6 +1623,7 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
                 != peer->participant_user_ids.end();
     };
     wait(target_chat, "Saved registered contact primary did not open its actual private chat");
+    const auto target_conversation = QString::fromStdString(actions.store().selected_conversation_id());
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-primary-chat.png")),
             "Saved contact primary chat frame failed");
     actions.open_info();
@@ -1824,6 +1827,66 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     require(button_rect(ordinary, original, true).isEmpty(), "Incoming known-contact card offered Add Contact");
     click_button(ordinary, original, false);
     wait(target_chat, "Incoming contact Send Message did not enter its actual target chat");
+    if (photos) {
+        actions.restore_saved();
+        if (history->isVisible()) {
+            auto* back = history->findChild<QToolButton*>("savedGroupBack");
+            require(back && back->isVisible(), "Actual Saved group Back missing");
+            back->click();
+        }
+        if (auto* close = actions.host->findChild<QToolButton*>("savedGroupsClose"); close && close->isVisible()) {
+            close->click();
+        }
+        wait([&] {
+            return ordinary->isVisible() && !history->isVisible()
+                && actions.store().selected_conversation_id() == saved_conversation.toStdString()
+                && ordinary->visible_contact_users().isEmpty();
+        }, "Sidebar photo check still depends on a visible contact card");
+        auto* sidebar = actions.host->findChild<QListWidget*>("chatList");
+        require(sidebar && sidebar->isVisible(), "Actual conversation sidebar missing");
+        QListWidgetItem* target_row = nullptr;
+        for (int row = 0; row < sidebar->count(); ++row) {
+            if (sidebar->item(row)->data(Qt::UserRole).toString() == target_conversation) {
+                target_row = sidebar->item(row);
+                break;
+            }
+        }
+        require(target_row, "Actual target conversation row missing");
+        sidebar->scrollToItem(target_row);
+        const QPersistentModelIndex selected_index(sidebar->model()->index(sidebar->currentRow(), 0));
+        const QPersistentModelIndex target_index(sidebar->model()->index(sidebar->row(target_row), 0));
+        const auto scroll = sidebar->verticalScrollBar()->value();
+        const auto stable_rows = [&] {
+            require(selected_index.isValid() && target_index.isValid(), "Photo delivery rebuilt the sidebar model");
+            require(sidebar->currentRow() == selected_index.row()
+                        && selected_index.data(Qt::UserRole).toString() == saved_conversation
+                        && sidebar->verticalScrollBar()->value() == scroll,
+                    "Photo delivery changed the sidebar selection or scroll");
+        };
+        const auto sidebar_pixel = [&] {
+            stable_rows();
+            const auto row = sidebar->visualItemRect(sidebar->item(target_index.row()));
+            const QPoint center(row.left() + 10 + 23, row.top() + 8 + 23);
+            require(sidebar->viewport()->rect().contains(center), "Target photo is outside the actual sidebar viewport");
+            const auto frame = sidebar->viewport()->grab();
+            return frame.toImage().pixelColor(qRound(center.x() * frame.devicePixelRatio()),
+                                              qRound(center.y() * frame.devicePixelRatio())).rgb();
+        };
+        const auto blue = QColor("#2e74d8").rgb();
+        wait([&] { return sidebar_pixel() == blue; }, "Sidebar did not load its photo independently of cards");
+        require(capture(actions.host, QDir(actions.evidence).filePath("sidebar-user-photo-visible.png")),
+                "Independent sidebar photo frame unavailable");
+        photo_command("sidebar-hide");
+        wait([&] { return sidebar_pixel() != blue; }, "Sidebar retained a privacy-revoked image");
+        require(capture(actions.host, QDir(actions.evidence).filePath("sidebar-user-photo-hidden.png")),
+                "Sidebar fallback frame unavailable");
+        photo_command("sidebar-show");
+        wait([&] { return sidebar_pixel() == blue; }, "Sidebar did not restore the actual authorized photo");
+        stable_rows();
+        require(capture(actions.host, QDir(actions.evidence).filePath("sidebar-user-photo-restored.png")),
+                "Restored sidebar photo frame unavailable");
+        photo_command("sidebar-finished");
+    }
     QFile proof(QDir(actions.evidence).filePath("saved-contact-native.json"));
     require(proof.open(QIODevice::WriteOnly), "Saved contact native proof unavailable");
     proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_primary_chat", true},
@@ -1838,7 +1901,9 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         require(result.open(QIODevice::WriteOnly), "Contact photo native proof unavailable");
         result.write(QJsonDocument(QJsonObject{{"actual_saved_photo_pixels", true}, {"privacy_hidden", true},
             {"public_fallback_pixels", true}, {"primary_change_pixels", true}, {"late_generation_retired", true},
-            {"ordinary_forwarded_pixels", true}, {"older_incoming_pixels", true}}).toJson());
+            {"ordinary_forwarded_pixels", true}, {"older_incoming_pixels", true},
+            {"sidebar_photo_without_card", true}, {"sidebar_privacy_refresh", true},
+            {"sidebar_row_identity_preserved", true}, {"sidebar_selection_scroll_preserved", true}}).toJson());
         require(result.commit(), "Contact photo native proof publication failed");
     }
 }

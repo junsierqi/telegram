@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace telegram_like::client::app_desktop {
 
@@ -25,6 +26,10 @@ public:
                      std::string scope, std::uint64_t generation);
     void set_targets(QSet<QString> targets);
     void invalidate(const QString& user);
+    // Untracked users return nullopt; tracked/unconfirmed or retired contexts have no image.
+    std::optional<QImage> lookup(const QString& user, const std::shared_ptr<backend::ChatBackend>& provider,
+                                 const std::string& actor, const std::string& scope,
+                                 std::uint64_t generation) const;
     QHash<QString, QImage> images(const std::shared_ptr<backend::ChatBackend>& provider,
                                 const std::string& actor, const std::string& scope,
                                 std::uint64_t generation) const;
@@ -40,6 +45,8 @@ private:
         std::uint64_t revision = 0;
     };
     bool current_context() const;
+    bool matches_context(const std::shared_ptr<backend::ChatBackend>& provider, const std::string& actor,
+                          const std::string& scope, std::uint64_t generation) const;
     Entry& entry_for(const QString& user);
     void sweep();
     void dispatch_next();

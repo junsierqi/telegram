@@ -3840,6 +3840,7 @@ enum ChatListRole {
     ChatAvatarImageRole,
     ChatArchiveSearchMessageRole,
     ChatUnreadMarkRole,
+    ChatAvatarUserRole,
 };
 
 enum DetailRowRole {
@@ -8589,6 +8590,7 @@ public:
         conversations_ = new NativeConversationList();
         conversations_->widthClassChanged=[this] { QTimer::singleShot(0,this,[this] { render_conversation_list(); }); };
         conversations_->setObjectName("chatList");
+        conversations_->viewport()->installEventFilter(this);
         conversations_->setMinimumWidth(tdstyle::kColumnMinimalWidthLeft);
         conversations_->setSpacing(0);
         conversations_->setItemDelegate(new ChatListDelegate(conversations_));
@@ -10674,6 +10676,7 @@ public:
             show_search_results_dialog(chat_filter_->text().trimmed());
         });
         QObject::connect(conversations_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int value) {
+            schedule_user_avatar_targets();
             if (archive_header_active_ && archive_header_->searching() && value > 0 &&
                 value >= conversations_->verticalScrollBar()->maximum() - 32) {
                 archive_search_->load_more();
@@ -10750,7 +10753,7 @@ public:
             if (activity_notifications_) {
                 activity_notifications_->mark_visible();
             }
-            schedule_contact_avatar_targets();
+            schedule_user_avatar_targets();
         });
         initialize_native_shortcuts();
         desktop_ui::installNativeKeysLegendHotkey(this,[this]{if(!shutting_down_)show_keys_legend();});
@@ -16434,7 +16437,7 @@ private:
         saved_group_history_ = new desktop_ui::SavedGroupHistoryWidget();
         chat_pages_->addWidget(saved_group_history_);
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::readingPositionChanged,
-                this, [this] { schedule_contact_avatar_targets(); });
+                this, [this] { schedule_user_avatar_targets(); });
         auto* selection = new NativeTimelineSelectionBar(saved_group_history_);
         selection->setObjectName("savedGroupSelectionHeader");
         saved_group_history_->set_selection_header(selection);
@@ -17995,6 +17998,11 @@ private:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
+        if (conversations_ && (watched == conversations_->viewport() || watched == this)
+                && (event->type() == QEvent::Resize || event->type() == QEvent::Show
+                    || event->type() == QEvent::Hide || event->type() == QEvent::WindowStateChange)) {
+            schedule_user_avatar_targets();
+        }
         if(route_composer_drag(watched,event)) return true;
         if (archive_header_active_ && (!modal_host_ || !modal_host_->depth()) &&
             (watched == this || watched == conversations_ || watched == chat_filter_) &&
@@ -56044,18 +56052,40 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
-    void refresh_contact_card_images() {
-        const auto images = user_avatar_images_
+    QHash<QString, QImage> current_user_avatar_images() const {
+        return user_avatar_images_
             ? user_avatar_images_->images(client_, store_.current_user_id(), store_.account_scope(), session_generation_)
             : QHash<QString, QImage>{};
+    }
+
+    void refresh_sidebar_user_images(const QHash<QString, QImage>& images) {
+        if (!conversations_ || !client_ || !logged_in_ || args_.backend_provider != "project"
+                || args_.ui_preview || desktop_ui::is_preview_backend(*client_)) {
+            return;
+        }
+        for (int row = 0; row < conversations_->count(); ++row) {
+            auto* item = conversations_->item(row);
+            const auto user = item->data(ChatAvatarUserRole).toString();
+            if (!user.isEmpty()) {
+                const auto image = images.value(user);
+                if (item->data(ChatAvatarImageRole).value<QImage>().cacheKey() != image.cacheKey()) {
+                    item->setData(ChatAvatarImageRole, image);
+                }
+            }
+        }
+    }
+
+    void refresh_user_avatar_views() {
+        const auto images = current_user_avatar_images();
         for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
             if (view) {
                 view->set_contact_images(store_.current_user_id(), store_.account_scope(), images);
             }
         }
+        refresh_sidebar_user_images(images);
     }
 
-    void schedule_contact_avatar_targets() {
+    void schedule_user_avatar_targets() {
         if (contact_avatar_refresh_queued_) {
             return;
         }
@@ -56067,11 +56097,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             QSet<QString> targets;
             if (!shutting_down_ && logged_in_ && client_ && args_.backend_provider == "project"
-                    && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_)) {
+                    && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_)
+                    && isVisible() && !isMinimized()) {
                 for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
                     if (view) {
                         targets.unite(view->visible_contact_users());
                     }
+                }
+                if (conversations_ && conversations_->isVisible()) {
+                    for (int row = 0; row < conversations_->count(); ++row) {
+                        auto* item = conversations_->item(row);
+                        if (conversations_->viewport()->rect().intersects(conversations_->visualItemRect(item))) {
+                            const auto user = item->data(ChatAvatarUserRole).toString();
+                            if (!user.isEmpty()) {
+                                targets.insert(user);
+                            }
+                        }
+                    }
+                }
+                if (const auto* peer = store_.selected_conversation(); peer && !is_saved_messages_peer(*peer)
+                        && detail_peer_kind_for(*peer, {}) == DetailPeerKind::User) {
+                    targets.insert(peer_user_id_for(*peer));
                 }
             }
             user_avatar_images_->set_targets(std::move(targets));
@@ -56082,7 +56128,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!user_avatar_images_) {
             user_avatar_images_ = new desktop_ui::UserAvatarImages(this);
             connect(user_avatar_images_, &desktop_ui::UserAvatarImages::images_changed,
-                    this, [this] { refresh_contact_card_images(); });
+                    this, [this] { refresh_user_avatar_views(); });
         }
         const bool real = client_ && logged_in_ && args_.backend_provider == "project"
             && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_);
@@ -56094,8 +56140,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 view->set_contact_state(store_.current_user_id(), store_.account_scope(), contact_ids_, known);
             }
         }
-        refresh_contact_card_images();
-        schedule_contact_avatar_targets();
+        refresh_user_avatar_views();
+        schedule_user_avatar_targets();
     }
 
     void remember_contacts(const transport::ContactListResult& result, bool from_updates = false) {
@@ -56570,7 +56616,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPixmap avatar_pixmap_for(const std::string& seed,
                                      const QString& label,
                                      int side,bool square=false) const {
-        if (!square && side > 0 && peer_project_avatar_generation_ == session_generation_
+        std::optional<QImage> current_photo;
+        if (!square && side > 0 && client_ && args_.backend_provider == "project"
+                && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_)) {
+            current_photo = QImage{};
+            if (logged_in_ && user_avatar_images_) {
+                current_photo = user_avatar_images_->lookup(qstr(seed), client_, store_.current_user_id(),
+                                                            store_.account_scope(), session_generation_);
+            }
+            if (current_photo && !current_photo->isNull()) {
+                return project_avatar_pixmap(*current_photo, side);
+            }
+        }
+        if (!current_photo && !square && side > 0 && peer_project_avatar_generation_ == session_generation_
             && seed == peer_project_avatar_owner_ && !peer_project_avatar_.isNull())
             return project_avatar_pixmap(peer_project_avatar_, side);
         QString initials;
@@ -57286,6 +57344,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void render_conversation_list() {
+        const auto avatar_targets = qScopeGuard([this] { schedule_user_avatar_targets(); });
         if (logged_in_ && uses_project_backend() && !project_notification_rules()) {
             refresh_project_notification_rules();
         }
@@ -57348,6 +57407,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             render_archive_message_results();
             return;
         }
+        const auto avatar_images = current_user_avatar_images();
+        const bool real_photos = client_ && args_.backend_provider == "project" && !args_.ui_preview
+            && !desktop_ui::is_preview_backend(*client_);
         for (const auto& conversation : store_.filtered_conversations(filter)) {
             if (!conversation_matches_sidebar_folder(conversation)) continue;
             const QString title=peer_display_title(conversation);
@@ -57380,7 +57442,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             item->setData(ChatUnreadRole, static_cast<int>(conversation.unread_count));
             item->setData(ChatUnreadMarkRole, conversation.unread_mark);
             item->setData(ChatAvatarSeedRole, qstr(peer_avatar_seed(conversation)));
-            if(client_) item->setData(ChatAvatarImageRole,desktop_ui::preview_peer_photo(*client_,store_.current_user_id(),peer_avatar_seed(conversation)));
+            const auto avatar_user = detail_peer_kind_for(conversation, title) == DetailPeerKind::User
+                && !is_saved_messages_peer(conversation) ? peer_user_id_for(conversation) : QString{};
+            item->setData(ChatAvatarUserRole, avatar_user);
+            if (real_photos && !avatar_user.isEmpty()) {
+                item->setData(ChatAvatarImageRole, avatar_images.value(avatar_user));
+            } else if (client_) {
+                item->setData(ChatAvatarImageRole,
+                    desktop_ui::preview_peer_photo(*client_, store_.current_user_id(), peer_avatar_seed(conversation)));
+            }
             item->setData(ChatSavedMessagesRole,is_saved_messages_peer(conversation));
             item->setData(ChatPinnedRole,conversation.pinned);
             item->setData(ChatMutedRole, peer_notification_mute_policy(conversation).muted);

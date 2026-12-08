@@ -49,6 +49,13 @@ bool UserAvatarImages::current_context() const {
         && provider_->is_connected() && provider_->user_id() == actor_ && provider_->session_id() == session_;
 }
 
+bool UserAvatarImages::matches_context(const std::shared_ptr<backend::ChatBackend>& provider,
+                                       const std::string& actor, const std::string& scope,
+                                       std::uint64_t generation) const {
+    return provider_ == provider && actor_ == actor && scope_ == scope
+        && generation_ == generation && current_context();
+}
+
 void UserAvatarImages::set_context(std::shared_ptr<backend::ChatBackend> provider, std::string actor,
                                   std::string scope, std::uint64_t generation) {
     const auto session = provider ? provider->session_id() : std::string{};
@@ -114,12 +121,26 @@ void UserAvatarImages::set_targets(QSet<QString> targets) {
     sweep();
 }
 
+std::optional<QImage> UserAvatarImages::lookup(const QString& user,
+                                              const std::shared_ptr<backend::ChatBackend>& provider,
+                                              const std::string& actor, const std::string& scope,
+                                              std::uint64_t generation) const {
+    if (!matches_context(provider, actor, scope, generation)) {
+        // A retired context must not permit fallback to another component's old pixels.
+        return QImage{};
+    }
+    if (!targets_.contains(user)) {
+        return std::nullopt;
+    }
+    const auto entry = entries_.constFind(user);
+    return entry == entries_.cend() ? QImage{} : entry->image;
+}
+
 QHash<QString, QImage> UserAvatarImages::images(const std::shared_ptr<backend::ChatBackend>& provider,
                                                const std::string& actor, const std::string& scope,
                                                std::uint64_t generation) const {
     QHash<QString, QImage> result;
-    if (provider_ == provider && actor_ == actor && scope_ == scope
-            && generation_ == generation && current_context()) {
+    if (matches_context(provider, actor, scope, generation)) {
         for (const auto& user : targets_) {
             const auto entry = entries_.constFind(user);
             if (entry != entries_.cend() && !entry->image.isNull()) {

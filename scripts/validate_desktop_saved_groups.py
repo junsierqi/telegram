@@ -705,14 +705,20 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         try:
             deadline = time.monotonic() + 120
             with photo_owner() as owner:
-                for stage in ("hide", "public", "primary", "hold", "retire"):
+                for stage in ("hide", "public", "primary", "hold", "retire",
+                              "sidebar-hide", "sidebar-show", "sidebar-finished"):
                     ready = evidence / ("contact-photo-" + stage + ".json")
                     while not ready.exists() and not stopped.wait(0.025):
                         assert time.monotonic() < deadline, "Native contact photo stage was not requested"
                     if stopped.is_set():
                         return
-                    assert not any(target in peer.participant_user_ids and carol.actor in peer.participant_user_ids
-                                   for peer in app.state.conversations.values()), "Photo rendering implicitly created a chat"
+                    conversations_before = set(app.state.conversations)
+                    direct = [peer for peer in app.state.conversations.values()
+                              if target in peer.participant_user_ids and carol.actor in peer.participant_user_ids]
+                    if stage.startswith("sidebar-"):
+                        assert len(direct) == 1, "Sidebar workflow lost the actual user-created chat"
+                    else:
+                        assert not direct, "Photo rendering implicitly created a chat"
                     if stage == "hide":
                         update_photo_privacy(owner, "nobody")
                     elif stage == "public":
@@ -725,11 +731,20 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                         update_photo_privacy(owner, "everybody")
                     elif stage == "hold":
                         contact_photo_state["late"] = upload_photo(owner, (240, 161, 45))
-                    else:
+                    elif stage == "retire":
                         assert contact_photo_held.is_set(), "No old authorized photo response was held"
                         contact_photo_state["final"] = upload_photo(owner, (46, 116, 216))
                         contact_photo_release.set()
-                    publish_photo(stage + "-ack", {"actual_service_change": True, "no_implicit_chat": True})
+                    elif stage == "sidebar-hide":
+                        hidden = update_photo_privacy(owner, "nobody", public="")
+                        assert hidden["public_avatar_attachment_id"] == ""
+                    elif stage == "sidebar-show":
+                        update_photo_privacy(owner, "everybody")
+                    assert set(app.state.conversations) == conversations_before
+                    receipt = {"no_implicit_chat": True}
+                    if stage != "sidebar-finished":
+                        receipt["actual_service_change"] = True
+                    publish_photo(stage + "-ack", receipt)
         except (AssertionError, OSError, ValueError) as error:
             failures.append(type(error).__name__ + ": " + str(error))
         finally:
@@ -1200,6 +1215,9 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             assert contact_photo_state["late"] in contact_photo_fetches
             assert contact_photo_state["final"] in contact_photo_fetches
             assert all(json.loads((evidence / "saved-contact-photos-native.json").read_text()).values())
+            native_photos = json.loads((evidence / "saved-contact-photos-native.json").read_text())
+            assert native_photos["sidebar_photo_without_card"] and native_photos["sidebar_privacy_refresh"]
+            assert native_photos["sidebar_row_identity_preserved"] and native_photos["sidebar_selection_scroll_preserved"]
             for state in (app.state, reloaded.state):
                 assert state.users[target].avatar_attachment_id == contact_photo_state["final"]
             with photo_owner() as owner, Peer(endpoint) as reader:
@@ -1217,6 +1235,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "authorized_old_reply_held": True, "old_authorized_read_returned": True,
                 "actual_changed_image_bytes": True,
                 "current_blob_and_reload": True, "public_contact_body_unchanged": True,
+                "sidebar_privacy_changed_without_chat_creation": True,
             }, indent=2) + "\n", encoding="utf-8")
     if args.polls:
         config = manifest["poll"]
