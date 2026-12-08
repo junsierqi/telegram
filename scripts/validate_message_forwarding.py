@@ -1,0 +1,277 @@
+"""Real durable forwarding options, authority and optional static SDK fault checks."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.validate_connection_resume import Peer, local_server, send
+from scripts.validate_direct_conversations import open_chat
+from scripts.validate_saved_message_groups import expect
+from server.server.app import ServerApplication
+from server.server.control_plane import ThreadedControlPlaneServer
+from server.server.protocol import MessageType
+
+PUBLIC_ORIGIN = ("forwarded_from_conversation_id", "forwarded_from_message_id",
+                 "forwarded_from_sender_user_id", "forwarded_from_name")
+
+
+def request(source: str, message: str, target: str, key: str, **options) -> dict:
+    return {"source_conversation_id": source, "source_message_id": message,
+            "target_conversation_id": target, "request_id": key, **options}
+
+
+def denied(peer: Peer, payload: dict, code: str) -> None:
+    result = peer.request(MessageType.MESSAGE_FORWARD, payload)
+    assert result["type"] == "error" and result["payload"]["code"] == code, result
+
+
+def verify(storage: dict) -> None:
+    app = ServerApplication(**storage)
+    source = "conv_alice_bob"
+    with local_server(app) as address, Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        own = open_chat(alice, alice.actor)["conversation_id"]
+        original = send(alice, "Original forwarding body")
+        caption = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
+            "conversation_id": source, "caption": "Attachment caption", "filename": "forward.txt",
+            "mime_type": "text/plain", "content_b64": "YQ==", "size_bytes": 1,
+        }, "message_deliver")
+        formatting = {"spans": [{"offset": 0, "length": 10, "tags": "bold"}], "blocks": []}
+        expect(alice, MessageType.MESSAGE_EDIT_FORMATTED, {
+            "conversation_id": source, "message_id": caption["message_id"],
+            "text": "Attachment caption", "formatting": formatting,
+        }, "message_edited")
+        basic = request(source, original["message_id"], own, "forward-basic")
+        first = expect(alice, MessageType.MESSAGE_FORWARD, basic, "message_deliver")
+        assert not first["replayed"] and first["forwarded_from_message_id"] == original["message_id"]
+        expect(alice, MessageType.MESSAGE_EDIT, {"conversation_id": source,
+               "message_id": original["message_id"], "text": "Edited source after commit"}, "message_edited")
+        replay = expect(alice, MessageType.MESSAGE_FORWARD, basic, "message_deliver")
+        assert replay["replayed"] and replay["message_id"] == first["message_id"]
+        assert replay["text"] == "Original forwarding body"
+        denied(alice, {**basic, "drop_author": True}, "invalid_input_payload")
+        denied(bob, basic, "conversation_access_denied")
+        for options in ({"drop_author": "true"}, {"drop_media_captions": True},
+                        {"drop_author": True, "drop_media_captions": 1}, {"request_id": None}):
+            denied(alice, {**basic, **options}, "invalid_input_payload")
+        hidden = expect(alice, MessageType.MESSAGE_FORWARD, request(
+            source, original["message_id"], own, "forward-hidden", drop_author=True,
+        ), "message_deliver")
+        assert not any(hidden[name] for name in PUBLIC_ORIGIN)
+        retained = expect(alice, MessageType.MESSAGE_FORWARD, request(
+            source, caption["message_id"], own, "forward-retain-caption", drop_author=True,
+        ), "message_deliver")
+        assert retained["text"] == "Attachment caption" and retained["formatting"] == formatting
+        media = expect(alice, MessageType.MESSAGE_FORWARD, request(
+            source, caption["message_id"], own, "forward-caption", drop_author=True, drop_media_captions=True,
+        ), "message_deliver")
+        assert media["attachment_id"] == caption["attachment_id"] and not media["text"] and not media["formatting"]
+        assert not any(media[name] for name in PUBLIC_ORIGIN)
+        record = next(row for row in app.state.conversations[own].messages if row["message_id"] == media["message_id"])
+        assert record["saved_source_conversation_id"] == source
+        assert "saved_source_" not in json.dumps(media)
+        expect(alice, MessageType.MESSAGE_EDIT, {
+            "conversation_id": own, "message_id": media["message_id"], "text": "Edited existing target caption",
+        }, "message_edited")
+        edited = expect(alice, MessageType.MESSAGE_FORWARD, request(
+            source, caption["message_id"], own, "forward-caption", drop_author=True, drop_media_captions=True,
+        ), "message_deliver")
+        assert edited["replayed"] and edited["message_id"] == media["message_id"]
+        assert edited["text"] == "Edited existing target caption" and edited["attachment_id"] == caption["attachment_id"]
+        count = len(app.state.conversations[own].messages)
+        receipts = dict(app.state.message_send_receipts)
+        failed = request(source, original["message_id"], own, "forward-rollback", drop_author=True)
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned forward write failure")):
+            denied(alice, failed, "unknown")
+        assert len(app.state.conversations[own].messages) == count and app.state.message_send_receipts == receipts
+        assert not expect(alice, MessageType.MESSAGE_FORWARD, failed, "message_deliver")["replayed"]
+        fanout = app._fanout_to_conversation
+        deliveries = []
+
+        def observed_fanout(**options):
+            if options["message_type"] == MessageType.MESSAGE_DELIVER:
+                deliveries.append(options["payload"].message_id)
+            return fanout(**options)
+
+        concurrent = request(source, caption["message_id"], own, "forward-concurrent", drop_author=True)
+
+        def forward_concurrently() -> dict:
+            with Peer(address) as peer:
+                peer.login("alice")
+                return expect(peer, MessageType.MESSAGE_FORWARD, concurrent, "message_deliver")
+
+        with patch.object(app, "_fanout_to_conversation", observed_fanout), ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: forward_concurrently(), range(2)))
+        assert len({row["message_id"] for row in results}) == 1
+        assert sorted(row["replayed"] for row in results) == [False, True] and len(deliveries) == 1
+        group = expect(bob, MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "group", "title": "Forward target", "participant_user_ids": [alice.actor, bob.actor],
+        }, "conversation_updated")["conversation_id"]
+        revoked = request(source, original["message_id"], group, "forward-target-access")
+        expect(alice, MessageType.MESSAGE_FORWARD, revoked, "message_deliver")
+        expect(alice, MessageType.CONVERSATION_LEAVE_REQUEST, {"conversation_id": group, "confirmed": True}, "conversation_updated")
+        denied(alice, revoked, "conversation_access_denied")
+        private_group = expect(bob, MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "group", "title": "Forward source", "participant_user_ids": [alice.actor, bob.actor],
+        }, "conversation_updated")["conversation_id"]
+        private = expect(bob, MessageType.MESSAGE_SEND, {
+            "conversation_id": private_group, "text": "Already owned private copy",
+        }, "message_deliver")
+        owned = request(private_group, private["message_id"], own, "forward-owned-copy")
+        copied = expect(alice, MessageType.MESSAGE_FORWARD, owned, "message_deliver")
+        expect(alice, MessageType.CONVERSATION_LEAVE_REQUEST, {
+            "conversation_id": private_group, "confirmed": True,
+        }, "conversation_updated")
+        assert expect(alice, MessageType.MESSAGE_FORWARD, owned, "message_deliver")["message_id"] == copied["message_id"]
+        denied(alice, {**owned, "request_id": "forward-new-private-copy"}, "conversation_access_denied")
+        result_id = first["message_id"]
+        expect(alice, MessageType.MESSAGE_DELETE, {"conversation_id": own, "message_id": result_id}, "message_deleted")
+        denied(alice, basic, "message_already_deleted")
+        before = len(app.state.conversations[own].messages)
+        expected_media = results[0]["message_id"]
+    restored = ServerApplication(**storage)
+    with local_server(restored) as address, Peer(address) as alice:
+        alice.login("alice")
+        replay = expect(alice, MessageType.MESSAGE_FORWARD, concurrent, "message_deliver")
+        assert replay["replayed"] and replay["message_id"] == expected_media
+        assert replay["attachment_id"] == caption["attachment_id"] and replay["text"] == "Attachment caption"
+        assert len(restored.state.conversations[own].messages) == before
+    print("[ok] actual forward options, receipt/copy rollback, concurrent single fanout, access and durable media replay")
+
+
+def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
+    app = ServerApplication()
+    with ThreadedControlPlaneServer(("127.0.0.1", 0), app) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            address = server.server_address
+            with Peer(address) as alice:
+                alice.login("alice")
+                own = open_chat(alice, alice.actor)["conversation_id"]
+                source = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                    "conversation_id": "conv_alice_bob", "caption": "SDK attachment caption",
+                    "filename": "sdk.txt", "mime_type": "text/plain", "content_b64": "YQ==", "size_bytes": 1,
+                }, "message_deliver")
+            original = app.dispatch
+            attempts = []
+            corrupted = False
+            dropped = threading.Event()
+
+            def dispatch(message, **options):
+                nonlocal corrupted
+                response = original(message, **options)
+                if message["type"] != MessageType.MESSAGE_FORWARD:
+                    return response
+                attempts.append(dict(message["payload"]))
+                if corrupted or mode in ("basic", "drop") or response["type"] != "message_deliver":
+                    return response
+                corrupted = True
+                response = deepcopy(response)
+                payload = response["payload"]
+                if mode == "missing-nonce":
+                    payload.pop("request_id")
+                elif mode == "nonce":
+                    payload["request_id"] = "foreign"
+                elif mode == "target":
+                    payload["conversation_id"] = "foreign"
+                elif mode == "source":
+                    payload["source_conversation_id"] = "foreign"
+                elif mode == "message":
+                    payload["source_message_id"] = "foreign"
+                elif mode == "actor":
+                    payload["sender_user_id"] = "foreign"
+                elif mode == "flags":
+                    payload["drop_author"] = False
+                elif mode == "replay":
+                    payload["replayed"] = 1
+                elif mode == "provenance":
+                    payload["forwarded_from_name"] = "Leaked author"
+                elif mode == "caption":
+                    payload["text"] = "Leaked caption"
+                elif mode == "edited-caption":
+                    with Peer(address) as editor:
+                        editor.login("alice")
+                        expect(editor, MessageType.MESSAGE_EDIT, {
+                            "conversation_id": own, "message_id": payload["message_id"],
+                            "text": "Caption edited on another device",
+                        }, "message_edited")
+                    payload["request_id"] = "foreign"
+                else:
+                    raise AssertionError(mode)
+                return response
+
+            app.dispatch = dispatch
+            if mode == "drop":
+                base = server.RequestHandlerClass
+
+                class Stream:
+                    def __init__(self, stream):
+                        self.stream = stream
+
+                    def write(self, data):
+                        envelope = json.loads(data)
+                        if (not dropped.is_set() and envelope.get("type") == "message_deliver"
+                                and envelope.get("payload", {}).get("request_id")):
+                            dropped.set()
+                            return len(data)
+                        return self.stream.write(data)
+
+                    def __getattr__(self, name):
+                        return getattr(self.stream, name)
+
+                class Handler(base):
+                    def setup(self):
+                        super().setup()
+                        self.wfile = Stream(self.wfile)
+
+                server.RequestHandlerClass = Handler
+            command = [str(binary.resolve()), str(address[1]), "conv_alice_bob", source["message_id"], own,
+                       mode, "caption" if mode in ("caption", "edited-caption") else "names"]
+            result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
+            (evidence / ("sdk-" + mode + ".log")).write_text(result.stdout + result.stderr)
+            assert not result.returncode, result.stdout + result.stderr
+            assert len(attempts) == 2
+            assert (attempts[0]["request_id"] != attempts[1]["request_id"]) == (mode == "basic")
+            assert len(app.state.conversations[own].messages) == (2 if mode == "basic" else 1)
+            assert mode != "drop" or dropped.is_set()
+            assert mode in ("basic", "drop") or corrupted
+        finally:
+            server.shutdown()
+            thread.join(5)
+            assert not thread.is_alive()
+    print("[ok] actual static SDK", mode)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path)
+    parser.add_argument("--evidence-dir", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="message-forwarding-") as temporary:
+        root = Path(temporary)
+        verify({"state_file": str(root / "state.json")})
+        verify({"db_file": str(root / "state.sqlite3")})
+        if args.binary:
+            evidence = args.evidence_dir or root
+            evidence.mkdir(parents=True, exist_ok=True)
+            for mode in ("basic", "nonce", "missing-nonce", "target", "source", "message", "actor",
+                         "flags", "replay", "provenance", "caption", "edited-caption", "drop"):
+                verify_sdk(args.binary, mode, evidence)
+
+
+if __name__ == "__main__":
+    main()

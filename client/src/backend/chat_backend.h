@@ -4,6 +4,7 @@
 #include "backend/push_subscriptions.h"
 #include "privacy/account_inactivity.h"
 #include "backend/message_send_options.h"
+#include "backend/message_forward_options.h"
 #include "backend/text_send_operation.h"
 #include "media/gif_catalog.h"
 #include "media/sticker_catalog.h"
@@ -25,6 +26,7 @@ struct BackendCapabilities {
     bool account_inactivity {false};
     bool message_batch_delete {false};
     bool unread_mark {false};
+    bool message_forward_options {false};
 };
 
 class ChatBackend {
@@ -173,6 +175,18 @@ public:
     virtual MessageResult service_command(const std::string& conversation_id, const std::string& command) = 0;
     virtual MessageResult reply_message(const std::string& conversation_id, const std::string& reply_to_message_id, const std::string& text, bool silent = false, long long scheduled_at_ms = 0) = 0;
     virtual MessageResult forward_message(const std::string& source_conversation_id, const std::string& source_message_id, const std::string& target_conversation_id) = 0;
+    virtual MessageResult forward_message_with_options(
+            const std::string& source_conversation_id, const std::string& source_message_id,
+            const std::string& target_conversation_id, const MessageForwardOptions& options) {
+        if (options.is_default()) {
+            return forward_message(source_conversation_id, source_message_id, target_conversation_id);
+        }
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Forwarding options are unavailable for this provider.";
+        return result;
+    }
+
     virtual MessageReactionResult toggle_reaction(const std::string& conversation_id, const std::string& message_id, const std::string& emoji) = 0;
     virtual MessagePinResult set_message_pin(const std::string& conversation_id, const std::string& message_id, bool pinned) = 0;
     virtual MessageResult send_attachment(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content) = 0;

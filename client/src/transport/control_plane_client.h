@@ -98,6 +98,7 @@ public:
             .account_inactivity = true,
             .message_batch_delete = true,
             .unread_mark = true,
+            .message_forward_options = true,
         };
     }
 
@@ -181,6 +182,10 @@ public:
     [[nodiscard]] MessageResult forward_message(const std::string& source_conversation_id,
                                                 const std::string& source_message_id,
                                                 const std::string& target_conversation_id);
+    [[nodiscard]] MessageResult forward_message_with_options(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const backend::MessageForwardOptions& options) override;
+
     [[nodiscard]] MessageReactionResult toggle_reaction(const std::string& conversation_id,
                                                         const std::string& message_id,
                                                         const std::string& emoji);

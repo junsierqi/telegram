@@ -121,14 +121,56 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                                "other_group_id": hidden_group["group_id"],
                                "deleted_target": deleted_target, "deleted_text": own_messages[deleted_target]["text"]}
         old_destination_ids = {message["message_id"] for message in app.state.conversations[destination].messages}
-        forward = app.chat_service.forward_message
+        forward = app.chat_service.forward_message_once
 
         def observe_forward(**options):
             if options["source_conversation_id"] == own and options["actor_user_id"] == carol.actor:
                 forward_attempts.append(dict(options))
             return forward(**options)
 
-        app.chat_service.forward_message = observe_forward
+        app.chat_service.forward_message_once = observe_forward
+    if args.forward_options:
+        media_target = next(identifier for identifier in source_group["message_ids"]
+                            if own_messages[identifier].get("attachment_id"))
+        with Peer(endpoint) as editor:
+            editor.login("carol")
+            scenario.expect(editor, MessageType.MESSAGE_EDIT_FORMATTED, {
+                "conversation_id": own, "message_id": media_target, "text": "Saved media caption",
+                "formatting": {"spans": [{"offset": 0, "length": 5, "tags": "bold"}], "blocks": []},
+            }, "message_edited")
+        manifest["forward_options"] = {
+            "destination": destination, "notes_group_id": notes["group_id"], "note_target": targets[0],
+            "media_group_id": source_group["group_id"], "media_target": media_target,
+            "attachment_id": own_messages[media_target]["attachment_id"],
+        }
+        base = server.RequestHandlerClass
+
+        class ForwardStream:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def write(self, frame):
+                envelope = json.loads(frame)
+                payload = envelope.get("payload", {})
+                if (not dropped.is_set() and envelope.get("type") == "message_deliver"
+                        and payload.get("drop_author") is True
+                        and payload.get("source_message_id") == targets[0]):
+                    dropped.set()
+                    (evidence / "forward-options-dropped.json").write_text(json.dumps({
+                        "message_id": payload["message_id"], "request_id": payload["request_id"],
+                    }), encoding="utf-8")
+                    return len(frame)
+                return self.stream.write(frame)
+
+            def __getattr__(self, name):
+                return getattr(self.stream, name)
+
+        class ForwardHandler(base):
+            def setup(self):
+                super().setup()
+                self.wfile = ForwardStream(self.wfile)
+
+        server.RequestHandlerClass = ForwardHandler
     (evidence / "saved-groups-input.json").write_text(
         json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
     )
@@ -261,8 +303,8 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
     if args.forward:
-        assert len(forward_attempts) == 3, forward_attempts
-        assert [row["source_message_id"] for row in forward_attempts] == [*targets, deleted_target]
+        assert len(forward_attempts) == (7 if args.forward_options else 3), forward_attempts
+        assert [row["source_message_id"] for row in forward_attempts[:3]] == [*targets, deleted_target]
         assert all(row["source_conversation_id"] == own and row["target_conversation_id"] == destination
                    for row in forward_attempts)
         after_originals = {(peer.conversation_id, message["message_id"]):
@@ -276,16 +318,41 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         restored = ServerApplication(**storage)
         delivered = [message for message in restored.state.conversations[destination].messages
                      if message["message_id"] not in old_destination_ids]
-        assert len(delivered) == 3, delivered
+        assert len(delivered) == (6 if args.forward_options else 3), delivered
         assert delivered[0]["text"] == "Saved recipient comment"
-        assert [message.get("forwarded_from_message_id") for message in delivered[1:]] == targets
-        assert all(message.get("forwarded_from_conversation_id") == own for message in delivered[1:])
-        assert [message["text"] for message in delivered[1:]] == [own_messages[identifier]["text"] for identifier in targets]
+        assert [message.get("forwarded_from_message_id") for message in delivered[1:3]] == targets
+        assert all(message.get("forwarded_from_conversation_id") == own for message in delivered[1:3])
+        assert [message["text"] for message in delivered[1:3]] == [own_messages[identifier]["text"] for identifier in targets]
         assert next(message for message in restored.state.conversations[own].messages
                     if message["message_id"] == deleted_target)["deleted"]
         assert all(json.loads((evidence / "saved-forward-verification.json").read_text()).values())
+        if args.forward_options:
+            extra = forward_attempts[3:]
+            assert [row["source_message_id"] for row in extra] == [targets[0]] * 3 + [media_target]
+            assert all(row["drop_author"] is True for row in extra)
+            assert [row["drop_media_captions"] for row in extra] == [False, False, False, True]
+            assert extra[0]["request_id"] == extra[1]["request_id"] != extra[2]["request_id"]
+            assert dropped.is_set()
+            drop = json.loads((evidence / "forward-options-dropped.json").read_text())
+            assert delivered[3]["message_id"] == drop["message_id"]
+            assert delivered[4]["message_id"] != drop["message_id"]
+            assert all(not message.get(name) for message in delivered[3:] for name in (
+                "forwarded_from_conversation_id", "forwarded_from_message_id",
+                "forwarded_from_sender_user_id", "forwarded_from_name",
+            ))
+            assert [message["text"] for message in delivered[3:5]] == [own_messages[targets[0]]["text"]] * 2
+            assert delivered[5]["attachment_id"] == own_messages[media_target]["attachment_id"]
+            assert not delivered[5]["text"] and not delivered[5].get("formatting")
+            assert next(message for message in restored.state.conversations[own].messages
+                        if message["message_id"] == media_target)["text"] == "Saved media caption"
+            assert all(json.loads((evidence / "forward-options-native.json").read_text()).values())
+            (evidence / "forward-options-service.json").write_text(json.dumps({
+                "requests": extra, "durable_option_copies": 3, "same_key_no_duplicate": True,
+                "intentional_repeat_new_copy": True, "caption_removed_media_retained": True,
+                "source_unchanged": True, "durable_reload": True,
+            }, indent=2) + "\n", encoding="utf-8")
         (evidence / "saved-forward-service.json").write_text(json.dumps({
-            "requests": forward_attempts, "durable_deliveries": 3, "deleted_source_not_delivered": True,
+            "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
     version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout + result.stderr)
@@ -302,7 +369,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         "live_note_message_id": json.loads((evidence / "saved-live-refresh-receipt.json").read_text())["message_id"],
         "live_refresh_range_and_viewport": True,
         "frames": frames, "return_code": result.returncode,
-        "boundary": "Actual Qt window and real Python TCP service; independently retained message IDs. Read/navigation only, remaining Saved actions are not accepted here.",
+        "boundary": "Actual Qt window and real Python TCP service; independently retained message IDs. Read/navigation baseline and only explicitly enabled action/forward cases; remaining Saved functionality and full-page acceptance stay open.",
     }, indent=2) + "\n", encoding="utf-8")
 
 
@@ -311,6 +378,7 @@ def main() -> None:
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--forward", action="store_true")
+    parser.add_argument("--forward-options", action="store_true")
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--expected-qt-version", default="6.11.3")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
@@ -318,6 +386,7 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    args.forward = args.forward or args.forward_options
     assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"
     evidence = args.evidence_dir.resolve()
     assert not evidence.exists(), "Use fresh evidence; existing verification is preserved"

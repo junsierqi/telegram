@@ -60009,6 +60009,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 saved_group_history_->messages()->clearMessageSelection();
             }
             if(messages_->selectedMessageIds()==ids) messages_->clearMessageSelection();
+            if (captured && saved_groups_ && saved_groups_->is_open()) {
+                saved_groups_->select_group({});
+            }
             if(movingToken) hide_composer_reply_bar();
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
             // Leave an active edit before staging a forward, restoring its previous text.
@@ -60076,11 +60079,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             for(const auto& original:items) {
                 auto message=gui_smoke_message(original.message_id,"color_preview_reader",original.text,original.created_at_ms);
                 message.attachment_id=original.attachment_id; message.mime_type=original.mime_type; message.filename=original.filename; message.size_bytes=original.size_bytes;
-                message.forwarded_from_conversation_id=original.forwarded_from_conversation_id; message.forwarded_from_message_id=original.forwarded_from_message_id; message.forwarded_from_sender_user_id=original.forwarded_from_sender_user_id;
+                message.forwarded_from_conversation_id=dropNames ? std::string() : original.forwarded_from_conversation_id;
                 const auto originalSender=original.forwarded_from_sender_user_id.empty() ? original.sender_user_id : original.forwarded_from_sender_user_id;
                 if(dropCaptions && !message.attachment_id.empty()) message.text.clear();
-                message.forwarded_from_message_id=dropNames ? std::string() : message.message_id;
-                message.forwarded_from_sender_user_id=dropNames ? std::string() : originalSender;
+                message.forwarded_from_message_id=dropNames || !original.forwarded_from_name.empty() ? std::string() : message.message_id;
+                message.forwarded_from_sender_user_id=dropNames || !original.forwarded_from_name.empty() ? std::string() : originalSender;
+                message.forwarded_from_name=dropNames ? std::string() : original.forwarded_from_name;
+                message.formatting=dropCaptions && !message.attachment_id.empty() ? backend::TextFormatting{} : original.formatting;
+                message.document_media=original.document_media;
+                message.contact_card=original.contact_card;
                 message.sender_user_id="color_preview_reader"; message.reply_to_message_id.clear(); message.reaction_summary.clear(); message.pinned=false;
                 peer.messages.push_back(std::move(message));
             }
@@ -60116,7 +60123,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto formatting=project_text_formatting(formatted);
         const bool hasComment=!(rich ? formatted.text : submitted.text).trimmed().isEmpty();
         if(preview_content_sharing_disabled(str(submitted.forward_source))) { show_native_toast("Forwarding is disabled in this chat. Your draft has been kept."); return; }
-        if(submitted.forward_options!=0) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
+        if(submitted.forward_options!=0 && !client_->capabilities().message_forward_options) { show_native_toast("Forwarding without sender names or captions isn't available for this account yet. Your draft has been kept."); return; }
         const auto targets=submitted.forward_targets.isEmpty() ? QStringList{submitted.target} : submitted.forward_targets;
         if(targets.isEmpty() || targets.size()>100 || submitted.forward_source.isEmpty() || targets.contains(QString())) return;
         const auto draftPeer=previousDraftPeer.empty() ? destination : previousDraftPeer;
@@ -60127,7 +60134,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(hasComment) comment=rich ? owner->send_formatted_message(destination,{},text,formatting,false,0)
                                        : owner->send_message(destination,text,false,0);
             std::vector<std::pair<QString,backend::MessageResult>> results;
-            if(!hasComment || comment.ok) for(const auto& id:targets) results.emplace_back(id,owner->forward_message(str(submitted.forward_source),str(id),destination));
+            if (!hasComment || comment.ok) {
+                const backend::MessageForwardOptions options{
+                    submitted.forward_options > 0, submitted.forward_options == 2,
+                };
+                for (const auto& id : targets) {
+                    results.emplace_back(id, options.is_default()
+                        ? owner->forward_message(str(submitted.forward_source), str(id), destination)
+                        : owner->forward_message_with_options(str(submitted.forward_source), str(id), destination, options));
+                }
+            }
             QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,destination,draftPeer,submitted,targets,hasComment,comment,stashedCompletion,scope,results=std::move(results)] {
                 if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.account_scope()!=scope || store_.current_user_id()!=user) return;
                 forward_inflight_=false; send_->setEnabled(true); QStringList remaining=targets,acknowledged;

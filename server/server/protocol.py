@@ -1979,6 +1979,9 @@ class MessageForwardRequestPayload:
     source_conversation_id: str
     source_message_id: str
     target_conversation_id: str
+    drop_author: bool = False
+    drop_media_captions: bool = False
+    request_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3280,6 +3283,9 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             source_conversation_id=payload["source_conversation_id"],
             source_message_id=payload["source_message_id"],
             target_conversation_id=payload["target_conversation_id"],
+            drop_author=payload.get("drop_author", False),
+            drop_media_captions=payload.get("drop_media_captions", False),
+            request_id=payload.get("request_id", ""),
         )
     if message_type == MessageType.MESSAGE_REACTION:
         return MessageReactionRequestPayload(

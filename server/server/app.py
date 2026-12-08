@@ -2337,26 +2337,41 @@ class ServerApplication:
         if message_type == MessageType.MESSAGE_FORWARD:
             try:
                 assert isinstance(payload, MessageForwardRequestPayload)
-                message_result = self.chat_service.forward_message(
+                request_id = validate_send_request_id(payload.request_id)
+                arguments = dict(
                     source_conversation_id=payload.source_conversation_id,
                     source_message_id=payload.source_message_id,
                     target_conversation_id=payload.target_conversation_id,
                     actor_user_id=session.user_id,
+                    drop_author=payload.drop_author,
+                    drop_media_captions=payload.drop_media_captions,
                 )
-                self._fanout_to_conversation(
-                    conversation_id=payload.target_conversation_id,
-                    origin_session_id=session_id,
-                    actor_user_id=session.user_id,
-                    message_type=MessageType.MESSAGE_DELIVER,
-                    payload=message_result,
-                    correlation_id=f"push_{message_result.message_id}",
-                )
+                replayed = False
+                if request_id:
+                    message_result, replayed = self.chat_service.forward_message_once(request_id=request_id, **arguments)
+                else:
+                    message_result = self.chat_service.forward_message(**arguments)
+                if not replayed:
+                    self._fanout_to_conversation(
+                        conversation_id=payload.target_conversation_id,
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.MESSAGE_DELIVER,
+                        payload=message_result,
+                        correlation_id=f"push_{message_result.message_id}",
+                    )
+                acknowledgement = (dict(
+                    asdict(message_result), request_id=request_id, replayed=replayed,
+                    source_conversation_id=payload.source_conversation_id,
+                    source_message_id=payload.source_message_id,
+                    drop_author=payload.drop_author, drop_media_captions=payload.drop_media_captions,
+                ) if request_id else message_result)
                 return make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
-                    payload=message_result,
+                    payload=acknowledgement,
                 ).to_dict()
             except ValueError as exc:
                 return self._error_response(

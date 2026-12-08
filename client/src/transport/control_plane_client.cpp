@@ -1117,30 +1117,101 @@ MessageResult ControlPlaneClient::send_text(const std::string& conversation_id, 
 }
 
 MessageResult ControlPlaneClient::forward_message(const std::string& source_conversation_id,
-                                                  const std::string& source_message_id,
-                                                  const std::string& target_conversation_id) {
+                                                 const std::string& source_message_id,
+                                                 const std::string& target_conversation_id) {
+    return forward_message_with_options(source_conversation_id, source_message_id, target_conversation_id, {});
+}
+
+MessageResult ControlPlaneClient::forward_message_with_options(
+        const std::string& source_conversation_id, const std::string& source_message_id,
+        const std::string& target_conversation_id, const backend::MessageForwardOptions& options) {
     MessageResult result;
-    std::string payload = "{\"source_conversation_id\":" + quote(source_conversation_id)
-                        + ",\"source_message_id\":" + quote(source_message_id)
-                        + ",\"target_conversation_id\":" + quote(target_conversation_id) + "}";
-    auto response = send_and_wait("message_forward", payload);
+    const auto valid_identifier = [](const std::string& value) {
+        return !value.empty() && value.size() <= 256 && value.find('\0') == std::string::npos;
+    };
+    if (!options.valid() || !valid_identifier(source_conversation_id) || !valid_identifier(source_message_id)
+            || !valid_identifier(target_conversation_id)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id_;
+    const auto key = quote(actor) + ":message_forward:" + quote(source_conversation_id)
+        + ":" + quote(source_message_id) + ":" + quote(target_conversation_id)
+        + (options.drop_author ? ":no-author" : ":author")
+        + (options.drop_media_captions ? ":no-captions" : ":captions");
+    const auto request_id = mutation_requests_->acquire(key);
+    if (!request_id) {
+        result.error_code = "rate_limited";
+        return result;
+    }
+    const auto response = send_and_wait("message_forward",
+        "{\"source_conversation_id\":" + quote(source_conversation_id)
+        + ",\"source_message_id\":" + quote(source_message_id)
+        + ",\"target_conversation_id\":" + quote(target_conversation_id)
+        + ",\"drop_author\":" + (options.drop_author ? "true" : "false")
+        + ",\"drop_media_captions\":" + (options.drop_media_captions ? "true" : "false")
+        + ",\"request_id\":" + quote(*request_id) + "}");
     if (!response) {
         result.error_code = "transport_error";
         return result;
     }
-    auto payload_obj = parse_payload(*response);
-    if (!payload_obj) {
+    const auto body = parse_payload(*response);
+    if (!body) {
         result.error_code = "bad_response";
         return result;
     }
-    const std::string type = extract_type(*response);
+    const auto type = extract_type(*response);
     if (type != "message_deliver") {
-        result.error_code = extract_string(*payload_obj, "code");
-        result.error_message = extract_string(*payload_obj, "message");
+        result.error_code = type == "error" ? extract_string(*body, "code") : "bad_response";
+        result.error_message = extract_string(*body, "message");
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        if (result.error_code == "invalid_input_payload" || result.error_code == "unknown_conversation"
+                || result.error_code == "conversation_access_denied" || result.error_code == "unknown_message"
+                || result.error_code == "message_already_deleted" || result.error_code == "empty_message"
+                || result.error_code == "conversation_permission_denied" || result.error_code == "unsupported_provider") {
+            mutation_requests_->complete(key, *request_id);
+        }
         return result;
     }
-    result.ok = true;
-    fill_message_result(result, *payload_obj);
+    const auto boolean = [&](std::string_view name) -> const bool* {
+        const auto* value = find_member(*body, name);
+        return value ? std::get_if<bool>(&value->storage) : nullptr;
+    };
+    const auto* replayed = boolean("replayed");
+    const auto* drop_author = boolean("drop_author");
+    const auto* drop_captions = boolean("drop_media_captions");
+    const auto* message = find_member(*body, "message_id");
+    const auto* text = find_member(*body, "text");
+    if (!replayed || !drop_author || *drop_author != options.drop_author
+            || !drop_captions || *drop_captions != options.drop_media_captions
+            || extract_string(*body, "request_id") != *request_id
+            || extract_string(*body, "conversation_id") != target_conversation_id
+            || extract_string(*body, "sender_user_id") != actor
+            || extract_string(*body, "source_conversation_id") != source_conversation_id
+            || extract_string(*body, "source_message_id") != source_message_id
+            || !message || !message->is_string() || !valid_identifier(*message->as_string())
+            || !text || !text->is_string()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    fill_message_result(result, *body);
+    // Replay resolves the current authorized copy, which another device may
+    // have edited. Bind its receipt; only a fresh delivery asserts caption removal.
+    if ((options.drop_author && (!result.forwarded_from_conversation_id.empty()
+            || !result.forwarded_from_message_id.empty() || !result.forwarded_from_sender_user_id.empty()
+            || !result.forwarded_from_name.empty()))
+            || (options.drop_media_captions && !*replayed && !result.attachment_id.empty()
+                && (!result.text.empty() || !result.formatting.empty()))) {
+        result = {};
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.conversation_id = target_conversation_id;
+    result.request_id = *request_id;
+    result.replayed = *replayed;
+    mutation_requests_->complete(key, *request_id);
     return result;
 }
 

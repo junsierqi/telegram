@@ -106,6 +106,8 @@ target_link_libraries(mutation_request_cache_test PRIVATE client_core)
 if(NOT CMAKE_CROSSCOMPILING)
     add_executable(message_deletion_test "${core_sources}/chat/message_deletion_test.cpp")
     target_link_libraries(message_deletion_test PRIVATE client_core)
+    add_executable(message_forward_test "${core_sources}/transport/message_forward_test.cpp")
+    target_link_libraries(message_forward_test PRIVATE client_core)
 endif()
 
 add_executable(call_message_test "${core_sources}/calls/call_message_test.cpp")

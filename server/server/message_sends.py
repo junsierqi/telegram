@@ -1,14 +1,13 @@
-"""Durable text-send identity; an operation key never grants account access."""
+"""Durable message-send identity; an operation key never grants account access."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 
 from .protocol import ErrorCode, ServiceError
-
 
 _REQUEST_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
 SCHEDULE_REPEAT_PERIODS = frozenset(
@@ -70,5 +69,24 @@ def send_intent_fingerprint(
     # Keep existing persisted one-off fingerprints byte-for-byte compatible.
     if schedule_repeat_period:
         intent["schedule_repeat_period"] = schedule_repeat_period
+    encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
+def forward_intent_fingerprint(
+    source_conversation_id: str,
+    source_message_id: str,
+    target_conversation_id: str,
+    drop_author: bool,
+    drop_media_captions: bool,
+) -> str:
+    intent = {
+        "operation": "message_forward",
+        "source_conversation_id": source_conversation_id,
+        "source_message_id": source_message_id,
+        "target_conversation_id": target_conversation_id,
+        "drop_author": drop_author,
+        "drop_media_captions": drop_media_captions,
+    }
     encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return hashlib.sha256(encoded.encode("ascii")).hexdigest()

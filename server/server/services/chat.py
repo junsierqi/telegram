@@ -61,7 +61,7 @@ from ..protocol import (
     conversation_scope_ids,
 )
 from ..message_sends import (
-    MessageSendReceipt, send_intent_fingerprint, validate_send_request_id,
+    MessageSendReceipt, forward_intent_fingerprint, send_intent_fingerprint, validate_send_request_id,
     validate_schedule_repeat_period,
 )
 from ..notification_activity import (
@@ -3585,51 +3585,136 @@ class ChatService:
         source_message_id: str,
         target_conversation_id: str,
         actor_user_id: str,
+        drop_author: bool = False,
+        drop_media_captions: bool = False,
     ) -> MessageDeliverPayload:
-        source_conversation = self._require_participant(source_conversation_id, actor_user_id)
-        target_conversation = self.require_message_delivery(target_conversation_id, actor_user_id)
-        source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
-        if source.get("deleted"):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-        if call_message_payload(source.get("call_action")) is not None:
-            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
-        text = str(source.get("text", ""))
-        if not text.strip() and not source.get("attachment_id"):
-            raise ServiceError(ErrorCode.EMPTY_MESSAGE)
-        attribution = self._forward_attribution(source, source_conversation_id, source_message_id, actor_user_id)
-        message = {
-            "message_id": self._allocate_message_id(target_conversation),
-            "sender_user_id": actor_user_id,
-            "text": text,
-            "created_at_ms": self._now_ms(),
-            **attribution,
-        }
-        if source.get("attachment_id"):
-            message["attachment_id"] = str(source.get("attachment_id", ""))
-            if source.get("document_media"):
-                message["document_media"] = source["document_media"]
-        if source.get("contact_card"):
-            message["contact_card"] = dict(source["contact_card"])
-        if source.get("formatting"):
-            message["formatting"] = source["formatting"]
-        if (target_conversation.effective_peer_kind == "user"
-                and target_conversation.participant_user_ids == [actor_user_id]):
-            # Saved grouping needs the immediate source, independently of public
-            # forward attribution. An old Saved record cannot reconstruct it.
-            origin_fields = ("saved_source_conversation_id", "saved_source_message_id")
-            if source_conversation is not target_conversation:
-                message["saved_source_conversation_id"] = source_conversation_id
-                message["saved_source_message_id"] = source_message_id
-            elif all(isinstance(source.get(name), str) and source[name] for name in origin_fields):
-                message.update((name, source[name]) for name in origin_fields)
-        self._commit_new_messages(target_conversation, [message], int(message["created_at_ms"]),
-                                  forward_source=(source_conversation_id, source_message_id))
+        delivery, _ = self._forward_message(
+            source_conversation_id=source_conversation_id,
+            source_message_id=source_message_id,
+            target_conversation_id=target_conversation_id,
+            actor_user_id=actor_user_id,
+            drop_author=drop_author,
+            drop_media_captions=drop_media_captions,
+            request_id="",
+        )
+        return delivery
+
+    def forward_message_once(
+        self,
+        *,
+        request_id: str,
+        source_conversation_id: str,
+        source_message_id: str,
+        target_conversation_id: str,
+        actor_user_id: str,
+        drop_author: bool = False,
+        drop_media_captions: bool = False,
+    ) -> tuple[MessageDeliverPayload, bool]:
+        if not validate_send_request_id(request_id):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "A forwarding operation identifier is required.")
+        return self._forward_message(
+            source_conversation_id=source_conversation_id,
+            source_message_id=source_message_id,
+            target_conversation_id=target_conversation_id,
+            actor_user_id=actor_user_id,
+            drop_author=drop_author,
+            drop_media_captions=drop_media_captions,
+            request_id=request_id,
+        )
+
+    def _forward_message(
+        self,
+        *,
+        source_conversation_id: str,
+        source_message_id: str,
+        target_conversation_id: str,
+        actor_user_id: str,
+        drop_author: bool,
+        drop_media_captions: bool,
+        request_id: str,
+    ) -> tuple[MessageDeliverPayload, bool]:
+        identifiers = (source_conversation_id, source_message_id, target_conversation_id, actor_user_id)
+        if (not all(isinstance(value, str) and value and len(value) <= 256 and "\0" not in value
+                    for value in identifiers)
+                or type(drop_author) is not bool or type(drop_media_captions) is not bool
+                or (drop_media_captions and not drop_author)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Choose valid forwarding options.")
+        fingerprint = forward_intent_fingerprint(
+            source_conversation_id, source_message_id, target_conversation_id, drop_author, drop_media_captions,
+        )
+        with self._membership_lock, self._delivery_lock:
+            key = (actor_user_id, request_id)
+            previous = self._state.message_send_receipts.get(key) if request_id else None
+            target = (self._require_participant(target_conversation_id, actor_user_id) if previous
+                      else self.require_message_delivery(target_conversation_id, actor_user_id))
+            if previous:
+                if previous.fingerprint != fingerprint or previous.conversation_id != target_conversation_id:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This forwarding operation was already used for another intent.")
+                try:
+                    message = self._find_visible_message(target, previous.message_id, actor_user_id)
+                except ServiceError as error:
+                    if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                        raise
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
+                if (message.get("deleted") or message.get("sender_user_id") != actor_user_id
+                        or message.get("send_request_id") != request_id):
+                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+                return self._forward_delivery(target_conversation_id, message), True
+            source_conversation = self._require_participant(source_conversation_id, actor_user_id)
+            source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
+            if source.get("deleted"):
+                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            if call_message_payload(source.get("call_action")) is not None:
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
+            text = str(source.get("text", ""))
+            if not text.strip() and not source.get("attachment_id"):
+                raise ServiceError(ErrorCode.EMPTY_MESSAGE)
+            attribution = {} if drop_author else self._forward_attribution(
+                source, source_conversation_id, source_message_id, actor_user_id,
+            )
+            remove_caption = drop_media_captions and bool(source.get("attachment_id"))
+            message = {
+                "message_id": self._allocate_message_id(target),
+                "sender_user_id": actor_user_id,
+                "text": "" if remove_caption else text,
+                "created_at_ms": self._now_ms(),
+                **attribution,
+            }
+            if source.get("attachment_id"):
+                message["attachment_id"] = str(source["attachment_id"])
+                if source.get("document_media"):
+                    message["document_media"] = source["document_media"]
+            if source.get("contact_card"):
+                message["contact_card"] = dict(source["contact_card"])
+            if source.get("formatting") and not remove_caption:
+                message["formatting"] = source["formatting"]
+            if target.effective_peer_kind == "user" and target.participant_user_ids == [actor_user_id]:
+                # Private grouping describes the immediate Saved source, not public attribution.
+                origin_fields = ("saved_source_conversation_id", "saved_source_message_id")
+                if source_conversation is not target:
+                    message["saved_source_conversation_id"] = source_conversation_id
+                    message["saved_source_message_id"] = source_message_id
+                elif all(isinstance(source.get(name), str) and source[name] for name in origin_fields):
+                    message.update((name, source[name]) for name in origin_fields)
+            receipt = None
+            if request_id:
+                message["send_request_id"] = request_id
+                receipt = MessageSendReceipt(
+                    actor_user_id, request_id, target_conversation_id, message["message_id"], fingerprint,
+                )
+            self._commit_new_messages(
+                target, [message], int(message["created_at_ms"]),
+                forward_source=(source_conversation_id, source_message_id), send_receipt=receipt,
+            )
+            return self._forward_delivery(target_conversation_id, message), False
+
+    def _forward_delivery(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
-            conversation_id=target_conversation_id,
+            conversation_id=conversation_id,
             message_id=message["message_id"],
-            sender_user_id=actor_user_id,
-            text=text,
+            sender_user_id=message["sender_user_id"],
+            text=message["text"],
             created_at_ms=int(message["created_at_ms"]),
             attachment_id=str(message.get("attachment_id", "")),
             filename=filename,
@@ -3638,7 +3723,10 @@ class ChatService:
             contact_card=self._contact_card(message),
             formatting=message.get("formatting"),
             document_media=message.get("document_media"),
-            **attribution,
+            **{name: str(message[name]) for name in (
+                "forwarded_from_conversation_id", "forwarded_from_message_id",
+                "forwarded_from_sender_user_id", "forwarded_from_name",
+            ) if message.get(name)},
         )
 
     def _forward_attribution(self, source: dict, conversation: str, message: str, actor: str) -> dict:
