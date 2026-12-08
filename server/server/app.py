@@ -11,6 +11,7 @@ from threading import Condition, RLock
 from typing import Any, Callable
 
 from .message_sends import validate_send_request_id
+from .poll_records import poll_message_references
 from .protocol import (
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
@@ -4872,7 +4873,8 @@ class ServerApplication:
             )
 
     def _poll_update_payload(self, conversation: str, message: dict, viewer: str, created: bool) -> PollUpdatedPayload:
-        poll = self.polls_service.wire_descriptor(message, viewer)
+        poll = self.polls_service.wire_descriptor(
+            message, viewer, creator_user_id=self.polls_service.creator_user_id(message))
         assert poll is not None
         update = PollUpdatedPayload(conversation, message["message_id"], poll, message["sender_user_id"],
                                     message["text"], message["created_at_ms"], created)
@@ -4885,10 +4887,24 @@ class ServerApplication:
         return update
 
     def _push_poll_update(self, update: PollUpdatedPayload, origin: str, actor: str) -> None:
-        self._fanout_to_conversation(
-            conversation_id=update.conversation_id, origin_session_id=origin, actor_user_id=actor,
-            message_type=MessageType.POLL_UPDATED, payload=update, correlation_id=f"push_poll_{update.message_id}",
-        )
+        with self.chat_service.message_mutation():
+            conversation = self.state.conversations.get(update.conversation_id)
+            message = next((item for item in conversation.messages
+                            if item["message_id"] == update.message_id), None) if conversation else None
+            if message is None or message.get("deleted"):
+                return
+            references = ([(conversation, message)] if update.created else
+                          poll_message_references(self.state.conversations.values(), message))
+            for peer, item in references:
+                projected = self._poll_update_payload(peer.conversation_id, item, actor, update.created)
+                is_origin_copy = (peer.conversation_id, item["message_id"]) == (
+                    update.conversation_id, update.message_id)
+                self._fanout_to_conversation(
+                    conversation_id=peer.conversation_id,
+                    origin_session_id=origin if is_origin_copy else "", actor_user_id=actor,
+                    message_type=MessageType.POLL_UPDATED, payload=projected,
+                    correlation_id=f"push_poll_{item['message_id']}",
+                )
 
     def expire_polls(self) -> None:
         for conversation, message in self.polls_service.expire_due():
@@ -4987,14 +5003,14 @@ class ServerApplication:
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)
                 self._apply_conversation_preferences(user_id, user_payload)
-            elif isinstance(payload, PollUpdatedPayload) and user_id != actor_user_id:
-                poll = payload.poll
-                user_payload = replace(payload, poll=replace(poll, my_choices=None,
-                    correct_options=poll.correct_options if poll.closed else [],
-                    explanation=poll.explanation if poll.closed else "",
-                    explanation_photo_id=poll.explanation_photo_id if poll.closed else "",
-                    option_order=self.polls_service.option_order(payload.message_id, user_id, len(poll.options))
-                    if poll.shuffle_options and user_id != payload.sender_user_id else None))
+            elif isinstance(payload, (PollUpdatedPayload, MessageDeliverPayload)) and payload.poll is not None:
+                try:
+                    message = self.polls_service.get(conversation_id, payload.message_id, user_id)
+                except ServiceError:
+                    continue
+                poll = self.polls_service.wire_descriptor(
+                    message, user_id, creator_user_id=self.polls_service.creator_user_id(message))
+                user_payload = replace(payload, poll=poll)
             preferences_state = None
             if message_type == MessageType.CONVERSATION_PREFERENCES_CHANGED:
                 preferences_state = preference_snapshot(self.state, user_id, conversation_id)

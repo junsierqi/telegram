@@ -17,7 +17,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
-from ..poll_records import poll_record_for_message
+from ..poll_records import poll_message_references, poll_record_for_message
 from ..protocol import (
     AttachmentFetchResponsePayload,
     AttachmentFetchChunkResponsePayload,
@@ -1305,19 +1305,33 @@ class ChatService:
                         or not any(item is message for item in conversation.messages)
                         or message.get("deleted")):
                     raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
-                sequence, changes = conversation.change_seq, list(conversation.changes)
-                previous_activity = message.get(ACTIVITY_KEY)
-                self._record_change(conversation, kind="poll_updated", message_id=message["message_id"])
-                if voter_user_id:
-                    record_poll_vote(message, voter_user_id, previous_choices, conversation.change_seq, self.notification_activity.now_ms())
+                references = poll_message_references(self._state.conversations.values(), message)
+                snapshots = {
+                    peer.conversation_id: (peer, peer.change_seq, list(peer.changes))
+                    for peer, _item in references
+                }
+                record = poll_record_for_message(message, self._state.poll_records)
+                creator = record.creator_user_id if record is not None else message["sender_user_id"]
+                activity_reference = next(((peer, item) for peer, item in references
+                                           if item["sender_user_id"] == creator), None)
+                activity_message = activity_reference[1] if activity_reference is not None else None
+                previous_activity = activity_message.get(ACTIVITY_KEY) if activity_message is not None else None
+                for peer, item in references:
+                    self._record_change(peer, kind="poll_updated", message_id=item["message_id"])
+                if voter_user_id and activity_reference is not None:
+                    activity_peer, activity_message = activity_reference
+                    record_poll_vote(activity_message, voter_user_id, previous_choices,
+                                     activity_peer.change_seq, self.notification_activity.now_ms())
                 try:
                     self._state.save_runtime_state()
                 except Exception:
-                    conversation.change_seq, conversation.changes = sequence, changes
-                    if previous_activity is None:
-                        message.pop(ACTIVITY_KEY, None)
-                    else:
-                        message[ACTIVITY_KEY] = previous_activity
+                    for peer, sequence, changes in snapshots.values():
+                        peer.change_seq, peer.changes = sequence, changes
+                    if activity_message is not None:
+                        if previous_activity is None:
+                            activity_message.pop(ACTIVITY_KEY, None)
+                        else:
+                            activity_message[ACTIVITY_KEY] = previous_activity
                     if voter_user_id:
                         poll = message["poll"]
                         if previous_choices is None:
@@ -1326,9 +1340,11 @@ class ChatService:
                             poll["votes"][voter_user_id] = previous_choices
                         poll["revision"] -= 1
                     raise
-            if voter_user_id and message.get(ACTIVITY_KEY) is not previous_activity:
+            if (voter_user_id and activity_reference is not None
+                    and activity_message.get(ACTIVITY_KEY) is not previous_activity):
                 return self.notification_activity_updates(
-                    conversation.conversation_id, message["message_id"], voter_user_id, "poll_vote")
+                    activity_reference[0].conversation_id, activity_message["message_id"],
+                    voter_user_id, "poll_vote")
             return "", []
 
     @staticmethod
@@ -2140,7 +2156,9 @@ class ChatService:
                        and entry["message_id"] not in hidden
                        and (not entry.get("scheduled") or entry.get("sender_user_id") == requester_user_id)
                        and (attachment_id != entry.get("poll", {}).get("explanation_photo_id")
-                            or PollsService.reveals_feedback(entry, requester_user_id))
+                            or PollsService.reveals_feedback(entry, requester_user_id,
+                                creator_user_id=(self._state.poll_records[entry["poll_id"]].creator_user_id
+                                    if entry.get("poll_id") in self._state.poll_records else entry["sender_user_id"])))
                        for entry in peer.messages)
 
         if not (conversation and allows(conversation)) and not any(
@@ -3648,7 +3666,7 @@ class ChatService:
         fingerprint = forward_intent_fingerprint(
             source_conversation_id, source_message_id, target_conversation_id, drop_author, drop_media_captions,
         )
-        with self._membership_lock, self._delivery_lock:
+        with self.message_mutation():
             key = (actor_user_id, request_id)
             previous = self._state.message_send_receipts.get(key) if request_id else None
             target = (self._require_participant(target_conversation_id, actor_user_id) if previous
@@ -3675,13 +3693,19 @@ class ChatService:
             if source.get("checklist") and target.effective_peer_kind == "channel":
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
                                    "Checklists cannot be forwarded to a channel.")
+            poll_record = poll_record_for_message(source, self._state.poll_records)
+            if (poll_record is not None and poll_record.data.get("public_votes")
+                    and target.effective_peer_kind == "channel"):
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                                   "Public-vote polls cannot be forwarded to a channel.")
             text = str(source.get("text", ""))
             if not text.strip() and not source.get("attachment_id"):
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
             attribution = {} if drop_author else self._forward_attribution(
                 source, source_conversation_id, source_message_id, actor_user_id,
             )
-            remove_caption = drop_media_captions and bool(source.get("attachment_id"))
+            remove_caption = (drop_media_captions and bool(source.get("attachment_id"))
+                              and poll_record is None)
             message = {
                 "message_id": self._allocate_message_id(target),
                 "sender_user_id": actor_user_id,
@@ -3693,6 +3717,9 @@ class ChatService:
                 message["attachment_id"] = str(source["attachment_id"])
                 if source.get("document_media"):
                     message["document_media"] = source["document_media"]
+            if poll_record is not None:
+                message["poll_id"] = poll_record.poll_id
+                message["poll"] = poll_record.data
             if source.get("checklist"):
                 checklist = deepcopy(source["checklist"])
                 checklist["revision"] = 1
@@ -3734,6 +3761,7 @@ class ChatService:
             mime_type=mime_type,
             size_bytes=size_bytes,
             contact_card=self._contact_card(message),
+            poll=self._poll_descriptor(message, message["sender_user_id"]),
             checklist=self._checklist_descriptor(message),
             formatting=message.get("formatting"),
             document_media=message.get("document_media"),
@@ -4580,8 +4608,9 @@ class ChatService:
         return ",".join(parts)
 
     def _poll_descriptor(self, message: dict, viewer: str):
-        poll_record_for_message(message, self._state.poll_records)
-        return PollsService.wire_descriptor(message, viewer)
+        record = poll_record_for_message(message, self._state.poll_records)
+        creator = record.creator_user_id if record is not None else message["sender_user_id"]
+        return PollsService.wire_descriptor(message, viewer, creator_user_id=creator)
 
     def _messages_after(
         self, conversation: ConversationRecord, cursor_message_id: str, viewer_user_id: str = ""

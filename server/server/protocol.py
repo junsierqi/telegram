@@ -2208,6 +2208,7 @@ class MessageDeliverPayload:
     document_media: dict[str, Any] | None = None
     call_action: CallMessagePayload | None = None
     schedule_repeat_period: int = 0
+    poll: "PollDescriptor | None" = None
 
 
 @dataclass(slots=True)

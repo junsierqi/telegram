@@ -30,11 +30,11 @@ import heapq
 import threading
 import time
 import uuid
-from copy import deepcopy
 from contextlib import AbstractContextManager
+from copy import deepcopy
 from typing import Callable
 
-from ..poll_records import poll_record_for_message
+from ..poll_records import poll_message_references, poll_record_for_message
 from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, PollVotersRequestPayload, ServiceError
 from ..state import ConversationRecord, InMemoryState
 
@@ -60,10 +60,9 @@ class PollsService:
         self._commit_vote = commit_vote
         self._lock = threading.Lock()
         self._deadlines = [
-            (message["poll"]["close_at_ms"], conversation.conversation_id, message["message_id"])
-            for conversation in self._state.conversations.values() for message in conversation.messages
-            if isinstance(message.get("poll"), dict) and message["poll"].get("close_at_ms")
-            and not message["poll"].get("closed") and not message.get("deleted")
+            (record.data["close_at_ms"], record.poll_id)
+            for record in self._state.poll_records.values()
+            if record.data.get("close_at_ms") and not record.data.get("closed")
         ]
         heapq.heapify(self._deadlines)
 
@@ -145,7 +144,7 @@ class PollsService:
                     conv.messages.remove(record)
                     raise
             if deadline := configuration.get("close_at_ms"):
-                heapq.heappush(self._deadlines, (deadline, conversation_id, message_id))
+                heapq.heappush(self._deadlines, (deadline, record["poll_id"]))
         return record
 
     @staticmethod
@@ -300,7 +299,7 @@ class PollsService:
     ) -> dict:
         with self._mutation_guard(), self._lock:
             msg, conversation = self._lookup_poll(conversation_id, message_id, actor_user_id)
-            if msg["sender_user_id"] != actor_user_id:
+            if self.creator_user_id(msg) != actor_user_id:
                 raise ServiceError(ErrorCode.POLL_CLOSE_DENIED)
             self._close_locked(conversation, msg)
             return deepcopy(msg)
@@ -329,18 +328,19 @@ class PollsService:
         now = int(self._clock() * 1000)
         with self._mutation_guard(), self._lock:
             while self._deadlines and self._deadlines[0][0] <= now:
-                due, conversation_id, message_id = heapq.heappop(self._deadlines)
-                conversation = self._state.conversations.get(conversation_id)
-                if conversation is None:
+                due, identifier = heapq.heappop(self._deadlines)
+                record = self._state.poll_records.get(identifier)
+                references = poll_message_references(
+                    self._state.conversations.values(), {"poll_id": identifier})
+                if record is None or record.data.get("closed") or not references:
                     continue
-                message = next((item for item in conversation.messages if item["message_id"] == message_id), None)
-                poll = message.get("poll") if message is not None else None
-                if not isinstance(poll, dict) or poll.get("closed") or message.get("deleted"):
-                    continue
+                conversation, message = references[0]
+                poll_record_for_message(message, self._state.poll_records)
+                conversation_id = conversation.conversation_id
                 try:
                     self._close_locked(conversation, message)
                 except ServiceError:
-                    retry.append((due, conversation_id, message_id))
+                    retry.append((due, identifier))
                     continue
                 expired.append((conversation_id, deepcopy(message)))
             for entry in retry:
@@ -373,9 +373,15 @@ class PollsService:
                 return m, conv
         raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
 
+    def creator_user_id(self, message: dict) -> str:
+        record = poll_record_for_message(message, self._state.poll_records)
+        return record.creator_user_id if record is not None else message["sender_user_id"]
+
     @staticmethod
-    def wire_descriptor(message: dict, viewer: str = "") -> PollDescriptor | None:
-        raw = PollsService.descriptor_from_message(message, viewer)
+    def wire_descriptor(
+        message: dict, viewer: str = "", *, creator_user_id: str | None = None,
+    ) -> PollDescriptor | None:
+        raw = PollsService.descriptor_from_message(message, viewer, creator_user_id=creator_user_id)
         if raw is None:
             return None
         options = [PollOptionDescriptor(**option) for option in raw.pop("options")]
@@ -389,12 +395,15 @@ class PollsService:
         return sorted(range(option_count), key=lambda index: hashlib.sha256(seed + bytes([index])).digest())
 
     @staticmethod
-    def reveals_feedback(message: dict, viewer: str) -> bool:
+    def reveals_feedback(message: dict, viewer: str, *, creator_user_id: str | None = None) -> bool:
         poll = message["poll"]
-        return poll["closed"] or bool(viewer and (viewer in poll.get("votes", {}) or viewer == message["sender_user_id"]))
+        creator = message["sender_user_id"] if creator_user_id is None else creator_user_id
+        return poll["closed"] or bool(viewer and (viewer in poll.get("votes", {}) or viewer == creator))
 
     @staticmethod
-    def descriptor_from_message(message: dict, viewer: str = "") -> dict | None:
+    def descriptor_from_message(
+        message: dict, viewer: str = "", *, creator_user_id: str | None = None,
+    ) -> dict | None:
         """Build the wire-shape PollDescriptor (as a dict) for clients.
         Returns None for non-poll messages so MessageDescriptor can leave
         the field as None."""
@@ -405,7 +414,8 @@ class PollsService:
         available = not poll.get("hide_results", False) or poll["closed"]
         correct = poll.get("correct_options", [])
         shuffle_options = bool(poll.get("shuffle_options", False))
-        reveal_quiz = PollsService.reveals_feedback(message, viewer)
+        creator = message["sender_user_id"] if creator_user_id is None else creator_user_id
+        reveal_quiz = PollsService.reveals_feedback(message, viewer, creator_user_id=creator)
         tallies = [0] * len(poll.get("options", []))
         photos = poll.get("option_photo_ids", ())
         for picks in votes.values() if available else ():
@@ -433,8 +443,8 @@ class PollsService:
             "public_votes": bool(poll.get("public_votes", False)),
             "open_answers": bool(poll.get("open_answers", False)),
             "shuffle_options": shuffle_options,
-            "option_order": PollsService.option_order(message["message_id"], viewer, len(tallies))
-            if shuffle_options and viewer != message["sender_user_id"] else None,
+            "option_order": PollsService.option_order(message.get("poll_id", message["message_id"]), viewer, len(tallies))
+            if shuffle_options and viewer != creator else None,
             "option_photo_ids": [photos[i] if i < len(photos) else "" for i in range(len(tallies))]
             if photos else None,
         }

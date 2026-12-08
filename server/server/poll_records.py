@@ -146,3 +146,16 @@ def prune_poll_records(
     for identifier in list(records):
         if identifier not in referenced:
             records.pop(identifier)
+
+
+def poll_message_references(
+    conversations: Iterable[ConversationRecord], message: dict[str, Any],
+) -> list[tuple[ConversationRecord, dict[str, Any]]]:
+    """Return active local copies; callers hold the message mutation guard."""
+    identifier = message.get("poll_id")
+    return [
+        (conversation, item)
+        for conversation in conversations for item in conversation.messages
+        if not item.get("deleted") and not item.get("scheduled")
+        and ((identifier is not None and item.get("poll_id") == identifier) or item is message)
+    ]
