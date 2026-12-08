@@ -15938,6 +15938,65 @@ private:
         return result;
     }
 
+    struct ForwardMessageSource {
+        desktop_ui::DesktopConversation conversation;
+        std::weak_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        std::string scope;
+        quint64 generation = 0;
+        std::function<bool()> chooser_valid;
+    };
+
+    std::optional<desktop_ui::DesktopConversation> forward_source_rows(
+            const QString& conversation, const std::shared_ptr<const ForwardMessageSource>& captured = {}) const {
+        if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                || qstr(captured->conversation.conversation_id) != conversation)) {
+            return std::nullopt;
+        }
+        const auto peers = store_.conversations();
+        const auto found = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+            return qstr(peer.conversation_id) == conversation;
+        });
+        if (found == peers.end()) {
+            return std::nullopt;
+        }
+        auto result = *found;
+        if (captured) {
+            for (const auto& message : captured->conversation.messages) {
+                if (std::none_of(result.messages.begin(), result.messages.end(), [&](const auto& current) {
+                        return current.message_id == message.message_id;
+                    })) {
+                    result.messages.push_back(message);
+                }
+            }
+        }
+        return result;
+    }
+
+    void forward_saved_group_messages(const QStringList& targets, bool selected) {
+        const auto owner = saved_groups_context();
+        const auto group = saved_groups_->selected_group_id();
+        if (!saved_group_action_valid(owner, group, targets, selected)) {
+            return;
+        }
+        auto source = std::make_shared<ForwardMessageSource>();
+        source->conversation = *saved_group_history_->message_store().selected_conversation();
+        std::erase_if(source->conversation.messages, [&](const auto& message) {
+            return !targets.contains(qstr(message.message_id));
+        });
+        source->provider = client_;
+        source->actor = store_.current_user_id();
+        source->scope = store_.account_scope();
+        source->generation = session_generation_;
+        const QPointer guard(this);
+        source->chooser_valid = [guard, owner, group, targets, selected] {
+            return guard && guard->saved_group_action_valid(owner, group, targets, selected);
+        };
+        const auto conversation = qstr(source->conversation.conversation_id);
+        forward_messages(targets, conversation, 0, 0, std::move(source));
+    }
+
     struct MessageDeletionSource {
         desktop_ui::DesktopConversation conversation;
         std::function<bool(bool)> valid;
@@ -15981,7 +16040,7 @@ private:
         const auto owner = saved_groups_context();
         const auto group = saved_groups_->selected_group_id();
         const bool valid = saved_group_action_valid(owner, group, selected, true);
-        bar->setCount(selected.size(), valid, ordinary_delete_inflight_, false, false);
+        bar->setCount(selected.size(), valid, ordinary_delete_inflight_ || forward_inflight_, false, valid);
         saved_group_history_->show_selection_header(!selected.isEmpty() && saved_groups_->is_open());
     }
 
@@ -16061,6 +16120,13 @@ private:
                 delete_saved_group_messages(targets, selection);
             }
         });
+        auto* forward = add_peer_menu_action(&menu, selection ? "Forward Selected" : "Forward", "forward", [this, valid, targets, selection] {
+            if (valid()) {
+                forward_saved_group_messages(targets, selection);
+            }
+        });
+        forward->setObjectName("savedGroupForwardAction");
+        forward->setEnabled(!forward_inflight_);
         remove->setObjectName("savedGroupDeleteAction");
         remove->setEnabled(!ordinary_delete_inflight_);
         if (!selection) {
@@ -16086,6 +16152,9 @@ private:
         saved_group_history_->set_selection_header(selection);
         connect(selection->cancel, &QAbstractButton::clicked, saved_group_history_, [this] {
             saved_group_history_->messages()->clearMessageSelection();
+        });
+        connect(selection->sendNow, &QAbstractButton::clicked, saved_group_history_, [this] {
+            forward_saved_group_messages(saved_group_history_->messages()->selectedMessageIds(), true);
         });
         connect(selection->remove, &QAbstractButton::clicked, saved_group_history_, [this] {
             delete_saved_group_messages(saved_group_history_->messages()->selectedMessageIds(), true);
@@ -57653,7 +57722,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich; std::shared_ptr<const ForwardMessageSource> forward_rows;
     };
     static NativeRichTextState composer_snapshot_state(const ComposerSnapshot& snapshot) {
         if(snapshot.rich.text==snapshot.text) return snapshot.rich;
@@ -57826,7 +57895,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     ComposerSnapshot composer_snapshot() const {
         const auto cursor=composer_->textCursor();
-        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_,composer_->richState()};
+        return {composer_->text(),composer_reply_target_id_,composer_reply_mode_,cursor.position(),cursor.anchor(),composer_forward_source_,composer_forward_token_,composer_forward_targets_,composer_forward_options_,composer_->richState(),composer_forward_rows_};
     }
 
     bool composer_target_loaded(const ComposerSnapshot& snapshot) const {
@@ -57841,7 +57910,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         composer_before_edit_.reset(); hide_composer_reply_bar(); composer_->setRichState(composer_snapshot_state(snapshot));
         auto cursor=composer_->textCursor(); const int maximum=std::max(0,composer_->document()->characterCount()-1);
         cursor.setPosition(std::clamp(snapshot.anchor,0,maximum)); cursor.setPosition(std::clamp(snapshot.position,0,maximum),QTextCursor::KeepAnchor); composer_->setTextCursor(cursor);
-        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options;
+        composer_forward_source_=snapshot.forward_source; composer_forward_token_=snapshot.forward_token; composer_forward_targets_=snapshot.forward_targets; composer_forward_options_=snapshot.forward_options; composer_forward_rows_=snapshot.forward_rows;
         if(snapshot.mode=="Forward" && !snapshot.forward_source.isEmpty()) show_composer_reply_bar(snapshot.target,snapshot.mode);
         else if(composer_target_loaded(snapshot)) show_composer_reply_bar(snapshot.target,snapshot.mode);
     }
@@ -58278,7 +58347,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QString preview=QStringLiteral("Message unavailable"); QPixmap thumbnail;
         if(composer_reply_mode_=="Forward") {
             title="Forwarded message";
-            for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_) {
+            const auto source = forward_source_rows(composer_forward_source_, composer_forward_rows_);
+            const auto peers = source ? std::vector<desktop_ui::DesktopConversation>{*source}
+                                      : std::vector<desktop_ui::DesktopConversation>{};
+            for(const auto& peer:peers) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_) {
                 const auto author=message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id;
                 title=sender_names_.value(qstr(author),author==store_.current_user_id() ? display_name_->text() : peer_display_title(peer));
                 preview=message.deleted ? "Deleted message" : !message.text.empty() ? qstr(message.text) : !message.filename.empty() ? qstr(message.filename) : "Message";
@@ -58288,7 +58360,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if(composer_forward_targets_.size()>1) {
                 QStringList names; QSet<QString> senders;
-                for(const auto& id:composer_forward_targets_) for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==id) {
+                for(const auto& id:composer_forward_targets_) for(const auto& peer:peers) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==id) {
                     const auto sender=qstr(message.forwarded_from_sender_user_id.empty() ? message.sender_user_id : message.forwarded_from_sender_user_id); if(senders.contains(sender)) continue; senders.insert(sender); names.push_back(sender_names_.value(sender,sender==qstr(store_.current_user_id()) ? display_name_->text() : peer_display_title(peer)));
                 }
                 if(names.size()==2) title=names[0]+" and "+names[1]; else if(names.size()>2) title=names[0]+" and "+QString::number(names.size()-1)+" others"; else if(!names.isEmpty()) title=names.front();
@@ -58296,7 +58368,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             if(composer_forward_options_>0) title="Sender names removed";
             if(composer_forward_options_==2 && composer_forward_targets_.size()<=1) {
-                for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_ && !message.attachment_id.empty()) preview=client_presentation::message_media_summary(message,true).value_or(message.inline_mime().rfind("image/",0)==0 ? "Photo" : !message.filename.empty() ? qstr(message.filename) : "Attachment");
+                for(const auto& peer:peers) if(qstr(peer.conversation_id)==composer_forward_source_) for(const auto& message:peer.messages) if(qstr(message.message_id)==composer_reply_target_id_ && !message.attachment_id.empty()) preview=client_presentation::message_media_summary(message,true).value_or(message.inline_mime().rfind("image/",0)==0 ? "Photo" : !message.filename.empty() ? qstr(message.filename) : "Attachment");
             }
             preview.replace('\n',' '); composer_reply_preview_->setPreview("Forward",title,preview,thumbnail); return;
         }
@@ -58317,7 +58389,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void show_composer_reply_bar(const QString& message_id, const QString& mode) {
         if (!composer_reply_bar_ || !composer_reply_preview_) return;
         if(!composer_restoring_ && mode=="Edit" && composer_reply_mode_!="Edit") composer_before_edit_=composer_snapshot();
-        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; }
+        if(mode!="Forward") { composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset(); }
         composer_reply_target_id_=message_id; composer_reply_mode_=mode; message_action_id_->setText(message_id);
         refresh_composer_reply_preview(); composer_reply_bar_->setVisible(true); refresh_composer_status();
         if (mode == "Reply") queue_server_draft();
@@ -58328,7 +58400,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         composer_before_edit_.reset();
         composer_reply_target_id_.clear();
         composer_reply_mode_.clear();
-        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0;
+        composer_forward_source_.clear(); composer_forward_token_=0; composer_forward_targets_.clear(); composer_forward_options_=0; composer_forward_rows_.reset();
         if (composer_reply_bar_ != nullptr) composer_reply_bar_->setVisible(false);
         if(before_edit) apply_composer_snapshot(*before_edit);
         refresh_composer_status();
@@ -59887,15 +59959,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         forward_messages({id});
     }
 
-    void forward_messages(QStringList ids, QString sourcePeer={}, int options=0, quint64 movingToken=0) {
+    void forward_messages(QStringList ids, QString sourcePeer={}, int options=0, quint64 movingToken=0,
+                          std::shared_ptr<const ForwardMessageSource> captured = {}) {
         ids.removeDuplicates();
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),origin=store_.selected_conversation_id();
         const auto source=sourcePeer.isEmpty() ? origin : str(sourcePeer);
-        const auto valid=[this,owner,generation,user,source,origin,ids,movingToken] {
+        if (movingToken && !captured) {
+            captured = composer_forward_rows_;
+        }
+        const auto valid=[this,owner,generation,user,source,origin,ids,movingToken,captured] {
             if(!owner || preview_content_sharing_disabled(source) || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
             if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
-            const auto peers=store_.conversations(); const auto current=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return peer.conversation_id==source; });
-            return current!=peers.end() && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+            if (captured && !movingToken && (!captured->chooser_valid || !captured->chooser_valid())) {
+                return false;
+            }
+            const auto current = forward_source_rows(qstr(source), captured);
+            return current && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
         if(!valid()) return; const auto id=ids.front();
         auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
@@ -59914,24 +59993,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* actions=new QHBoxLayout(); actions->setContentsMargins(6,10,10,10); actions->addStretch(); auto* cancel=new NativeBoxButton("Cancel"); cancel->setProperty("nativeCallFooter",true); cancel->setAutoDefault(false); cancel->setFixedHeight(34); actions->addWidget(cancel); root->addLayout(actions);
         connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         connect(search,&QLineEdit::textChanged,list,[list](const QString& text) { int count=0; for(int i=0;i<list->count();++i) { auto* row=list->item(i); const bool match=row->text().contains(text.trimmed(),Qt::CaseInsensitive); row->setHidden(!match); count+=match; } list->setStatus(count ? QString() : QString("No chats found")); });
-        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin](QListWidgetItem* row) {
+        const auto choose=[this,page=QPointer<QDialog>(dialog),owner,generation,user,source,id,ids,valid,options,movingToken,origin,captured](QListWidgetItem* row) {
             if(!page || !page->isVisible() || !row || !valid()) return;
             const auto destination=str(row->data(Qt::UserRole).toString());
             const auto peers=store_.conversations(); if(std::none_of(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; })) return;
             const auto target=std::find_if(peers.begin(),peers.end(),[&](const auto& p) { return p.conversation_id==destination; });
             if(is_saved_messages_peer(*target) && destination!=source && options==0) {
                 if(forward_inflight_) return;
-                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=movingToken ? movingToken : ++forward_token_sequence_; draft.forward_targets=ids;
+                ComposerSnapshot draft; draft.mode="Forward"; draft.target=id; draft.forward_source=qstr(source); draft.forward_token=movingToken ? movingToken : ++forward_token_sequence_; draft.forward_targets=ids; draft.forward_rows=captured;
                 page->accept(); submit_forward_draft(destination,draft,movingToken ? origin : std::string()); return;
             }
             const auto details=desktop_ui::preview_peer_details(*owner,destination);
             if(details.can_send.has_value() && !*details.can_send) { show_native_toast("You can't send messages to this chat.",page); return; }
+            if (captured && saved_group_history_ && saved_group_history_->messages()->selectedMessageIds() == ids) {
+                saved_group_history_->messages()->clearMessageSelection();
+            }
             if(messages_->selectedMessageIds()==ids) messages_->clearMessageSelection();
             if(movingToken) hide_composer_reply_bar();
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
             // Leave an active edit before staging a forward, restoring its previous text.
             if(composer_reply_mode_=="Edit") hide_composer_reply_bar();
-            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; composer_forward_options_=options; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
+            composer_forward_source_=qstr(source); composer_forward_token_=++forward_token_sequence_; composer_forward_targets_=ids; composer_forward_options_=options; composer_forward_rows_=captured; show_composer_reply_bar(id,"Forward"); composer_->setFocus();
         };
         connect(list,&QListWidget::itemClicked,dialog,choose);
         connect(list,&QListWidget::itemActivated,dialog,choose);
@@ -59949,13 +60031,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || store_.selected_conversation_id()!=destination || scheduled_history_active() || forward_inflight_
                 || composer_reply_mode_!="Forward" || composer_forward_token_!=submitted.forward_token
                 || composer_forward_source_!=submitted.forward_source || composer_forward_targets_!=submitted.forward_targets) return false;
-            const auto peers=store_.conversations(); const auto source=std::find_if(peers.begin(),peers.end(),[&](const auto& peer) { return qstr(peer.conversation_id)==submitted.forward_source; });
-            return source!=peers.end() && std::all_of(submitted.forward_targets.begin(),submitted.forward_targets.end(),[&](const auto& id) { return std::any_of(source->messages.begin(),source->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+            const auto source = forward_source_rows(submitted.forward_source, submitted.forward_rows);
+            return source && std::all_of(submitted.forward_targets.begin(),submitted.forward_targets.end(),[&](const auto& id) { return std::any_of(source->messages.begin(),source->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
         std::vector<desktop_ui::DesktopMessage> items;
         // Copy immutable source rows, never hold store iterators across a dialog.
-        for(const auto& peer:store_.conversations()) if(qstr(peer.conversation_id)==submitted.forward_source)
-            for(const auto& id:submitted.forward_targets) for(const auto& message:peer.messages)
+        const auto source = forward_source_rows(submitted.forward_source, submitted.forward_rows);
+        if (!source) {
+            return;
+        }
+        for(const auto& id:submitted.forward_targets) for(const auto& message:source->messages)
                 if(qstr(message.message_id)==id && !message.deleted) items.push_back(message);
         if(items.empty() || items.size()!=size_t(submitted.forward_targets.size())) return;
         QSet<QString> senders; int captions=0;
@@ -60007,7 +60092,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         QObject::connect(cancel,&QPushButton::clicked,dialog,&QDialog::reject);
         QObject::connect(save,&QPushButton::clicked,dialog,[this,valid,draft,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } composer_forward_options_=*draft; refresh_composer_reply_preview(); page->accept(); });
         QObject::connect(remove,&QPushButton::clicked,dialog,[this,valid,page=QPointer<QDialog>(dialog)] { if(!page) return; if(valid()) hide_composer_reply_bar(); page->accept(); });
-        QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token); });
+        QObject::connect(recipient,&QPushButton::clicked,dialog,[this,valid,draft,submitted,page=QPointer<QDialog>(dialog)] { if(!page) return; if(!valid()) { page->reject(); return; } const auto options=*draft; page->accept(); forward_messages(submitted.forward_targets,submitted.forward_source,options,submitted.forward_token,submitted.forward_rows); });
         refresh(); present_dialog(dialog); refresh_calls_dialog_palette(dialog);
     }
 
@@ -60054,7 +60139,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const auto ids=draft.forward_targets.isEmpty() ? QStringList{draft.target} : draft.forward_targets;
                     if(draft.mode!="Forward" || draft.forward_token!=submitted.forward_token || draft.forward_source!=submitted.forward_source || ids!=targets) return false;
                     if(hasComment && comment.ok && composer_snapshot_state(draft)==composer_snapshot_state(submitted)) {draft.text.clear();draft.rich={};}
-                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; draft.forward_options=0; }
+                    if(remaining.isEmpty()) { draft.mode.clear(); draft.target.clear(); draft.forward_source.clear(); draft.forward_targets.clear(); draft.forward_token=0; draft.forward_options=0; draft.forward_rows.reset(); }
                     else { draft.forward_targets=remaining; draft.target=remaining.front(); }
                     return !acknowledged.isEmpty() || (hasComment && comment.ok);
                 };
@@ -63546,6 +63631,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool composer_restoring_=false;
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
+    std::shared_ptr<const ForwardMessageSource> composer_forward_rows_;
     QString composer_forward_source_;
     QString chat_wallpaper_signature_;
     QStringList composer_forward_targets_;

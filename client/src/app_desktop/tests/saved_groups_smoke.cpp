@@ -1,5 +1,6 @@
 #include "app_desktop/tests/saved_groups_smoke.h"
 
+#include "app_desktop/desktop_widgets.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
 
 #include <QApplication>
@@ -80,6 +81,153 @@ QPushButton* dialog_button(QDialog* page, const QString& text) {
         }
     }
     return nullptr;
+}
+
+QDialog* saved_forward_dialog(QWidget* host, const char* name) {
+    for (auto* page : host->findChildren<QDialog*>(name)) {
+        if (page->isVisible()) {
+            return page;
+        }
+    }
+    return nullptr;
+}
+
+void choose_forward_recipient(QDialog* page, const QString& destination) {
+    require(page, "Saved forwarding recipient chooser missing");
+    auto* peers = page->findChild<QListWidget*>("forwardRecipients");
+    require(peers, "Saved forwarding recipient list missing");
+    click(peers, destination);
+}
+
+void verify_saved_forward(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                          SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto destination = config["destination"].toString();
+    const auto own = config["conversation_id"].toString();
+    const auto deleted = config["deleted_target"].toString();
+    QStringList targets;
+    for (const auto& value : config["targets"].toArray()) {
+        targets.push_back(value.toString());
+    }
+    require(targets.size() == 2 && !deleted.isEmpty(), "Saved forwarding input missing");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    auto* cancel = preview ? preview->findChild<QAbstractButton*>("composerReplyCancel") : nullptr;
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    require(ordinary && composer && preview && cancel && send, "Saved forwarding composer controls missing");
+    const auto open = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (!actions.controller->history().conversation.next_before_message_id.empty()) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+        wait([&] { return history->isVisible(); });
+    };
+    open();
+    const auto cursors = actions.sync_cursors();
+    for (int row = 0; row < ordinary->model()->rowCount(); ++row) {
+        require(!targets.contains(ordinary->messageIdAtRow(row)) && ordinary->messageIdAtRow(row) != deleted,
+                "Saved forwarding older source was loaded in ordinary history");
+    }
+    composer->setText("Saved source draft");
+    auto* bubbles = history->messages();
+    const auto select = [&](const QStringList& ids) {
+        bubbles->clearMessageSelection();
+        for (const auto& id : ids) {
+            require(bubbles->selectMessage(id, true), "Saved forwarding older source row missing");
+        }
+    };
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward, "Saved Forward selection control missing");
+    const auto start = [&](const QStringList& ids) {
+        select(ids);
+        wait([&] { return forward->isVisible() && forward->isEnabled(); });
+        forward->click();
+        auto* page = saved_forward_dialog(actions.host, "forwardRecipientModal");
+        require(page, "Saved older-source Forward did not open chooser");
+        return page;
+    };
+    QPointer<QDialog> page = start(targets);
+    auto* chooser_cancel = dialog_button(page, "Cancel");
+    require(chooser_cancel, "Saved forwarding chooser Cancel missing");
+    chooser_cancel->click();
+    require(bubbles->selectedMessageIds() == targets && composer->text() == "Saved source draft"
+            && actions.sync_cursors() == cursors, "Saved forwarding Cancel lost source selection/draft/cursors");
+    choose_forward_recipient(start(targets), destination);
+    wait([&] { return preview->isVisible() && !history->isVisible(); });
+    require(preview->accessibleDescription() == "2 forwarded messages", "Older Saved multi-forward preview unavailable");
+    composer->setText("Saved recipient comment");
+    const auto options = [&] {
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(preview, &enter);
+        auto* result = saved_forward_dialog(actions.host, "forwardOptionsModal");
+        require(result, "Older Saved forwarding options unavailable");
+        auto* list = result->findChild<QAbstractItemView*>("forwardOptionsPreview");
+        require(list && list->model()->rowCount() == 2, "Older Saved options lost captured source rows");
+        return result;
+    };
+    page = options();
+    require(capture(page, QDir(actions.evidence).filePath("saved-forward-options.png")), "Saved forwarding options frame failed");
+    page->findChild<QAbstractButton*>("forwardOptionsCancel")->click();
+    page = options();
+    auto* change = page->findChild<QAbstractButton*>("forwardOptionsRecipient");
+    require(change, "Saved forwarding Change Recipient missing");
+    change->click();
+    choose_forward_recipient(saved_forward_dialog(actions.host, "forwardRecipientModal"), own);
+    wait([&] { return preview->isVisible() && composer->text() == "Saved source draft"; });
+    require(preview->accessibleDescription() == "2 forwarded messages", "Change Recipient lost older Saved source snapshot");
+    cancel->click();
+    require(!preview->isVisible() && composer->text() == "Saved source draft", "Forward cancel discarded Saved source draft");
+    open();
+    choose_forward_recipient(start(targets), destination);
+    wait([&] { return preview->isVisible() && composer->text() == "Saved recipient comment"; });
+    require(preview->accessibleDescription() == "2 forwarded messages", "Recipient draft restoration lost older preview");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-forward-recipient.png")), "Saved recipient frame failed");
+    send->click();
+    composer->setText("Newer recipient input");
+    wait([&] { return send->isEnabled() && !preview->isVisible(); }, "Older Saved forwarding did not deliver");
+    require(composer->text() == "Newer recipient input", "Saved forwarding completion erased newer input");
+    open();
+    require(composer->text() == "Saved source draft", "Delivered forwarding lost source draft");
+    choose_forward_recipient(start({deleted}), destination);
+    wait([&] { return preview->isVisible() && preview->accessibleDescription() == config["deleted_text"].toString(); });
+    composer->clear();
+    QFile ready(QDir(actions.evidence).filePath("saved-forward-delete-ready.txt"));
+    require(ready.open(QIODevice::WriteOnly), "Saved deleted-source fixture signal failed");
+    ready.close();
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("saved-forward-delete-receipt.json")); });
+    send->click();
+    composer->setText("Kept failed forward input");
+    wait([&] { return send->isEnabled(); });
+    require(preview->isVisible() && composer->text() == "Kept failed forward input",
+            "Deleted older source forwarded or failed draft/input was lost");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-forward-deleted-source.png")), "Deleted Saved source frame failed");
+    cancel->click();
+    open();
+    page = start(targets);
+    const auto other = config["other_group_id"].toString();
+    actions.controller->select_group(other.toStdString());
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+    choose_forward_recipient(page, destination);
+    require(page && page->isVisible() && history->isVisible(), "Wrong-group Saved chooser staged a forward");
+    page->reject();
+    open();
+    page = start(targets);
+    actions.invalidate_context();
+    choose_forward_recipient(page, destination);
+    require(page && page->isVisible() && !preview->isVisible(), "Stale Saved chooser staged a foreign forward");
+    page->reject();
+    QFile proof(QDir(actions.evidence).filePath("saved-forward-verification.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved forward proof failed");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"native_multi_forward", true},
+        {"chooser_cancel", true}, {"preview_options_change_recipient", true}, {"drafts_newer_input", true},
+        {"deleted_source_rejected", true}, {"group_account_chooser_guards", true}}).toJson());
 }
 
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -459,6 +607,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
     history->findChild<QPushButton*>("savedGroupOpenSource")->click();
     require(!history->isVisible() && !actions.controller->is_open(), "Source action did not leave grouped route");
+    if (expected["forward"].isObject()) {
+        verify_saved_forward(actions, expected["forward"].toObject(), panel, history);
+    }
     if (expected["actions"].isObject()) {
         verify_saved_actions(actions, expected["actions"].toObject(), panel, history);
     }

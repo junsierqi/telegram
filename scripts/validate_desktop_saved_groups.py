@@ -44,15 +44,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions:
-        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
-                            and group["can_open_source"] and len(group["message_ids"]) > 1)
-        owned_messages = {message["message_id"]: message for message in app.state.conversations[own].messages}
-        forward_target = next(identifier for identifier in source_group["message_ids"]
-                              if not owned_messages[identifier].get("attachment_id"))
-        manifest["actions"] = {"group_id": notes["group_id"], "targets": targets,
-                               "forward_group_id": source_group["group_id"], "forward_target": forward_target,
-                               "remote_target": notes["message_ids"][2]}
+    if args.actions or args.forward:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -68,6 +60,15 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return dispatch(message, **options)
 
         app.dispatch = bounded_normal_history
+    if args.actions:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        owned_messages = {message["message_id"]: message for message in app.state.conversations[own].messages}
+        forward_target = next(identifier for identifier in source_group["message_ids"]
+                              if not owned_messages[identifier].get("attachment_id"))
+        manifest["actions"] = {"group_id": notes["group_id"], "targets": targets,
+                               "forward_group_id": source_group["group_id"], "forward_target": forward_target,
+                               "remote_target": notes["message_ids"][2]}
         delete = app.chat_service.delete_messages
 
         def observed_delete(**options):
@@ -107,6 +108,27 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 self.wfile = Stream(self.wfile)
 
         server.RequestHandlerClass = Handler
+    forward_attempts = []
+    if args.forward:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"])
+        hidden_group = next(group for group in manifest["groups"] if group["kind"] == "hidden_author")
+        own_messages = {message["message_id"]: message for message in app.state.conversations[own].messages}
+        deleted_target = notes["message_ids"][3]
+        destination = source_group["source_conversation_id"]
+        manifest["forward"] = {"group_id": notes["group_id"], "targets": targets,
+                               "conversation_id": own, "destination": destination,
+                               "other_group_id": hidden_group["group_id"],
+                               "deleted_target": deleted_target, "deleted_text": own_messages[deleted_target]["text"]}
+        old_destination_ids = {message["message_id"] for message in app.state.conversations[destination].messages}
+        forward = app.chat_service.forward_message
+
+        def observe_forward(**options):
+            if options["source_conversation_id"] == own and options["actor_user_id"] == carol.actor:
+                forward_attempts.append(dict(options))
+            return forward(**options)
+
+        app.chat_service.forward_message = observe_forward
     (evidence / "saved-groups-input.json").write_text(
         json.dumps(manifest, ensure_ascii=False), encoding="utf-8"
     )
@@ -165,6 +187,22 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 temporary = evidence / "saved-actions-remote-receipt.tmp"
                 temporary.write_text(json.dumps({"message_id": remote_target}), encoding="utf-8")
                 temporary.replace(evidence / "saved-actions-remote-receipt.json")
+            if args.forward:
+                ready = evidence / "saved-forward-delete-ready.txt"
+                while not ready.exists() and not stopped.wait(0.025):
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("Desktop did not request the real deleted forward source")
+                if stopped.is_set():
+                    return
+                with Peer(endpoint) as writer:
+                    writer.login("carol")
+                    scenario.expect(writer, MessageType.MESSAGE_DELETE_BATCH_REQUEST, {
+                        "conversation_id": own, "message_ids": [deleted_target],
+                        "for_everyone": True, "request_id": "6" * 32,
+                    }, "message_delete_batch_response")
+                temporary = evidence / "saved-forward-delete-receipt.tmp"
+                temporary.write_text(json.dumps({"message_id": deleted_target}), encoding="utf-8")
+                temporary.replace(evidence / "saved-forward-delete-receipt.json")
         except (AssertionError, OSError, ValueError) as error:
             failures.append(type(error).__name__ + ": " + str(error))
 
@@ -222,6 +260,34 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "attempts": attempts, "failed_save": True, "dropped_committed_reply": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.forward:
+        assert len(forward_attempts) == 3, forward_attempts
+        assert [row["source_message_id"] for row in forward_attempts] == [*targets, deleted_target]
+        assert all(row["source_conversation_id"] == own and row["target_conversation_id"] == destination
+                   for row in forward_attempts)
+        after_originals = {(peer.conversation_id, message["message_id"]):
+                           (message.get("deleted", False), message.get("text", ""))
+                           for peer in app.state.conversations.values() if peer.conversation_id != own
+                           for message in peer.messages}
+        assert all(after_originals[(peer, identifier)] == (removed, text)
+                   for peer, identifier, removed, text in originals), "Forwarding changed original chat rows"
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
+        restored = ServerApplication(**storage)
+        delivered = [message for message in restored.state.conversations[destination].messages
+                     if message["message_id"] not in old_destination_ids]
+        assert len(delivered) == 3, delivered
+        assert delivered[0]["text"] == "Saved recipient comment"
+        assert [message.get("forwarded_from_message_id") for message in delivered[1:]] == targets
+        assert all(message.get("forwarded_from_conversation_id") == own for message in delivered[1:])
+        assert [message["text"] for message in delivered[1:]] == [own_messages[identifier]["text"] for identifier in targets]
+        assert next(message for message in restored.state.conversations[own].messages
+                    if message["message_id"] == deleted_target)["deleted"]
+        assert all(json.loads((evidence / "saved-forward-verification.json").read_text()).values())
+        (evidence / "saved-forward-service.json").write_text(json.dumps({
+            "requests": forward_attempts, "durable_deliveries": 3, "deleted_source_not_delivered": True,
+            "source_originals_unchanged": True, "durable_reload": True,
+        }, indent=2) + "\n", encoding="utf-8")
     version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout + result.stderr)
     assert version and version.groups() == (args.expected_qt_version, args.expected_qt_version)
     assert "Actual native Saved groups list/bubbles/paging/back/source/sync isolation/context passed" in result.stdout
@@ -244,6 +310,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--actions", action="store_true")
+    parser.add_argument("--forward", action="store_true")
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--expected-qt-version", default="6.11.3")
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
@@ -251,6 +318,7 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"
     evidence = args.evidence_dir.resolve()
     assert not evidence.exists(), "Use fresh evidence; existing verification is preserved"
     option = "state_file" if args.storage == "json" else "db_file"
