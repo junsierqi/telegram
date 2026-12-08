@@ -17,8 +17,12 @@ from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
+from ..media_read import (
+    MEDIA_READ_USERS, initialize_media_read, media_read_recipients, media_unread,
+)
 from ..poll_records import poll_message_references, poll_record_for_message
 from ..protocol import (
+    MessageMediaReadUpdatePayload,
     AttachmentFetchResponsePayload,
     AttachmentFetchChunkResponsePayload,
     MAX_ATTACHMENT_DOWNLOAD_CHUNK_BYTES,
@@ -1080,6 +1084,7 @@ class ChatService:
                     self._require_group_send(
                         conversation, message, now_ms, enforce_interval=not scheduled
                     )
+                    initialize_media_read(message)
                 if forward_source is not None:
                     source = self._require_participant(forward_source[0], actor)
                     if self._find_visible_message(source, forward_source[1], actor).get("deleted"):
@@ -1752,6 +1757,7 @@ class ChatService:
             with preferences as changes, self._reveal_history(conversation) as reopened:
                 previous = dict(message)
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
+                initialize_media_read(message)
                 if "schedule_repeat_period" in message:
                     message["schedule_repeat_period"] = 0
                 if conversation.auto_delete_seconds:
@@ -1801,6 +1807,7 @@ class ChatService:
                 silent=bool(message.get("silent")),
                 formatting=message.get("formatting"),
                 document_media=message.get("document_media"),
+                media_unread=media_unread(conversation, message, message["sender_user_id"]),
                 checklist=self._checklist_descriptor(message),
                 attachment_id=str(message.get("attachment_id", "")),
                 filename=filename,
@@ -2024,6 +2031,7 @@ class ChatService:
             reply_to_message_id=reply,
             formatting=formatting,
             document_media=document_media,
+            media_unread=media_unread(conversation, message, user_id),
         )
 
     def send_attachment_message(
@@ -3766,6 +3774,9 @@ class ChatService:
             checklist=self._checklist_descriptor(message),
             formatting=message.get("formatting"),
             document_media=message.get("document_media"),
+            media_unread=media_unread(
+                self._state.conversations[conversation_id], message, message["sender_user_id"],
+            ),
             **{name: str(message[name]) for name in (
                 "forwarded_from_conversation_id", "forwarded_from_message_id",
                 "forwarded_from_sender_user_id", "forwarded_from_name",
@@ -4235,6 +4246,41 @@ class ChatService:
             assert preferences is not None
             return preferences, changed
 
+    def message_media_unread(self, conversation_id: str, message_id: str, viewer: str) -> bool | None:
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._require_participant(conversation_id, viewer)
+            message = self._find_visible_message(conversation, message_id, viewer)
+            return media_unread(conversation, message, viewer)
+
+    def mark_message_media_read(
+        self, *, conversation_id: str, message_id: str, attachment_id: str,
+        reader_user_id: str, now_ms: int,
+    ) -> tuple[MessageMediaReadUpdatePayload, list[str]]:
+        with self.message_mutation():
+            conversation = self._require_participant(conversation_id, reader_user_id)
+            message = self._find_visible_message(conversation, message_id, reader_user_id)
+            if (message.get("deleted")
+                    or (message.get("expires_at_ms") and message["expires_at_ms"] <= now_ms)):
+                raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+            if (message.get("attachment_id") != attachment_id
+                    or message.get("sender_user_id") == reader_user_id
+                    or media_unread(conversation, message, reader_user_id) is None):
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This media cannot be marked as played.")
+            readers = message[MEDIA_READ_USERS]
+            if reader_user_id not in readers:
+                sequence, changes = conversation.change_seq, list(conversation.changes)
+                message[MEDIA_READ_USERS] = [*readers, reader_user_id]
+                try:
+                    self._record_change(conversation, kind="media_read", message_id=message_id,
+                                        reader_user_id=reader_user_id)
+                    self._state.save_runtime_state()
+                except Exception:  # noqa: BLE001 - restore before reporting a durable failure
+                    message[MEDIA_READ_USERS] = readers
+                    conversation.change_seq, conversation.changes = sequence, changes
+                    raise ServiceError(ErrorCode.UNKNOWN, "The media receipt could not be saved.") from None
+            return (MessageMediaReadUpdatePayload(conversation_id, message_id, attachment_id),
+                    media_read_recipients(conversation, message, reader_user_id))
+
     def mark_read(
         self,
         *,
@@ -4379,6 +4425,9 @@ class ChatService:
         has_more: bool = False,
     ) -> ConversationDescriptor:
         source_messages = conversation.messages if messages is None else messages
+        changed_media = {
+            message["message_id"]: message for message in conversation.messages
+        } if changes and any(change.get("kind") == "media_read" for change in changes) else {}
         changed_polls = {}
         if changes and any(change.get("kind") == "poll_updated" for change in changes):
             changed_polls = {
@@ -4448,6 +4497,7 @@ class ChatService:
                     if message.get("scheduled")
                     else 0,
                     scheduled=bool(message.get("scheduled", False)),
+                    media_unread=media_unread(conversation, message, viewer_user_id),
                 )
                 for message in visible_messages
             ],
@@ -4464,7 +4514,8 @@ class ChatService:
                     message_id=str(change.get("message_id", "")),
                     sender_user_id=str(change.get("sender_user_id", "")),
                     text=str(change.get("text", "")),
-                    reader_user_id=str(change.get("reader_user_id", "")),
+                    reader_user_id="" if change.get("kind") == "media_read"
+                    else str(change.get("reader_user_id", "")),
                     last_read_message_id=str(change.get("last_read_message_id", "")),
                     reply_to_message_id=str(change.get("reply_to_message_id", "")),
                     forwarded_from_conversation_id=str(
@@ -4483,6 +4534,11 @@ class ChatService:
                     if change.get("scheduled")
                     else 0,
                     scheduled=bool(change.get("scheduled", False)),
+                    attachment_id=str(changed_media.get(change.get("message_id"), {}).get("attachment_id", ""))
+                    if change.get("kind") == "media_read" else "",
+                    media_unread=media_unread(
+                        conversation, changed_media.get(change.get("message_id"), {}), viewer_user_id,
+                    ) if change.get("kind") == "media_read" else None,
                     formatting=change.get("formatting"),
                     poll=self._poll_descriptor(
                         changed_polls.get(change.get("message_id"), {}), viewer_user_id, conversation.conversation_id
@@ -4498,6 +4554,10 @@ class ChatService:
                 for change in ([] if changes is None else changes)
                 if change.get("message_id") not in hidden
                 and change.get("last_read_message_id") not in hidden
+                and (change.get("kind") != "media_read" or viewer_user_id in media_read_recipients(
+                    conversation, changed_media.get(change.get("message_id"), {}),
+                    str(change.get("reader_user_id", "")),
+                ))
             ],
             next_before_message_id=next_before_message_id,
             has_more=has_more,

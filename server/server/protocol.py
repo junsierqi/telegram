@@ -454,6 +454,8 @@ class MessageType(StrEnum):
     SERVICE_COMMAND = "service_command"
     MESSAGE_READ = "message_read"
     MESSAGE_READ_UPDATE = "message_read_update"
+    MESSAGE_MEDIA_READ = "message_media_read"
+    MESSAGE_MEDIA_READ_UPDATE = "message_media_read_update"
     MESSAGE_EDIT = "message_edit"
     MESSAGE_EDIT_FORMATTED = "message_edit_formatted"
     MESSAGE_EDITED = "message_edited"
@@ -1667,6 +1669,7 @@ class MessageDescriptor:
     document_media: dict[str, Any] | None = None
     call_action: CallMessagePayload | None = None
     schedule_repeat_period: int = 0
+    media_unread: bool | None = None
 
 
 @dataclass(slots=True)
@@ -1692,6 +1695,8 @@ class ConversationChangeDescriptor:
     checklist: "ChecklistDescriptor | None" = None
     forwarded_from_name: str = ""
     schedule_repeat_period: int = 0
+    attachment_id: str = ""
+    media_unread: bool | None = None
 
 
 @dataclass(slots=True)
@@ -1898,6 +1903,21 @@ class MessageReadUpdatePayload:
     conversation_id: str
     reader_user_id: str
     last_read_message_id: str
+
+
+@dataclass(slots=True)
+class MessageMediaReadRequestPayload:
+    conversation_id: str
+    message_id: str
+    attachment_id: str
+
+
+@dataclass(slots=True)
+class MessageMediaReadUpdatePayload:
+    conversation_id: str
+    message_id: str
+    attachment_id: str
+    media_unread: bool = False
 
 
 @dataclass(slots=True)
@@ -2210,6 +2230,7 @@ class MessageDeliverPayload:
     call_action: CallMessagePayload | None = None
     schedule_repeat_period: int = 0
     poll: "PollDescriptor | None" = None
+    media_unread: bool | None = None
 
 
 @dataclass(slots=True)
@@ -3244,6 +3265,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload["conversation_id"],
             user_id=payload["user_id"],
         )
+    if message_type == MessageType.MESSAGE_MEDIA_READ:
+        values = [payload.get(key) for key in ("conversation_id", "message_id", "attachment_id")]
+        try:
+            valid = all(isinstance(value, str) and 0 < len(value.encode("utf-8")) <= 256
+                        for value in values)
+        except UnicodeError:
+            valid = False
+        if not valid:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return MessageMediaReadRequestPayload(*values)
     if message_type in (MessageType.MESSAGE_READ, MessageType.PRIVATE_READ_TIME_REQUEST):
         return MessageReadRequestPayload(
             conversation_id=payload["conversation_id"],

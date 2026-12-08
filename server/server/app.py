@@ -13,6 +13,8 @@ from typing import Any, Callable
 from .message_sends import validate_send_request_id
 from .poll_records import poll_message_references
 from .protocol import (
+    MessageMediaReadRequestPayload,
+    MessageMediaReadUpdatePayload,
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
     ReactionNotificationSettingsUpdateRequestPayload,
@@ -2806,6 +2808,27 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                     actor_user_id=session.user_id, message=exc)
 
+        if message_type == MessageType.MESSAGE_MEDIA_READ:
+            try:
+                assert isinstance(payload, MessageMediaReadRequestPayload)
+                update, recipients = self.chat_service.mark_message_media_read(
+                    conversation_id=payload.conversation_id, message_id=payload.message_id,
+                    attachment_id=payload.attachment_id, reader_user_id=session.user_id,
+                    now_ms=int(self.clock() * 1000),
+                )
+                self._fanout_to_users(
+                    user_ids=recipients, origin_session_id=session_id, actor_user_id=session.user_id,
+                    message_type=MessageType.MESSAGE_MEDIA_READ_UPDATE, payload=update,
+                    correlation_id=f"push_media_read_{time.time_ns()}",
+                )
+                return make_response(
+                    MessageType.MESSAGE_MEDIA_READ_UPDATE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=update,
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                           actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.MESSAGE_READ:
             try:
                 assert isinstance(payload, MessageReadRequestPayload)
@@ -5000,6 +5023,17 @@ class ServerApplication:
             if hidden_event and not (include_hidden_deletions and message_type == MessageType.MESSAGE_DELETED):
                 continue
             user_payload = payload
+            if (isinstance(payload, MessageMediaReadUpdatePayload)
+                    or (isinstance(payload, MessageDeliverPayload)
+                        and isinstance(payload.document_media, dict)
+                        and payload.document_media.get("kind") in ("voice", "video_note"))):
+                try:
+                    unread = self.chat_service.message_media_unread(conversation_id, payload.message_id, user_id)
+                except ServiceError:
+                    continue
+                if isinstance(payload, MessageMediaReadUpdatePayload) and unread is None:
+                    continue
+                user_payload = replace(payload, media_unread=unread)
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)
                 self._apply_conversation_preferences(user_id, user_payload)
@@ -5009,7 +5043,7 @@ class ServerApplication:
                 except ServiceError:
                     continue
                 poll = self.chat_service._poll_descriptor(message, user_id, conversation_id)
-                user_payload = replace(payload, poll=poll)
+                user_payload = replace(user_payload, poll=poll)
             preferences_state = None
             if message_type == MessageType.CONVERSATION_PREFERENCES_CHANGED:
                 preferences_state = preference_snapshot(self.state, user_id, conversation_id)
