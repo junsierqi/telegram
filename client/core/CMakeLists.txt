@@ -6,6 +6,8 @@ endif()
 
 set(core_sources "${CMAKE_CURRENT_SOURCE_DIR}/../src")
 add_library(client_core STATIC
+    "${core_sources}/contacts/vcard.cpp"
+    "${core_sources}/contacts/vcard.h"
     "${core_sources}/stories/story_state.cpp"
     "${core_sources}/stories/story_state.h"
     "${core_sources}/app/application.cpp"
@@ -184,3 +186,6 @@ target_link_libraries(message_media_read_test PRIVATE client_core)
 
 add_executable(user_avatar_test "${core_sources}/transport/user_avatar_test.cpp")
 target_link_libraries(user_avatar_test PRIVATE client_core)
+
+add_executable(contact_vcard_test "${core_sources}/contacts/vcard_test.cpp")
+target_link_libraries(contact_vcard_test PRIVATE client_core)
