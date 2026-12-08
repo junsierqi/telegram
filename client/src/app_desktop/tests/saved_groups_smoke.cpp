@@ -1,12 +1,17 @@
 #include "app_desktop/tests/saved_groups_smoke.h"
 
 #include "app_desktop/desktop_widgets.h"
+#include "app_desktop/desktop_auto_download.h"
+#include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
 
 #include <QApplication>
 #include <QAbstractButton>
 #include <QAction>
 #include <QClipboard>
+#include <QCryptographicHash>
+#include <QScopeGuard>
+#include <QSettings>
 #include <QContextMenuEvent>
 #include <QDialog>
 #include <QDir>
@@ -22,6 +27,7 @@
 #include <QMouseEvent>
 #include <QMenu>
 #include <QPointer>
+#include <QPixmap>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTimer>
@@ -32,6 +38,7 @@
 #include <set>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -939,6 +946,258 @@ void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject
         {"group_retired", true}, {"native_recipient_copy", true}}).toJson());
 }
 
+void verify_saved_animation(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                            SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto items = config["items"].toArray();
+    require(items.size() == 4, "Typed animation format fixture incomplete");
+    const auto destination = config["destination"].toString();
+    const auto gif = items.at(0).toObject()["message_id"].toString();
+    const auto tgs = items.at(2).toObject()["message_id"].toString();
+    const auto index_for = [](BubbleListView* view, const QString& id) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            if (view->messageIdAtRow(row) == id) {
+                return view->model()->index(row, 0);
+            }
+        }
+        return QModelIndex{};
+    };
+    const auto digest = [&](BubbleListView* view, const QString& id) {
+        auto image = index_for(view, id).data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().toImage();
+        if (image.isNull()) {
+            return QByteArray{};
+        }
+        image = image.convertToFormat(QImage::Format_RGBA8888);
+        return QCryptographicHash::hash(QByteArray(reinterpret_cast<const char*>(image.constBits()), image.sizeInBytes()),
+                                        QCryptographicHash::Sha256).toHex();
+    };
+    const auto scroll_to = [&](BubbleListView* view, const QString& id) {
+        const auto index = index_for(view, id);
+        require(index.isValid(), "Actual inline animation row missing");
+        view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        QApplication::processEvents();
+    };
+    const auto changing_frames = [&](BubbleListView* view, const QString& id) {
+        QSet<QByteArray> hashes;
+        wait([&] {
+            const auto value = digest(view, id);
+            if (!value.isEmpty()) {
+                hashes.insert(value);
+            }
+            return hashes.size() >= 2;
+        }, "Actual Saved/recipient animation did not produce distinct decoded pixels");
+        return hashes;
+    };
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    QSettings settings;
+    const auto scope = QString::fromStdString(actions.store().account_scope());
+    const auto original_download = NativeAutoDownloadSettings::load(settings, scope);
+    const auto prefix = native_animation_settings_prefix();
+    const auto automatic = settings.value(prefix + "automatic");
+    const auto stickers = settings.value(prefix + "stickers_chat");
+    const auto restore = qScopeGuard([&] {
+        original_download.save(settings, scope);
+        for (const auto& entry : {std::make_pair(prefix + "automatic", automatic),
+                                  std::make_pair(prefix + "stickers_chat", stickers)}) {
+            if (entry.second.isValid()) {
+                settings.setValue(entry.first, entry.second);
+            } else {
+                settings.remove(entry.first);
+            }
+        }
+        settings.sync();
+        native_animation_reload();
+    });
+    auto preferences = original_download;
+    preferences.setPeerOverride(config["conversation_id"].toString(), NativeAutoDownloadOverride::Default);
+    preferences.rule(NativeAutoDownloadSource::User).setLimit(NativeAutoDownloadType::Gif,
+                                                            NativeAutoDownloadSettings::MaxLimit);
+    preferences.save(settings, scope);
+    settings.setValue(prefix + "automatic", false);
+    settings.setValue(prefix + "stickers_chat", true);
+    settings.sync();
+    native_animation_reload();
+    open_group();
+    const auto cursors = actions.sync_cursors();
+    QJsonObject frame_hashes;
+    for (const auto& value : items) {
+        const auto item = value.toObject();
+        const auto id = item["message_id"].toString();
+        const auto format = item["format"].toString();
+        for (const auto& peer : actions.store().conversation_view()) {
+            require(std::none_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                return QString::fromStdString(message.message_id) == id;
+            }), "Older Saved animation merged into ordinary history");
+        }
+        scroll_to(history->messages(), id);
+        try {
+            wait([&] {
+                const auto index = index_for(history->messages(), id);
+                return index.data(format == "gif" ? BubbleMessageModel::GifActiveRole : BubbleMessageModel::StickerLoadedRole).toBool()
+                    && !digest(history->messages(), id).isEmpty();
+            }, "Actual Saved animation/sticker decoder did not reach its current view");
+            QJsonArray hashes;
+            if (format != "webp") {
+                for (const auto& hash : changing_frames(history->messages(), id)) {
+                    hashes.push_back(QString::fromLatin1(hash));
+                }
+            } else {
+                hashes.push_back(QString::fromLatin1(digest(history->messages(), id)));
+            }
+            frame_hashes[format] = hashes;
+        } catch (...) {
+            capture(actions.host, QDir(actions.evidence).filePath("saved-animation-failed-" + format + ".png"));
+            const auto index = index_for(history->messages(), id);
+            std::cerr << "[saved-animation] format=" << format.toStdString()
+                      << " sticker=" << index.data(BubbleMessageModel::StickerLoadedRole).toBool()
+                      << " gif=" << index.data(BubbleMessageModel::GifActiveRole).toBool()
+                      << " error=" << index.data(format == "gif" ? BubbleMessageModel::GifErrorRole
+                          : BubbleMessageModel::StickerErrorRole).toString().toStdString() << '\n';
+            throw;
+        }
+        require(capture(actions.host, QDir(actions.evidence).filePath("saved-animation-" + format + ".png")),
+                "Actual inline animation frame capture failed");
+    }
+    scroll_to(history->messages(), tgs);
+    changing_frames(history->messages(), tgs);
+    settings.setValue(prefix + "stickers_chat", false);
+    settings.sync();
+    native_animation_reload();
+    QByteArray last = digest(history->messages(), tgs);
+    QElapsedTimer stable;
+    stable.start();
+    wait([&] {
+        const auto next = digest(history->messages(), tgs);
+        if (next != last) {
+            last = next;
+            stable.restart();
+        }
+        return !next.isEmpty() && stable.elapsed() >= 500;
+    }, "Saved sticker animation did not respect the actual preference");
+    require(!native_animation_allowed(NativeAnimationCategory::StickersChat), "Sticker preference fixture not active");
+    settings.setValue(prefix + "stickers_chat", true);
+    settings.sync();
+    native_animation_reload();
+    changing_frames(history->messages(), tgs);
+    scroll_to(history->messages(), gif);
+    wait([&] { return index_for(history->messages(), gif).data(BubbleMessageModel::GifActiveRole).toBool(); },
+        "Saved GIF was not playing before the autoplay preference changed");
+    changing_frames(history->messages(), gif);
+    preferences.rule(NativeAutoDownloadSource::User).setLimit(NativeAutoDownloadType::Gif, 0);
+    preferences.save(settings, scope);
+    settings.sync();
+    wait([&] { return !index_for(history->messages(), gif).data(BubbleMessageModel::GifActiveRole).toBool(); },
+        "Saved GIF ignored its real autoplay preference");
+    click_saved_attachment(history->messages(), gif, true);
+    wait([&] { return index_for(history->messages(), gif).data(BubbleMessageModel::GifActiveRole).toBool(); },
+        "Actual Saved GIF manual play did not start");
+    require(!visible_saved_media_viewer(actions.host), "Manual Saved GIF unexpectedly opened a viewer");
+    changing_frames(history->messages(), gif);
+    click_saved_attachment(history->messages(), gif, true);
+    wait([&] { return !index_for(history->messages(), gif).data(BubbleMessageModel::GifActiveRole).toBool(); },
+        "Actual Saved GIF manual stop did not retire its player");
+    preferences.rule(NativeAutoDownloadSource::User).setLimit(NativeAutoDownloadType::Gif,
+                                                            NativeAutoDownloadSettings::MaxLimit);
+    preferences.save(settings, scope);
+    settings.sync();
+    wait([&] { return index_for(history->messages(), gif).data(BubbleMessageModel::GifActiveRole).toBool(); });
+    click_saved_attachment(history->messages(), gif, true);
+    wait([&] { return actions.media_state()["message_id"].toString() == gif
+        && actions.media_state()["decoded"].toBool(); }, "Saved autoplay GIF did not open the actual viewer");
+    require(actions.media_state()["count"].toInt() == 1, "Photo/video gallery included typed stickers");
+    auto* viewer = visible_saved_media_viewer(actions.host);
+    auto* close = viewer ? viewer->findChild<QAbstractButton*>("viewerClose") : nullptr;
+    require(close, "Actual GIF viewer Close control missing");
+    close->click();
+    wait([&] { return !visible_saved_media_viewer(actions.host); });
+    require(actions.sync_cursors() == cursors, "Saved inline playback changed ordinary sync cursors");
+    QString other;
+    for (int row = 0; row < panel->rows->count(); ++row) {
+        const auto candidate = panel->rows->item(row)->data(Qt::UserRole).toString();
+        if (candidate != group) {
+            other = candidate;
+            break;
+        }
+    }
+    require(!other.isEmpty(), "Animation group retirement fixture missing");
+    click(panel->rows, other);
+    wait([&] { return !actions.controller->history_loading(); });
+    require(!index_for(history->messages(), gif).isValid() && !index_for(history->messages(), tgs).isValid(),
+            "Retired animation group kept old message rows");
+    open_group();
+    scroll_to(history->messages(), tgs);
+    changing_frames(history->messages(), tgs);
+    require(history->messages()->selectMessage(gif, true) && history->messages()->selectMessage(tgs, true),
+            "Actual Saved GIF/sticker forward selection missing");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isEnabled(), "Actual animation Forward control missing");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Actual animation recipient chooser missing");
+    choose_forward_recipient(chooser, destination);
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(composer && send && preview && preview->isVisible(), "Actual animation recipient draft missing");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Actual animation recipient send failed");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    for (const auto position : {0, 2}) {
+        const auto attachment = items.at(position).toObject()["attachment_id"].toString();
+        QString recipient;
+        wait([&] {
+            const auto* peer = actions.store().selected_conversation();
+            if (!peer || QString::fromStdString(peer->conversation_id) != destination) {
+                return false;
+            }
+            for (const auto& message : peer->messages) {
+                if (message.sender_user_id == actions.store().current_user_id()
+                        && QString::fromStdString(message.attachment_id) == attachment) {
+                    recipient = QString::fromStdString(message.message_id);
+                }
+            }
+            return !recipient.isEmpty();
+        }, "Recipient lost actual typed GIF/sticker");
+        scroll_to(ordinary, recipient);
+        changing_frames(ordinary, recipient);
+    }
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-animation-recipient.png")), "Recipient animation frame failed");
+    open_group();
+    scroll_to(history->messages(), gif);
+    changing_frames(history->messages(), gif);
+    actions.invalidate_context();
+    require(!history->isVisible(), "Retired animation session kept its Saved view");
+    open_group();
+    scroll_to(history->messages(), gif);
+    changing_frames(history->messages(), gif);
+    QFile ready(QDir(actions.evidence).filePath("saved-animation-delete-ready.txt"));
+    require(ready.open(QIODevice::WriteOnly), "Animation deletion marker unavailable");
+    ready.write("ready");
+    ready.close();
+    wait([&] { return !index_for(history->messages(), gif).isValid(); }, "Actual Saved GIF delete did not retire its row");
+    QFile hashes(QDir(actions.evidence).filePath("saved-animation-frame-hashes.json"));
+    require(hashes.open(QIODevice::WriteOnly), "Actual animation hash evidence unavailable");
+    hashes.write(QJsonDocument(frame_hashes).toJson());
+    QFile proof(QDir(actions.evidence).filePath("saved-animation-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Actual animation native evidence unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_decoded_formats", true},
+        {"changing_pixels", true}, {"animation_preference", true}, {"manual_gif_play_stop", true},
+        {"viewer_excludes_stickers", true}, {"group_and_session_retired", true},
+        {"actual_recipient_frames", true}, {"actual_saved_deletion", true}}).toJson());
+}
+
 void verify_saved_audio(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                         SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -1615,6 +1874,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["animation"].isObject()) {
+        verify_saved_animation(actions, expected["animation"].toObject(), panel, history);
     }
     if (expected["audio"].isObject()) {
         verify_saved_audio(actions, expected["audio"].toObject(), panel, history);

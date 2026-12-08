@@ -7014,6 +7014,7 @@ public:
     std::function<void()> selectionChanged;
     std::function<void(QString,QImage,qint64)> videoPreviewReady;
     int currentIndex() const { return index_; }
+    int item_count() const { return static_cast<int>(items_.size()); }
     int rotation() const { return rotation_; }
     qreal zoom() const { return zoom_; }
     const NativePhotoViewerItem* currentItem() const { return index_>=0 && index_<int(items_.size()) ? &items_[index_] : nullptr; }
@@ -9116,7 +9117,6 @@ public:
         });
         inline_gif_timer_=new QTimer(this);inline_gif_timer_->setInterval(100);
         const QPointer<DesktopWindow> sticker_owner(this);
-        const QPointer<desktop_ui::BubbleListView> sticker_view(messages_);
         sticker_playback_ = new client_animation::StickerPlayback({
             [sticker_owner](const client_animation::StickerPlaybackScope& scope,
                 const client_animation::StickerPlaybackItem& item) {
@@ -9127,16 +9127,31 @@ public:
                     || sticker_owner->store_.selected_conversation_id() != scope.peer) {
                     return false;
                 }
-                const auto* peer = sticker_owner->store_.selected_conversation();
-                return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                const auto source = sticker_owner->inline_media_source();
+                const auto* peer = source.conversation;
+                return source.view && source.current && source.current() && peer && peer->conversation_id == scope.peer
+                    && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
                     return !message.deleted && message.message_id == item.message
                         && message.attachment_id == item.attachment && message.mime_type == item.mime
                         && message.document_media == item.document;
                 });
             },
-            [sticker_view](const client_animation::StickerPlaybackItem& item, QImage image, QString error) {
-                if (sticker_view) {
-                    sticker_view->set_sticker_frame(qstr(item.message), qstr(item.attachment), item.document,
+            [sticker_owner](const client_animation::StickerPlaybackItem& item, QImage image, QString error) {
+                if (!sticker_owner || sticker_owner->shutting_down_) {
+                    return;
+                }
+                if (image.isNull() && error.isEmpty()) {
+                    for (auto* view : {sticker_owner->messages_, sticker_owner->saved_group_history_
+                            ? sticker_owner->saved_group_history_->messages() : nullptr}) {
+                        if (view) {
+                            view->set_sticker_frame(qstr(item.message), qstr(item.attachment), item.document, {}, {});
+                        }
+                    }
+                    return;
+                }
+                const auto source = sticker_owner->inline_media_source();
+                if (source.view && source.current && source.current()) {
+                    source.view->set_sticker_frame(qstr(item.message), qstr(item.attachment), item.document,
                         QPixmap::fromImage(image), std::move(error));
                 }
             }
@@ -15358,96 +15373,271 @@ private:
             desktop_ui::NativeAutoDownloadType::Gif,message.size_bytes,qstr(peer.conversation_id));
     }
 
-    void toggle_inline_gif(const QString& id) {
+    struct MessageSourceSnapshot {
+        desktop_ui::DesktopConversation conversation;
+        std::weak_ptr<backend::ChatBackend> provider;
+        std::string actor;
+        std::string scope;
+        quint64 generation = 0;
+        std::function<bool()> source_valid;
+    };
+
+    struct InlineMediaSource {
+        QPointer<desktop_ui::BubbleListView> view;
+        const desktop_ui::DesktopConversation* conversation = nullptr;
+        QString group;
+        std::function<bool()> current;
+    };
+
+    InlineMediaSource inline_media_source() {
+        InlineMediaSource source;
+        if (shutting_down_ || !client_ || !chat_pages_) {
+            return source;
+        }
+        const QPointer guard(this);
+        if (saved_group_history_ && saved_groups_ && saved_groups_->is_open()
+                && !saved_groups_->selected_group_id().empty()
+                && chat_pages_->currentWidget() == saved_group_history_) {
+            const auto context = saved_groups_context();
+            const auto group = saved_groups_->selected_group_id();
+            source.view = saved_group_history_->messages();
+            source.conversation = saved_group_history_->message_store().selected_conversation();
+            source.group = qstr(group);
+            source.current = [guard, context, group] {
+                return guard && !guard->shutting_down_ && guard->saved_groups_context() == context
+                    && context == guard->saved_groups_route_context_ && guard->selected_own_saved_messages()
+                    && guard->saved_groups_->is_open() && guard->saved_groups_->selected_group_id() == group
+                    && guard->saved_groups_->history().ok && guard->saved_groups_->history().group.group_id == group
+                    && guard->chat_pages_->currentWidget() == guard->saved_group_history_;
+            };
+            return source;
+        }
+        source.view = messages_;
+        source.conversation = store_.selected_conversation();
+        const auto peer = store_.selected_conversation_id();
+        source.current = [guard, peer, provider = client_, actor = store_.current_user_id(),
+                          scope = store_.account_scope(), generation = session_generation_] {
+            return guard && !guard->shutting_down_ && guard->client_ == provider
+                && guard->session_generation_ == generation && guard->store_.current_user_id() == actor
+                && guard->store_.account_scope() == scope && guard->store_.selected_conversation_id() == peer
+                && guard->chat_pages_->currentWidget() == guard->normal_chat_page_;
+        };
+        return source;
+    }
+
+    void toggle_inline_gif(const QString& id, std::shared_ptr<const MessageSourceSnapshot> captured = {}) {
+        if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                || !captured->source_valid || !captured->source_valid())) {
+            return;
+        }
         sync_inline_gifs();
-        const auto* peer=store_.selected_conversation();if(!peer)return;
-        for(const auto& message:peer->messages)if(qstr(message.message_id)==id&&!message.deleted){
-            const auto aid=qstr(message.attachment_id);const auto info=gif_preview_infos_.value(aid);
-            const bool typed_mp4 = client_media::is_gifv(message.document_media, message.mime_type);
-            if ((info.kind == 0 && !typed_mp4) || gif_autoplay_allowed(*peer,message)
-                    || qint64(info.dimensions.width()) * info.dimensions.height() > 1920 * 1920) {
-                open_photo_viewer(id);return;
+        const auto source = inline_media_source();
+        const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
+        if (!source.view || !peer || !source.current || !source.current()
+                || !source.conversation || source.conversation->conversation_id != peer->conversation_id) {
+            return;
+        }
+        for (const auto& message : peer->messages) {
+            if (qstr(message.message_id) != id || message.deleted) {
+                continue;
             }
-            const auto found=inline_gifs_.find(id);
-            if(found!=inline_gifs_.end()){inline_gifs_.erase(found);messages_->setGifFrame(id,aid,{},false);manual_gif_pending_.remove(id);return;}
-            manual_gif_pending_.insert(id);request_thumbnails_for_visible_messages();sync_inline_gifs();return;
+            const auto attachment = qstr(message.attachment_id);
+            const auto info = gif_preview_infos_.value(attachment);
+            const bool typed_mp4 = client_media::is_gifv(message.document_media, message.mime_type);
+            if ((info.kind == 0 && !typed_mp4) || gif_autoplay_allowed(*peer, message)
+                    || qint64(info.dimensions.width()) * info.dimensions.height() > 1920 * 1920) {
+                if (captured) {
+                    open_saved_group_attachment(id);
+                } else {
+                    open_photo_viewer(id);
+                }
+                return;
+            }
+            const auto found = inline_gifs_.find(id);
+            if (found != inline_gifs_.end()) {
+                inline_gifs_.erase(found);
+                source.view->setGifFrame(id, attachment, {}, false);
+                manual_gif_pending_.remove(id);
+                return;
+            }
+            manual_gif_pending_.insert(id);
+            request_thumbnails_for_visible_messages(captured ? &captured->conversation : nullptr,
+                captured ? captured->source_valid : std::function<bool()>{});
+            sync_inline_gifs();
+            return;
         }
     }
 
     void sync_inline_stickers() {
-        if (!messages_ || !sticker_playback_) {
+        if (!sticker_playback_) {
+            return;
+        }
+        const auto source = inline_media_source();
+        auto* view = source.view.data();
+        if (inline_sticker_view_ != view || inline_sticker_group_ != source.group) {
+            sticker_playback_->clear();
+            inline_sticker_view_ = view;
+            inline_sticker_group_ = source.group;
+        }
+        if (!view || !source.conversation || !source.current || !source.current()) {
+            sticker_playback_->clear();
             return;
         }
         std::vector<client_animation::StickerPlaybackItem> visible_items;
-        const auto* peer = store_.selected_conversation();
-        if (peer) {
-            for (int row = 0; row < messages_->model()->rowCount(); ++row) {
-                const auto index = messages_->model()->index(row, 0);
-                if (!messages_->visualRect(index).intersects(messages_->viewport()->rect())) {
-                    continue;
-                }
-                const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
-                for (const auto& message : peer->messages) {
-                    if (!message.deleted && message.delivery_state != "pending" && qstr(message.message_id) == id
+        const auto* peer = source.conversation;
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            if (!view->visualRect(index).intersects(view->viewport()->rect())) {
+                continue;
+            }
+            const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
+            for (const auto& message : peer->messages) {
+                if (!message.deleted && message.delivery_state != "pending" && qstr(message.message_id) == id
                         && !message.attachment_id.empty()
                         && client_media::is_sticker(message.document_media, message.mime_type)) {
-                        visible_items.push_back({message.message_id, message.attachment_id,
-                            message.mime_type, *message.document_media});
-                    }
+                    visible_items.push_back({message.message_id, message.attachment_id,
+                        message.mime_type, *message.document_media});
                 }
             }
         }
-        const bool visible = !shutting_down_ && isVisible() && !isMinimized() && messages_->isVisible()
+        const bool visible = isVisible() && !isMinimized() && view->isVisible()
             && !(photo_viewer_ && !photo_viewer_->closed() && photo_viewer_->isVisible())
             && !(modal_host_ && modal_host_->activeDialog());
         sticker_playback_->synchronize({client_, store_.account_scope(), store_.current_user_id(),
-            store_.selected_conversation_id(), session_generation_}, std::move(visible_items), visible,
+            peer->conversation_id, session_generation_}, std::move(visible_items), visible,
             desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::StickersChat));
     }
 
     void sync_inline_gifs() {
-        if(!messages_)return;
-        const auto peerKey=qstr(store_.selected_conversation_id()),scope=qstr(store_.account_scope());
-        if(inline_gif_peer_!=peerKey||inline_gif_scope_!=scope||inline_gif_provider_.lock()!=client_||inline_gif_generation_!=session_generation_||inline_gif_actor_!=qstr(store_.current_user_id())){inline_gifs_.clear();manual_gif_pending_.clear();messages_->clearGifFrames();inline_gif_peer_=peerKey;inline_gif_scope_=scope;inline_gif_provider_=client_;inline_gif_generation_=session_generation_;inline_gif_actor_=qstr(store_.current_user_id());}
-        const auto* peer=store_.selected_conversation();if(!peer||!client_||shutting_down_){inline_gifs_.clear();return;}
+        const auto source = inline_media_source();
+        auto* view = source.view.data();
+        const auto peer_key = source.conversation ? qstr(source.conversation->conversation_id) : QString();
+        const auto scope = qstr(store_.account_scope());
+        if (inline_gif_peer_ != peer_key || inline_gif_scope_ != scope || inline_gif_provider_.lock() != client_
+                || inline_gif_generation_ != session_generation_ || inline_gif_actor_ != qstr(store_.current_user_id())
+                || inline_gif_view_ != view || inline_gif_group_ != source.group) {
+            inline_gifs_.clear();
+            manual_gif_pending_.clear();
+            if (inline_gif_view_) {
+                inline_gif_view_->clearGifFrames();
+            }
+            if (view) {
+                view->clearGifFrames();
+            }
+            inline_gif_view_ = view;
+            inline_gif_group_ = source.group;
+            inline_gif_peer_ = peer_key;
+            inline_gif_scope_ = scope;
+            inline_gif_provider_ = client_;
+            inline_gif_generation_ = session_generation_;
+            inline_gif_actor_ = qstr(store_.current_user_id());
+        }
+        if (!view || !source.conversation || !source.current || !source.current()) {
+            inline_gifs_.clear();
+            if (view) {
+                view->clearGifFrames();
+            }
+            return;
+        }
+        const auto* peer = source.conversation;
         QSet<QString> live;
-        const bool visible=isVisible()&&!isMinimized()&&messages_->isVisible()
-            &&!(photo_viewer_&&!photo_viewer_->closed()&&photo_viewer_->isVisible())
-            &&!(modal_host_&&modal_host_->activeDialog());
-        for(int row=0;row<messages_->model()->rowCount();++row){
-            const auto index=messages_->model()->index(row,0);const auto id=index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
-            if(id.isEmpty()||!messages_->visualRect(index).intersects(messages_->viewport()->rect()))continue;
-            const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m){return qstr(m.message_id)==id;});
-            if(message==peer->messages.end()||message->deleted||!client_media::is_animation(message->document_media,message->mime_type))continue;
-            const auto aid=qstr(message->attachment_id);const auto info=gif_preview_infos_.value(aid);
-            if(info.kind!=1||qint64(info.dimensions.width())*info.dimensions.height()>1920*1920||!gif_assets_.contains(aid))continue;
-            auto entry=inline_gifs_.value(id);
-            const bool manual=manual_gif_pending_.contains(id)||(entry&&entry->manual);
-            if(!manual&&!gif_autoplay_allowed(*peer,*message))continue;
+        const bool visible = isVisible() && !isMinimized() && view->isVisible()
+            && !(photo_viewer_ && !photo_viewer_->closed() && photo_viewer_->isVisible())
+            && !(modal_host_ && modal_host_->activeDialog());
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            const auto id = index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
+            if (id.isEmpty() || !view->visualRect(index).intersects(view->viewport()->rect())) {
+                continue;
+            }
+            const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& candidate) {
+                return qstr(candidate.message_id) == id;
+            });
+            if (message == peer->messages.end() || message->deleted
+                    || !client_media::is_animation(message->document_media, message->mime_type)) {
+                continue;
+            }
+            const auto attachment = qstr(message->attachment_id);
+            const auto info = gif_preview_infos_.value(attachment);
+            if (info.kind != 1 || qint64(info.dimensions.width()) * info.dimensions.height() > 1920 * 1920
+                    || !gif_assets_.contains(attachment)) {
+                continue;
+            }
+            auto entry = inline_gifs_.value(id);
+            const bool manual = manual_gif_pending_.contains(id) || (entry && entry->manual);
+            if (!manual && !gif_autoplay_allowed(*peer, *message)) {
+                continue;
+            }
             live.insert(id);
-            if(entry&&entry->attachment!=aid){inline_gifs_.remove(id);entry.reset();}
-            if(!entry){
-                if(!visible)continue;
-                entry=std::make_shared<InlineGif>();entry->attachment=aid;entry->asset=gif_assets_.value(aid);entry->manual=manual;
-                inline_gifs_.insert(id,entry);manual_gif_pending_.remove(id);
-                const std::weak_ptr<InlineGif> weak=entry;const QPointer<DesktopWindow> guard(this);
-                const auto current=[guard,weak,id,aid,peerKey,scope,owner=client_,generation=session_generation_,actor=store_.current_user_id()]{
-                    const auto value=weak.lock();if(!guard||!value||guard->shutting_down_||guard->client_!=owner||guard->session_generation_!=generation||guard->store_.current_user_id()!=actor||guard->inline_gifs_.value(id)!=value
-                        ||qstr(guard->store_.selected_conversation_id())!=peerKey||qstr(guard->store_.account_scope())!=scope)return false;
-                    const auto* peer=guard->store_.selected_conversation();return peer&&std::any_of(peer->messages.begin(),peer->messages.end(),
-                        [&](const auto& m){return !m.deleted&&qstr(m.message_id)==id&&qstr(m.attachment_id)==aid&&client_media::is_animation(m.document_media,m.mime_type);});
+            if (entry && (entry->attachment != attachment || entry->document != message->document_media
+                    || entry->mime != message->mime_type)) {
+                inline_gifs_.remove(id);
+                entry.reset();
+            }
+            if (!entry) {
+                if (!visible) {
+                    continue;
+                }
+                entry = std::make_shared<InlineGif>();
+                entry->attachment = attachment;
+                entry->document = message->document_media;
+                entry->mime = message->mime_type;
+                entry->asset = gif_assets_.value(attachment);
+                entry->manual = manual;
+                inline_gifs_.insert(id, entry);
+                manual_gif_pending_.remove(id);
+                const std::weak_ptr<InlineGif> weak = entry;
+                const QPointer<DesktopWindow> guard(this);
+                const QPointer target(view);
+                const auto current = [guard, weak, target, source_current = source.current, group = source.group,
+                                      id, attachment, document = message->document_media, mime = message->mime_type] {
+                    const auto value = weak.lock();
+                    if (!guard || !target || !value || !source_current() || guard->inline_gifs_.value(id) != value
+                            || guard->inline_gif_view_ != target || guard->inline_gif_group_ != group) {
+                        return false;
+                    }
+                    const auto current_source = guard->inline_media_source();
+                    const auto* current_peer = current_source.conversation;
+                    return current_peer && current_source.view == target && current_source.group == group
+                        && std::any_of(current_peer->messages.begin(), current_peer->messages.end(), [&](const auto& item) {
+                            return !item.deleted && qstr(item.message_id) == id && qstr(item.attachment_id) == attachment
+                                && item.document_media == document && item.mime_type == mime
+                                && client_media::is_animation(item.document_media, item.mime_type);
+                        });
                 };
                 desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
-                callbacks.frame=[guard,weak,current,id,aid](QImage frame,qint64,qint64){
-                    const auto entry=weak.lock();if(!current()||!entry||entry->paused)return;
-                    guard->messages_->setGifFrame(id,aid,QPixmap::fromImage(frame),true);
+                callbacks.frame = [weak, target, current, id, attachment](QImage frame, qint64, qint64) {
+                    const auto active = weak.lock();
+                    if (current() && active && !active->paused) {
+                        target->setGifFrame(id, attachment, QPixmap::fromImage(frame), true);
+                    }
                 };
-                callbacks.error=[guard,weak,current,id,aid](QString error){if(!current())return;if(const auto entry=weak.lock())entry->failed=true;guard->messages_->setGifFrame(id,aid,{},false,error);};
-                entry->player=std::make_unique<desktop_ui::NativeCachedVideoPlayer>(entry->asset->content,entry->asset->filename,this,std::move(callbacks),true,true);
+                callbacks.error = [weak, target, current, id, attachment](QString error) {
+                    if (!current()) {
+                        return;
+                    }
+                    if (const auto active = weak.lock()) {
+                        active->failed = true;
+                    }
+                    target->setGifFrame(id, attachment, {}, false, error);
+                };
+                entry->player = std::make_unique<desktop_ui::NativeCachedVideoPlayer>(
+                    entry->asset->content, entry->asset->filename, this, std::move(callbacks), true, true);
             }
-            const bool paused=!visible;entry->paused=paused;if(entry->player)entry->player->setPaused(paused||entry->failed);
+            entry->paused = !visible;
+            if (entry->player) {
+                entry->player->setPaused(entry->paused || entry->failed);
+            }
         }
-        for(auto it=inline_gifs_.begin();it!=inline_gifs_.end();){if(!live.contains(it.key())){messages_->setGifFrame(it.key(),it.value()->attachment,{},false);it=inline_gifs_.erase(it);}else ++it;}
+        for (auto iterator = inline_gifs_.begin(); iterator != inline_gifs_.end();) {
+            if (!live.contains(iterator.key())) {
+                view->setGifFrame(iterator.key(), iterator.value()->attachment, {}, false);
+                iterator = inline_gifs_.erase(iterator);
+            } else {
+                ++iterator;
+            }
+        }
     }
 
     void request_thumbnails_for_visible_messages(const desktop_ui::DesktopConversation* source = nullptr,
@@ -15519,7 +15709,15 @@ private:
                     if (grouped) {
                         saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
                     }
-                    if(gif&&info.kind==0&&store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.remove(qstr(messageId))){open_photo_viewer(qstr(messageId));return;}
+                    if (gif && info.kind == 0 && store_.selected_conversation_id() == sourcePeer
+                            && manual_gif_pending_.remove(qstr(messageId))) {
+                        if (grouped) {
+                            open_saved_group_attachment(qstr(messageId));
+                        } else {
+                            open_photo_viewer(qstr(messageId));
+                        }
+                        return;
+                    }
                     sync_inline_gifs();
                     if(option_photo&&store_.selected_conversation_id()==sourcePeer&&thumbnail_cache_.size()<64)
                         QTimer::singleShot(0,this,[this] { request_thumbnails_for_visible_messages(); });
@@ -15952,15 +16150,6 @@ private:
         return result;
     }
 
-    struct MessageSourceSnapshot {
-        desktop_ui::DesktopConversation conversation;
-        std::weak_ptr<backend::ChatBackend> provider;
-        std::string actor;
-        std::string scope;
-        quint64 generation = 0;
-        std::function<bool()> source_valid;
-    };
-
     std::optional<desktop_ui::DesktopConversation> forward_source_rows(
             const QString& conversation, const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) const {
         if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
@@ -16027,12 +16216,21 @@ private:
             return;
         }
         const auto mime = message.inline_mime();
+        const auto gif_info = gif_preview_infos_.value(qstr(message.attachment_id));
+        if (client_media::is_animation(message.document_media, message.mime_type)
+                && (client_media::is_gifv(message.document_media, message.mime_type) || gif_info.kind != 0)
+                && !gif_autoplay_allowed(source->conversation, message)
+                && qint64(gif_info.dimensions.width()) * gif_info.dimensions.height() <= 1920 * 1920) {
+            toggle_inline_gif(id, source);
+            return;
+        }
         if (mime.rfind("image/", 0) == 0 || mime.rfind("video/", 0) == 0
                 || client_media::is_animation(message.document_media, message.mime_type)) {
             QStringList media;
             const auto* peer = saved_group_history_->message_store().selected_conversation();
             for (const auto& row : peer->messages) {
                 if (!row.deleted && !row.scheduled && !row.attachment_id.empty()
+                        && !client_media::is_sticker(row.document_media, row.mime_type)
                         && (row.inline_mime().rfind("image/", 0) == 0 || row.inline_mime().rfind("video/", 0) == 0
                             || client_media::is_animation(row.document_media, row.mime_type))) {
                     media.push_back(qstr(row.message_id));
@@ -16496,7 +16694,7 @@ private:
                 }
                 return QJsonObject{{"message_id", photo_viewer_->currentItem()->id},
                     {"decoded", !photo_viewer_->currentImage().isNull()},
-                    {"index", photo_viewer_->currentIndex()},
+                    {"index", photo_viewer_->currentIndex()}, {"count", photo_viewer_->item_count()},
                     {"video", photo_viewer_->videoMode()}, {"duration_ms", photo_viewer_->videoDuration()}};
             };
             actions.audio_state = [this] {
@@ -61708,7 +61906,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool restricted=preview_content_sharing_disabled(source);
         std::vector<NativePhotoViewerItem> items; int selected=-1;
         for(const auto& message:peer->messages) {
-            if(message.deleted || message.scheduled || message.delivery_state=="pending" || message.delivery_state=="failed" || message.attachment_id.empty() || (message.inline_mime().rfind("image/",0)!=0&&message.inline_mime().rfind("video/",0)!=0&&!client_media::is_animation(message.document_media,message.mime_type))) continue;
+            if(message.deleted || message.scheduled || client_media::is_sticker(message.document_media, message.mime_type) || message.delivery_state=="pending" || message.delivery_state=="failed" || message.attachment_id.empty() || (message.inline_mime().rfind("image/",0)!=0&&message.inline_mime().rfind("video/",0)!=0&&!client_media::is_animation(message.document_media,message.mime_type))) continue;
             if(qstr(message.message_id)==messageId) selected=int(items.size());
             const auto sender=sender_names_.value(qstr(message.sender_user_id),qstr(message.sender_user_id));
             const auto date=message.created_at_ms>0 ? native_photo_date(QDateTime::fromMSecsSinceEpoch(message.created_at_ms)) : QString();
@@ -64165,11 +64363,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     qint64 gif_asset_bytes_=0;
     struct InlineGif {
         QString attachment;
+        std::optional<client_media::DocumentMedia> document;
+        std::string mime;
         std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;
         std::unique_ptr<desktop_ui::NativeCachedVideoPlayer> player;
         bool manual=false,failed=false,paused=true;
     };
     QHash<QString,std::shared_ptr<InlineGif>> inline_gifs_;
+    QPointer<desktop_ui::BubbleListView> inline_gif_view_;
+    QPointer<desktop_ui::BubbleListView> inline_sticker_view_;
+    QString inline_gif_group_;
+    QString inline_sticker_group_;
     QString inline_gif_peer_,inline_gif_scope_,inline_gif_actor_;
     std::weak_ptr<backend::ChatBackend> inline_gif_provider_;
     std::uint64_t inline_gif_generation_=0;

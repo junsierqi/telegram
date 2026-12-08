@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from scripts import validate_saved_message_groups as scenario
-from scripts.validate_connection_resume import Peer
+from scripts.validate_connection_resume import Peer, local_server
+from scripts.validate_sticker_library import DOCUMENT
+from scripts.validation_media import upload_document
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
 from server.server.protocol import MessageType
@@ -34,6 +36,32 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     notes = next(group for group in manifest["groups"] if group["kind"] == "notes")
     app = server.app
+    animation_sources = []
+    if args.animation:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        fixture = (ROOT / "client/src/app_desktop/tests/fixtures/animation_mp4.h").read_text(encoding="utf-8")
+        encoded = fixture.split("animation_mp4_base64[] =", 1)[1].split(";", 1)[0]
+        gif_bytes = base64.b64decode("".join(re.findall(r'"([A-Za-z0-9+/=]+)"', encoded)), validate=True)
+        assert hashlib.sha256(gif_bytes).hexdigest() == "5c3f46935286000998f512e18521f6b2dcfccb0ab15cf6fe4f852f540f778988"
+        animation_sources.append({"format": "gif", "filename": "retained-animation.mp4", "mime_type": "video/mp4",
+                                  "contents": gif_bytes,
+                                  "document": {"kind": "animation", "width": 64, "height": 48, "duration_ms": 1000}})
+        for format_name, filename, mime in (("webp", "square.webp", "image/webp"),
+                                            ("tgs", "moving_square.tgs", "application/x-tgsticker"),
+                                            ("webm", "transparent.webm", "video/webm")):
+            document = deepcopy(DOCUMENT)
+            document["sticker"]["format"] = format_name
+            document["duration_ms"] = 0 if format_name == "webp" else 1000
+            animation_sources.append({"format": format_name, "filename": filename, "mime_type": mime,
+                "contents": (ROOT / "client/src/animation/tests/fixtures" / filename).read_bytes(),
+                "document": document})
+        with Peer(endpoint) as bob:
+            bob.login("bob")
+            for item in animation_sources:
+                time.sleep(0.21)
+                item["uploaded"] = upload_document(bob, conversation_id=source_group["source_conversation_id"],
+                    filename=item["filename"], mime_type=item["mime_type"], contents=item["contents"], document=item["document"])
     audio_attempts = []
     audio_failed_read = threading.Event()
     audio_read_failure_reached = threading.Event()
@@ -110,6 +138,21 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     # Retain actual send receipts independently so the native model must page past 50.
     with Peer(endpoint) as carol:
         carol.login("carol")
+        if args.animation:
+            manifest["animation"] = {"group_id": source_group["group_id"],
+                "conversation_id": manifest["conversation_id"], "destination": source_group["source_conversation_id"],
+                "items": []}
+            for item in animation_sources:
+                time.sleep(0.21)
+                uploaded = item["uploaded"]
+                copied = scenario.forward(carol, source_group["source_conversation_id"], uploaded["message_id"],
+                                          manifest["conversation_id"])
+                assert copied["document_media"] == uploaded["document_media"]
+                item["saved_id"] = copied["message_id"]
+                source_group["message_ids"].append(copied["message_id"])
+                manifest["animation"]["items"].append({"format": item["format"],
+                    "message_id": copied["message_id"], "source_id": uploaded["message_id"],
+                    "attachment_id": uploaded["attachment_id"]})
         if args.audio:
             copied = scenario.forward(carol, source_group["source_conversation_id"], audio["message_id"],
                                       manifest["conversation_id"])
@@ -187,7 +230,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts or args.audio:
+    if args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts or args.audio or args.animation:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -548,6 +591,20 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 temporary = evidence / "saved-forward-delete-receipt.tmp"
                 temporary.write_text(json.dumps({"message_id": deleted_target}), encoding="utf-8")
                 temporary.replace(evidence / "saved-forward-delete-receipt.json")
+            if args.animation:
+                ready = evidence / "saved-animation-delete-ready.txt"
+                while not ready.exists() and not stopped.wait(0.025):
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("Desktop did not request actual Saved animation deletion")
+                if stopped.is_set():
+                    return
+                with Peer(endpoint) as writer:
+                    writer.login("carol")
+                    deleted = scenario.expect(writer, MessageType.MESSAGE_DELETE_BATCH_REQUEST, {
+                        "conversation_id": own, "message_ids": [manifest["animation"]["items"][0]["message_id"]],
+                        "for_everyone": True, "request_id": "8" * 32,
+                    }, "message_delete_batch_response")
+                (evidence / "saved-animation-delete-receipt.json").write_text(json.dumps(deleted), encoding="utf-8")
             if args.audio:
                 ready = evidence / "saved-audio-delete-ready.txt"
                 while not ready.exists() and not stopped.wait(0.025):
@@ -735,6 +792,80 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.animation:
+        assert all(json.loads((evidence / "saved-animation-native.json").read_text()).values())
+        hashes = json.loads((evidence / "saved-animation-frame-hashes.json").read_text())
+        assert set(hashes) == {"gif", "webp", "tgs", "webm"}
+        assert all(len(set(values)) >= (1 if name == "webp" else 2) for name, values in hashes.items())
+        assert all(re.fullmatch("[0-9a-f]{64}", value) for values in hashes.values() for value in values)
+        config = manifest["animation"]
+        sources = app.state.conversations[config["destination"]].messages
+        saved = app.state.conversations[own].messages
+        for position, item in enumerate(animation_sources):
+            uploaded = item["uploaded"]
+            source = next(row for row in sources if row["message_id"] == uploaded["message_id"])
+            copied = next(row for row in saved if row["message_id"] == item["saved_id"])
+            assert not source.get("deleted") and bool(copied.get("deleted")) == (position == 0)
+            recipients = [row for row in sources if row.get("attachment_id") == uploaded["attachment_id"]
+                          and row["sender_user_id"] == carol.actor]
+            assert len(recipients) == (1 if position in (0, 2) else 0)
+            assert not any(row.get("deleted") for row in recipients)
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3")),
+                   "attachment_dir": str(evidence / "attachments")}
+        reloaded = ServerApplication(**storage)
+
+        def check_animation_service(reader):
+            page = scenario.expect(reader, MessageType.CONVERSATION_SYNC, {
+                "history_limits": {own: 1000, config["destination"]: 1000},
+            }, MessageType.CONVERSATION_SYNC)
+            peers = {row["conversation_id"]: row for row in page["conversations"]}
+            for position, item in enumerate(animation_sources):
+                expected = item["uploaded"]["document_media"]
+                source = next(row for row in peers[config["destination"]]["messages"]
+                              if row["message_id"] == item["uploaded"]["message_id"])
+                assert source["document_media"] == expected
+                if position:
+                    copied = next(row for row in peers[own]["messages"] if row["message_id"] == item["saved_id"])
+                    assert copied["document_media"] == expected
+                for recipient in peers[config["destination"]]["messages"]:
+                    if (recipient.get("attachment_id") == item["uploaded"]["attachment_id"]
+                            and recipient["sender_user_id"] == carol.actor):
+                        assert recipient["document_media"] == expected
+                fetched = scenario.expect(reader, MessageType.ATTACHMENT_FETCH_REQUEST,
+                    {"attachment_id": item["uploaded"]["attachment_id"]}, "attachment_fetch_response")
+                assert base64.b64decode(fetched["content_b64"]) == item["contents"]
+                assert fetched["mime_type"] == item["mime_type"] and fetched["size_bytes"] == len(item["contents"])
+
+        with Peer(endpoint) as reader, Peer(endpoint) as unauthorized:
+            reader.login("carol")
+            unauthorized.login("alice")
+            check_animation_service(reader)
+            for item in animation_sources:
+                scenario.denied(unauthorized, MessageType.ATTACHMENT_FETCH_REQUEST,
+                                {"attachment_id": item["uploaded"]["attachment_id"]}, "attachment_access_denied")
+        with local_server(reloaded) as restarted, Peer(restarted) as reader:
+            reader.login("carol")
+            check_animation_service(reader)
+        for state in (app.state, reloaded.state):
+            for position, item in enumerate(animation_sources):
+                uploaded = item["uploaded"]
+                source = next(row for row in state.conversations[config["destination"]].messages
+                              if row["message_id"] == uploaded["message_id"])
+                copied = next(row for row in state.conversations[own].messages if row["message_id"] == item["saved_id"])
+                assert not source.get("deleted") and source["attachment_id"] == uploaded["attachment_id"]
+                assert bool(copied.get("deleted")) == (position == 0)
+                if position:
+                    assert copied["attachment_id"] == uploaded["attachment_id"]
+                recipients = [row for row in state.conversations[config["destination"]].messages
+                              if row.get("attachment_id") == uploaded["attachment_id"] and row["sender_user_id"] == carol.actor]
+                assert len(recipients) == (1 if position in (0, 2) else 0)
+        (evidence / "saved-animation-service.json").write_text(json.dumps({
+            "typed_original_saved_recipient_preserved": True, "exact_bytes_and_metadata": True,
+            "unauthorized_fetch_denied": True, "actual_saved_deletion": True, "durable_reload": True,
+            "ordinary_history_window": 50,
+            "formats": {item["format"]: hashlib.sha256(item["contents"]).hexdigest() for item in animation_sources},
+        }, indent=2) + "\n", encoding="utf-8")
     if args.audio:
         assert all(json.loads((evidence / "saved-audio-native.json").read_text()).values())
         assert audio_read_failure_reached.is_set() and audio_fetch_held.is_set() and audio_late_success.is_set()
@@ -911,6 +1042,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--animation", action="store_true")
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--contacts", action="store_true")
     parser.add_argument("--polls", action="store_true")
@@ -927,6 +1059,8 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not (args.animation and (args.audio or args.contacts or args.polls or args.checklists or args.media or args.actions
+                                   or args.forward or args.forward_options or args.forward_comments))
     assert not (args.audio and (args.contacts or args.polls or args.checklists or args.media or args.actions
                                or args.forward or args.forward_options or args.forward_comments))
     assert not (args.contacts and (args.polls or args.checklists or args.media or args.actions
@@ -959,7 +1093,7 @@ def main() -> None:
     try:
         with patch.object(ThreadedControlPlaneServer, "__init__", capture_server):
             storage = {option: str(evidence / filename)}
-            if args.audio:
+            if args.audio or args.animation:
                 storage["attachment_dir"] = str(evidence / "attachments")
             scenario.verify(storage, args.binary, evidence)
     finally:
