@@ -567,6 +567,9 @@ QString NativeStoriesPhotoViewer::timestamp(QDateTime posted,QDateTime now){
     return QLocale().toString(posted.date(),QLocale::ShortFormat)+" at "+time;
 }
 const NativeStoryPhoto& NativeStoriesPhotoViewer::currentPhoto()const{return photos_[index_];}
+qint64 NativeStoriesPhotoViewer::playback_position_ms() const {
+    return currentPhoto().video ? (video_ ? video_->position : 0) : elapsed_;
+}
 double NativeStoriesPhotoViewer::progress()const{if(currentPhoto().video)return video_&&video_->duration>0?std::clamp(video_->position/double(video_->duration),0.,1.):0.;return std::clamp(elapsed_/double(duration),0.,1.);}
 bool NativeStoriesPhotoViewer::playing()const{return imageReady()&&playbackAllowed()&&(!currentPhoto().video||(video_&&!video_->error&&!video_->ended));}
 bool NativeStoriesPhotoViewer::playbackRunning()const{return timer_.isActive()&&playing();}
@@ -599,6 +602,13 @@ void NativeStoriesPhotoViewer::poll(){
 void NativeStoriesPhotoViewer::step(int delta){
     if(closed_)return;
     if(contextValid&&!contextValid()){close();return;}
+    const QPointer<NativeStoriesPhotoViewer> guard(this);
+    if (navigation_starting) {
+        navigation_starting(delta);
+    }
+    if (!guard || closed_) {
+        return;
+    }
     if(delta>0&&index_+1>=int(photos_.size())){close();return;}
     resetVideo();index_=std::clamp(index_+(delta>0?1:delta<0?-1:0),0,int(photos_.size())-1);
     elapsed_=0;last_=clock_();paused_=false;refreshIdentity();syncVideo();syncMediaControls();if(selectionChanged)selectionChanged();

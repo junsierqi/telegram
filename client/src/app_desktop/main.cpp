@@ -42,6 +42,7 @@
 #include "app_desktop/contacts/contact_selection.h"
 #include "app_desktop/contacts/contact_sections.h"
 #include "app_desktop/contacts/contact_stories.h"
+#include "app_desktop/stories/story_playback_controller.h"
 #include "app_desktop/contacts/contact_updates_controller.h"
 #include "app_desktop/contacts/contact_presence_controller.h"
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
@@ -313,6 +314,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <set>
 #include <chrono>
 #include <cstdlib>
 #include <functional>
@@ -19266,6 +19268,8 @@ protected:
                             if (stories) {
                                 stories->request_refresh();
                             }
+                        }, [stories = QPointer<desktop_ui::ContactStoriesController>(stories), owner = story->owner_user_id] {
+                            return stories ? stories->owner_stories(owner) : std::vector<backend::StoryItem>{};
                         });
                 }
             });
@@ -32592,7 +32596,12 @@ protected:
         }).detach();
     }
 
-    void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed) {
+    void show_project_story_photo(const backend::StoryItem& item, std::function<void()> refreshed,
+                                  desktop_ui::StoryPlaybackController::Source source = {}) {
+        auto items = source ? source() : std::vector<backend::StoryItem>{item};
+        if (items.empty()) {
+            return;
+        }
         const auto sheet = native_settings_sheet("Story", "projectStoryPhoto", 640);
         const auto page = QPointer<QDialog>(sheet.dialog);
         const auto provider = client_;
@@ -32604,26 +32613,56 @@ protected:
             return page && !shutting_down_ && client_ == provider && session_generation_ == generation
                 && store_.current_user_id() == actor && store_.account_scope() == scope;
         };
-        auto* status = new QLabel(item.mime_type == "video/mp4" ? "Loading video…" : "Loading photo…");
+        const auto owner_name = own ? QStringLiteral("My Story")
+            : sender_names_.value(qstr(item.owner_user_id), QStringLiteral("Story"));
+        const auto avatar_name = own ? display_name_->text() : owner_name;
+        const QPointer<desktop_ui::StoryPlaybackController> playback = new desktop_ui::StoryPlaybackController(
+            page, provider, actor, std::move(items), item.id,
+            avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), valid, std::move(source));
+        const QPointer<desktop_ui::NativeStoriesPhotoViewer> viewer(playback->viewer());
+        viewer->set_owner_name(owner_name);
+        viewer->setObjectName("projectStoryViewer");
+        viewer->set_embedded_layout(true);
+        viewer->setMinimumHeight(390);
+        viewer->closedRequested = [page] {
+            if (page) {
+                page->reject();
+            }
+        };
+        ensure_modal_host();
+        connect(modal_host_, &desktop_ui::DesktopModalHost::depthChanged, page,
+            [this, page, viewer] {
+                if (viewer) {
+                    viewer->setLayerPaused(modal_host_->activeDialog() != page);
+                }
+            });
+        sheet.body->addWidget(viewer);
+        auto* status = new QLabel();
         status->setObjectName("projectStoryPhotoStatus");
         status->setTextFormat(Qt::PlainText);
         status->setWordWrap(true);
         status->setContentsMargins(22, 8, 22, 8);
         sheet.body->addWidget(status);
+        auto* retry = new NativeBoxButton("Retry");
+        retry->setObjectName("projectStoryRetry");
+        sheet.body->addWidget(retry);
+        connect(retry, &QPushButton::clicked, page, [playback, valid] {
+            if (valid() && playback) {
+                playback->retry_current();
+            }
+        });
         auto* actions = new QWidget();
-        actions->hide();
         auto* footer = new QHBoxLayout(actions);
         footer->setContentsMargins(16, 8, 16, 8);
-        auto* profile = new NativeBoxButton(item.on_profile ? "Remove from Profile" : "Add to Profile");
+        auto* profile = new NativeBoxButton("Add to Profile");
         auto* remove = new NativeBoxButton("Delete Story");
-        auto* like = new NativeBoxButton(item.liked ? "Liked" : "Like");
+        auto* like = new NativeBoxButton("Like");
         auto* viewers = new NativeBoxButton("Viewers");
         profile->setObjectName("projectStoryProfile");
         remove->setObjectName("projectStoryDelete");
         like->setObjectName("projectStoryLike");
         viewers->setObjectName("projectStoryViewers");
         like->setCheckable(true);
-        like->setChecked(item.liked);
         profile->setVisible(own);
         remove->setVisible(own);
         like->setVisible(!own);
@@ -32634,164 +32673,270 @@ protected:
         footer->addWidget(like);
         footer->addWidget(remove);
         sheet.body->addWidget(actions);
+
+        struct ReplyDraft {
+            NativeRichTextState rich;
+            std::string key;
+            std::uint64_t revision = 0;
+            bool pending = false;
+        };
+        struct StoryActions {
+            std::map<std::string, ReplyDraft> drafts;
+            std::map<std::string, QString> status;
+            std::set<std::string> busy;
+            std::string displayed;
+            bool changed = false;
+        };
+        const auto state = std::make_shared<StoryActions>();
+        QPointer<NativeContactNoteEditor> editor;
+        QPointer<NativeBoxButton> send;
         if (!own) {
             auto* response = new QWidget();
+            response->setObjectName("projectStoryReplyArea");
             auto* fields = new QHBoxLayout(response);
             fields->setContentsMargins(16, 4, 16, 10);
-            auto* editor = new NativeContactNoteEditor();
+            editor = new NativeContactNoteEditor();
             editor->setObjectName("projectStoryReply");
             editor->setSharePlaceholder("Reply privately");
             editor->setHardLimit(4096);
             editor->setFixedHeight(42);
-            auto* send = new NativeBoxButton("Send Reply");
+            send = new NativeBoxButton("Send Reply");
             send->setObjectName("projectStorySendReply");
-            send->setEnabled(false);
             fields->addWidget(editor, 1);
             fields->addWidget(send);
             sheet.body->addWidget(response);
-            response->hide();
-            const auto key = std::make_shared<std::string>();
-            connect(editor, &NativeTaggedTextEdit::textChanged, page, [editor, send, key] {
-                key->clear();
-                send->setEnabled(editor->isEnabled() && !editor->toPlainText().trimmed().isEmpty());
+            connect(qApp, &QApplication::focusChanged, page, [viewer, editor](QWidget*, QWidget*) {
+                if (viewer && editor) {
+                    viewer->setCaptionPaused(editor->hasFocus());
+                }
             });
-            connect(send, &QPushButton::clicked, page, [this, page, valid, editor, send, key, status, id = item.id] {
-                if (!valid() || !send->isEnabled()) return;
-                const auto rich = editor->appliedRichState();
-                if (rich.text.trimmed().isEmpty()) return;
-                if (key->empty())
-                    *key = str(QUuid::createUuid().toString(QUuid::Id128));
-                editor->setEnabled(false);
-                send->setEnabled(false);
-                status->setText("Sending reply…");
-                run_project_invite_task(page, [id, send_key = *key, text = str(rich.text),
-                        formatting = project_text_formatting(rich)](auto& api) {
-                    return api.send_story_reply(id, text, send_key, formatting);
-                }, [this, valid, editor, send, status](const auto& result) {
-                    if (!valid()) return;
-                    editor->setEnabled(true);
-                    if (!result.ok) {
-                        status->setText(result.error_message.empty() ? QStringLiteral("Could not send the reply.")
-                            : qstr(result.error_message));
-                        send->setEnabled(!editor->toPlainText().trimmed().isEmpty());
-                        return;
-                    }
-                    store_.apply_sent_message(result.conversation_id, result);
-                    render_store();
-                    editor->clear();
-                    status->setText("Reply sent.");
-                });
-            });
-            response->setObjectName("projectStoryReplyArea");
         }
-        connect(viewers, &QPushButton::clicked, page, [this, own, id = item.id, valid, actions] {
-            if (own && valid() && actions->isVisible()) show_project_story_viewers(id, valid);
-        });
-        const auto manage = [this, page, valid, item, refreshed, actions, status, own](std::string operation) {
-            if (!valid() || !own || !actions->isEnabled()) return;
-            actions->setEnabled(false);
-            run_project_invite_task(page, [id = item.id, operation](auto& backend) {
-                return backend.manage_story(id, operation);
-            }, [page, valid, refreshed, actions, status](const auto& result) {
-                if (!valid()) return;
-                if (!result.ok) {
-                    actions->setEnabled(true);
-                    status->setText(qstr(result.error_message.empty() ? "The story could not be updated." : result.error_message));
+        const auto render = std::make_shared<std::function<void()>>();
+        *render = [playback, viewer, valid, state, editor, send, actions, profile, like, status, retry, own] {
+            if (!valid() || !playback || !viewer) {
+                return;
+            }
+            const auto selected = playback->current_story();
+            if (!selected) {
+                return;
+            }
+            const auto& id = selected->id;
+            if (state->displayed != id) {
+                if (editor && !state->displayed.empty()) {
+                    state->drafts[state->displayed].rich = editor->appliedRichState();
+                }
+                state->displayed = id;
+                if (editor) {
+                    const QSignalBlocker blocker(editor);
+                    editor->setRichState(state->drafts[id].rich);
+                }
+            }
+            const bool ready = viewer->imageReady();
+            actions->setEnabled(ready && !state->busy.contains(id));
+            profile->setText(selected->on_profile ? "Remove from Profile" : "Add to Profile");
+            like->setChecked(selected->liked);
+            like->setText(selected->liked ? "Liked" : "Like");
+            const auto error = playback->error_message();
+            retry->setVisible(!ready && !error.isEmpty());
+            auto information = state->status[id];
+            if (information.isEmpty() && own && selected->like_count > 0) {
+                information = selected->like_count == 1 ? QStringLiteral("1 like")
+                    : QStringLiteral("%1 likes").arg(selected->like_count);
+            }
+            status->setText(!error.isEmpty() ? error : !ready ? QStringLiteral("Loading story…")
+                : information);
+            if (editor && send) {
+                const auto& draft = state->drafts[id];
+                editor->setEnabled(ready && !draft.pending);
+                send->setEnabled(ready && !draft.pending && !editor->toPlainText().trimmed().isEmpty());
+            }
+        };
+        playback->changed = [render] { (*render)(); };
+        if (editor && send) {
+            connect(editor, &NativeTaggedTextEdit::textChanged, page, [editor, state, render] {
+                if (!editor || state->displayed.empty()) {
                     return;
                 }
-                page->accept();
-                if (refreshed) refreshed();
+                auto& draft = state->drafts[state->displayed];
+                draft.rich = editor->appliedRichState();
+                draft.key.clear();
+                ++draft.revision;
+                (*render)();
+            });
+            connect(send, &QPushButton::clicked, page,
+                [this, page, valid, playback, editor, send, state, render] {
+                    if (!valid() || !playback || !editor || !send || !send->isEnabled()) {
+                        return;
+                    }
+                    const auto selected = playback->current_story();
+                    if (!selected) {
+                        return;
+                    }
+                    const auto id = selected->id;
+                    auto& draft = state->drafts[id];
+                    const auto rich = editor->appliedRichState();
+                    if (rich.text.trimmed().isEmpty()) {
+                        return;
+                    }
+                    if (draft.key.empty()) {
+                        draft.key = str(QUuid::createUuid().toString(QUuid::Id128));
+                    }
+                    const auto key = draft.key;
+                    const auto revision = draft.revision;
+                    draft.pending = true;
+                    state->status[id] = "Sending reply…";
+                    (*render)();
+                    run_project_invite_task(page, [id, key, text = str(rich.text),
+                            formatting = project_text_formatting(rich)](auto& api) {
+                        return api.send_story_reply(id, text, key, formatting);
+                    }, [this, valid, editor, state, render, id, key, revision](const auto& result) {
+                        if (!valid()) {
+                            return;
+                        }
+                        if (result.ok) {
+                            store_.apply_sent_message(result.conversation_id, result);
+                            render_store();
+                        }
+                        auto& draft = state->drafts[id];
+                        if (draft.key != key || draft.revision != revision) {
+                            return;
+                        }
+                        draft.pending = false;
+                        state->status[id] = result.ok ? QStringLiteral("Reply sent.")
+                            : qstr(result.error_message.empty() ? "Could not send the reply." : result.error_message);
+                        if (result.ok) {
+                            draft.rich = {};
+                            draft.key.clear();
+                            ++draft.revision;
+                            if (editor && state->displayed == id) {
+                                const QSignalBlocker blocker(editor);
+                                editor->clear();
+                            }
+                        }
+                        (*render)();
+                    });
+                });
+        }
+        connect(viewers, &QPushButton::clicked, page, [this, own, valid, playback, actions] {
+            if (own && valid() && playback && actions->isEnabled()) {
+                if (const auto selected = playback->current_story()) {
+                    show_project_story_viewers(selected->id, valid);
+                }
+            }
+        });
+        const auto manage = [this, page, valid, playback, refreshed, state, render, own](
+            std::string operation, std::string expected_id = {}) {
+            if (!valid() || !own || !playback) {
+                return;
+            }
+            const auto selected = playback->current_story();
+            if (!selected || (!expected_id.empty() && selected->id != expected_id) ||
+                state->busy.contains(selected->id)) {
+                return;
+            }
+            const auto id = selected->id;
+            state->busy.insert(id);
+            (*render)();
+            run_project_invite_task(page, [id, operation](auto& api) {
+                return api.manage_story(id, operation);
+            }, [page, valid, playback, refreshed, state, render, id](const auto& result) {
+                if (!valid() || !playback) {
+                    return;
+                }
+                state->busy.erase(id);
+                if (!result.ok) {
+                    state->status[id] = qstr(result.error_message.empty()
+                        ? "The story could not be updated." : result.error_message);
+                    (*render)();
+                    return;
+                }
+                state->changed = true;
+                if (refreshed) {
+                    refreshed();
+                }
+                const auto current = playback->current_story();
+                if (current && current->id == id) {
+                    page->accept();
+                }
             });
         };
-        connect(profile, &QPushButton::clicked, page, [item, manage] {
-            manage(item.on_profile ? "remove_from_profile" : "add_to_profile");
+        connect(profile, &QPushButton::clicked, page, [playback, manage] {
+            if (playback) {
+                if (const auto selected = playback->current_story()) {
+                    manage(selected->on_profile ? "remove_from_profile" : "add_to_profile");
+                }
+            }
         });
-        connect(remove, &QPushButton::clicked, page, [this, page, valid, manage, own] {
-            if (!valid() || !own) return;
+        connect(remove, &QPushButton::clicked, page, [this, page, valid, playback, manage, own] {
+            if (!valid() || !own || !playback) {
+                return;
+            }
+            const auto selected = playback->current_story();
+            if (!selected) {
+                return;
+            }
+            const auto id = selected->id;
             auto* confirm = new NativeMessageDialog(this, {}, "Delete this story?", QMessageBox::Yes | QMessageBox::No,
                 QMessageBox::NoButton, "Delete", "Cancel");
             confirm->setObjectName("deleteProjectStory");
             confirm->setAttribute(Qt::WA_DeleteOnClose);
             connect(page, &QDialog::finished, confirm, &QDialog::reject);
-            confirm->setConfirmationHandler([guard = QPointer<NativeMessageDialog>(confirm), manage] {
-                if (!guard) return;
+            confirm->setConfirmationHandler([guard = QPointer<NativeMessageDialog>(confirm), playback, id, manage] {
+                if (!guard || !playback) {
+                    return;
+                }
                 guard->accept();
-                manage("delete");
+                const auto current = playback->current_story();
+                if (current && current->id == id) {
+                    manage("delete", id);
+                }
             });
             present_dialog(confirm);
         });
-        const auto liked = std::make_shared<bool>(item.liked);
-        const auto changed = std::make_shared<bool>(false);
-        connect(page, &QDialog::finished, page, [changed, refreshed] {
-            if (*changed && refreshed) refreshed();
+        connect(page, &QDialog::finished, page, [state, refreshed] {
+            if (state->changed && refreshed) {
+                refreshed();
+            }
         });
-        connect(like, &QPushButton::clicked, page, [this, page, like, own, valid, status, actions, id = item.id, liked, changed](bool desired) {
-            like->setChecked(*liked);
-            if (!valid() || own || !actions->isVisible() || !like->isEnabled()) return;
-            like->setEnabled(false);
-            status->clear();
-            run_project_invite_task(page, [id, desired](auto& backend) {
-                return backend.set_story_like(id, desired);
-            }, [like, valid, status, liked, changed](const auto& result) {
-                if (!valid()) return;
-                like->setEnabled(true);
-                if (!result.ok) {
-                    status->setText(qstr(result.error_message.empty() ? "Could not update your story reaction." : result.error_message));
+        connect(like, &QPushButton::clicked, page,
+            [this, page, like, own, valid, playback, state, render](bool desired) {
+                if (!valid() || own || !playback) {
                     return;
                 }
-                *liked = result.story.liked;
-                *changed = true;
-                like->setChecked(*liked);
-                like->setText(*liked ? "Liked" : "Like");
+                const auto selected = playback->current_story();
+                if (!selected) {
+                    return;
+                }
+                like->setChecked(selected->liked);
+                const auto id = selected->id;
+                if (state->busy.contains(id)) {
+                    return;
+                }
+                state->busy.insert(id);
+                state->status[id].clear();
+                (*render)();
+                run_project_invite_task(page, [id, desired](auto& api) {
+                    return api.set_story_like(id, desired);
+                }, [valid, playback, state, render, id](const auto& result) {
+                    if (!valid() || !playback) {
+                        return;
+                    }
+                    state->busy.erase(id);
+                    if (!result.ok) {
+                        state->status[id] = qstr(result.error_message.empty()
+                            ? "Could not update your story reaction." : result.error_message);
+                    } else {
+                        state->changed = true;
+                        playback->update_story(result.story);
+                    }
+                    (*render)();
+                });
             });
-        });
+        (*render)();
         present_dialog(page);
-        run_project_invite_task(page, [id = item.id, video = item.mime_type == "video/mp4"](auto& backend) {
-            if (video) return backend.story_media(id, true);
-            backend::StoryMediaResult result;
-            static_cast<backend::StoryPhotoResult&>(result) = backend.story_photo(id, true);
-            return result;
-        },
-            [this, page, valid, item, own, status, actions, body = sheet.body](const auto& result) {
-                if (!valid()) return;
-                const bool video = result.mime_type == "video/mp4";
-                auto image = result.ok && !video ? QImage::fromData(QByteArray::fromStdString(result.contents), "PNG") : QImage();
-                if (!result.ok || (!video && image.isNull())) {
-                    status->setText(qstr(result.error_message.empty() ? "This story is no longer available." : result.error_message));
-                    return;
-                }
-                desktop_ui::NativeStoryPhoto photo;
-                photo.id = qstr(item.id);
-                photo.image = std::move(image);
-                if (video) {
-                    auto content = desktop_ui::NativeStoryVideoAsset::Content::fromBytes(
-                        QByteArray::fromStdString(result.contents));
-                    auto asset = std::make_shared<const desktop_ui::NativeStoryVideoAsset>(std::move(content), QStringLiteral("story.mp4"));
-                    photo.video = desktop_ui::NativeStoryVideo(std::move(asset), false);
-                    photo.load = desktop_ui::NativeStoryLoadState::Ready;
-                }
-                photo.posted = QDateTime::fromMSecsSinceEpoch(item.created_at_ms);
-                photo.caption.text = qstr(item.caption);
-                if (item.view_count >= 0) photo.views = item.view_count;
-                const auto owner_name = own ? QStringLiteral("My Story")
-                    : sender_names_.value(qstr(item.owner_user_id), QStringLiteral("Story"));
-                const auto avatar_name = own ? display_name_->text() : owner_name;
-                auto* viewer = new desktop_ui::NativeStoriesPhotoViewer({photo}, 0,
-                    avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), page);
-                viewer->set_owner_name(owner_name);
-                viewer->setObjectName("projectStoryViewer");
-                viewer->set_embedded_layout(true);
-                viewer->setMinimumHeight(390);
-                viewer->contextValid = valid;
-                viewer->closedRequested = [page] { if (page) page->reject(); };
-                viewer->setPaused(true);
-                body->insertWidget(0, viewer);
-                status->setText(own && item.like_count > 0
-                    ? item.like_count == 1 ? QString("1 like") : QString("%1 likes").arg(item.like_count) : QString());
-                actions->show();
-                if (auto* response = page->findChild<QWidget*>("projectStoryReplyArea"))
-                    response->show();
-            });
+        if (viewer) {
+            viewer->setFocus(Qt::OtherFocusReason);
+        }
     }
 
     void edit_project_story_album(const backend::StoryAlbums& albums, backend::StoryAlbum album,
@@ -49692,7 +49837,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 QApplication::sendEvent(profile_story_grid, &grid_release);
                 auto* grid_story = qobject_cast<QDialog*>(first_top_level("projectStoryPhoto"));
                 require(grid_story && wait_for([&] {
-                    return grid_story->findChild<QWidget*>("projectStoryViewer");
+                    const auto* loaded = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                        grid_story->findChild<QWidget*>("projectStoryViewer"));
+                    return loaded && loaded->imageReady();
                 }), "clicking a real profile thumbnail did not open the story");
                 grid_story->reject();
                 story_entry->click();
@@ -49701,7 +49848,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "the Stories collection could not be reopened after grid navigation");
                 stories->findChild<QPushButton*>(row_id)->click();
                 auto* story_photo = first_top_level("projectStoryPhoto");
-                require(story_photo && wait_for([&] { return story_photo->findChild<QWidget*>("projectStoryViewer"); }),
+                require(story_photo && wait_for([&] {
+                    const auto* loaded = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                        story_photo->findChild<QWidget*>("projectStoryViewer"));
+                    return loaded && loaded->imageReady();
+                }),
                         "published story photo could not be opened");
                 auto* viewer = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(story_photo->findChild<QWidget*>("projectStoryViewer"));
                 require(viewer && viewer->currentMediaFrame().pixelColor(2, 2) == QColor("#4477bb"),
@@ -49791,8 +49942,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 stories->findChild<QPushButton*>(owner_story_row)->click();
                 auto* viewer_story = first_top_level("projectStoryPhoto");
                 auto* open_viewers = viewer_story ? viewer_story->findChild<QPushButton*>("projectStoryViewers") : nullptr;
-                require(open_viewers && wait_for([&] { return open_viewers->isVisible(); }), "the author's story had no Viewers action");
+                require(open_viewers && wait_for([&] { return open_viewers->isVisible() && open_viewers->isEnabled(); }),
+                    "the author's story had no ready Viewers action");
                 open_viewers->click();
+                const auto* covered_story = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                    viewer_story->findChild<QWidget*>("projectStoryViewer"));
+                require(covered_story && !covered_story->playbackRunning(),
+                    "Story playback continued behind its Viewers panel");
                 auto* viewers_page = qobject_cast<QDialog*>(first_top_level("projectStoryViewersModal"));
                 auto* viewer_rows = viewers_page ? viewers_page->findChild<QListWidget*>("projectStoryViewersList") : nullptr;
                 auto* likes_only = viewers_page ? viewers_page->findChild<QCheckBox*>("projectStoryViewersLiked") : nullptr;
@@ -49841,7 +49997,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 peer_collection->findChild<QPushButton*>(peer_row)->click();
                 auto* peer_photo = first_top_level("projectStoryPhoto");
                 auto* like_button = peer_photo ? peer_photo->findChild<QPushButton*>("projectStoryLike") : nullptr;
-                require(like_button && wait_for([&] { return like_button->isVisible(); })
+                require(like_button && wait_for([&] { return like_button->isVisible() && like_button->isEnabled(); })
                         && !peer_photo->findChild<QPushButton*>("projectStoryDelete")->isVisible(),
                         "the viewer did not expose the peer-only Like action");
                 const auto peer_like_count = [&] {
@@ -49895,7 +50051,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 reopen_story->trigger();
                 require(wait_for([] {
                     const auto page = first_top_level("projectStoryPhoto");
-                    return page && page->findChild<QWidget*>("projectStoryViewer");
+                    const auto* loaded = page ? dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                        page->findChild<QWidget*>("projectStoryViewer")) : nullptr;
+                    return loaded && loaded->imageReady();
                 }), "the reference did not return to the authorized story viewer");
                 modal_host_->dismissAll();
                 std::cout << "[ok ] desktop sent a private rich story reply and reopened the original story from the chat\n";
@@ -49938,14 +50096,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     "the posted video did not appear in the story collection");
                 video_collection->findChild<QPushButton*>(video_row)->click();
                 auto* video_page = first_top_level("projectStoryPhoto");
-                require(video_page && wait_for([&] { return video_page->findChild<QWidget*>("projectStoryViewer") != nullptr; }),
+                require(video_page && wait_for([&] {
+                    const auto* loaded = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(
+                        video_page->findChild<QWidget*>("projectStoryViewer"));
+                    return loaded && loaded->currentPhoto().video && loaded->currentPhoto().video->cached;
+                }),
                     "the story viewer could not load the video from the service");
                 auto* player = dynamic_cast<desktop_ui::NativeStoriesPhotoViewer*>(video_page->findChild<QWidget*>("projectStoryViewer"));
                 require(player, "the real video did not create a story player");
                 auto* play = player->findChild<QAbstractButton*>("storyVideoPlayPause");
                 require(play, "the video story did not offer a playback control");
+                player->setPaused(true);
                 play->click();
-                require(wait_for([&] { return player->imageReady(); }), "the native story player never decoded a video frame");
+                require(wait_for([&] { return player->imageReady() && player->playback_position_ms() > 0; }),
+                    "the native story player never decoded and played a video frame");
                 modal_host_->dismissAll();
                 const auto video_export = desktop_ui::export_account_archive(*client_, store_.current_user_id(), story_export_options,
                     QDir(qstr(args_.smoke_save_dir)).filePath("story-video-exports"), std::atomic_bool(false));

@@ -1,6 +1,7 @@
 #include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/contacts/contact_stories.h"
 #include "app_desktop/desktop_stories_viewer.h"
+#include "app_desktop/desktop_widgets.h"
 #include "app_desktop/tests/contact_selection_smoke.h"
 #include "transport/control_plane_client.h"
 
@@ -10,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonObject>
+#include <QLabel>
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPointer>
@@ -53,6 +55,15 @@ void click(QListWidget* list, QPoint point, Qt::KeyboardModifiers modifiers = {}
     mouse(list->viewport(), QEvent::MouseButtonPress, point, modifiers);
     mouse(list->viewport(), QEvent::MouseButtonRelease, point, modifiers);
     QApplication::processEvents();
+}
+void activate_playback(QWidget* viewer) {
+    auto* window = viewer->window();
+    window->raise();
+    window->activateWindow();
+    wait([&] {
+        return window->isActiveWindow() && QApplication::applicationState() == Qt::ApplicationActive;
+    });
+    viewer->setFocus(Qt::OtherFocusReason);
 }
 }  // namespace
 
@@ -103,6 +114,130 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
     require(!dialog("projectStoryPhoto") && contacts->isVisible() && actions.selected_conversation() == before,
             "Canceled avatar gesture opened a story or chat");
 
+    if (config["playback"].toBool()) {
+        transport::ControlPlaneClient writer, observer;
+        const auto host = config["host"].toString().toStdString();
+        const auto port = static_cast<unsigned short>(config["port"].toInt());
+        require(writer.connect(host, port) && writer.login("bob", "bob_pw", "story-playback-author").ok &&
+                    observer.connect(host, port) && observer.login("alice", "alice_pw", "story-playback-observer").ok,
+                "Owned playback observers could not sign in");
+        click(list, avatar());
+        wait([&] {
+            auto* photo = dialog("projectStoryPhoto");
+            auto* retry = photo ? photo->findChild<QPushButton*>("projectStoryRetry") : nullptr;
+            return retry && retry->isVisible() && retry->isEnabled();
+        });
+        const QPointer<QDialog> photo(dialog("projectStoryPhoto"));
+        const QPointer<NativeStoriesPhotoViewer> viewer(
+            dynamic_cast<NativeStoriesPhotoViewer*>(photo->findChild<QWidget*>("projectStoryViewer")));
+        require(viewer, "Actual native playback viewer missing");
+        activate_playback(viewer);
+        require(viewer && viewer->currentPhoto().id == initial && !viewer->imageReady(),
+                "Failed media did not remain an unviewed loading/error item");
+        require(photo->grab().save(QDir(actions.evidence).filePath("story-playback-media-error.png")),
+                "Failed playback frame missing");
+        photo->findChild<QPushButton*>("projectStoryRetry")->click();
+        wait([&] { return viewer && viewer->imageReady(); });
+        viewer->setPaused(true);
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("story-prefetch-second")); });
+        const auto opening_views = writer.story_viewers(initial.toStdString(), false);
+        const auto prefetched_views = writer.story_viewers(next_story.toStdString(), false);
+        require(viewer->counterText().contains("1/52") && opening_views.ok && prefetched_views.ok &&
+                    opening_views.total == 0 && prefetched_views.total == 0,
+                "Complete source/prefetch invented an actual view");
+        viewer->step(1);
+        wait([&] { return viewer->currentPhoto().id == next_story && viewer->imageReady(); });
+        viewer->setPaused(true);
+        wait([&] {
+            const auto first = observer.story_details(initial.toStdString());
+            return first.ok && first.story.read && !first.story.viewed;
+        });
+        wait([&] { return count(bob, contact_story_unread_role) == 51; });
+        viewer->step(-1);
+        viewer->setPaused(true);
+        wait([&] {
+            const auto* status = photo->findChild<QLabel*>("projectStoryPhotoStatus");
+            return status && !status->text().contains("Retrying") &&
+                   !status->text().contains("read state");
+        });
+        viewer->step(1);
+        viewer->setPaused(true);
+        require(dialog("projectStoryPhoto") == photo && viewer->counterText().contains("2/52"),
+                "Forward navigation recreated the popup or lost the source sequence");
+        auto* like = photo->findChild<QPushButton*>("projectStoryLike");
+        require(like && like->isEnabled() && !like->isChecked(), "Current second Story Like action missing");
+        like->click();
+        wait([&] {
+            const auto second = observer.story_details(next_story.toStdString());
+            return second.ok && second.story.liked && second.story.viewed && like->isEnabled();
+        });
+        const auto opening_details = observer.story_details(initial.toStdString());
+        const auto skipped_views = writer.story_viewers(initial.toStdString(), false);
+        require(opening_details.ok && !opening_details.story.liked && skipped_views.ok && skipped_views.total == 0,
+                "Second-item action mutated the opening Story");
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("story-prefetch-third")); });
+        auto* editor = dynamic_cast<NativeTaggedTextEdit*>(photo->findChild<QWidget*>("projectStoryReply"));
+        auto* send = photo->findChild<QPushButton*>("projectStorySendReply");
+        require(editor && send, "Actual playback reply controls missing");
+        editor->setPlainText("Reply to the second Story");
+        require(send->isEnabled(), "Current second Story reply was disabled");
+        send->click();
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("story-reply-held")); });
+        viewer->step(1);
+        wait([&] { return viewer->currentPhoto().id == alias_story_id && viewer->imageReady(); });
+        viewer->setPaused(true);
+        wait([&] { return editor->toPlainText().isEmpty() && editor->isEnabled(); });
+        require(editor->toPlainText().isEmpty() && editor->isEnabled(),
+                "Decoded third-item video retained the previous draft or disabled reply controls");
+        editor->setPlainText("Keep the third Story draft");
+        QFile release(QDir(actions.evidence).filePath("story-release-reply"));
+        require(release.open(QIODevice::WriteOnly), "Owned late reply release marker failed");
+        release.close();
+        wait([&] { return QFile::exists(QDir(actions.evidence).filePath("story-reply-released")); });
+        QElapsedTimer settled;
+        settled.start();
+        while (settled.elapsed() < 200) {
+            QApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        require(editor->toPlainText() == "Keep the third Story draft",
+                "Late second-item reply erased the current third-item draft");
+        viewer->step(-1);
+        viewer->setPaused(true);
+        wait([&] { return viewer->currentPhoto().id == next_story && editor->toPlainText().isEmpty(); });
+        viewer->step(1);
+        viewer->setPaused(true);
+        require(editor->toPlainText() == "Keep the third Story draft",
+                "Navigating away discarded a different Story's unsent draft");
+        viewer->setCaptionPaused(false);
+        viewer->setFocus(Qt::OtherFocusReason);
+        viewer->setPaused(false);
+        wait([&] {
+            const auto third = observer.story_details(alias_story_id.toStdString());
+            return third.ok && third.story.viewed && viewer->currentPhoto().id == alias_story_id &&
+                   viewer->playback_position_ms() > 200;
+        });
+        viewer->setPaused(true);
+        require(photo->grab().save(QDir(actions.evidence).filePath("story-playback-third-current.png")),
+                "Actual current-story playback frame missing");
+        require(writer.manage_story(alias_story_id.toStdString(), "delete").ok,
+                "Independent current-story deletion failed");
+        wait([&] {
+            return viewer && viewer->currentPhoto().id == config["fourth_story"].toString() &&
+                   viewer->counterText().contains("3/51");
+        });
+        viewer->setPaused(true);
+        require(writer.block_user(config["alice"].toString().toStdString()).ok,
+                "Independent Story permission revocation failed");
+        wait([&] { return !dialog("projectStoryPhoto") && count(bob) == 0; });
+        require(writer.unblock_user(config["alice"].toString().toStdString()).ok,
+                "Independent Story permission restore failed");
+        wait([&] { return count(bob) == 51 && count(bob, contact_story_unread_role) == 49; });
+        save("story-playback-restored-contacts.png");
+        contacts->reject();
+        return;
+    }
+
     const auto open = [&](const QString& expected, const QString& name) {
         click(list, avatar());
         wait([&] {
@@ -122,6 +257,29 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
         photo->grab().save(QDir(actions.evidence).filePath("contact-story-initial-state.png"));
         require(viewer && viewer->isVisible() && viewer->imageReady() && viewer->currentPhoto().id == expected,
                 "Avatar did not load the actual first unread media into the existing native viewer");
+        activate_playback(viewer);
+        QElapsedTimer playback_wait;
+        playback_wait.start();
+        bool playback_diagnostic = false;
+        wait([&] {
+            if (!playback_diagnostic && playback_wait.elapsed() > 7000) {
+                playback_diagnostic = true;
+                std::cerr << "[contact-story-playback] id=" << viewer->currentPhoto().id.toStdString()
+                          << " paused=" << viewer->paused() << " running=" << viewer->playbackRunning()
+                          << " visible=" << viewer->isVisible() << " focused=" << viewer->hasFocus()
+                          << " window_active=" << viewer->window()->isActiveWindow()
+                          << " app_state=" << static_cast<int>(QApplication::applicationState())
+                          << " position=" << viewer->playback_position_ms() << '\n';
+                photo->grab().save(QDir(actions.evidence).filePath("contact-story-playback-timeout.png"));
+            }
+            return viewer->playback_position_ms() > 200;
+        });
+        viewer->setPaused(true);
+        wait([&] {
+            const auto visible = page->findChild<QListWidget*>("contactsModalList");
+            return visible && count(bob, contact_story_unread_role) <=
+                (expected == initial ? 51 : expected == next_story ? 51 : 49);
+        });
         require(viewer->accessibleName().startsWith(name) && !viewer->accessibleName().startsWith("My Story"),
                 "Foreign story viewer retained the own-account identity");
         const auto* send = photo->findChild<QPushButton*>("projectStorySendReply");

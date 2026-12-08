@@ -561,3 +561,7 @@ add_executable(contact_stories_test
 target_include_directories(contact_stories_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(contact_stories_test PRIVATE Qt6::Widgets client_core)
 target_compile_features(contact_stories_test PRIVATE cxx_std_20)
+
+target_sources(app_desktop PRIVATE
+    app_desktop/stories/story_playback_controller.cpp
+    app_desktop/stories/story_playback_controller.h)

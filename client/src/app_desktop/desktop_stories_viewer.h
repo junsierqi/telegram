@@ -295,6 +295,7 @@ public:
     [[nodiscard]] const NativeStoryPhoto& currentPhoto() const;
     [[nodiscard]] int currentIndex() const {return index_;}
     [[nodiscard]] double progress() const;
+    [[nodiscard]] qint64 playback_position_ms() const;
     [[nodiscard]] bool paused() const {return paused_;}
     [[nodiscard]] bool playbackRunning() const;
     [[nodiscard]] bool closed() const {return closed_;}
@@ -315,6 +316,7 @@ public:
     std::function<bool()> contextValid;
     std::function<bool()> animationAllowed;
     std::function<void()> selectionChanged,closedRequested;
+    std::function<void(int)> navigation_starting;
     std::function<void()> geometryChanged,destructionCleanup;
     std::function<void()> copyRequested,saveRequested;
     std::function<void()> playbackError;
