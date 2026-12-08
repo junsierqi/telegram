@@ -487,7 +487,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 "actual drawer creator menus and service-owned group/channel lists, "
                 "navigation, Close, empty and stale permission guards"
             ) in result.stdout
-            assert "desktop shared a contact into another chat and opened the card's profile" in result.stdout
+            assert "desktop shared a contact, opened its actual chat and then its header profile" in result.stdout
             assert "group invitation privacy updated without overwriting other preferences" in result.stdout
             assert "group access revocation removed the selected chat immediately" in result.stdout
             assert "desktop created, found and joined real channels with posting permissions" in result.stdout
@@ -538,7 +538,7 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
             assert "desktop cleared history for one account, reopened the chat and cleared history for both" in result.stdout
             assert "desktop canceled then deleted a channel and removed subscriber access" in result.stdout
             assert "desktop saved and reopened a private contact note" in result.stdout
-            assert "desktop shared a contact into another chat and opened the card's profile" in result.stdout
+            assert "desktop shared a contact, opened its actual chat and then its header profile" in result.stdout
             assert "desktop saved, applied and disabled auto-delete and received a timed expiry" in result.stdout
             assert "desktop created a group with the selected auto-delete period" in result.stdout
             assert "desktop created a group with its selected avatar bytes" in result.stdout

@@ -9177,14 +9177,8 @@ public:
         });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::voicePlaybackRequested,this,[this](const QString& id,qreal progress) { toggle_voice_playback(id,progress); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::contactProfileRequested,this,[this](const QString& id) {
-            const auto* peer=store_.selected_conversation();
-            if(!peer || scheduled_history_active()) return;
-            const auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& row) {
-                return qstr(row.message_id)==id && !row.deleted && row.contact_card && !row.contact_card->user_id.empty();
-            });
-            if(found!=peer->messages.end()) {
-                const auto card=*found->contact_card;
-                open_info_user(qstr(card.user_id),qstr(card.display_name));
+            if (!scheduled_history_active()) {
+                open_contact_message(id);
             }
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this,
@@ -16469,12 +16463,7 @@ private:
             if (!source || source->conversation.messages.empty()) {
                 return;
             }
-            const auto& card = source->conversation.messages.front().contact_card;
-            if (card && !card->user_id.empty()) {
-                saved_groups_info_open_ = false;
-                details_stack_->setCurrentIndex(0);
-                open_info_user(qstr(card->user_id), qstr(card->display_name));
-            }
+            open_contact_message(id, source);
         });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::pollRequested,
                 saved_group_history_, [this](const QString& id) {
@@ -32740,11 +32729,20 @@ protected:
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto scope = store_.account_scope();
-        std::thread([owner, provider, generation, scope, target, current = std::move(current), complete = std::move(complete)] {
+        const auto actor = store_.current_user_id(), session = provider->session_id();
+        std::thread([owner, provider, generation, scope, actor, session, target,
+                     current = std::move(current), complete = std::move(complete)] {
+            if (provider->user_id() != actor || provider->session_id() != session) {
+                return;
+            }
             auto result = provider->open_direct_conversation(target);
-            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, current, complete, result = std::move(result)] {
+            QMetaObject::invokeMethod(qApp, [owner, provider, generation, scope, actor, session,
+                                           current, complete, result = std::move(result)] {
                 if (!owner || owner->shutting_down_ || owner->client_ != provider || owner->session_generation_ != generation
-                    || owner->store_.account_scope() != scope || !current()) return;
+                        || owner->store_.account_scope() != scope || owner->store_.current_user_id() != actor
+                        || provider->user_id() != actor || provider->session_id() != session || !current()) {
+                    return;
+                }
                 complete(result);
             }, Qt::QueuedConnection);
         }).detach();
@@ -32759,6 +32757,81 @@ protected:
         apply_conversation_action(result);
         request_open_chat_focus();
         return true;
+    }
+
+    void open_contact_message(const QString& id, std::shared_ptr<MessageSourceSnapshot> captured = {}) {
+        const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
+        if (!peer || !client_ || !logged_in_ || shutting_down_ || local_desktop_locked_) {
+            return;
+        }
+        const auto found = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+            return qstr(message.message_id) == id && !message.deleted && message.contact_card
+                && !message.contact_card->user_id.empty();
+        });
+        if (found == peer->messages.end()) {
+            return;
+        }
+        const auto card = *found->contact_card;
+        const auto provider = client_;
+        const auto actor = store_.current_user_id(), scope = store_.account_scope(), session = client_->session_id();
+        const auto generation = session_generation_;
+        const auto conversation = peer->conversation_id;
+        const auto current = [guard = QPointer<DesktopWindow>(this), captured, provider, actor, scope, session,
+                              generation, conversation, id, card] {
+            if (!guard || guard->shutting_down_ || !guard->logged_in_ || guard->local_desktop_locked_
+                    || guard->client_ != provider || guard->session_generation_ != generation
+                    || guard->store_.current_user_id() != actor || guard->store_.account_scope() != scope
+                    || provider->user_id() != actor || provider->session_id() != session) {
+                return false;
+            }
+            if (captured && (captured->provider.lock() != provider || captured->actor != actor
+                    || captured->scope != scope || captured->generation != generation
+                    || !captured->source_valid || !captured->source_valid())) {
+                return false;
+            }
+            const auto* source = captured
+                ? guard->saved_group_history_->message_store().selected_conversation()
+                : guard->store_.selected_conversation();
+            return source && source->conversation_id == conversation
+                && std::any_of(source->messages.begin(), source->messages.end(), [&](const auto& message) {
+                    return qstr(message.message_id) == id && !message.deleted && message.contact_card
+                        && message.contact_card->user_id == card.user_id
+                        && message.contact_card->display_name == card.display_name
+                        && message.contact_card->username == card.username;
+                });
+        };
+        if (!current()) {
+            return;
+        }
+        if (args_.backend_provider != "project" || desktop_ui::is_preview_backend(*provider)) {
+            if (captured) {
+                saved_groups_info_open_ = false;
+                details_stack_->setCurrentIndex(0);
+            }
+            open_info_user(qstr(card.user_id), qstr(card.display_name));
+            return;
+        }
+        request_project_direct_chat(card.user_id, current, [this, card, actor](const auto& result) {
+            if (!result.ok) {
+                select_project_direct_chat(result);
+                return;
+            }
+            const auto& members = result.conversation.participant_user_ids;
+            const bool expected = result.conversation.peer_kind == "user"
+                && members.size() == (card.user_id == actor ? 1u : 2u)
+                && std::count(members.begin(), members.end(), actor) == 1
+                && std::count(members.begin(), members.end(), card.user_id) == 1;
+            if (!expected || result.conversation.conversation_id.empty()) {
+                show_native_toast("Could not open the chat. Try again.", this);
+                return;
+            }
+            saved_groups_info_open_ = false;
+            details_stack_->setCurrentIndex(0);
+            reset_info_navigation();
+            if (select_project_direct_chat(result)) {
+                set_details_panel_visible(false);
+            }
+        });
     }
 
     void open_saved_messages_peer() {
@@ -48538,10 +48611,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     const QPointF local=area.center(), screen=messages_->viewport()->mapToGlobal(area.center());
                     QMouseEvent click(QEvent::MouseButtonRelease,local,screen,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
                     QApplication::sendEvent(messages_->viewport(),&click);
-                    require(wait_for([&] { return info_subject_ && info_subject_->user_id==target; }),
-                        "contact card did not open the shared person's profile");
+                    require(wait_for([&] {
+                        const auto* peer = store_.selected_conversation();
+                        return peer && peer->peer_kind == "user" && peer->participant_user_ids.size() == 2
+                            && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), target)
+                                != peer->participant_user_ids.end();
+                    }), "contact card did not open the shared person's actual private chat");
+                    show_chat_info_dialog();
+                    require(wait_for([&] {
+                        const auto* peer = right_info_peer();
+                        return peer && peer_user_id_for(*peer) == qstr(target) && detail_title_label_->isVisible();
+                    }), "contact chat header did not open the shared person's profile");
                     set_details_panel_visible(false);
-                    std::cout << "[ok ] desktop shared a contact into another chat and opened the card's profile\n";
+                    std::cout << "[ok ] desktop shared a contact, opened its actual chat and then its header profile\n";
                 }
                 open_saved_messages_peer();
                 require(wait_for([this] {

@@ -1516,12 +1516,22 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     const auto cursors = actions.sync_cursors();
     click_message_card(history->messages(), id, BubbleMessageModel::ContactProfileRole,
                        "Actual Saved contact card lost its public user");
+    const auto target_chat = [&] {
+        const auto* peer = actions.store().selected_conversation();
+        return peer && peer->peer_kind == "user" && peer->participant_user_ids.size() == 2
+            && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), target.toStdString())
+                != peer->participant_user_ids.end();
+    };
+    wait(target_chat, "Saved registered contact primary did not open its actual private chat");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-primary-chat.png")),
+            "Saved contact primary chat frame failed");
+    actions.open_info();
     auto* title = actions.host->findChild<QLabel*>("detailTitle");
     auto* add = actions.host->findChild<QPushButton*>("detailAddContactLink");
     try {
         wait([&] { return title && title->isVisible() && title->text() == public_name
                          && add && add->isVisible() && add->isEnabled(); },
-             "Saved contact did not open the card target's actual profile");
+             "Contact chat header did not open the target's actual profile");
     } catch (...) {
         capture(actions.host, QDir(actions.evidence).filePath("saved-contact-profile-failed.png"));
         std::cerr << "[saved-contact-profile] title=" << (title ? title->text().toStdString() : "missing")
@@ -1530,8 +1540,11 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         throw;
     }
     require(title->text() != config["sender_private_alias"].toString(), "Saved contact leaked sender private alias");
-    require(!ordinary_contains_source() && actions.sync_cursors() == cursors,
-            "Opening Saved contact profile changed ordinary history or cursors");
+    require(!ordinary_contains_source(), "Opening contact chat merged older Saved rows");
+    const auto current_cursors = actions.sync_cursors();
+    for (const auto& cursor : cursors) {
+        require(current_cursors.contains(cursor), "Opening contact chat changed an existing source history cursor");
+    }
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-profile.png")), "Contact profile frame failed");
     add->click();
     QPointer<QDialog> form;
@@ -1617,12 +1630,17 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     }, "Recipient ordinary model lost typed public contact card");
     click_message_card(actions.host->findChild<BubbleListView*>("chatMessages"), recipient_id,
                        BubbleMessageModel::ContactProfileRole, "Actual recipient contact card unavailable");
+    wait(target_chat, "Ordinary registered contact primary did not open its actual private chat");
+    require(capture(actions.host, QDir(actions.evidence).filePath("ordinary-contact-primary-chat.png")),
+            "Ordinary contact primary chat frame failed");
+    actions.open_info();
     wait([&] { return title->isVisible() && title->text() == alias; },
-         "Ordinary forwarded contact did not preserve existing profile behavior");
+         "Ordinary contact chat header did not preserve the receiver's private alias");
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-recipient.png")), "Contact recipient frame failed");
     QFile proof(QDir(actions.evidence).filePath("saved-contact-native.json"));
     require(proof.open(QIODevice::WriteOnly), "Saved contact native proof unavailable");
-    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_card_profile", true},
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_primary_chat", true},
+        {"actual_header_profile", true}, {"ordinary_primary_chat", true},
         {"sender_private_alias_hidden", true}, {"contact_save_retry", true}, {"direct_message_sent", true},
         {"native_recipient_card", true}, {"public_card_preserved", true}}).toJson());
 }
