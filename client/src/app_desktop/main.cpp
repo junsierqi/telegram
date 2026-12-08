@@ -9178,7 +9178,12 @@ public:
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::voicePlaybackRequested,this,[this](const QString& id,qreal progress) { toggle_voice_playback(id,progress); });
         QObject::connect(messages_,&desktop_ui::BubbleListView::contactProfileRequested,this,[this](const QString& id) {
             if (!scheduled_history_active()) {
-                open_contact_message(id);
+                activate_contact_card(id);
+            }
+        });
+        QObject::connect(messages_, &desktop_ui::BubbleListView::contactAddRequested, this, [this](const QString& id) {
+            if (!scheduled_history_active()) {
+                activate_contact_card(id, {}, true);
             }
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this,
@@ -16463,7 +16468,14 @@ private:
             if (!source || source->conversation.messages.empty()) {
                 return;
             }
-            open_contact_message(id, source);
+            activate_contact_card(id, source);
+        });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::contactAddRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (source) {
+                activate_contact_card(id, source, true);
+            }
         });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::pollRequested,
                 saved_group_history_, [this](const QString& id) {
@@ -16653,6 +16665,7 @@ private:
         }
         saved_group_history_->render(*saved_groups_, store_.current_user_id(), store_.account_scope(),
                                      names, bubble_palette_from_theme(), source_label);
+        refresh_contact_card_context();
         const bool history = saved_groups_->is_open() && !saved_groups_->selected_group_id().empty();
         chat_pages_->setCurrentWidget(history ? static_cast<QWidget*>(saved_group_history_) : normal_chat_page_);
         saved_groups_rendering_ = false;
@@ -32759,7 +32772,7 @@ protected:
         return true;
     }
 
-    void open_contact_message(const QString& id, std::shared_ptr<MessageSourceSnapshot> captured = {}) {
+    void activate_contact_card(const QString& id, std::shared_ptr<MessageSourceSnapshot> captured = {}, bool adding = false) {
         const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
         if (!peer || !client_ || !logged_in_ || shutting_down_ || local_desktop_locked_) {
             return;
@@ -32801,6 +32814,13 @@ protected:
                 });
         };
         if (!current()) {
+            return;
+        }
+        if (adding) {
+            if (card.user_id != actor && contact_cache_loaded_ && contact_cache_owner_.lock() == provider
+                    && !contact_ids_.contains(qstr(card.user_id))) {
+                show_peer_contact_form(qstr(card.user_id), false, qstr(card.display_name));
+            }
             return;
         }
         if (args_.backend_provider != "project" || desktop_ui::is_preview_backend(*provider)) {
@@ -56010,6 +56030,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void refresh_contact_card_context() {
+        const bool known = client_ && logged_in_ && contact_cache_loaded_ && contact_cache_owner_.lock() == client_;
+        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+            if (view) {
+                view->set_contact_state(store_.current_user_id(), store_.account_scope(), contact_ids_, known);
+            }
+        }
+    }
+
     void remember_contacts(const transport::ContactListResult& result, bool from_updates = false) {
         if (!result.ok || !client_) {
             return;
@@ -56045,6 +56074,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         refresh_public_user_names();
         messages_->setSenderNames(sender_names_);
+        refresh_contact_card_context();
         render_conversation_list();
         refresh_composer_reply_preview();
         update_chat_header();
@@ -57146,6 +57176,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         refresh_voice_playback();
         messages_->setScheduledMode(scheduled_history_active());
         messages_->setStore(&store_, store_.current_user_id());
+        refresh_contact_card_context();
         update_project_business_intro_card();
         refresh_compose_stash();
         apply_selected_chat_wallpaper();

@@ -44,6 +44,7 @@
 #include <QStringList>
 #include <QWheelEvent>
 #include <QLocale>
+#include <QVariantMap>
 
 #include <algorithm>
 #include <cmath>
@@ -244,6 +245,88 @@ QFont base_font(int px = 11, bool bold = false, bool italic = false) {
     f.setWeight(bold ? QFont::DemiBold : QFont::Normal);
     f.setItalic(italic);
     return f;
+}
+
+constexpr int kContactPhotoSize = 42;
+constexpr int kContactLeft = 10, kContactTop = 5, kContactRight = 7, kContactBottom = 7;
+constexpr int kContactButtonHeight = 36;
+constexpr int kContactHeight = kContactTop + kContactPhotoSize + kContactBottom + kContactButtonHeight;
+
+bool contact_has_add(const QVariantMap& body) {
+    return !body.value("is_self").toBool() && body.contains("is_contact") && !body.value("is_contact").toBool();
+}
+
+QRect contact_button_rect(const QRect& card, const QVariantMap& body, bool adding) {
+    const bool two = contact_has_add(body);
+    if (body.isEmpty() || (adding && !two)) {
+        return {};
+    }
+    const int width = std::max(0, card.width() - kContactLeft - kContactRight);
+    const int first = two ? width / 2 : width;
+    return QRect(card.left() + kContactLeft + (adding ? first : 0),
+                 card.top() + kContactHeight - kContactButtonHeight,
+                 adding ? width - first : first, kContactButtonHeight);
+}
+
+int contact_card_width(const QVariantMap& body) {
+    const QFontMetrics title(base_font(13, true)), text(base_font(13));
+    const auto username = body.value("username").toString();
+    const int details = kContactPhotoSize + kContactLeft + std::max(
+        title.horizontalAdvance(body.value("display_name").toString()),
+        username.isEmpty() ? 0 : text.horizontalAdvance("@" + username));
+    const int send = title.horizontalAdvance("SEND MESSAGE") + 26;
+    const int buttons = contact_has_add(body)
+        ? 2 * std::max(send, title.horizontalAdvance("ADD CONTACT") + 26) : send;
+    return kContactLeft + std::max(details, buttons) + kContactRight;
+}
+
+void paint_contact_card(QPainter& painter, const QRect& card, const QVariantMap& body,
+                        QColor accent, const QColor& text) {
+    painter.save();
+    auto wash = accent;
+    wash.setAlpha(20);
+    QPainterPath clip;
+    clip.addRoundedRect(card, 5, 5);
+    painter.setClipPath(clip, Qt::IntersectClip);
+    painter.fillRect(card, wash);
+    painter.fillRect(QRect(card.topLeft(), QSize(3, card.height())), accent);
+    const QRect avatar(card.left() + kContactLeft, card.top() + kContactTop,
+                       kContactPhotoSize, kContactPhotoSize);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(design::native_avatar_gradient(body.value("user_id").toString(), avatar));
+    painter.drawEllipse(avatar);
+    painter.setFont(base_font(14, true));
+    painter.setPen(Qt::white);
+    painter.drawText(avatar, Qt::AlignCenter, initials_for(body.value("display_name").toString()));
+    const int left = avatar.right() + 1 + kContactLeft;
+    const int width = std::max(0, card.right() + 1 - kContactRight - left);
+    painter.setFont(base_font(13, true));
+    painter.setPen(accent);
+    painter.drawText(QRect(left, avatar.top(), width, 18), Qt::AlignLeft | Qt::AlignTop,
+                     painter.fontMetrics().elidedText(body.value("display_name").toString(), Qt::ElideRight, width));
+    const auto username = body.value("username").toString();
+    if (!username.isEmpty()) {
+        painter.setFont(base_font(13));
+        painter.setPen(text);
+        painter.drawText(QRect(left, avatar.top() + 21, width, 18), Qt::AlignLeft | Qt::AlignTop,
+                         painter.fontMetrics().elidedText("@" + username, Qt::ElideRight, width));
+    }
+    auto line = accent;
+    line.setAlphaF(line.alphaF() * 0.3);
+    const auto send = contact_button_rect(card, body, false);
+    painter.fillRect(QRect(card.left() + kContactLeft, send.top(),
+                           std::max(0, card.width() - kContactLeft - kContactRight), 1), line);
+    painter.setFont(base_font(13, true));
+    painter.setPen(accent);
+    for (const bool adding : {false, true}) {
+        const auto button = contact_button_rect(card, body, adding);
+        if (!button.isEmpty()) {
+            const auto label = adding ? QStringLiteral("ADD CONTACT") : QStringLiteral("SEND MESSAGE");
+            painter.drawText(button.adjusted(13, 0, -13, 0), Qt::AlignCenter,
+                             painter.fontMetrics().elidedText(label, Qt::ElideRight, std::max(0, button.width() - 26)));
+        }
+    }
+    painter.restore();
 }
 
 // Unthumbed ordinary documents use HistoryDocumentNamed, not inferred
@@ -636,6 +719,10 @@ BubbleMessageModel::BubbleMessageModel(QObject* parent)
 void BubbleMessageModel::setData(const DesktopChatStore* store,
                                  const std::string& current_user_id) {
     const bool account_changed = store && account_scope_ != store->account_scope();
+    if (!store || account_changed || current_user_id_ != current_user_id) {
+        contact_ids_.clear();
+        contacts_known_ = false;
+    }
     if(store && account_scope_!=store->account_scope()) { account_scope_=store->account_scope(); thumbnails_.clear(); video_durations_.clear(); gif_infos_.clear(); gif_frames_.clear(); sticker_frames_.clear(); available_documents_.clear(); voice_durations_.clear(); active_voice_id_.clear(); voice_playing_=false; voice_position_=0; }
     const auto next_conversation=store ? store->selected_conversation_id() : std::string();
     const bool entered=store_!=store || current_user_id_!=current_user_id || conversation_id_!=next_conversation;
@@ -734,6 +821,20 @@ void BubbleMessageModel::setData(const DesktopChatStore* store,
 void BubbleMessageModel::setSenderNames(const QHash<QString,QString>& names) {
     if(names==sender_names_) return; sender_names_=names;
     if(rowCount()>0) emit dataChanged(index(0),index(rowCount()-1),{SenderRole,AvatarNameRole,ReplyToSenderRole});
+}
+
+void BubbleMessageModel::set_contact_state(const std::string& actor, const std::string& scope,
+                                          const QSet<QString>& contacts, bool known) {
+    known = known && store_ && current_user_id_ == actor && account_scope_ == scope;
+    const auto next = known ? contacts : QSet<QString>{};
+    if (contacts_known_ == known && contact_ids_ == next) {
+        return;
+    }
+    contacts_known_ = known;
+    contact_ids_ = next;
+    if (rowCount() > 0) {
+        emit dataChanged(index(0), index(rowCount() - 1), {ContactBodyRole});
+    }
 }
 
 void BubbleMessageModel::set_document_availability(QSet<QString> attachments) {
@@ -897,6 +998,19 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
             }
             return QString::fromStdString(m.text);
         case ContactProfileRole: return !m.deleted && m.contact_card && !m.contact_card->user_id.empty();
+        case ContactBodyRole: {
+            if (m.deleted || m.scheduled || scheduled_mode_ || !m.contact_card || m.contact_card->user_id.empty()) {
+                return {};
+            }
+            const auto& card = *m.contact_card;
+            const auto user = QString::fromStdString(card.user_id);
+            QVariantMap body{{"user_id", user}, {"display_name", QString::fromStdString(card.display_name)},
+                             {"username", QString::fromStdString(card.username)}, {"is_self", card.user_id == current_user_id_}};
+            if (contacts_known_) {
+                body.insert("is_contact", contact_ids_.contains(user));
+            }
+            return body;
+        }
         case PollMessageRole: return !m.deleted && m.poll.has_value();
         case PollBodyRole: {
             if (m.deleted || !m.poll) return {};
@@ -1132,6 +1246,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {VoiceDocumentRole, "voiceDocument"}, {MusicDocumentRole, "musicDocument"},
         {VideoNoteDocumentRole, "videoNoteDocument"},
         {MediaUnreadRole, "mediaUnread"},
+        {ContactBodyRole, "contactBody"},
         {CallMessageRole, "callMessage"},
         {CallKindRole, "callKind"},
         {CallOutcomeRole, "callOutcome"},
@@ -1311,6 +1426,10 @@ QRect BubbleDelegate::attachmentCardRect(const QStyleOptionViewItem& original,co
     const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY+layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight+layout.thumbnailHeight+layout.systemHeight;
     const int topMinus=native_document(index)&&layout.senderHeight+layout.forwardedHeight+layout.replyHeight>0?6:0;
     return QRect(x+kBubblePaddingX+(native_document(index)?1:0),y-topMinus,layout.bubbleSize.width()-2*kBubblePaddingX,44);
+}
+
+QRect BubbleDelegate::contact_action_rect(const QStyleOptionViewItem& option, const QModelIndex& index, bool adding) const {
+    return contact_button_rect(contactCardRect(option, index), index.data(BubbleMessageModel::ContactBodyRole).toMap(), adding);
 }
 
 QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const QModelIndex& index) const {
@@ -1571,6 +1690,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     else if(photo && (m.textHeight>0 || !poll_body.isEmpty())) m.thumbnailHeight+=5; // mediaCaptionSkip
 
     int textWidth = std::min(contentMax, std::max(kMinBubbleWidth, textRect.width()));
+    const auto contact = index.data(BubbleMessageModel::ContactBodyRole).toMap();
+    if (!contact.isEmpty()) {
+        textWidth = std::min(contentMax, contact_card_width(contact));
+        m.textHeight = kContactHeight;
+    }
     if(m.fileCardHeight>0) { if(m.textHeight==0 && reactions.isEmpty()) m.footerHeight=0; else m.fileCardHeight=50; }
     if(native_document(index)) {
         const int topMinus=m.senderHeight+m.forwardedHeight+m.replyHeight>0?6:0;
@@ -2115,8 +2239,14 @@ void BubbleDelegate::paint(QPainter* painter,
         y += layout.pollCardHeight;
     }
 
-    // Body text (with edit suffix).
-    {
+    // Registered contact bodies share their geometry with actual action hit tests.
+    const auto contact = index.data(BubbleMessageModel::ContactBodyRole).toMap();
+    if (!contact.isEmpty()) {
+        const auto user = contact.value("user_id").toString();
+        const auto accent = outgoing ? accentText : peer_colors_.value(user, design::native_peer_name_color(user));
+        paint_contact_card(*painter, QRect(content.left(), y, content.width(), layout.textHeight), contact, accent, primaryText);
+        y += layout.textHeight;
+    } else {
         QString shownText = deleted ? QStringLiteral("<deleted>") : strip_message_markers(text,index.data(BubbleMessageModel::SampleMetadataRole).toBool());
         if (systemMessage || dateChipMessage || pollMessage) shownText.clear();
         painter->setPen(is_conference_invitation(index) ? accentText : primaryText);
@@ -2550,6 +2680,11 @@ void BubbleListView::setSenderNames(const QHash<QString,QString>& names) {
     model_->setSenderNames(names);
 }
 
+void BubbleListView::set_contact_state(const std::string& actor, const std::string& scope,
+                                      const QSet<QString>& contacts, bool known) {
+    model_->set_contact_state(actor, scope, contacts, known);
+}
+
 void BubbleListView::setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration) { model_->setVoicePlayback(id,playing,position,duration); }
 
 void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
@@ -2840,9 +2975,15 @@ void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
         }
         if(delegate_->contactCardRect(option,idx).contains(event->pos())) {
             const auto id = model_->messageIdAt(idx.row());
-            if (idx.data(BubbleMessageModel::PollMessageRole).toBool()) emit pollRequested(id);
-            else if (idx.data(BubbleMessageModel::ChecklistMessageRole).toBool()) emit checklistRequested(id);
-            else emit contactProfileRequested(id);
+            if (idx.data(BubbleMessageModel::PollMessageRole).toBool()) {
+                emit pollRequested(id);
+            } else if (idx.data(BubbleMessageModel::ChecklistMessageRole).toBool()) {
+                emit checklistRequested(id);
+            } else if (delegate_->contact_action_rect(option, idx, true).contains(event->pos())) {
+                emit contactAddRequested(id);
+            } else {
+                emit contactProfileRequested(id);
+            }
             event->accept();
             return;
         }

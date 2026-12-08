@@ -31,6 +31,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -1492,6 +1493,39 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     const auto public_name = config["display_name"].toString();
     const auto destination = config["destination"].toString();
     const auto alias = QStringLiteral("Saved Card Alias");
+    const auto index_for = [](BubbleListView* view, const QString& message) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            if (view->messageIdAtRow(row) == message) {
+                return view->model()->index(row, 0);
+            }
+        }
+        return QModelIndex{};
+    };
+    const auto button_rect = [&](BubbleListView* view, const QString& message, bool adding) {
+        const auto index = index_for(view, message);
+        auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+        require(index.isValid() && delegate, "Actual registered contact card is unavailable");
+        QStyleOptionViewItem option;
+        option.initFrom(view);
+        option.rect = view->visualRect(index);
+        return delegate->contact_action_rect(option, index, adding);
+    };
+    const auto click_button = [&](BubbleListView* view, const QString& message, bool adding) {
+        const auto index = index_for(view, message);
+        require(index.isValid(), "Actual contact action row missing");
+        view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        wait([&] { return view->viewport()->rect().contains(button_rect(view, message, adding).center()); });
+        const auto button = button_rect(view, message, adding);
+        require(!button.isEmpty(), "Actual contact action is not available");
+        const QPointF local = button.center(), global = view->viewport()->mapToGlobal(button.center());
+        QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &press);
+        QApplication::sendEvent(view->viewport(), &release);
+    };
+    const auto saved_contact = [&] {
+        return index_for(history->messages(), id).data(BubbleMessageModel::ContactBodyRole).toMap();
+    };
     const auto open_group = [&] {
         actions.restore_saved();
         actions.open_info();
@@ -1546,7 +1580,14 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         require(current_cursors.contains(cursor), "Opening contact chat changed an existing source history cursor");
     }
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-profile.png")), "Contact profile frame failed");
-    add->click();
+    open_group();
+    wait([&] { return saved_contact().contains("is_contact") && !saved_contact().value("is_contact").toBool(); },
+         "Actual account contact cache did not project the unadded contact");
+    require(saved_contact().value("display_name").toString() == public_name,
+            "Registered contact surface exposed a sender private alias");
+    history->messages()->scrollTo(index_for(history->messages(), id), QAbstractItemView::PositionAtCenter);
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-card-before.png")), "Contact card frame failed");
+    click_button(history->messages(), id, true);
     QPointer<QDialog> form;
     NativeTaggedTextEdit* first = nullptr;
     NativeTaggedTextEdit* last = nullptr;
@@ -1567,8 +1608,17 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
             "Contact write failure discarded the current alias draft");
     require(capture(form, QDir(actions.evidence).filePath("saved-contact-failed-save.png")), "Contact error frame failed");
     done->click();
-    wait([&] { return (!form || !form->isVisible()) && title->text() == alias; },
-         "Contact retry did not save or refresh receiver's private alias");
+    wait([&] { return (!form || !form->isVisible()) && saved_contact().value("is_contact").toBool(); },
+         "Contact retry did not update the real card membership");
+    require(button_rect(history->messages(), id, true).isEmpty()
+                && !button_rect(history->messages(), id, false).isEmpty(),
+            "Confirmed contact card did not become Send-only");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-card-added.png")), "Added card frame failed");
+    click_button(history->messages(), id, false);
+    wait(target_chat, "Saved Send Message action did not open the real private chat");
+    actions.open_info();
+    wait([&] { return title->isVisible() && title->text() == alias; },
+         "Added contact profile did not retain the receiver's private alias");
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-added.png")), "Contact saved frame failed");
     QAbstractButton* message_action = nullptr;
     for (auto* action : actions.host->findChildren<QAbstractButton*>("detailAction")) {
@@ -1628,8 +1678,10 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
         }
         return !recipient_id.isEmpty();
     }, "Recipient ordinary model lost typed public contact card");
-    click_message_card(actions.host->findChild<BubbleListView*>("chatMessages"), recipient_id,
-                       BubbleMessageModel::ContactProfileRole, "Actual recipient contact card unavailable");
+    auto* recipient_view = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(recipient_view && button_rect(recipient_view, recipient_id, true).isEmpty(),
+            "Ordinary known-contact card offered Add Contact");
+    click_button(recipient_view, recipient_id, false);
     wait(target_chat, "Ordinary registered contact primary did not open its actual private chat");
     require(capture(actions.host, QDir(actions.evidence).filePath("ordinary-contact-primary-chat.png")),
             "Ordinary contact primary chat frame failed");
@@ -1637,10 +1689,48 @@ void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObj
     wait([&] { return title->isVisible() && title->text() == alias; },
          "Ordinary contact chat header did not preserve the receiver's private alias");
     require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-recipient.png")), "Contact recipient frame failed");
+    open_group();
+    auto* source_button = history->findChild<QPushButton*>("savedGroupOpenSource");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(source_button && source_button->isVisible() && source_button->isEnabled() && ordinary,
+            "Actual contact source history action missing");
+    source_button->click();
+    wait([&] { return actions.store().selected_conversation_id() == destination.toStdString() && ordinary->isVisible(); });
+    const auto original = config["source_id"].toString();
+    QElapsedTimer wheel_clock;
+    wheel_clock.start();
+    qint64 next_wheel = 0;
+    wait([&] {
+        if (index_for(ordinary, original).isValid()) {
+            return true;
+        }
+        if (wheel_clock.elapsed() >= next_wheel) {
+            next_wheel = wheel_clock.elapsed() + 250;
+            ordinary->scrollToTop();
+            const QPointF local = ordinary->viewport()->rect().center();
+            const QPointF global = ordinary->viewport()->mapToGlobal(local.toPoint());
+            QWheelEvent wheel(local, global, QPoint(), QPoint(0, 120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(ordinary->viewport(), &wheel);
+        }
+        return false;
+    }, "Actual ordinary history paging did not load the older incoming contact");
+    const auto incoming = index_for(ordinary, original);
+    require(!incoming.data(BubbleMessageModel::OutgoingRole).toBool()
+                && incoming.data(BubbleMessageModel::ContactBodyRole).toMap().value("display_name").toString() == public_name,
+            "Actual older incoming contact lost its public card body");
+    ordinary->scrollTo(incoming, QAbstractItemView::PositionAtCenter);
+    require(capture(actions.host, QDir(actions.evidence).filePath("ordinary-contact-card-incoming.png")),
+            "Incoming contact card frame failed");
+    require(button_rect(ordinary, original, true).isEmpty(), "Incoming known-contact card offered Add Contact");
+    click_button(ordinary, original, false);
+    wait(target_chat, "Incoming contact Send Message did not enter its actual target chat");
     QFile proof(QDir(actions.evidence).filePath("saved-contact-native.json"));
     require(proof.open(QIODevice::WriteOnly), "Saved contact native proof unavailable");
     proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_primary_chat", true},
         {"actual_header_profile", true}, {"ordinary_primary_chat", true},
+        {"actual_saved_add_action", true}, {"membership_row_transition", true}, {"actual_ordinary_send_action", true},
+        {"actual_incoming_card", true}, {"actual_incoming_history_paging", true},
         {"sender_private_alias_hidden", true}, {"contact_save_retry", true}, {"direct_message_sent", true},
         {"native_recipient_card", true}, {"public_card_preserved", true}}).toJson());
 }

@@ -131,6 +131,7 @@ public:
         DocumentReceivedBytesRole,
         DocumentTotalBytesRole,
         MediaUnreadRole,
+        ContactBodyRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -152,6 +153,8 @@ public:
     // appears in the new map so the delegate repaints with the new image.
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
+    void set_contact_state(const std::string& actor, const std::string& scope,
+                           const QSet<QString>& contacts, bool known);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});
@@ -178,6 +181,8 @@ private:
     bool sample_metadata_enabled_=false,scheduled_mode_=false,date_separators_enabled_=true;
     const DesktopChatStore* store_ {nullptr};
     std::string current_user_id_;
+    QSet<QString> contact_ids_;
+    bool contacts_known_ = false;
     std::string conversation_id_;
     std::string unread_anchor_;
     int unread_row_ {-1};
@@ -229,6 +234,7 @@ public:
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect attachmentCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QRect contactCardRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QRect contact_action_rect(const QStyleOptionViewItem& option, const QModelIndex& index, bool adding) const;
     QRect call_card_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     bool revealSpoiler(const QStyleOptionViewItem& option,const QModelIndex& index,QPoint point);
     void clearRevealedSpoilers() { revealed_spoilers_.clear(); }
@@ -312,6 +318,8 @@ public:
                             const QString& focused_message_id);
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
     void setSenderNames(const QHash<QString,QString>& names);
+    void set_contact_state(const std::string& actor, const std::string& scope,
+                           const QSet<QString>& contacts, bool known);
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148
@@ -333,6 +341,7 @@ signals:
     void attachmentDownloadRequested(const QString& message_id);
     void attachmentDownloadCancelRequested(const QString& message_id);
     void contactProfileRequested(const QString& message_id);
+    void contactAddRequested(const QString& message_id);
     void callRequested(const QString& message_id);
     void pollRequested(const QString& message_id);
     void checklistRequested(const QString& message_id);
