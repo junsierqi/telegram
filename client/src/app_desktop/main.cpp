@@ -16237,6 +16237,19 @@ private:
                 cancel_current_download_task(task->id, owner);
             }
         });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::contactProfileRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (!source || source->conversation.messages.empty()) {
+                return;
+            }
+            const auto& card = source->conversation.messages.front().contact_card;
+            if (card && !card->user_id.empty()) {
+                saved_groups_info_open_ = false;
+                details_stack_->setCurrentIndex(0);
+                open_info_user(qstr(card->user_id), qstr(card->display_name));
+            }
+        });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::pollRequested,
                 saved_group_history_, [this](const QString& id) {
             const auto source = capture_saved_group_source({id}, false);

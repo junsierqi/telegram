@@ -31,6 +31,26 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     notes = next(group for group in manifest["groups"] if group["kind"] == "notes")
     app = server.app
+    contact_attempts = []
+    contact_failed_save = threading.Event()
+    contact_rollback_verified = threading.Event()
+    if args.contacts:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        target = app.auth_service.register(
+            username="savedcard", password="savedcard_fixture_pw", display_name="Saved Contact Person",
+            device_id="saved-contact-fixture",
+        )["user_id"]
+        with Peer(endpoint) as bob:
+            bob.login("bob")
+            scenario.expect(bob, MessageType.CONTACT_ADD, {
+                "target_user_id": target, "display_name": "Sender Only Alias",
+            }, "contact_list_response")
+            contact = scenario.expect(bob, MessageType.MESSAGE_SEND_CONTACT, {
+                "conversation_id": source_group["source_conversation_id"], "target_user_id": target,
+            }, "message_deliver")
+        public_card = deepcopy(contact["contact_card"])
+        assert public_card["display_name"] == "Saved Contact Person"
     poll_attempts = []
     poll_failed_save = threading.Event()
     poll_rollback_verified = threading.Event()
@@ -63,6 +83,17 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     # Retain actual send receipts independently so the native model must page past 50.
     with Peer(endpoint) as carol:
         carol.login("carol")
+        if args.contacts:
+            copied = scenario.forward(carol, source_group["source_conversation_id"], contact["message_id"],
+                                      manifest["conversation_id"])
+            assert copied["contact_card"] == public_card
+            source_group["message_ids"].append(copied["message_id"])
+            manifest["contact"] = {
+                "group_id": source_group["group_id"], "message_id": copied["message_id"],
+                "source_id": contact["message_id"], "target_user_id": target,
+                "display_name": public_card["display_name"], "sender_private_alias": "Sender Only Alias",
+                "destination": source_group["source_conversation_id"],
+            }
         if args.polls:
             copied = scenario.forward(carol, source_group["source_conversation_id"], poll["message_id"],
                                       manifest["conversation_id"])
@@ -119,7 +150,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward or args.media or args.checklists or args.polls:
+    if args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -135,6 +166,26 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return dispatch(message, **options)
 
         app.dispatch = bounded_normal_history
+    if args.contacts:
+        add_contact = app.contacts_service.add
+
+        def observed_contact_add(**options):
+            if options["owner_user_id"] != carol.actor or options["target_user_id"] != target:
+                return add_contact(**options)
+            contact_attempts.append(deepcopy(options))
+            if not contact_failed_save.is_set():
+                contact_failed_save.set()
+                try:
+                    with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned Saved contact write failure")):
+                        return add_contact(**options)
+                except Exception:
+                    assert target not in app.state.contacts.get(carol.actor, [])
+                    assert target not in app.state.contact_aliases.get(carol.actor, {})
+                    contact_rollback_verified.set()
+                    raise
+            return add_contact(**options)
+
+        app.contacts_service.add = observed_contact_add
     if args.polls:
         vote_poll = app.polls_service.vote
 
@@ -590,6 +641,42 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.contacts:
+        (evidence / "saved-contact-attempts.json").write_text(json.dumps({
+            "attempts": contact_attempts, "failed_save": contact_failed_save.is_set(),
+            "rollback_verified": contact_rollback_verified.is_set(),
+        }, indent=2) + "\n", encoding="utf-8")
+        assert contact_failed_save.is_set() and contact_rollback_verified.is_set()
+        assert len(contact_attempts) == 2 and contact_attempts[0] == contact_attempts[1]
+        assert all(json.loads((evidence / "saved-contact-native.json").read_text()).values())
+        config = manifest["contact"]
+        source = next(row for row in app.state.conversations[config["destination"]].messages
+                      if row["message_id"] == config["source_id"])
+        copied = next(row for row in app.state.conversations[own].messages if row["message_id"] == config["message_id"])
+        recipients = [row for row in app.state.conversations[config["destination"]].messages
+                      if row.get("contact_card", {}).get("user_id") == target and row["sender_user_id"] == carol.actor]
+        assert len(recipients) == 1
+        assert source["contact_card"] == copied["contact_card"] == recipients[0]["contact_card"] == public_card
+        direct = [peer for peer in app.state.conversations.values()
+                  if peer.peer_kind == "user" and set(peer.participant_user_ids) == {carol.actor, target}]
+        assert len(direct) == 1
+        sent = [row for row in direct[0].messages if row.get("text") == "Message from retained contact card"]
+        assert len(sent) == 1 and sent[0]["sender_user_id"] == carol.actor
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
+        reloaded = ServerApplication(**storage)
+        for state in (app.state, reloaded.state):
+            assert target in state.contacts[carol.actor]
+            assert state.contact_aliases[carol.actor][target] == "Saved Card Alias"
+            assert state.contact_aliases["u_bob"][target] == "Sender Only Alias"
+            assert any(row["message_id"] == sent[0]["message_id"] for row in state.conversations[direct[0].conversation_id].messages)
+            for conversation, message in ((own, copied), (config["destination"], source), (config["destination"], recipients[0])):
+                assert next(row for row in state.conversations[conversation].messages
+                            if row["message_id"] == message["message_id"])["contact_card"] == public_card
+        (evidence / "saved-contact-service.json").write_text(json.dumps({
+            "failed_save_rolled_back": True, "private_aliases_isolated": True, "actual_direct_message": True,
+            "public_card_preserved": True, "durable_reload": True, "ordinary_history_window": 50,
+        }, indent=2) + "\n", encoding="utf-8")
     if args.polls:
         config = manifest["poll"]
         assert poll_failed_save.is_set() and poll_rollback_verified.is_set() and poll_attempts == [[1], [1]]
@@ -693,6 +780,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--contacts", action="store_true")
     parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
@@ -707,6 +795,8 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not (args.contacts and (args.polls or args.checklists or args.media or args.actions
+                                  or args.forward or args.forward_options or args.forward_comments))
     assert not (args.media and (args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.polls and (args.checklists or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.checklists and (args.media or args.actions or args.forward or args.forward_options or args.forward_comments))

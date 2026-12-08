@@ -655,7 +655,8 @@ void verify_saved_media(const SavedGroupsSmokeActions& actions, const QJsonObjec
 }
 
 
-void click_checklist_card(BubbleListView* view, const QString& id) {
+void click_message_card(BubbleListView* view, const QString& id, int role, const char* failure) {
+    require(view && view->model(), "Actual message card view missing");
     QModelIndex index;
     for (int row = 0; row < view->model()->rowCount(); ++row) {
         if (view->messageIdAtRow(row) == id) {
@@ -663,23 +664,27 @@ void click_checklist_card(BubbleListView* view, const QString& id) {
             break;
         }
     }
-    require(index.isValid() && index.data(BubbleMessageModel::ChecklistMessageRole).toBool(),
-            "Actual checklist card lost structured content");
+    require(index.isValid() && index.data(role).toBool(), failure);
     view->scrollTo(index, QAbstractItemView::PositionAtCenter);
     QApplication::processEvents();
     QStyleOptionViewItem option;
     option.initFrom(view->viewport());
     option.rect = view->visualRect(index);
     const auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
-    require(delegate, "Actual checklist delegate missing");
+    require(delegate, "Actual message card delegate missing");
     const auto rectangle = delegate->contactCardRect(option, index);
-    require(!rectangle.isEmpty(), "Actual checklist hit area missing");
+    require(!rectangle.isEmpty(), "Actual message card hit area missing");
     const auto point = rectangle.center();
     const QPointF global = view->viewport()->mapToGlobal(point);
     QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
     QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
     QApplication::sendEvent(view->viewport(), &press);
     QApplication::sendEvent(view->viewport(), &release);
+}
+
+void click_checklist_card(BubbleListView* view, const QString& id) {
+    click_message_card(view, id, BubbleMessageModel::ChecklistMessageRole,
+                       "Actual checklist card lost structured content");
 }
 
 void verify_saved_checklist(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -805,30 +810,8 @@ void verify_saved_checklist(const SavedGroupsSmokeActions& actions, const QJsonO
 }
 
 void click_poll_card(BubbleListView* view, const QString& id) {
-    QModelIndex index;
-    for (int row = 0; row < view->model()->rowCount(); ++row) {
-        if (view->messageIdAtRow(row) == id) {
-            index = view->model()->index(row, 0);
-            break;
-        }
-    }
-    require(index.isValid() && index.data(BubbleMessageModel::PollMessageRole).toBool(),
-            "Actual poll card lost structured content");
-    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
-    QApplication::processEvents();
-    QStyleOptionViewItem option;
-    option.initFrom(view->viewport());
-    option.rect = view->visualRect(index);
-    const auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
-    require(delegate, "Actual poll delegate missing");
-    const auto rectangle = delegate->contactCardRect(option, index);
-    require(!rectangle.isEmpty(), "Actual poll hit area missing");
-    const auto point = rectangle.center();
-    const QPointF global = view->viewport()->mapToGlobal(point);
-    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-    QApplication::sendEvent(view->viewport(), &press);
-    QApplication::sendEvent(view->viewport(), &release);
+    click_message_card(view, id, BubbleMessageModel::PollMessageRole,
+                       "Actual poll card lost structured content");
 }
 
 void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -850,7 +833,9 @@ void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject
     const auto ordinary_contains_source = [&] {
         for (const auto& peer : actions.store().conversation_view()) {
             for (const auto& message : peer.messages) {
-                if (QString::fromStdString(message.message_id) == id) return true;
+                if (QString::fromStdString(message.message_id) == id) {
+                    return true;
+                }
             }
         }
         return false;
@@ -944,6 +929,149 @@ void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject
     proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_poll_loaded", true},
         {"failed_save_retry", true}, {"source_creator_permission", true}, {"remote_close", true},
         {"group_retired", true}, {"native_recipient_copy", true}}).toJson());
+}
+
+void verify_saved_contact(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                          SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto id = config["message_id"].toString();
+    const auto target = config["target_user_id"].toString();
+    const auto public_name = config["display_name"].toString();
+    const auto destination = config["destination"].toString();
+    const auto alias = QStringLiteral("Saved Card Alias");
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    const auto ordinary_contains_source = [&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            for (const auto& message : peer.messages) {
+                if (QString::fromStdString(message.message_id) == id) return true;
+            }
+        }
+        return false;
+    };
+    open_group();
+    require(!ordinary_contains_source(), "Older Saved contact merged into ordinary history");
+    const auto cursors = actions.sync_cursors();
+    click_message_card(history->messages(), id, BubbleMessageModel::ContactProfileRole,
+                       "Actual Saved contact card lost its public user");
+    auto* title = actions.host->findChild<QLabel*>("detailTitle");
+    auto* add = actions.host->findChild<QPushButton*>("detailAddContactLink");
+    try {
+        wait([&] { return title && title->isVisible() && title->text() == public_name
+                         && add && add->isVisible() && add->isEnabled(); },
+             "Saved contact did not open the card target's actual profile");
+    } catch (...) {
+        capture(actions.host, QDir(actions.evidence).filePath("saved-contact-profile-failed.png"));
+        std::cerr << "[saved-contact-profile] title=" << (title ? title->text().toStdString() : "missing")
+                  << " visible=" << (title && title->isVisible())
+                  << " add=" << (add && add->isVisible() && add->isEnabled()) << '\n';
+        throw;
+    }
+    require(title->text() != config["sender_private_alias"].toString(), "Saved contact leaked sender private alias");
+    require(!ordinary_contains_source() && actions.sync_cursors() == cursors,
+            "Opening Saved contact profile changed ordinary history or cursors");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-profile.png")), "Contact profile frame failed");
+    add->click();
+    QPointer<QDialog> form;
+    NativeTaggedTextEdit* first = nullptr;
+    NativeTaggedTextEdit* last = nullptr;
+    QPushButton* done = nullptr;
+    wait([&] {
+        form = saved_forward_dialog(actions.host, "peerContactModal");
+        first = form ? form->findChild<NativeTaggedTextEdit*>("peerContactFirstName") : nullptr;
+        last = form ? form->findChild<NativeTaggedTextEdit*>("peerContactLastName") : nullptr;
+        done = dialog_button(form, "Done");
+        return first && last && done && done->isEnabled();
+    }, "Actual Add Contact form unavailable for Saved target");
+    first->setPlainText("Saved");
+    last->setPlainText("Card Alias");
+    done->click();
+    wait([&] { return form && form->isVisible() && done->isEnabled() && !form->accessibleDescription().isEmpty(); },
+         "Failed Add Contact write did not expose retryable form error");
+    require(first->toPlainText() == "Saved" && last->toPlainText() == "Card Alias",
+            "Contact write failure discarded the current alias draft");
+    require(capture(form, QDir(actions.evidence).filePath("saved-contact-failed-save.png")), "Contact error frame failed");
+    done->click();
+    wait([&] { return (!form || !form->isVisible()) && title->text() == alias; },
+         "Contact retry did not save or refresh receiver's private alias");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-added.png")), "Contact saved frame failed");
+    QAbstractButton* message_action = nullptr;
+    for (auto* action : actions.host->findChildren<QAbstractButton*>("detailAction")) {
+        if (action->isVisible() && action->text() == "Message") {
+            message_action = action;
+        }
+    }
+    require(message_action && message_action->isEnabled(), "Saved target profile has no real Message action");
+    message_action->click();
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        return peer && peer->peer_kind == "user" && peer->participant_user_ids.size() == 2
+            && std::find(peer->participant_user_ids.begin(), peer->participant_user_ids.end(), target.toStdString())
+                != peer->participant_user_ids.end();
+    }, "Message action did not open the actual card target's private chat");
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    require(composer && send, "Actual contact private-chat composer unavailable");
+    composer->setText("Message from retained contact card");
+    send->click();
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+            return message.text == "Message from retained contact card" && message.delivery_state == "sent";
+        });
+    }, "Actual contact chat message did not reach the service");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-message.png")), "Contact chat frame failed");
+    open_group();
+    require(!ordinary_contains_source(), "Returning to Saved contact merged its older row");
+    require(history->messages()->selectMessage(id, true), "Saved contact cannot be selected for forwarding");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isVisible() && forward->isEnabled(), "Saved contact Forward control missing");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Saved contact Forward did not open chooser");
+    choose_forward_recipient(chooser, destination);
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(preview && preview->isVisible(), "Saved contact recipient draft missing");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Saved contact recipient send did not complete");
+    QString recipient_id;
+    wait([&] {
+        const auto* peer = actions.store().selected_conversation();
+        if (!peer || QString::fromStdString(peer->conversation_id) != destination) {
+            return false;
+        }
+        for (const auto& message : peer->messages) {
+            if (message.contact_card && QString::fromStdString(message.contact_card->user_id) == target
+                    && message.sender_user_id == actions.store().current_user_id()
+                    && QString::fromStdString(message.message_id) != config["source_id"].toString()) {
+                require(QString::fromStdString(message.contact_card->display_name) == public_name,
+                        "Recipient contact card copied a private alias");
+                recipient_id = QString::fromStdString(message.message_id);
+            }
+        }
+        return !recipient_id.isEmpty();
+    }, "Recipient ordinary model lost typed public contact card");
+    click_message_card(actions.host->findChild<BubbleListView*>("chatMessages"), recipient_id,
+                       BubbleMessageModel::ContactProfileRole, "Actual recipient contact card unavailable");
+    wait([&] { return title->isVisible() && title->text() == alias; },
+         "Ordinary forwarded contact did not preserve existing profile behavior");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-contact-recipient.png")), "Contact recipient frame failed");
+    QFile proof(QDir(actions.evidence).filePath("saved-contact-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved contact native proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_card_profile", true},
+        {"sender_private_alias_hidden", true}, {"contact_save_retry", true}, {"direct_message_sent", true},
+        {"native_recipient_card", true}, {"public_card_preserved", true}}).toJson());
 }
 
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
@@ -1328,6 +1456,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["contact"].isObject()) {
+        verify_saved_contact(actions, expected["contact"].toObject(), panel, history);
     }
     if (expected["poll"].isObject()) {
         verify_saved_poll(actions, expected["poll"].toObject(), panel, history);
