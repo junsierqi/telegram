@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
+from ..poll_records import poll_record_for_message
 from ..protocol import (
     AttachmentFetchResponsePayload,
     AttachmentFetchChunkResponsePayload,
@@ -226,7 +227,7 @@ class ChatService:
             yield
 
     @contextmanager
-    def call_history_mutation(self) -> Iterator[None]:
+    def message_mutation(self) -> Iterator[None]:
         # Signaling may own calls_lock before entering here. Chat paths never
         # acquire calls_lock after these locks, avoiding an inverted order.
         # Nested archive work reads contact policy as well as preferences. Take
@@ -234,6 +235,11 @@ class ChatService:
         with (self._membership_lock, self._delivery_lock,
               self._state.conversation_preferences_lock, self._state.contacts_lock,
               self._state.account_settings_lock, self._state.persistence_guard()):
+            yield
+
+    @contextmanager
+    def call_history_mutation(self) -> Iterator[None]:
+        with self.message_mutation():
             yield
 
     def record_call_result(
@@ -4574,6 +4580,7 @@ class ChatService:
         return ",".join(parts)
 
     def _poll_descriptor(self, message: dict, viewer: str):
+        poll_record_for_message(message, self._state.poll_records)
         return PollsService.wire_descriptor(message, viewer)
 
     def _messages_after(

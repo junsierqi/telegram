@@ -373,6 +373,7 @@ class ServerApplication:
         self.account_lifecycle_service = AccountLifecycleService(
             self.state, clock=self.clock, two_fa_service=self.two_fa_service,
             discard_media=attachments.discard,
+            mutation_guard=self.chat_service.message_mutation,
         )
         self._next_account_inactivity_scan = 0.0
         self.block_mute_service = BlockMuteService(self.state, clock=self.clock)
@@ -381,7 +382,8 @@ class ServerApplication:
         self.chat_folders_service = ChatFoldersService(self.state)
         self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message,
                                           commit_update=self.chat_service.commit_poll_update,
-                                          commit_vote=self.chat_service.commit_poll_vote)
+                                          commit_vote=self.chat_service.commit_poll_vote,
+                                          mutation_guard=self.chat_service.message_mutation)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
         self.observability.health.register(

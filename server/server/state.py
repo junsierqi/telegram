@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import RLock
 
@@ -19,6 +19,10 @@ from .sticker_library import (
 from .repositories import PostgresStateRepository
 from .notification_tones import NotificationToneRecord
 from .message_sends import MessageSendReceipt
+from .poll_records import (
+    PollRecord, poll_message_bindings, prune_poll_records, read_poll_records,
+    referenced_poll_records, stored_poll_message,
+)
 from .sqlite_snapshot import replace_snapshot_rows
 
 TOMBSTONE_USER_ID = "u_deleted"
@@ -352,6 +356,7 @@ class InMemoryState:
         } if seed_defaults else {}
         self.sessions: dict[str, SessionRecord] = {}
         self.message_send_receipts: dict[tuple[str, str], MessageSendReceipt] = {}
+        self.poll_records: dict[str, PollRecord] = {}
         self.conversations: dict[str, ConversationRecord] = {
             "conv_alice_bob": ConversationRecord(
                 conversation_id="conv_alice_bob",
@@ -415,6 +420,14 @@ class InMemoryState:
         self.conversation_unread_marks: dict[str, set[str]] = {}
         self.history_views: dict[tuple[str, str], ConversationHistoryView] = {}
         self._load_runtime_state()
+        with poll_message_bindings(self.conversations.values(), self.poll_records,
+                                   validate_embedded=True) as migrated:
+            referenced = referenced_poll_records(self.conversations.values(), self.poll_records)
+            orphaned = len(referenced) != len(self.poll_records)
+            if migrated or orphaned:
+                # New identities must be durable before a resumed session can
+                # receive its first existing poll descriptor.
+                self.save_runtime_state()
 
     @property
     def state_file(self) -> Path | None:
@@ -437,6 +450,11 @@ class InMemoryState:
             self._save_runtime_state_locked()
 
     def _save_runtime_state_locked(self) -> None:
+        with poll_message_bindings(self.conversations.values(), self.poll_records):
+            self._write_runtime_state()
+            prune_poll_records(self.conversations.values(), self.poll_records)
+
+    def _write_runtime_state(self) -> None:
         if self._pg_repository is not None:
             self._pg_repository.save(self._runtime_payload())
             return
@@ -481,17 +499,25 @@ class InMemoryState:
             return
         self.save_runtime_state()
 
+    def _stored_conversation(self, conversation: ConversationRecord) -> dict:
+        payload = asdict(replace(conversation, messages=[]))
+        payload["messages"] = [stored_poll_message(message, self.poll_records)
+                               for message in conversation.messages]
+        return payload
+
     def _runtime_payload(self) -> dict:
         return {
             "users": [asdict(user) for user in self.users.values()],
             "devices": [asdict(device) for device in self.devices.values()],
-            "conversations": [asdict(conversation) for conversation in self.conversations.values()],
+            "conversations": [self._stored_conversation(conversation) for conversation in self.conversations.values()],
             "remote_sessions": [asdict(session) for session in self.remote_sessions.values()],
             "call_history": [asdict(call) for call in self.call_history.values()],
             "conferences": [asdict(record) for record in self.conferences.values()],
             "history_views": [view.to_payload() for view in self.history_views.values()],
             "sessions": [asdict(session) for session in self.sessions.values()],
             "message_send_receipts": [asdict(row) for row in self.message_send_receipts.values()],
+            "poll_records": [asdict(record) for record in referenced_poll_records(
+                self.conversations.values(), self.poll_records).values()],
             "contacts": {owner: list(targets) for owner, targets in self.contacts.items()},
             "contact_aliases": {
                 owner: dict(aliases)
@@ -591,6 +617,7 @@ class InMemoryState:
             self.story_source_orders[owner] = max(self.story_source_orders.get(owner, 0), order)
 
     def _apply_payload(self, payload: dict) -> None:
+        self.poll_records = read_poll_records(payload.get("poll_records", []))
         users = payload.get("users", [])
         if "users" in payload:
             self.users = {
@@ -895,6 +922,11 @@ class InMemoryState:
                 version BIGINT NOT NULL CHECK (version >= 0 AND version <= 2147483647),
                 PRIMARY KEY (user_id, conversation_id)
             );
+            CREATE TABLE IF NOT EXISTS poll_records (
+              poll_id TEXT PRIMARY KEY,
+              creator_user_id TEXT NOT NULL,
+              data_json TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS message_send_receipts (
               user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
               request_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
@@ -1192,7 +1224,8 @@ class InMemoryState:
                     (
                         c.conversation_id,
                         json.dumps(c.participant_user_ids),
-                        json.dumps(c.messages),
+                        json.dumps([stored_poll_message(message, self.poll_records)
+                                    for message in c.messages]),
                         c.title,
                         json.dumps(c.read_markers),
                         c.change_seq,
@@ -1209,6 +1242,12 @@ class InMemoryState:
                     )
                     for c in self.conversations.values()
                 ],
+            )
+            replace_snapshot_rows(
+                conn,
+                "INSERT INTO poll_records (poll_id, creator_user_id, data_json) VALUES (?, ?, ?)",
+                [(record.poll_id, record.creator_user_id, json.dumps(record.data))
+                 for record in referenced_poll_records(self.conversations.values(), self.poll_records).values()],
             )
             replace_snapshot_rows(
                 conn,
@@ -1500,6 +1539,11 @@ class InMemoryState:
             payload["call_history"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM call_history")]
             payload["conferences"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM conferences")]
             payload["history_views"] = [json.loads(row[0]) for row in conn.execute("SELECT payload FROM history_views")]
+            payload["poll_records"] = [
+                {"poll_id": identifier, "creator_user_id": creator, "data": json.loads(data)}
+                for identifier, creator, data in conn.execute(
+                    "SELECT poll_id, creator_user_id, data_json FROM poll_records")
+            ]
             payload["message_send_receipts"] = [
                 dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
                 for row in conn.execute(

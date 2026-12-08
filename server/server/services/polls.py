@@ -31,8 +31,10 @@ import threading
 import time
 import uuid
 from copy import deepcopy
+from contextlib import AbstractContextManager
 from typing import Callable
 
+from ..poll_records import poll_record_for_message
 from ..protocol import ErrorCode, PollDescriptor, PollOptionDescriptor, PollVotersRequestPayload, ServiceError
 from ..state import ConversationRecord, InMemoryState
 
@@ -45,12 +47,14 @@ class PollsService:
         state: InMemoryState,
         *,
         clock: Callable[[], float] | None = None,
+        mutation_guard: Callable[[], AbstractContextManager[None]] | None = None,
         commit_message: Callable[[ConversationRecord, dict, int, str, list[str], str], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
         commit_vote: Callable[[ConversationRecord, dict, str, list[int] | None], tuple[str, list[dict]]] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
+        self._mutation_guard = mutation_guard or state.persistence_guard
         self._commit_message = commit_message
         self._commit_update = commit_update or (lambda _conversation, _message: self._state.save_runtime_state())
         self._commit_vote = commit_vote
@@ -130,7 +134,7 @@ class PollsService:
                 **configuration,
             },
         }
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             if self._commit_message is not None:
                 self._commit_message(conv, record, now_ms, photo_b64, option_photos, explanation_photo)
             else:
@@ -183,7 +187,7 @@ class PollsService:
         if (not text or len(text.encode("utf-16-le", errors="surrogatepass")) > 200
                 or any(ord(char) == 0 or 0xD800 <= ord(char) <= 0xDFFF for char in text)):
             raise ServiceError(ErrorCode.POLL_INVALID_OPTION, "Enter an option of up to 100 characters.")
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             message, conversation = self._lookup_poll(conversation_id, message_id, actor)
             poll = message["poll"]
             if self._ended(poll):
@@ -214,7 +218,7 @@ class PollsService:
                 or request.offset < 0 or not 1 <= request.limit <= 100
                 or request.revision < 0 or (request.offset and not request.revision)):
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             message, _ = self._lookup_poll(request.conversation_id, request.message_id, actor)
             poll = message["poll"]
             if not poll.get("public_votes") or (poll.get("hide_results") and not poll["closed"]):
@@ -251,7 +255,7 @@ class PollsService:
                 or any(type(index) is not int for index in option_indices)):
             raise ServiceError(ErrorCode.POLL_INVALID_OPTION)
         unique = sorted(set(option_indices))
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             msg, conversation = self._lookup_poll(conversation_id, message_id, voter_user_id)
             poll = msg["poll"]
             if self._ended(poll):
@@ -294,7 +298,7 @@ class PollsService:
         message_id: str,
         actor_user_id: str,
     ) -> dict:
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             msg, conversation = self._lookup_poll(conversation_id, message_id, actor_user_id)
             if msg["sender_user_id"] != actor_user_id:
                 raise ServiceError(ErrorCode.POLL_CLOSE_DENIED)
@@ -323,7 +327,7 @@ class PollsService:
         expired = []
         retry = []
         now = int(self._clock() * 1000)
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             while self._deadlines and self._deadlines[0][0] <= now:
                 due, conversation_id, message_id = heapq.heappop(self._deadlines)
                 conversation = self._state.conversations.get(conversation_id)
@@ -344,7 +348,7 @@ class PollsService:
         return expired
 
     def get(self, conversation_id: str, message_id: str, viewer: str) -> dict:
-        with self._lock:
+        with self._mutation_guard(), self._lock:
             message, _conversation = self._lookup_poll(conversation_id, message_id, viewer)
             return deepcopy(message)
 
@@ -363,6 +367,7 @@ class PollsService:
             raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
         for m in conv.messages:
             if m.get("message_id") == message_id and not (m.get("deleted") or m.get("scheduled")):
+                poll_record_for_message(m, self._state.poll_records)
                 if not isinstance(m.get("poll"), dict):
                     raise ServiceError(ErrorCode.NOT_A_POLL)
                 return m, conv

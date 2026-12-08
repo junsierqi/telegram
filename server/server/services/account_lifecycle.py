@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import time
 from copy import copy, deepcopy
+from contextlib import AbstractContextManager
 from dataclasses import asdict, replace
 from typing import Callable, Optional
 
@@ -48,7 +49,7 @@ _DELETION_FIELDS = (
     "calls", "call_history", "stories", "story_source_orders", "story_read_boundaries",
     "attachments", "remote_sessions", "gif_libraries",
     "sticker_catalog", "sticker_libraries", "notification_tones", "conferences", "conference_rooms",
-    "conference_media_routes", "conference_invitations", "message_send_receipts",
+    "conference_media_routes", "conference_invitations", "message_send_receipts", "poll_records",
 )
 
 
@@ -60,6 +61,7 @@ class AccountLifecycleService:
         clock: Callable[[], float] | None = None,
         two_fa_service: Optional[TwoFAService] = None,
         discard_media: Callable[[str], None] | None = None,
+        mutation_guard: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> None:
         self._state = state
         self._clock = clock or time.time
@@ -68,6 +70,7 @@ class AccountLifecycleService:
         # Optional because legacy tests construct the service standalone.
         self._two_fa = two_fa_service
         self._discard_media = discard_media
+        self._mutation_guard = mutation_guard or state.persistence_guard
 
     @staticmethod
     def _inactivity_view(user_id: str, settings: dict) -> AccountInactivityResponsePayload:
@@ -324,7 +327,7 @@ class AccountLifecycleService:
 
     def _commit_account_removal(self, user_id: str) -> dict:
         with (self._state.stories_lock, self._state.calls_lock, self._state.gif_libraries_lock,
-              self._state.sticker_libraries_lock):
+              self._state.sticker_libraries_lock, self._mutation_guard()):
             staged = copy(self._state)
             vars(staged).update(deepcopy({name: getattr(self._state, name) for name in _DELETION_FIELDS}))
             summary, orphaned_media = self._remove_account(staged, user_id)
@@ -392,6 +395,10 @@ class AccountLifecycleService:
                         "state": "canceled", "detail": "participant_account_removed",
                     })
                 state.conference_invitations.pop(invitation_id)
+        for record in state.poll_records.values():
+            if record.creator_user_id == user_id:
+                record.creator_user_id = TOMBSTONE_USER_ID
+
         sessions_revoked = 0
         for sid in list(state.sessions):
             if state.sessions[sid].user_id == user_id:

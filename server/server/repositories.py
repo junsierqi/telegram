@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 37
+POSTGRES_SCHEMA_VERSION = 38
 
 
 class PostgresStateRepository:
@@ -320,6 +320,13 @@ class PostgresStateRepository:
                     )
                     """
                 )
+                cur.execute(
+                    """CREATE TABLE IF NOT EXISTS poll_records (
+                      poll_id TEXT PRIMARY KEY,
+                      creator_user_id TEXT NOT NULL,
+                      data JSONB NOT NULL
+                    )"""
+                )
                 # Receipts retain their message/conversation identity after deletion.
                 cur.execute(
                     """CREATE TABLE IF NOT EXISTS message_send_receipts (
@@ -553,6 +560,7 @@ class PostgresStateRepository:
                 cur.execute("DELETE FROM attachments")
                 cur.execute("DELETE FROM avatar_blobs")
                 cur.execute("DELETE FROM contacts")
+                cur.execute("DELETE FROM poll_records")
                 cur.execute("DELETE FROM message_send_receipts")
                 cur.execute("DELETE FROM sessions")
                 cur.execute("DELETE FROM devices")
@@ -741,6 +749,11 @@ class PostgresStateRepository:
                        VALUES (%(tone_id)s, %(user_id)s, %(file_name)s, %(mime_type)s, %(size_bytes)s,
                                %(duration_ms)s, %(sha256)s, %(storage_key)s, %(created_at_ms)s)""",
                     payload.get("notification_tones", []),
+                )
+                cur.executemany(
+                    "INSERT INTO poll_records (poll_id, creator_user_id, data) VALUES (%s, %s, %s::jsonb)",
+                    [(record["poll_id"], record["creator_user_id"], json.dumps(record["data"]))
+                     for record in payload.get("poll_records", [])],
                 )
                 cur.executemany(
                     """INSERT INTO message_send_receipts
@@ -1031,7 +1044,13 @@ class PostgresStateRepository:
                     dict(zip(("user_id", "request_id", "conversation_id", "message_id", "fingerprint"), row))
                     for row in cur.fetchall()
                 ]
+                cur.execute("SELECT poll_id, creator_user_id, data FROM poll_records")
+                poll_records = [
+                    {"poll_id": identifier, "creator_user_id": creator, "data": data}
+                    for identifier, creator, data in cur.fetchall()
+                ]
                 return {
+                    "poll_records": poll_records,
                     "message_send_receipts": message_send_receipts,
                     "push_tokens": push_tokens,
                     "contact_aliases": contact_aliases,
