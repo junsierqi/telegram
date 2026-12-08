@@ -22,9 +22,11 @@ int main(int argc, char** argv) {
         require(api->login("alice", "alice_pw", "forward-options-sdk").ok, "Owned SDK login failed");
         require(api->capabilities().message_forward_options, "Typed forward capability missing");
         const std::string mode = argv[5];
+        const bool checklist = mode.starts_with("checklist");
+        const bool initial_success = mode == "basic" || mode == "checklist";
         const backend::MessageForwardOptions options{true, std::string(argv[6]) == "caption"};
         const auto first = api->forward_message_with_options(argv[2], argv[3], argv[4], options);
-        if (mode == "basic") {
+        if (initial_success) {
             require(first.ok && !first.replayed && !first.request_id.empty(), "Typed initial forward failed");
         } else {
             require(!first.ok && (first.error_code == "bad_response" || first.error_code == "transport_error"),
@@ -35,7 +37,7 @@ int main(int argc, char** argv) {
         require(second.forwarded_from_name.empty() && second.forwarded_from_message_id.empty()
                     && second.forwarded_from_sender_user_id.empty() && second.forwarded_from_conversation_id.empty(),
                 "Hidden forward retained public provenance");
-        if (mode == "basic") {
+        if (initial_success) {
             require(!second.replayed && second.message_id != first.message_id && second.request_id != first.request_id,
                     "Intentional repeat reused completed forward intent");
         } else {
@@ -48,6 +50,23 @@ int main(int argc, char** argv) {
                         "Replay did not resolve the current authorized edited copy");
             } else {
                 require(second.text.empty() && second.formatting.empty(), "Caption removal retained caption content");
+            }
+        }
+        if (checklist) {
+            require(second.checklist.has_value(), "Forwarding downgraded structured checklist to text");
+            const auto& data = *second.checklist;
+            require(data.tasks.size() == 2 && data.allow_mark && !data.allow_add,
+                    "Forwarded checklist lost tasks or collaboration flags");
+            require(data.tasks[0].id == 1 && data.tasks[0].text == "Build"
+                        && data.tasks[0].done_by == "u_alice" && data.tasks[0].done_at_ms > 0
+                        && data.tasks[1].id == 2 && data.tasks[1].text == "Test",
+                    "Forwarded checklist lost stable task IDs, content or completion");
+            if (mode == "checklist-edited") {
+                require(data.revision == 2 && data.tasks[1].done_by == "u_alice" && data.tasks[1].done_at_ms > 0,
+                        "Forward replay did not project the current edited checklist copy");
+            } else {
+                require(data.revision == 1 && data.tasks[1].done_at_ms == 0,
+                        "Forwarded checklist did not start an independent revision");
             }
         }
         const auto invalid = api->forward_message_with_options(argv[2], argv[3], argv[4], {false, true});

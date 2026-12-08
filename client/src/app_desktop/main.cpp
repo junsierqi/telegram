@@ -9165,7 +9165,8 @@ public:
             }
         });
         connect(messages_, &desktop_ui::BubbleListView::pollRequested, this, &DesktopWindow::show_poll_results);
-        connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this, &DesktopWindow::show_checklist_tasks);
+        connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this,
+                [this](const QString& id) { show_checklist_tasks(id); });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
             const auto* peer=store_.selected_conversation();
             if (peer) for (const auto& message : peer->messages) {
@@ -16233,6 +16234,13 @@ private:
                 qstr(source->conversation.messages.front().attachment_id));
             if (task) {
                 cancel_current_download_task(task->id, owner);
+            }
+        });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::checklistRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (source) {
+                show_checklist_tasks(id, source);
             }
         });
         auto* copy = new QAction(saved_group_history_);
@@ -58707,14 +58715,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dialog->refreshNativePalette(); dialog->resize(364,420); present_dialog(dialog); title->setFocus(); fit();
     }
 
-    void show_checklist_tasks(const QString& message_id) {
-        const auto* peer = store_.selected_conversation();
+    void show_checklist_tasks(const QString& message_id,
+            const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) {
+        const auto* peer = captured ? saved_group_history_->message_store().selected_conversation()
+                                    : store_.selected_conversation();
         if (!peer || !client_ || scheduled_history_active()) return;
         if (auto* existing = first_top_level("checklistTasksModal")) { existing->raise(); return; }
         const auto conversation = peer->conversation_id;
         const auto target = str(message_id);
-        const auto current_message = [this, conversation, target]() -> const desktop_ui::DesktopMessage* {
-            const auto* current = store_.selected_conversation();
+        const auto current_message = [this, conversation, target, captured]() -> const desktop_ui::DesktopMessage* {
+            if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                    || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                    || !captured->source_valid || !captured->source_valid())) {
+                return nullptr;
+            }
+            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+                                          : store_.selected_conversation();
             if (!current || current->conversation_id != conversation) return nullptr;
             for (const auto& row : current->messages) if (row.message_id == target && !row.deleted && row.checklist) return &row;
             return nullptr;
@@ -58775,17 +58791,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             status->setText(QString("%1 of %2 complete").arg(completed).arg(data.tasks.size()));
             entry->setVisible((owner || data.allow_add) && data.tasks.size() < 30);
         };
-        const auto complete = [this, page, valid, current_message, conversation, status, tasks, entry, state, paint](const auto& result) {
+        const auto complete = [this, page, valid, current_message, conversation, status, tasks, entry, state, paint, captured](const auto& result) {
             if (!valid()) { if (page) page->reject(); return; }
             state->busy = false;
             tasks->setEnabled(true);
             entry->setEnabled(true);
-            if (result.ok) {
-                store_.apply_checklist_update(conversation, result);
-                save_cache();
-                render_store();
+            if (result.ok && result.checklist) {
+                if (captured) {
+                    saved_groups_->refresh_history();
+                } else {
+                    store_.apply_checklist_update(conversation, result);
+                    save_cache();
+                    render_store();
+                }
+                paint(*result.checklist);
+            } else {
+                paint(*current_message()->checklist);
             }
-            paint(*current_message()->checklist);
             if (!result.ok || !result.error_message.empty())
                 status->setText(qstr(result.error_message.empty() ? "The checklist could not be updated." : result.error_message));
         };

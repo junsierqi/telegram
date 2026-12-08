@@ -152,8 +152,108 @@ def verify(storage: dict) -> None:
     print("[ok] actual forward options, receipt/copy rollback, concurrent single fanout, access and durable media replay")
 
 
+
+def verify_checklist(storage: dict) -> None:
+    app = ServerApplication(**storage)
+    app.state.account_features["u_alice"] = {"premium": True}
+    app.state.save_runtime_state()
+    source = "conv_alice_bob"
+    with local_server(app) as address, Peer(address) as alice, Peer(address) as bob:
+        alice.login("alice")
+        bob.login("bob")
+        own = open_chat(alice, alice.actor)["conversation_id"]
+        original = expect(alice, MessageType.CHECKLIST_CREATE_REQUEST, {
+            "conversation_id": source, "title": "Independent checklist", "tasks": ["Build", "Test"],
+            "allow_add": False, "allow_mark": True,
+        }, "checklist_updated")
+        original_address = {"conversation_id": source, "message_id": original["message_id"]}
+        completed = expect(bob, MessageType.CHECKLIST_UPDATE_REQUEST, {
+            **original_address, "revision": 1, "task_id": 1, "done": True,
+        }, "checklist_updated")["checklist"]
+        assert completed["revision"] == 2
+        intent = request(source, original["message_id"], own, "checklist-original", drop_author=True)
+        deliveries = []
+        fanout = app._fanout_to_conversation
+
+        def observe_delivery(**options):
+            if options["conversation_id"] == own and options["message_type"] == MessageType.MESSAGE_DELIVER:
+                deliveries.append(options["payload"])
+            return fanout(**options)
+
+        with patch.object(app, "_fanout_to_conversation", observe_delivery):
+            copied = expect(alice, MessageType.MESSAGE_FORWARD, intent, "message_deliver")
+            assert copied["checklist"] == {**completed, "revision": 1}
+            replayed = expect(alice, MessageType.MESSAGE_FORWARD, intent, "message_deliver")
+            assert replayed["replayed"] and replayed["checklist"] == copied["checklist"]
+        assert len(deliveries) == 1 and deliveries[0].checklist.tasks[0].done_by == bob.actor
+        assert not any(copied[name] for name in PUBLIC_ORIGIN)
+        target_address = {"conversation_id": own, "message_id": copied["message_id"]}
+        edited = expect(alice, MessageType.CHECKLIST_UPDATE_REQUEST, {
+            **target_address, "revision": 1, "task_id": 2, "done": True,
+        }, "checklist_updated")["checklist"]
+        assert expect(alice, MessageType.CHECKLIST_GET_REQUEST, original_address,
+                      "checklist_updated")["checklist"] == completed
+        changed_source = expect(alice, MessageType.CHECKLIST_UPDATE_REQUEST, {
+            **original_address, "revision": 2, "new_task": "Original only",
+        }, "checklist_updated")["checklist"]
+        assert len(changed_source["tasks"]) == 3
+        current = expect(alice, MessageType.MESSAGE_FORWARD, intent, "message_deliver")
+        assert current["replayed"] and current["checklist"] == edited
+        before = len(app.state.conversations[own].messages)
+        receipts = dict(app.state.message_send_receipts)
+        retry = request(source, original["message_id"], own, "checklist-save-retry")
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned checklist copy failure")):
+            denied(alice, retry, "unknown")
+        assert len(app.state.conversations[own].messages) == before
+        assert app.state.message_send_receipts == receipts
+        recovered = expect(alice, MessageType.MESSAGE_FORWARD, retry, "message_deliver")
+        assert len(recovered["checklist"]["tasks"]) == 3 and recovered["checklist"]["revision"] == 1
+        # Independent committed copies share neither mutable tasks nor revision.
+        expect(alice, MessageType.CHECKLIST_UPDATE_REQUEST, {
+            "conversation_id": own, "message_id": recovered["message_id"],
+            "revision": 1, "new_task": "Recovered copy only",
+        }, "checklist_updated")
+        assert expect(alice, MessageType.CHECKLIST_GET_REQUEST, original_address,
+                      "checklist_updated")["checklist"] == changed_source
+        channel = expect(alice, MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "channel", "title": "Checklist broadcast restriction",
+        }, "conversation_updated")["conversation_id"]
+        channel_count = len(app.state.conversations[channel].messages)
+        denied(alice, request(source, original["message_id"], channel, "checklist-channel"),
+               "conversation_permission_denied")
+        assert len(app.state.conversations[channel].messages) == channel_count
+        denied(bob, intent, "conversation_access_denied")
+        concurrent = request(source, original["message_id"], own, "checklist-concurrent")
+
+        def deliver() -> dict:
+            with Peer(address) as peer:
+                peer.login("alice")
+                return expect(peer, MessageType.MESSAGE_FORWARD, concurrent, "message_deliver")
+
+        deliveries.clear()
+        with patch.object(app, "_fanout_to_conversation", observe_delivery), ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: deliver(), range(2)))
+        assert len({row["message_id"] for row in results}) == 1 and len(deliveries) == 1
+        assert sorted(row["replayed"] for row in results) == [False, True]
+        assert all(len(row["checklist"]["tasks"]) == 3 for row in results)
+        durable_copy = copied["message_id"]
+    reloaded = ServerApplication(**storage)
+    with local_server(reloaded) as address, Peer(address) as alice:
+        alice.login("alice")
+        replayed = expect(alice, MessageType.MESSAGE_FORWARD, intent, "message_deliver")
+        assert replayed["replayed"] and replayed["message_id"] == durable_copy and replayed["checklist"] == edited
+        assert expect(alice, MessageType.CHECKLIST_GET_REQUEST, original_address,
+                      "checklist_updated")["checklist"] == changed_source
+    print("[ok] actual independent checklist forward/completion/flags/current replay/rollback/channel/concurrent single fanout/restart")
+
 def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
+    structured = mode.startswith("checklist")
+    basic = mode in ("basic", "checklist")
+    physical_drop = mode in ("drop", "checklist-drop")
+    if structured:
+        app.state.account_features["u_alice"] = {"premium": True}
+        app.state.save_runtime_state()
     with ThreadedControlPlaneServer(("127.0.0.1", 0), app) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -162,10 +262,20 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
             with Peer(address) as alice:
                 alice.login("alice")
                 own = open_chat(alice, alice.actor)["conversation_id"]
-                source = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
-                    "conversation_id": "conv_alice_bob", "caption": "SDK attachment caption",
-                    "filename": "sdk.txt", "mime_type": "text/plain", "content_b64": "YQ==", "size_bytes": 1,
-                }, "message_deliver")
+                if structured:
+                    source = expect(alice, MessageType.CHECKLIST_CREATE_REQUEST, {
+                        "conversation_id": "conv_alice_bob", "title": "SDK checklist",
+                        "tasks": ["Build", "Test"], "allow_add": False, "allow_mark": True,
+                    }, "checklist_updated")
+                    expect(alice, MessageType.CHECKLIST_UPDATE_REQUEST, {
+                        "conversation_id": "conv_alice_bob", "message_id": source["message_id"],
+                        "revision": 1, "task_id": 1, "done": True,
+                    }, "checklist_updated")
+                else:
+                    source = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                        "conversation_id": "conv_alice_bob", "caption": "SDK attachment caption",
+                        "filename": "sdk.txt", "mime_type": "text/plain", "content_b64": "YQ==", "size_bytes": 1,
+                    }, "message_deliver")
             original = app.dispatch
             attempts = []
             corrupted = False
@@ -177,7 +287,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                 if message["type"] != MessageType.MESSAGE_FORWARD:
                     return response
                 attempts.append(dict(message["payload"]))
-                if corrupted or mode in ("basic", "drop") or response["type"] != "message_deliver":
+                if corrupted or (basic or physical_drop) or response["type"] != "message_deliver":
                     return response
                 corrupted = True
                 response = deepcopy(response)
@@ -202,6 +312,20 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                     payload["forwarded_from_name"] = "Leaked author"
                 elif mode == "caption":
                     payload["text"] = "Leaked caption"
+                elif mode == "checklist-malformed":
+                    payload["checklist"]["tasks"][1]["task_id"] = 1
+                elif mode == "checklist-flags":
+                    payload["checklist"]["allow_mark"] = 1
+                elif mode == "checklist-completion":
+                    payload["checklist"]["tasks"][0]["done_at_ms"] = "foreign"
+                elif mode == "checklist-edited":
+                    with Peer(address) as editor:
+                        editor.login("alice")
+                        expect(editor, MessageType.CHECKLIST_UPDATE_REQUEST, {
+                            "conversation_id": own, "message_id": payload["message_id"],
+                            "revision": 1, "task_id": 2, "done": True,
+                        }, "checklist_updated")
+                    payload["request_id"] = "foreign"
                 elif mode == "edited-caption":
                     with Peer(address) as editor:
                         editor.login("alice")
@@ -215,7 +339,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                 return response
 
             app.dispatch = dispatch
-            if mode == "drop":
+            if physical_drop:
                 base = server.RequestHandlerClass
 
                 class Stream:
@@ -225,6 +349,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                     def write(self, data):
                         envelope = json.loads(data)
                         if (not dropped.is_set() and envelope.get("type") == "message_deliver"
+                                and envelope.get("correlation_id", "").startswith("rpc_")
                                 and envelope.get("payload", {}).get("request_id")):
                             dropped.set()
                             return len(data)
@@ -245,10 +370,10 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
             (evidence / ("sdk-" + mode + ".log")).write_text(result.stdout + result.stderr)
             assert not result.returncode, result.stdout + result.stderr
             assert len(attempts) == 2
-            assert (attempts[0]["request_id"] != attempts[1]["request_id"]) == (mode == "basic")
-            assert len(app.state.conversations[own].messages) == (2 if mode == "basic" else 1)
-            assert mode != "drop" or dropped.is_set()
-            assert mode in ("basic", "drop") or corrupted
+            assert (attempts[0]["request_id"] != attempts[1]["request_id"]) == basic
+            assert len(app.state.conversations[own].messages) == (2 if basic else 1)
+            assert not physical_drop or dropped.is_set()
+            assert (basic or physical_drop) or corrupted
         finally:
             server.shutdown()
             thread.join(5)
@@ -265,11 +390,15 @@ def main() -> None:
         root = Path(temporary)
         verify({"state_file": str(root / "state.json")})
         verify({"db_file": str(root / "state.sqlite3")})
+        verify_checklist({"state_file": str(root / "checklist.json")})
+        verify_checklist({"db_file": str(root / "checklist.sqlite3")})
         if args.binary:
             evidence = args.evidence_dir or root
             evidence.mkdir(parents=True, exist_ok=True)
             for mode in ("basic", "nonce", "missing-nonce", "target", "source", "message", "actor",
-                         "flags", "replay", "provenance", "caption", "edited-caption", "drop"):
+                         "flags", "replay", "provenance", "caption", "edited-caption", "drop",
+                         "checklist", "checklist-malformed", "checklist-flags", "checklist-completion",
+                         "checklist-edited", "checklist-drop"):
                 verify_sdk(args.binary, mode, evidence)
 
 

@@ -1197,6 +1197,44 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         return result;
     }
     fill_message_result(result, *body);
+    const auto valid_checklist = [&] {
+        const auto* value = find_member(*body, "checklist");
+        if (!value || std::holds_alternative<std::nullptr_t>(value->storage)) {
+            return true;
+        }
+        const auto* object = value->as_object();
+        if (!object || !result.checklist) {
+            return false;
+        }
+        for (const auto name : {"allow_add", "allow_mark"}) {
+            const auto* flag = find_member(*object, name);
+            if (!flag || !std::get_if<bool>(&flag->storage)) {
+                return false;
+            }
+        }
+        const auto* tasks = find_member(*object, "tasks");
+        for (const auto& item : *tasks->as_array()) {
+            const auto& task = *item.as_object();
+            const auto* actor = find_member(task, "done_by");
+            if (actor && !actor->is_string()) {
+                return false;
+            }
+            const auto* completed = find_member(task, "done_at_ms");
+            if (completed) {
+                const auto* timestamp = std::get_if<double>(&completed->storage);
+                if (!timestamp || !std::isfinite(*timestamp) || *timestamp < 0
+                        || *timestamp > 9007199254740991.0 || std::floor(*timestamp) != *timestamp) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    };
+    if (!valid_checklist()) {
+        result = {};
+        result.error_code = "bad_response";
+        return result;
+    }
     // Replay resolves the current authorized copy, which another device may
     // have edited. Bind its receipt; only a fresh delivery asserts caption removal.
     if ((options.drop_author && (!result.forwarded_from_conversation_id.empty()

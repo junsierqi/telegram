@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -29,9 +30,40 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                    evidence: Path, server: ThreadedControlPlaneServer) -> None:
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     notes = next(group for group in manifest["groups"] if group["kind"] == "notes")
+    app = server.app
+    checklist_attempts = []
+    checklist_failed_save = threading.Event()
+    if args.checklists:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        app.state.account_features["u_bob"] = {"premium": True}
+        app.state.save_runtime_state()
+        with Peer(endpoint) as bob:
+            bob.login("bob")
+            checklist = scenario.expect(bob, MessageType.CHECKLIST_CREATE_REQUEST, {
+                "conversation_id": source_group["source_conversation_id"], "title": "Retained checklist",
+                "tasks": ["Build", "Test"], "allow_add": False, "allow_mark": True,
+            }, "checklist_updated")
+            checklist = scenario.expect(bob, MessageType.CHECKLIST_UPDATE_REQUEST, {
+                "conversation_id": source_group["source_conversation_id"], "message_id": checklist["message_id"],
+                "revision": 1, "task_id": 1, "done": True,
+            }, "checklist_updated")
     # Retain actual send receipts independently so the native model must page past 50.
     with Peer(endpoint) as carol:
         carol.login("carol")
+        if args.checklists:
+            copied = scenario.forward(carol, source_group["source_conversation_id"], checklist["message_id"],
+                                      manifest["conversation_id"])
+            assert copied["checklist"]["revision"] == 1 and len(copied["checklist"]["tasks"]) == 2
+            source_group["message_ids"].append(copied["message_id"])
+            manifest["checklist"] = {"group_id": source_group["group_id"], "message_id": copied["message_id"],
+                                     "source_id": checklist["message_id"], "conversation_id": manifest["conversation_id"],
+                                     "destination": source_group["source_conversation_id"]}
+            original_checklist = deepcopy(next(
+                message["checklist"]
+                for message in app.state.conversations[source_group["source_conversation_id"]].messages
+                if message["message_id"] == checklist["message_id"]
+            ))
         if args.media:
             photos = []
             for index, content in enumerate(['iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGklEQVR4nGN8qKHMQApgIkk1w6gG4sBwCFYAzXABRHoBrxMAAAAASUVORK5CYII=', 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGklEQVR4nGNUdnvIQApgIkk1w6gG4sBwCFYAEK8BYh0wAzwAAAAASUVORK5CYII=']):
@@ -67,7 +99,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward or args.media:
+    if args.actions or args.forward or args.media or args.checklists:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -83,6 +115,21 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return dispatch(message, **options)
 
         app.dispatch = bounded_normal_history
+    if args.checklists:
+        update_checklist = app.chat_service.checklist
+
+        def observed_checklist(conversation_id, message_id, actor, **options):
+            if (conversation_id != own or message_id != manifest["checklist"]["message_id"]
+                    or actor != carol.actor or not options.get("mutate")):
+                return update_checklist(conversation_id, message_id, actor, **options)
+            checklist_attempts.append(dict(options))
+            if not checklist_failed_save.is_set():
+                checklist_failed_save.set()
+                with patch.object(app.state, "save_runtime_state", side_effect=OSError("Owned Saved checklist update failure")):
+                    return update_checklist(conversation_id, message_id, actor, **options)
+            return update_checklist(conversation_id, message_id, actor, **options)
+
+        app.chat_service.checklist = observed_checklist
     if args.media:
         source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
                             and group["can_open_source"] and len(group["message_ids"]) > 1)
@@ -364,6 +411,10 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                                 if message["message_id"] in targets and message.get("deleted")],
             "ordinary_history_window": 50,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.checklists:
+        (evidence / "saved-checklist-attempts.json").write_text(json.dumps({
+            "attempts": checklist_attempts, "failed_save": checklist_failed_save.is_set(),
+        }, indent=2) + "\n", encoding="utf-8")
     if args.forward_comments:
         (evidence / "forward-comment-attempts.json").write_text(json.dumps({
             "requests": comment_attempts, "failed_saves": sorted(comment_save_failures),
@@ -484,6 +535,35 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.checklists:
+        config = manifest["checklist"]
+        assert checklist_failed_save.is_set() and len(checklist_attempts) == 3, checklist_attempts
+        assert checklist_attempts[0] == checklist_attempts[1]
+        copied = next(message for message in app.state.conversations[own].messages
+                      if message["message_id"] == config["message_id"])
+        assert copied["checklist"]["revision"] == 3 and len(copied["checklist"]["tasks"]) == 3
+        assert copied["checklist"]["tasks"][0]["done_by"] == "u_bob"
+        assert copied["checklist"]["tasks"][1]["done_by"] == carol.actor
+        assert copied["checklist"]["tasks"][2]["text"] == "Saved only task"
+        source = next(message for message in app.state.conversations[config["destination"]].messages
+                      if message["message_id"] == config["source_id"])
+        assert source["checklist"] == original_checklist
+        copies = [message for message in app.state.conversations[config["destination"]].messages
+                  if message.get("checklist") and message["message_id"] != config["source_id"]]
+        assert len(copies) == 1 and copies[0]["checklist"]["revision"] == 2
+        assert len(copies[0]["checklist"]["tasks"]) == 3
+        assert not copies[0]["checklist"]["tasks"][0].get("done_at_ms")
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
+        reloaded = ServerApplication(**storage)
+        for conversation, message in ((own, copied), (config["destination"], source), (config["destination"], copies[0])):
+            assert next(row for row in reloaded.state.conversations[conversation].messages
+                        if row["message_id"] == message["message_id"])["checklist"] == message["checklist"]
+        (evidence / "saved-checklist-service.json").write_text(json.dumps({
+            "failed_save_rolled_back": True, "saved_mark_and_add": True, "native_recipient_copy": True,
+            "independent_task_state": True, "source_original_unchanged": True, "durable_reload": True,
+            "ordinary_history_window": 50,
+        }, indent=2) + "\n", encoding="utf-8")
     if args.media:
         photos = manifest["media"]["photos"]
         assert (evidence / "saved-media-photo.png").read_bytes() == base64.b64decode(photos[0]["content_b64"])
@@ -533,6 +613,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--forward", action="store_true")
@@ -546,6 +627,7 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
     assert not (args.media and (args.actions or args.forward or args.forward_options or args.forward_comments))
+    assert not (args.checklists and (args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     args.forward = args.forward or args.forward_options or args.forward_comments
     assert not (args.forward_comments and args.forward_options), "Run independent forwarding fault scenarios separately"
     assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"

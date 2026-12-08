@@ -3666,6 +3666,9 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             if call_message_payload(source.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
+            if source.get("checklist") and target.effective_peer_kind == "channel":
+                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED,
+                                   "Checklists cannot be forwarded to a channel.")
             text = str(source.get("text", ""))
             if not text.strip() and not source.get("attachment_id"):
                 raise ServiceError(ErrorCode.EMPTY_MESSAGE)
@@ -3684,6 +3687,10 @@ class ChatService:
                 message["attachment_id"] = str(source["attachment_id"])
                 if source.get("document_media"):
                     message["document_media"] = source["document_media"]
+            if source.get("checklist"):
+                checklist = deepcopy(source["checklist"])
+                checklist["revision"] = 1
+                message["checklist"] = checklist
             if source.get("contact_card"):
                 message["contact_card"] = dict(source["contact_card"])
             if source.get("formatting") and not remove_caption:
@@ -3721,6 +3728,7 @@ class ChatService:
             mime_type=mime_type,
             size_bytes=size_bytes,
             contact_card=self._contact_card(message),
+            checklist=self._checklist_descriptor(message),
             formatting=message.get("formatting"),
             document_media=message.get("document_media"),
             **{name: str(message[name]) for name in (

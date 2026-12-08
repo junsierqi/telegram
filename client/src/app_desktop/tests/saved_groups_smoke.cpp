@@ -654,6 +654,156 @@ void verify_saved_media(const SavedGroupsSmokeActions& actions, const QJsonObjec
         {"retired_group_closed", true}, {"document_download", true}}).toJson());
 }
 
+
+void click_checklist_card(BubbleListView* view, const QString& id) {
+    QModelIndex index;
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        if (view->messageIdAtRow(row) == id) {
+            index = view->model()->index(row, 0);
+            break;
+        }
+    }
+    require(index.isValid() && index.data(BubbleMessageModel::ChecklistMessageRole).toBool(),
+            "Actual checklist card lost structured content");
+    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    QApplication::processEvents();
+    QStyleOptionViewItem option;
+    option.initFrom(view->viewport());
+    option.rect = view->visualRect(index);
+    const auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+    require(delegate, "Actual checklist delegate missing");
+    const auto rectangle = delegate->contactCardRect(option, index);
+    require(!rectangle.isEmpty(), "Actual checklist hit area missing");
+    const auto point = rectangle.center();
+    const QPointF global = view->viewport()->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &press);
+    QApplication::sendEvent(view->viewport(), &release);
+}
+
+void verify_saved_checklist(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                            SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto id = config["message_id"].toString();
+    const auto destination = config["destination"].toString();
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    const auto ordinary_contains_source = [&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            for (const auto& message : peer.messages) {
+                if (QString::fromStdString(message.message_id) == id) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    open_group();
+    require(!ordinary_contains_source(), "Older Saved checklist was merged into ordinary Store");
+    const auto cursors = actions.sync_cursors();
+    click_checklist_card(history->messages(), id);
+    QPointer<QDialog> page;
+    QListWidget* tasks = nullptr;
+    QLabel* status = nullptr;
+    wait([&] {
+        page = saved_forward_dialog(actions.host, "checklistTasksModal");
+        tasks = page ? page->findChild<QListWidget*>("liveChecklistTasks") : nullptr;
+        status = page ? page->findChild<QLabel*>("checklistStatus") : nullptr;
+        return tasks && tasks->isEnabled() && tasks->count() == 2 && status;
+    }, "Older Saved checklist card did not open actual task data");
+    require(tasks->item(0)->checkState() == Qt::Checked && tasks->item(1)->checkState() == Qt::Unchecked,
+            "Saved checklist lost original completion state");
+    require(capture(page, QDir(actions.evidence).filePath("saved-checklist-initial.png")), "Checklist initial frame failed");
+    const auto initial_status = status->text();
+    tasks->item(1)->setCheckState(Qt::Checked);
+    wait([&] {
+        return tasks->isEnabled() && tasks->item(1)->checkState() == Qt::Unchecked
+            && status->text() != initial_status;
+    }, "Failed Saved checklist save did not restore task/error state");
+    require(capture(page, QDir(actions.evidence).filePath("saved-checklist-failed-save.png")), "Checklist error frame failed");
+    tasks->item(1)->setCheckState(Qt::Checked);
+    wait([&] { return tasks->isEnabled() && tasks->item(1)->checkState() == Qt::Checked
+                    && status->text() == "2 of 2 complete"; }, "Saved checklist retry did not mark task");
+    auto* entry = page->findChild<QLineEdit*>("newChecklistTask");
+    auto* append = page->findChild<QAbstractButton*>("appendChecklistTask");
+    require(entry && append && entry->isVisible(), "Saved checklist owner cannot add task");
+    entry->setText("Saved only task");
+    append->click();
+    wait([&] { return tasks->isEnabled() && tasks->count() == 3 && entry->text().isEmpty(); },
+         "Saved checklist append did not reach the actual service");
+    wait([&] {
+        const auto* peer = history->message_store().selected_conversation();
+        return peer && !actions.controller->history_loading()
+            && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return QString::fromStdString(message.message_id) == id && message.checklist
+                    && message.checklist->revision == 3 && message.checklist->tasks.size() == 3;
+            });
+    }, "Updated checklist did not refresh the isolated Saved bubble");
+    require(!ordinary_contains_source() && actions.sync_cursors() == cursors,
+            "Saved checklist actions merged partial history or moved ordinary cursors");
+    require(capture(page, QDir(actions.evidence).filePath("saved-checklist-updated.png")), "Checklist updated frame failed");
+    actions.controller->select_group({});
+    wait([&] { return !page || !page->isVisible(); }, "Retired Saved group retained task controls");
+    open_group();
+    auto* bubbles = history->messages();
+    require(bubbles->selectMessage(id, true), "Updated Saved checklist cannot be selected");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isVisible() && forward->isEnabled(), "Saved checklist Forward control missing");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Saved checklist Forward did not open chooser");
+    choose_forward_recipient(chooser, destination);
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(composer && send && preview && preview->isVisible(), "Saved checklist recipient draft missing");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Updated Saved checklist did not forward");
+    QString recipient_id;
+    wait([&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            if (QString::fromStdString(peer.conversation_id) != destination) {
+                continue;
+            }
+            for (const auto& message : peer.messages) {
+                if (message.checklist && message.sender_user_id == actions.store().current_user_id()
+                        && QString::fromStdString(message.message_id) != config["source_id"].toString()) {
+                    recipient_id = QString::fromStdString(message.message_id);
+                }
+            }
+        }
+        return !recipient_id.isEmpty();
+    }, "Recipient ordinary model lost structured checklist delivery");
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    click_checklist_card(ordinary, recipient_id);
+    wait([&] {
+        page = saved_forward_dialog(actions.host, "checklistTasksModal");
+        tasks = page ? page->findChild<QListWidget*>("liveChecklistTasks") : nullptr;
+        return tasks && tasks->isEnabled() && tasks->count() == 3;
+    }, "Forwarded recipient checklist did not open its three tasks");
+    tasks->item(0)->setCheckState(Qt::Unchecked);
+    wait([&] { return tasks->isEnabled() && tasks->item(0)->checkState() == Qt::Unchecked; });
+    require(capture(page, QDir(actions.evidence).filePath("saved-checklist-recipient.png")), "Checklist recipient frame failed");
+    page->close();
+    QFile proof(QDir(actions.evidence).filePath("saved-checklist-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved checklist proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_tasks_loaded", true},
+        {"failed_save_restored", true}, {"mark_and_add", true}, {"group_retired", true},
+        {"native_recipient_copy", true}, {"ordinary_checklist_edited", true}}).toJson());
+}
+
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                           SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -1036,6 +1186,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["checklist"].isObject()) {
+        verify_saved_checklist(actions, expected["checklist"].toObject(), panel, history);
     }
     if (expected["media"].isObject()) {
         verify_saved_media(actions, expected["media"].toObject(), panel, history);
