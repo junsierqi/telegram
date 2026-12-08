@@ -9165,7 +9165,12 @@ public:
         voice_playback_=new VoicePlayback(this);
         auto update_voice = [this] { refresh_voice_playback(); };
         QObject::connect(voice_playback_,&VoicePlayback::progressChanged,this,[this,update_voice](qint64,qint64 duration) { if(duration>0 && voice_playback_pending_seek_>=0) { const auto target=voice_playback_pending_seek_; voice_playback_pending_seek_=-1; voice_playback_->seek(qint64(target*duration)); } update_voice(); });
-        QObject::connect(voice_playback_,&VoicePlayback::stateChanged,this,[update_voice](bool) { update_voice(); });
+        QObject::connect(voice_playback_, &VoicePlayback::stateChanged, this, [this, update_voice](bool playing) {
+            update_voice();
+            if (playing) {
+                mark_playing_media_read();
+            }
+        });
         QObject::connect(voice_playback_, &VoicePlayback::failed, this, [this](const QString& error) {
             voice_playback_loading_ = false;
             show_native_toast(error, this, 5000);
@@ -15382,6 +15387,19 @@ private:
         std::function<bool()> source_valid;
     };
 
+    struct MediaReadIntent {
+        std::shared_ptr<backend::ChatBackend> provider;
+        backend::MessageMediaReadTarget target;
+        std::string actor;
+        std::string scope;
+        std::string session;
+        quint64 generation = 0;
+        std::string sender;
+        std::string mime;
+        std::optional<client_media::DocumentMedia> document;
+        QString key;
+    };
+
     struct InlineMediaSource {
         QPointer<desktop_ui::BubbleListView> view;
         const desktop_ui::DesktopConversation* conversation = nullptr;
@@ -16702,6 +16720,11 @@ private:
                     {"playing", voice_playback_->playing()}, {"position_ms", voice_playback_->position()},
                     {"duration_ms", voice_playback_->duration()}, {"preview", args_.ui_preview},
                     {"last_fetch_ok", voice_playback_last_fetch_ok_},
+                    {"media_read_completions", qint64(media_read_completions_)},
+                    {"media_read_retired", qint64(media_read_retired_)},
+                    {"media_read_last_ok", media_read_last_ok_},
+                    {"media_read_active", media_read_busy_},
+                    {"media_read_queued", media_read_queue_.size()},
                     {"fetch_completions", qint64(voice_playback_fetch_completions_)}};
             };
             actions.set_save_picker = [this](auto picker) { download_save_picker_ = std::move(picker); };
@@ -17019,6 +17042,7 @@ private:
                     owner->refresh_account_unread_badges();
                     static const QSet<QString> durable_events{
                         "message_deliver", "message_edited", "message_deleted", "message_read_update",
+                        "message_media_read_update",
                         "message_reaction_updated", "message_pin_updated", "conversation_updated",
                         "conversation_access_revoked", "conversation_history_updated",
                         "saved_messages_history_updated", "checklist_updated", "poll_updated",
@@ -56637,6 +56661,139 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return cached;
     }
 
+    bool media_read_current(const MediaReadIntent& intent) const {
+        if (shutting_down_ || !logged_in_ || client_ != intent.provider
+                || store_.current_user_id() != intent.actor || store_.account_scope() != intent.scope
+                || session_generation_ != intent.generation || intent.session.empty()
+                || intent.provider->user_id() != intent.actor || intent.provider->session_id() != intent.session) {
+            return false;
+        }
+        for (const auto& peer : store_.conversation_view()) {
+            if (peer.conversation_id != intent.target.conversation_id) {
+                continue;
+            }
+            return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                return !message.deleted && !message.scheduled && message.message_id == intent.target.message_id
+                    && message.attachment_id == intent.target.attachment_id && message.sender_user_id == intent.sender
+                    && message.mime_type == intent.mime && message.document_media == intent.document;
+            });
+        }
+        return false;
+    }
+
+    void dispatch_next_media_read() {
+        if (media_read_busy_ || shutting_down_) {
+            return;
+        }
+        while (!media_read_queue_.isEmpty()) {
+            auto intent = media_read_queue_.takeFirst();
+            if (!media_read_current(*intent)) {
+                media_read_pending_.remove(intent->key);
+                continue;
+            }
+            media_read_busy_ = true;
+            send_media_read(std::move(intent));
+            return;
+        }
+    }
+
+    void finish_media_read(const std::shared_ptr<const MediaReadIntent>& intent) {
+        media_read_pending_.remove(intent->key);
+        media_read_busy_ = false;
+        dispatch_next_media_read();
+    }
+
+    void send_media_read(std::shared_ptr<const MediaReadIntent> intent, unsigned attempt = 0) {
+        if (!media_read_current(*intent)) {
+            finish_media_read(intent);
+            return;
+        }
+        std::thread([guard = QPointer<DesktopWindow>(this), intent, attempt] {
+            backend::MessageMediaReadResult result;
+            if (intent->provider->user_id() != intent->actor || intent->provider->session_id() != intent->session) {
+                result.error_code = "stale_session";
+            } else {
+                result = intent->provider->mark_message_media_read(intent->target);
+            }
+            QMetaObject::invokeMethod(qApp, [guard, intent, attempt, result] {
+                if (!guard) {
+                    return;
+                }
+                ++guard->media_read_completions_;
+                guard->media_read_last_ok_ = result.ok;
+                if (!guard->media_read_current(*intent)) {
+                    ++guard->media_read_retired_;
+                    guard->finish_media_read(intent);
+                    return;
+                }
+                if (!result.ok && attempt < 1
+                        && (result.error_code == "unknown" || result.error_code == "transport_error")) {
+                    QTimer::singleShot(1000, guard, [guard, intent, attempt] {
+                        if (guard) {
+                            guard->send_media_read(intent, attempt + 1);
+                        }
+                    });
+                    return;
+                }
+                if (guard->store_.apply_media_read(result)) {
+                    guard->save_cache();
+                    guard->render_store();
+                }
+                if (guard) {
+                    guard->finish_media_read(intent);
+                }
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void mark_playing_media_read() {
+        if (args_.ui_preview || !voice_playback_current() || !voice_playback_->playing()) {
+            return;
+        }
+        const auto& playing = voice_playback_source_->conversation.messages.front();
+        if (!playing.document_media || playing.document_media->kind != client_media::DocumentMediaKind::Voice
+                || !client_media::valid_document_media_for_mime(*playing.document_media, playing.mime_type)) {
+            return;
+        }
+        auto targets = store_.media_read_targets(playing.attachment_id);
+        std::stable_partition(targets.begin(), targets.end(), [&](const auto& target) {
+            return target.conversation_id == playing.conversation_id && target.message_id == playing.message_id;
+        });
+        for (const auto& target : targets) {
+            for (const auto& peer : store_.conversation_view()) {
+                if (peer.conversation_id != target.conversation_id) {
+                    continue;
+                }
+                const auto found = std::find_if(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                    return message.message_id == target.message_id;
+                });
+                if (found == peer.messages.end()) {
+                    continue;
+                }
+                auto intent = std::make_shared<MediaReadIntent>();
+                intent->provider = client_;
+                intent->target = target;
+                intent->actor = store_.current_user_id();
+                intent->scope = store_.account_scope();
+                intent->session = client_->session_id();
+                intent->generation = session_generation_;
+                intent->sender = found->sender_user_id;
+                intent->mime = found->mime_type;
+                intent->document = found->document_media;
+                intent->key = QString::fromUtf8(QJsonDocument(QJsonArray{
+                    QString::number(reinterpret_cast<quintptr>(client_.get())), qstr(intent->actor),
+                    qstr(intent->scope), qstr(intent->session), QString::number(intent->generation), qstr(target.conversation_id),
+                    qstr(target.message_id), qstr(target.attachment_id),
+                }).toJson(QJsonDocument::Compact));
+                if (!media_read_pending_.contains(intent->key)) {
+                    media_read_pending_.insert(intent->key);
+                    media_read_queue_.push_back(std::move(intent));
+                }
+            }
+        }
+        dispatch_next_media_read();
+    }
+
     bool voice_playback_current() const {
         const auto& source = voice_playback_source_;
         if (!source || shutting_down_ || source->provider.lock() != client_
@@ -56653,7 +56810,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto& original = source->conversation.messages.front();
         return std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
             return !message.deleted && message.message_id == original.message_id
-                && message.attachment_id == original.attachment_id && message.inline_mime().rfind("audio/", 0) == 0;
+                && message.attachment_id == original.attachment_id && message.document_media == original.document_media
+                && message.sender_user_id == original.sender_user_id && message.inline_mime().rfind("audio/", 0) == 0;
         });
     }
 
@@ -64145,6 +64303,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool voice_playback_from_saved_ = false;
     quint64 voice_playback_fetch_completions_ = 0;
     bool voice_playback_last_fetch_ok_ = false;
+    QSet<QString> media_read_pending_;
+    QList<std::shared_ptr<const MediaReadIntent>> media_read_queue_;
+    bool media_read_busy_ = false;
+    quint64 media_read_completions_ = 0;
+    quint64 media_read_retired_ = 0;
+    bool media_read_last_ok_ = false;
     bool voice_playback_loading_=false;
     qreal voice_playback_pending_seek_=-1;
     quint64 voice_playback_generation_=0;

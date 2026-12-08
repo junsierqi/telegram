@@ -1044,6 +1044,14 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         }
         case VoiceDocumentRole:
             return !m.deleted && media::is_voice_message(m.document_media, m.mime_type, m.filename);
+        case MediaUnreadRole:
+            if (m.deleted || m.scheduled || !m.document_media
+                    || !media::valid_document_media_for_mime(*m.document_media, m.mime_type)
+                    || (m.document_media->kind != media::DocumentMediaKind::Voice
+                        && m.document_media->kind != media::DocumentMediaKind::VideoNote)) {
+                return {};
+            }
+            return m.media_unread ? QVariant(*m.media_unread) : QVariant{};
         case MusicDocumentRole:
             return !m.deleted && media::is_music(m.document_media, m.mime_type, m.filename);
         case VideoNoteDocumentRole:
@@ -1123,6 +1131,7 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {StickerDocumentRole,"stickerDocument"},{StickerLoadedRole,"stickerLoaded"},{StickerErrorRole,"stickerError"},{StickerAltRole,"stickerAlt"},{StickerSetIdRole,"stickerSetId"},
         {VoiceDocumentRole, "voiceDocument"}, {MusicDocumentRole, "musicDocument"},
         {VideoNoteDocumentRole, "videoNoteDocument"},
+        {MediaUnreadRole, "mediaUnread"},
         {CallMessageRole, "callMessage"},
         {CallKindRole, "callKind"},
         {CallOutcomeRole, "callOutcome"},
@@ -2065,7 +2074,22 @@ void BubbleDelegate::paint(QPainter* painter,
                                                    index.data(BubbleMessageModel::DocumentTotalBytesRole).toLongLong());
         }
         else { status=document&&sizeBytes>=0?native_media_file_size(sizeBytes):sizeBytes>0 ? QLocale().formattedDataSize(sizeBytes,1,QLocale::DataSizeTraditionalFormat) : QStringLiteral("File"); }
-        const int reserve=layout.footerHeight==0 ? footer_info_width(index,bottom_info_text(formatTime(createdMs),QString(),edited,index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()),outgoing)+8 : 0; painter->drawText(QRect(left,card.top()+26,std::max(0,card.right()-left-reserve),18),Qt::AlignLeft|Qt::AlignTop,painter->fontMetrics().elidedText(status,Qt::ElideRight,std::max(0,card.right()-left-reserve)));
+        const int reserve = layout.footerHeight == 0
+            ? footer_info_width(index, bottom_info_text(formatTime(createdMs), QString(), edited,
+                index.data(BubbleMessageModel::ScheduleRepeatPeriodRole).toInt()), outgoing) + 8 : 0;
+        const int status_width = std::max(0, card.right() - left - reserve);
+        const bool unread_media = voice && index.data(BubbleMessageModel::MediaUnreadRole).toBool();
+        constexpr int unread_size = 7, unread_skip = 5, unread_top = 6;
+        const auto text = painter->fontMetrics().elidedText(status, Qt::ElideRight,
+            std::max(0, status_width - (unread_media ? unread_skip + unread_size : 0)));
+        painter->drawText(QRect(left, card.top() + 26, status_width, 18), Qt::AlignLeft | Qt::AlignTop, text);
+        const int text_width = painter->fontMetrics().horizontalAdvance(text);
+        if (unread_media && text_width + unread_skip + unread_size <= status_width) {
+            painter->setPen(Qt::NoPen);
+            painter->setBrush(accent);
+            painter->drawEllipse(QRectF(left + text_width + unread_skip, card.top() + 26 + unread_top,
+                                       unread_size, unread_size));
+        }
         y+=layout.fileCardHeight+documentTopMinus;
     }
 

@@ -67,7 +67,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     audio_read_failure_reached = threading.Event()
     audio_fetch_held = threading.Event()
     audio_late_success = threading.Event()
-    if args.audio:
+    media_read_attempts = []
+    media_read_failed_save = threading.Event()
+    media_read_rollback = threading.Event()
+    media_read_held = threading.Event()
+    if args.audio or args.media_read:
         source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
                             and group["can_open_source"] and len(group["message_ids"]) > 1)
         pcm = b"".join(int(100 * math.sin(index * math.tau * 220 / 8000)).to_bytes(2, "little", signed=True)
@@ -81,11 +85,30 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         audio_bytes = stream.getvalue()
         with Peer(endpoint) as bob:
             bob.login("bob")
-            audio = scenario.expect(bob, MessageType.MESSAGE_SEND_ATTACHMENT, {
-                "conversation_id": source_group["source_conversation_id"], "filename": "retained-audio.wav",
-                "mime_type": "audio/wav", "size_bytes": len(audio_bytes),
-                "content_b64": base64.b64encode(audio_bytes).decode("ascii"),
-            }, "message_deliver")
+            if args.media_read:
+                source_conversation = source_group["source_conversation_id"]
+                attributes = {"kind": "voice", "duration_ms": 20_000}
+                audio = upload_document(bob, conversation_id=source_conversation, filename="typed-voice.wav",
+                                        mime_type="audio/wav", contents=audio_bytes, document=attributes)
+                for index in range(51):
+                    time.sleep(0.21)
+                    scenario.send(bob, source_conversation, f"Actual older voice history boundary {index}")
+                time.sleep(0.21)
+                recent_audio = scenario.forward(bob, source_conversation, audio["message_id"], source_conversation)
+                time.sleep(0.21)
+                additional_audio = scenario.forward(bob, source_conversation, audio["message_id"], source_conversation)
+                time.sleep(0.21)
+                second_audio = upload_document(bob, conversation_id=source_conversation, filename="second-voice.wav",
+                                               mime_type="audio/wav", contents=audio_bytes, document=attributes)
+                time.sleep(0.21)
+                late_audio = upload_document(bob, conversation_id=source_conversation, filename="late-voice.wav",
+                                             mime_type="audio/wav", contents=audio_bytes, document=attributes)
+            else:
+                audio = scenario.expect(bob, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                    "conversation_id": source_group["source_conversation_id"], "filename": "retained-audio.wav",
+                    "mime_type": "audio/wav", "size_bytes": len(audio_bytes),
+                    "content_b64": base64.b64encode(audio_bytes).decode("ascii"),
+                }, "message_deliver")
     contact_attempts = []
     contact_failed_save = threading.Event()
     contact_rollback_verified = threading.Event()
@@ -153,16 +176,23 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 manifest["animation"]["items"].append({"format": item["format"],
                     "message_id": copied["message_id"], "source_id": uploaded["message_id"],
                     "attachment_id": uploaded["attachment_id"]})
-        if args.audio:
+        if args.audio or args.media_read:
             copied = scenario.forward(carol, source_group["source_conversation_id"], audio["message_id"],
                                       manifest["conversation_id"])
             assert copied["attachment_id"] == audio["attachment_id"] and copied["mime_type"] == "audio/wav"
             source_group["message_ids"].append(copied["message_id"])
-            manifest["audio"] = {
+            manifest["media_read" if args.media_read else "audio"] = {
                 "group_id": source_group["group_id"], "message_id": copied["message_id"],
                 "source_id": audio["message_id"], "attachment_id": audio["attachment_id"],
                 "destination": source_group["source_conversation_id"],
             }
+            if args.media_read:
+                manifest["media_read"].update({
+                    "loaded_id": recent_audio["message_id"], "second_id": second_audio["message_id"],
+                    "additional_id": additional_audio["message_id"],
+                    "second_attachment_id": second_audio["attachment_id"], "late_id": late_audio["message_id"],
+                    "late_attachment_id": late_audio["attachment_id"],
+                })
         if args.contacts:
             copied = scenario.forward(carol, source_group["source_conversation_id"], contact["message_id"],
                                       manifest["conversation_id"])
@@ -230,7 +260,8 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts or args.audio or args.animation:
+    if (args.actions or args.forward or args.media or args.checklists or args.polls or args.contacts
+            or args.audio or args.animation or args.media_read):
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -241,6 +272,9 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                     and message.get("correlation_id", "").startswith("rpc_")):
                 payload = message.get("payload", {})
                 limits = payload.get("history_limits", {})
+                if args.media_read:
+                    limits = {source_group["source_conversation_id"]: 50, **limits}
+                    message = {**message, "payload": {**payload, "history_limits": limits}}
                 if own not in limits:
                     message = {**message, "payload": {**payload, "history_limits": {**limits, own: 50}}}
             return dispatch(message, **options)
@@ -283,6 +317,60 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return result
 
         app.chat_service.fetch_attachment = observed_audio_fetch
+    if args.media_read:
+        mark_media_read = app.chat_service.mark_message_media_read
+        config = manifest["media_read"]
+
+        def media_message(identifier):
+            return next(row for row in app.state.conversations[config["destination"]].messages
+                        if row["message_id"] == identifier)
+
+        def wait_native_release(name):
+            deadline = time.monotonic() + 2
+            while not (evidence / name).exists():
+                assert time.monotonic() < deadline, "Native media receipt coordination exceeded RPC budget"
+                time.sleep(0.01)
+
+        def observed_media_read(**options):
+            if (options["conversation_id"] != config["destination"]
+                    or options["reader_user_id"] != carol.actor):
+                return mark_media_read(**options)
+            identifier = options["message_id"]
+            with app.chat_service.message_mutation():
+                conversation = app.state.conversations[config["destination"]]
+                before_markers = dict(conversation.read_markers)
+                before_readers = list(media_message(identifier)["media_read_user_ids"])
+                before_version, before_changes = conversation.change_seq, deepcopy(conversation.changes)
+                if identifier == config["additional_id"]:
+                    assert carol.actor in media_message(config["loaded_id"])["media_read_user_ids"], \
+                        "Additional read was sent before the first reference recovered"
+                if identifier == config["loaded_id"] and not media_read_failed_save.is_set():
+                    media_read_failed_save.set()
+                    try:
+                        with patch.object(app.state, "save_runtime_state", side_effect=OSError("Declared media receipt writer failure")):
+                            mark_media_read(**options)
+                    except ValueError:
+                        assert media_message(identifier)["media_read_user_ids"] == before_readers
+                        assert conversation.change_seq == before_version and conversation.changes == before_changes
+                        assert conversation.read_markers == before_markers
+                        media_read_rollback.set()
+                        temporary = evidence / "media-read-failed.tmp"
+                        temporary.write_text(json.dumps({"message_id": identifier, "rollback": True}), encoding="utf-8")
+                        temporary.replace(evidence / "media-read-failed.json")
+                        media_read_attempts.append({**options, "ok": False, "rollback": True})
+                        wait_native_release("media-read-failure-observed.txt")
+                        raise
+                    raise AssertionError("Declared media receipt writer did not fail")
+                result = mark_media_read(**options)
+                assert conversation.read_markers == before_markers
+                media_read_attempts.append({**options, "ok": True, "dialog_unchanged": True})
+            if identifier == config["late_id"] and not media_read_held.is_set():
+                media_read_held.set()
+                (evidence / "media-read-held.txt").write_text("committed", encoding="utf-8")
+                wait_native_release("media-read-late-release.txt")
+            return result
+
+        app.chat_service.mark_message_media_read = observed_media_read
     if args.contacts:
         add_contact = app.contacts_service.add
 
@@ -619,6 +707,20 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                         "for_everyone": True, "request_id": "7" * 32,
                     }, "message_delete_batch_response")
                 (evidence / "saved-audio-delete-receipt.json").write_text(json.dumps(deleted), encoding="utf-8")
+            if args.media_read:
+                ready = evidence / "media-read-second-ready.txt"
+                while not ready.exists() and not stopped.wait(0.025):
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("Desktop did not request real second-device media read")
+                if stopped.is_set():
+                    return
+                config = manifest["media_read"]
+                with Peer(endpoint) as writer:
+                    writer.login("carol")
+                    scenario.expect(writer, MessageType.MESSAGE_MEDIA_READ, {
+                        "conversation_id": config["destination"], "message_id": config["second_id"],
+                        "attachment_id": config["second_attachment_id"],
+                    }, "message_media_read_update")
             if args.polls:
                 ready = evidence / "saved-poll-close-ready.txt"
                 while not ready.exists() and not stopped.wait(0.025):
@@ -653,6 +755,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
         stopped.set()
         writer_thread.join(6)
         (evidence / "live-writer-errors.json").write_text(json.dumps(failures), encoding="utf-8")
+        if args.media_read:
+            (evidence / "media-read-attempts.json").write_text(json.dumps({
+                "attempts": media_read_attempts, "failed_save": media_read_failed_save.is_set(),
+                "rollback_verified": media_read_rollback.is_set(), "committed_reply_held": media_read_held.is_set(),
+            }, indent=2), encoding="utf-8")
         assert not writer_thread.is_alive(), "Owned Saved writer did not finish"
         if args.audio:
             (evidence / "saved-audio-attempts.json").write_text(json.dumps({
@@ -661,6 +768,11 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 "actual_fetch_held": audio_fetch_held.is_set(), "successful_late_read": audio_late_success.is_set(),
             }, indent=2) + "\n", encoding="utf-8")
     (evidence / "desktop.log").write_text(result.stdout + result.stderr, encoding="utf-8")
+    if args.media_read:
+        (evidence / "media-read-attempts.json").write_text(json.dumps({
+            "attempts": media_read_attempts, "failed_save": media_read_failed_save.is_set(),
+            "rollback_verified": media_read_rollback.is_set(), "committed_reply_held": media_read_held.is_set(),
+        }, indent=2), encoding="utf-8")
     if args.actions:
         (evidence / "saved-actions-attempts.json").write_text(json.dumps({
             "attempts": attempts, "failed_save": failed_save.is_set(), "dropped_committed_reply": dropped.is_set(),
@@ -866,6 +978,38 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "ordinary_history_window": 50,
             "formats": {item["format"]: hashlib.sha256(item["contents"]).hexdigest() for item in animation_sources},
         }, indent=2) + "\n", encoding="utf-8")
+    if args.media_read:
+        config = manifest["media_read"]
+        assert media_read_failed_save.is_set() and media_read_rollback.is_set() and media_read_held.is_set()
+        assert all(json.loads((evidence / "media-read-native.json").read_text()).values())
+        assert any(not item["ok"] and item["message_id"] == config["loaded_id"] for item in media_read_attempts)
+        assert any(item["ok"] and item["message_id"] == config["loaded_id"] for item in media_read_attempts)
+        assert all(item["message_id"] != config["source_id"] for item in media_read_attempts)
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3")),
+                   "attachment_dir": str(evidence / "attachments")}
+        restored = ServerApplication(**storage)
+        for service in (app, restored):
+            source = service.state.conversations[config["destination"]]
+            by_id = {item["message_id"]: item for item in source.messages}
+            assert by_id[config["source_id"]]["media_read_user_ids"] == []
+            for identifier in (config["loaded_id"], config["additional_id"], config["second_id"], config["late_id"]):
+                assert by_id[identifier]["media_read_user_ids"] == [carol.actor]
+            copied = next(item for item in service.state.conversations[own].messages
+                          if item["message_id"] == config["message_id"])
+            assert copied["media_read_user_ids"] == []
+            fetched = service.chat_service.fetch_attachment(attachment_id=config["attachment_id"], requester_user_id=carol.actor)
+            assert base64.b64decode(fetched.content_b64) == audio_bytes
+            try:
+                service.chat_service.fetch_attachment(attachment_id=config["attachment_id"], requester_user_id="u_alice")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("Saved voice leaked to unrelated account")
+        (evidence / "media-read-service.json").write_text(json.dumps({
+            "durable_current_and_reloaded": True, "loaded_original_only": True, "saved_copy_independent": True,
+            "typed_wav_bytes": True, "unrelated_access_denied": True,
+        }), encoding="utf-8")
     if args.audio:
         assert all(json.loads((evidence / "saved-audio-native.json").read_text()).values())
         assert audio_read_failure_reached.is_set() and audio_fetch_held.is_set() and audio_late_success.is_set()
@@ -1044,6 +1188,7 @@ def main() -> None:
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--animation", action="store_true")
     parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--media-read", action="store_true")
     parser.add_argument("--contacts", action="store_true")
     parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
@@ -1059,6 +1204,8 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not (args.media_read and (args.animation or args.audio or args.contacts or args.polls or args.checklists
+                                   or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.animation and (args.audio or args.contacts or args.polls or args.checklists or args.media or args.actions
                                    or args.forward or args.forward_options or args.forward_comments))
     assert not (args.audio and (args.contacts or args.polls or args.checklists or args.media or args.actions
@@ -1093,7 +1240,7 @@ def main() -> None:
     try:
         with patch.object(ThreadedControlPlaneServer, "__init__", capture_server):
             storage = {option: str(evidence / filename)}
-            if args.audio or args.animation:
+            if args.audio or args.animation or args.media_read:
                 storage["attachment_dir"] = str(evidence / "attachments")
             scenario.verify(storage, args.binary, evidence)
     finally:

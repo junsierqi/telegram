@@ -1198,6 +1198,141 @@ void verify_saved_animation(const SavedGroupsSmokeActions& actions, const QJsonO
         {"actual_recipient_frames", true}, {"actual_saved_deletion", true}}).toJson());
 }
 
+void verify_media_read(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                       SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto saved = config["message_id"].toString();
+    const auto loaded = config["loaded_id"].toString();
+    const auto additional = config["additional_id"].toString();
+    const auto second = config["second_id"].toString();
+    const auto late = config["late_id"].toString();
+    const auto source = config["destination"].toString();
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(ordinary && bool(actions.audio_state), "Actual media-read native controls missing");
+    require(!actions.audio_state()["preview"].toBool(), "Media receipt acceptance used preview playback");
+    const auto index_for = [](BubbleListView* view, const QString& identifier) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            if (view->messageIdAtRow(row) == identifier) {
+                return view->model()->index(row, 0);
+            }
+        }
+        return QModelIndex{};
+    };
+    const auto scroll_to = [&](BubbleListView* view, const QString& identifier) {
+        const auto index = index_for(view, identifier);
+        require(index.isValid(), "Native media-read message missing from actual model");
+        view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+        wait([&] { return view->viewport()->rect().contains(view->visualRect(index).center()); });
+    };
+    const auto unread = [&](const QString& identifier) -> std::optional<bool> {
+        for (const auto& peer : actions.store().conversation_view()) {
+            if (QString::fromStdString(peer.conversation_id) != source) {
+                continue;
+            }
+            for (const auto& message : peer.messages) {
+                if (QString::fromStdString(message.message_id) == identifier) {
+                    return message.media_unread;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    const auto contains_original = [&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            if (QString::fromStdString(peer.conversation_id) == source) {
+                return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                    return QString::fromStdString(message.message_id) == config["source_id"].toString();
+                });
+            }
+        }
+        return false;
+    };
+    const auto touch = [&](const QString& name) {
+        QFile marker(QDir(actions.evidence).filePath(name));
+        require(marker.open(QIODevice::WriteOnly), "Native media-read marker unavailable");
+        marker.write("ready");
+    };
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+        require(index_for(history->messages(), saved).isValid(), "Typed Saved voice missing");
+    };
+    const auto open_source = [&] {
+        auto* button = history->findChild<QPushButton*>("savedGroupOpenSource");
+        require(button && button->isVisible() && button->isEnabled(), "Actual source action missing");
+        button->click();
+        wait([&] {
+            const auto* peer = actions.store().selected_conversation();
+            return peer && QString::fromStdString(peer->conversation_id) == source && ordinary->isVisible();
+        });
+    };
+    open_group();
+    const auto saved_unread = index_for(history->messages(), saved).data(BubbleMessageModel::MediaUnreadRole);
+    require(saved_unread.isValid() && !saved_unread.toBool(), "Own Saved copy lost its known read media state");
+    require(!contains_original(), "Older original was present in bounded ordinary history");
+    require(unread(loaded) == std::optional<bool>(true), "Loaded incoming reference lost unread flag");
+    open_source();
+    scroll_to(ordinary, loaded);
+    require(index_for(ordinary, loaded).data(BubbleMessageModel::MediaUnreadRole).toBool(),
+            "Opening chat incorrectly cleared unplayed voice");
+    require(capture(actions.host, QDir(actions.evidence).filePath("media-read-before.png")), "Unplayed dot frame failed");
+    open_group();
+    scroll_to(history->messages(), saved);
+    click_saved_attachment(history->messages(), saved, false, -1);
+    wait([&] { return actions.audio_state()["playing"].toBool(); }, "Typed Saved voice did not enter real PlayingState");
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("media-read-failed.json")); },
+         "Actual media receipt did not reach declared durable failure");
+    require(unread(loaded) == std::optional<bool>(true), "Failed durable receipt optimistically cleared media");
+    require(unread(additional) == std::optional<bool>(true)
+                && actions.audio_state()["media_read_active"].toBool()
+                && actions.audio_state()["media_read_queued"].toInteger() >= 1,
+            "Loaded duplicate media references were not queued behind the in-flight receipt");
+    touch("media-read-failure-observed.txt");
+    wait([&] { return unread(loaded) == std::optional<bool>(false)
+                    && unread(additional) == std::optional<bool>(false); },
+         "Serial media receipt retry did not confirm both loaded references");
+    wait([&] { return actions.audio_state()["duration_ms"].toInteger() >= 20'000
+                    && actions.audio_state()["position_ms"].toInteger() > 0; },
+         "Media receipt workflow lacked actual decoded duration/progress");
+    require(!contains_original(), "Saved playback fabricated an unloaded original");
+    open_source();
+    scroll_to(ordinary, loaded);
+    require(!index_for(ordinary, loaded).data(BubbleMessageModel::MediaUnreadRole).toBool(), "Confirmed read dot remained visible");
+    require(capture(actions.host, QDir(actions.evidence).filePath("media-read-after.png")), "Confirmed dot frame failed");
+    scroll_to(ordinary, second);
+    require(index_for(ordinary, second).data(BubbleMessageModel::MediaUnreadRole).toBool(), "Second-device target was already read");
+    touch("media-read-second-ready.txt");
+    wait([&] { return !index_for(ordinary, second).data(BubbleMessageModel::MediaUnreadRole).toBool()
+                    && unread(second) == std::optional<bool>(false); },
+         "Actual second-device media read did not update native model");
+    require(capture(actions.host, QDir(actions.evidence).filePath("media-read-second-device.png")), "Second-device dot frame failed");
+    scroll_to(ordinary, late);
+    const auto retired = actions.audio_state()["media_read_retired"].toInteger();
+    click_saved_attachment(ordinary, late, false, -1);
+    wait([&] { return actions.audio_state()["playing"].toBool()
+                    && QFile::exists(QDir(actions.evidence).filePath("media-read-held.txt")); },
+         "Late media receipt was not held after real playback/commit");
+    actions.invalidate_context();
+    touch("media-read-late-release.txt");
+    wait([&] { return actions.audio_state()["media_read_retired"].toInteger() > retired
+                    && actions.audio_state()["media_read_last_ok"].toBool(); },
+         "Late successful media receipt crossed retired session generation");
+    QFile proof(QDir(actions.evidence).filePath("media-read-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Native media-read evidence unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"actual_playing_and_decode", true}, {"known_unplayed_dot", true},
+        {"dialog_open_keeps_unplayed", true}, {"writer_failure_keeps_unread", true}, {"bounded_retry_confirms", true},
+        {"saved_loaded_reference_only", true}, {"native_second_device_update", true},
+        {"serial_loaded_references", true},
+        {"late_success_retired", true}, {"rendered_before_after", true}}).toJson());
+}
+
 void verify_saved_audio(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                         SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -1880,6 +2015,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["audio"].isObject()) {
         verify_saved_audio(actions, expected["audio"].toObject(), panel, history);
+    }
+    if (expected["media_read"].isObject()) {
+        verify_media_read(actions, expected["media_read"].toObject(), panel, history);
     }
     if (expected["contact"].isObject()) {
         verify_saved_contact(actions, expected["contact"].toObject(), panel, history);

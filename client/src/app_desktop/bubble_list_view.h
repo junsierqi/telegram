@@ -130,6 +130,7 @@ public:
         DocumentDownloadingRole,
         DocumentReceivedBytesRole,
         DocumentTotalBytesRole,
+        MediaUnreadRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
