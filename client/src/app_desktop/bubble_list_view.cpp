@@ -1317,6 +1317,14 @@ QRect BubbleDelegate::contactCardRect(const QStyleOptionViewItem& original,const
                          : option.rect.left()+kSideMargin+(avatar ? kAvatarSize+kAvatarBubbleGap-1 : 0);
     const int y=option.rect.top()+message_top_padding(index)+kBubblePaddingY
         +layout.senderHeight+layout.forwardedHeight+layout.replyHeight+layout.pinnedHeight;
+    if (index.data(BubbleMessageModel::PollMessageRole).toBool()) {
+        const int top_inset = native_media(index)
+            && layout.senderHeight + layout.forwardedHeight + layout.replyHeight == 0 ? 0 : kBubblePaddingY;
+        const int poll_top = y - kBubblePaddingY + top_inset + layout.thumbnailHeight + layout.fileCardHeight;
+        return QRect(x + kBubblePaddingX, poll_top,
+                     std::min(layout.bubbleSize.width() - 2 * kBubblePaddingX, layout.pollCardWidth),
+                     layout.pollCardHeight);
+    }
     return QRect(x+kBubblePaddingX,y,layout.bubbleSize.width()-2*kBubblePaddingX,layout.textHeight);
 }
 

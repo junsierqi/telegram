@@ -31,6 +31,18 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
     notes = next(group for group in manifest["groups"] if group["kind"] == "notes")
     app = server.app
+    poll_attempts = []
+    poll_failed_save = threading.Event()
+    poll_rollback_verified = threading.Event()
+    if args.polls:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        with Peer(endpoint) as bob:
+            bob.login("bob")
+            poll = scenario.expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
+                "conversation_id": source_group["source_conversation_id"], "question": "Retained shared poll",
+                "options": ["Build", "Test"], "multiple_choice": False, "settings": {},
+            }, "poll_updated")
     checklist_attempts = []
     checklist_failed_save = threading.Event()
     if args.checklists:
@@ -51,6 +63,14 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     # Retain actual send receipts independently so the native model must page past 50.
     with Peer(endpoint) as carol:
         carol.login("carol")
+        if args.polls:
+            copied = scenario.forward(carol, source_group["source_conversation_id"], poll["message_id"],
+                                      manifest["conversation_id"])
+            assert copied["poll"]["revision"] == 1 and copied["poll"]["can_close"] is False
+            source_group["message_ids"].append(copied["message_id"])
+            manifest["poll"] = {"group_id": source_group["group_id"], "message_id": copied["message_id"],
+                                "source_id": poll["message_id"], "conversation_id": manifest["conversation_id"],
+                                "destination": source_group["source_conversation_id"]}
         if args.checklists:
             copied = scenario.forward(carol, source_group["source_conversation_id"], checklist["message_id"],
                                       manifest["conversation_id"])
@@ -99,7 +119,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward or args.media or args.checklists:
+    if args.actions or args.forward or args.media or args.checklists or args.polls:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -115,6 +135,28 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return dispatch(message, **options)
 
         app.dispatch = bounded_normal_history
+    if args.polls:
+        vote_poll = app.polls_service.vote
+
+        def observed_poll_vote(**options):
+            if (options["conversation_id"] != own or options["message_id"] != manifest["poll"]["message_id"]
+                    or options["voter_user_id"] != carol.actor):
+                return vote_poll(**options)
+            poll_attempts.append(list(options["option_indices"]))
+            if not poll_failed_save.is_set():
+                poll_failed_save.set()
+                try:
+                    with patch.object(app.state, "_write_runtime_state", side_effect=OSError("Owned Saved poll write failure")):
+                        return vote_poll(**options)
+                except Exception:
+                    data = next(message["poll"] for message in app.state.conversations[own].messages
+                                if message["message_id"] == options["message_id"])
+                    assert data["revision"] == 1 and not data["votes"]
+                    poll_rollback_verified.set()
+                    raise
+            return vote_poll(**options)
+
+        app.polls_service.vote = observed_poll_vote
     if args.checklists:
         update_checklist = app.chat_service.checklist
 
@@ -381,6 +423,19 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
                 temporary = evidence / "saved-forward-delete-receipt.tmp"
                 temporary.write_text(json.dumps({"message_id": deleted_target}), encoding="utf-8")
                 temporary.replace(evidence / "saved-forward-delete-receipt.json")
+            if args.polls:
+                ready = evidence / "saved-poll-close-ready.txt"
+                while not ready.exists() and not stopped.wait(0.025):
+                    if time.monotonic() >= deadline:
+                        raise AssertionError("Desktop did not request actual canonical poll close")
+                if stopped.is_set():
+                    return
+                with Peer(endpoint) as writer:
+                    writer.login("bob")
+                    scenario.expect(writer, MessageType.POLL_CLOSE_REQUEST, {
+                        "conversation_id": manifest["poll"]["destination"],
+                        "message_id": manifest["poll"]["source_id"],
+                    }, "poll_updated")
         except (AssertionError, OSError, ValueError) as error:
             failures.append(type(error).__name__ + ": " + str(error))
 
@@ -535,6 +590,31 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.polls:
+        config = manifest["poll"]
+        assert poll_failed_save.is_set() and poll_rollback_verified.is_set() and poll_attempts == [[1], [1]]
+        copied = next(message for message in app.state.conversations[own].messages
+                      if message["message_id"] == config["message_id"])
+        source = next(message for message in app.state.conversations[config["destination"]].messages
+                      if message["message_id"] == config["source_id"])
+        copies = [message for message in app.state.conversations[config["destination"]].messages
+                  if message.get("poll_id") == copied["poll_id"] and message["sender_user_id"] == carol.actor]
+        assert len(copies) == 1 and source["poll"] is copied["poll"] is copies[0]["poll"]
+        assert copied["poll"]["votes"] == {carol.actor: [1]}
+        assert copied["poll"]["revision"] == 3 and copied["poll"]["closed"]
+        storage = {"state_file" if args.storage == "json" else "db_file":
+                   str(evidence / ("state.json" if args.storage == "json" else "state.sqlite3"))}
+        reloaded = ServerApplication(**storage)
+        for conversation, message in ((own, copied), (config["destination"], source), (config["destination"], copies[0])):
+            assert next(row for row in reloaded.state.conversations[conversation].messages
+                        if row["message_id"] == message["message_id"])["poll"] == copied["poll"]
+        (evidence / "saved-poll-attempts.json").write_text(json.dumps({
+            "attempts": poll_attempts, "failed_save": True, "rollback_verified": True,
+        }, indent=2) + "\n", encoding="utf-8")
+        (evidence / "saved-poll-service.json").write_text(json.dumps({
+            "failed_save_rolled_back": True, "shared_vote_and_close": True, "native_recipient_copy": True,
+            "one_canonical_record": True, "durable_reload": True, "ordinary_history_window": 50,
+        }, indent=2) + "\n", encoding="utf-8")
     if args.checklists:
         config = manifest["checklist"]
         assert checklist_failed_save.is_set() and len(checklist_attempts) == 3, checklist_attempts
@@ -613,6 +693,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--polls", action="store_true")
     parser.add_argument("--checklists", action="store_true")
     parser.add_argument("--media", action="store_true")
     parser.add_argument("--actions", action="store_true")
@@ -627,6 +708,7 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
     assert not (args.media and (args.actions or args.forward or args.forward_options or args.forward_comments))
+    assert not (args.polls and (args.checklists or args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     assert not (args.checklists and (args.media or args.actions or args.forward or args.forward_options or args.forward_comments))
     args.forward = args.forward or args.forward_options or args.forward_comments
     assert not (args.forward_comments and args.forward_options), "Run independent forwarding fault scenarios separately"

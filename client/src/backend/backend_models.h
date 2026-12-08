@@ -144,6 +144,7 @@ struct PollSnapshot {
     bool shuffle_options = false;
     std::vector<int> option_order;
     std::string explanation_photo_id {};
+    std::optional<bool> can_close;
 
     [[nodiscard]] int option_at(int position) const {
         if (option_order.size() != options.size()) return position;
@@ -226,6 +227,7 @@ struct MessageResult {
     std::string request_id;
     bool replayed {false};
     int schedule_repeat_period{0};
+    std::optional<PollSnapshot> poll;
 };
 
 struct MessageReactionResult {

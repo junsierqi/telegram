@@ -68,15 +68,17 @@ def verify(kind: str, directory: Path) -> None:
             "multiple_choice": False, "settings": {"shuffle_options": True},
         }, "poll_updated")
         original_id = created["message_id"]
+        assert created["poll"]["can_close"] is True
         copied = forward(bob, chat, original_id, own, "shared-poll-copy")
         copy_id = copied["message_id"]
         assert copied["poll"]["total_voters"] == 0
+        assert copied["poll"]["can_close"] is False
         original = source_message(app, chat, original_id)
         copy = source_message(app, own, copy_id)
         identifier = original["poll_id"]
         assert copy["poll_id"] == identifier and original["poll"] is copy["poll"]
         assert len(app.state.poll_records) == 1
-        assert "poll_id" not in json.dumps(copied)
+        assert "poll_id" not in json.dumps(copied) and "poll_forwarded" not in json.dumps(copied)
         error(alice, MessageType.POLL_GET_REQUEST, {
             "conversation_id": own, "message_id": copy_id,
         }, "conversation_access_denied")
@@ -160,6 +162,10 @@ def verify(kind: str, directory: Path) -> None:
         alice_own = open_chat(alice, alice.actor)["conversation_id"]
         creator_copy = forward(alice, chat, quiz["message_id"], alice_own, "shared-quiz-owner-copy")
         assert creator_copy["poll"]["correct_options"] == [0]
+        assert creator_copy["poll"]["can_close"] is False
+        error(alice, MessageType.POLL_CLOSE_REQUEST, {
+            "conversation_id": alice_own, "message_id": creator_copy["message_id"],
+        }, "poll_close_denied")
         get_poll(bob, chat, quiz["message_id"])
         bob.pending.clear()
         # An author-forwarded payload itself contains feedback; each receiver is reprojected.
@@ -207,6 +213,46 @@ def verify(kind: str, directory: Path) -> None:
             "source_conversation_id": chat, "source_message_id": public["message_id"],
             "target_conversation_id": channel, "request_id": "public-poll-channel-denied",
         }, "conversation_permission_denied")
+
+        moderated = expect(alice, MessageType.CONVERSATION_CREATE, {
+            "peer_kind": "channel", "title": "Original poll post permissions",
+            "participant_user_ids": [bob.actor],
+        }, "conversation_updated")["conversation_id"]
+        role = {"conversation_id": moderated, "target_user_id": bob.actor}
+        expect(alice, MessageType.CONVERSATION_ROLE_UPDATE_REQUEST, {**role, "role": "admin"},
+               "conversation_updated")
+        channel_quiz = expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
+            "conversation_id": moderated, "question": "Channel quiz?", "options": ["A", "B"],
+            "multiple_choice": False, "settings": {"correct_options": [0]},
+        }, "poll_updated")
+        manager_view = get_poll(alice, moderated, channel_quiz["message_id"])
+        assert manager_view["can_close"] is True and not manager_view["correct_options"]
+        hidden_copy = expect(bob, MessageType.MESSAGE_FORWARD, {
+            "source_conversation_id": moderated, "source_message_id": channel_quiz["message_id"],
+            "target_conversation_id": own, "request_id": "hidden-own-channel-poll",
+            "drop_author": True, "drop_media_captions": False,
+        }, "message_deliver")
+        assert hidden_copy["poll"]["can_close"] is False
+        # Fixture-only legacy shape: TASK205 copy had receipt but no private marker.
+        legacy_copy = source_message(app, own, hidden_copy["message_id"])
+        legacy_copy.pop("poll_forwarded")
+        app.state.save_runtime_state()
+        assert get_poll(bob, own, hidden_copy["message_id"])["can_close"] is False
+        error(bob, MessageType.POLL_CLOSE_REQUEST, {
+            "conversation_id": own, "message_id": hidden_copy["message_id"],
+        }, "poll_close_denied")
+        expect(alice, MessageType.CONVERSATION_ROLE_UPDATE_REQUEST, {**role, "role": "member"},
+               "conversation_updated")
+        demoted = get_poll(bob, moderated, channel_quiz["message_id"])
+        assert demoted["revision"] == channel_quiz["poll"]["revision"] and demoted["can_close"] is False
+        error(bob, MessageType.POLL_CLOSE_REQUEST, {
+            "conversation_id": moderated, "message_id": channel_quiz["message_id"],
+        }, "channel_post_forbidden")
+        manager_closed = expect(alice, MessageType.POLL_CLOSE_REQUEST, {
+            "conversation_id": moderated, "message_id": channel_quiz["message_id"],
+        }, "poll_updated")["poll"]
+        assert manager_closed["closed"] and manager_closed["can_close"] is False
+        assert get_poll(bob, own, hidden_copy["message_id"])["closed"]
 
         # Surviving copies keep data and canonical deadline after original removal.
         timed = expect(alice, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {

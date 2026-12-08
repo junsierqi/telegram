@@ -249,8 +249,9 @@ def verify_checklist(storage: dict) -> None:
 def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
     app = ServerApplication()
     structured = mode.startswith("checklist")
-    basic = mode in ("basic", "checklist")
-    physical_drop = mode in ("drop", "checklist-drop")
+    poll = mode.startswith("poll")
+    basic = mode in ("basic", "checklist", "poll", "poll-media")
+    physical_drop = mode in ("drop", "checklist-drop", "poll-drop")
     if structured:
         app.state.account_features["u_alice"] = {"premium": True}
         app.state.save_runtime_state()
@@ -271,6 +272,15 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                         "conversation_id": "conv_alice_bob", "message_id": source["message_id"],
                         "revision": 1, "task_id": 1, "done": True,
                     }, "checklist_updated")
+                elif poll:
+                    with Peer(address) as bob:
+                        bob.login("bob")
+                        source = expect(bob, MessageType.POLL_CREATE_CONFIGURED_REQUEST, {
+                            "conversation_id": "conv_alice_bob", "question": "SDK shared poll",
+                            "options": ["A", "B"], "multiple_choice": False, "settings": {},
+                            "photo_b64": ("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII="
+                                          if mode == "poll-media" else ""),
+                        }, "poll_updated")
                 else:
                     source = expect(alice, MessageType.MESSAGE_SEND_ATTACHMENT, {
                         "conversation_id": "conv_alice_bob", "caption": "SDK attachment caption",
@@ -312,6 +322,22 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
                     payload["forwarded_from_name"] = "Leaked author"
                 elif mode == "caption":
                     payload["text"] = "Leaked caption"
+                elif mode == "poll-flags":
+                    payload["poll"]["closed"] = 1
+                elif mode == "poll-counts":
+                    payload["poll"]["total_voters"] = -1
+                elif mode == "poll-choices":
+                    payload["poll"]["my_choices"] = [9]
+                elif mode == "poll-capability":
+                    payload["poll"]["can_close"] = "true"
+                elif mode == "poll-edited":
+                    with Peer(address) as editor:
+                        editor.login("bob")
+                        expect(editor, MessageType.POLL_VOTE_REQUEST, {
+                            "conversation_id": "conv_alice_bob", "message_id": source["message_id"],
+                            "option_indices": [1],
+                        }, "poll_updated")
+                    payload["request_id"] = "foreign"
                 elif mode == "checklist-malformed":
                     payload["checklist"]["tasks"][1]["task_id"] = 1
                 elif mode == "checklist-flags":
@@ -365,7 +391,7 @@ def verify_sdk(binary: Path, mode: str, evidence: Path) -> None:
 
                 server.RequestHandlerClass = Handler
             command = [str(binary.resolve()), str(address[1]), "conv_alice_bob", source["message_id"], own,
-                       mode, "caption" if mode in ("caption", "edited-caption") else "names"]
+                       mode, "caption" if mode in ("caption", "edited-caption", "poll-media") else "names"]
             result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=False)
             (evidence / ("sdk-" + mode + ".log")).write_text(result.stdout + result.stderr)
             assert not result.returncode, result.stdout + result.stderr
@@ -398,7 +424,8 @@ def main() -> None:
             for mode in ("basic", "nonce", "missing-nonce", "target", "source", "message", "actor",
                          "flags", "replay", "provenance", "caption", "edited-caption", "drop",
                          "checklist", "checklist-malformed", "checklist-flags", "checklist-completion",
-                         "checklist-edited", "checklist-drop"):
+                         "checklist-edited", "checklist-drop", "poll", "poll-media", "poll-flags",
+                         "poll-counts", "poll-choices", "poll-capability", "poll-edited", "poll-drop"):
                 verify_sdk(args.binary, mode, evidence)
 
 

@@ -431,6 +431,7 @@ int main(int argc,char** argv){
         poll.poll->open_answers = true;
         poll.poll->shuffle_options = true;
         poll.poll->option_order = {1, 0};
+        poll.poll->can_close = false;
         store.apply_poll_update(poll);
         store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"poll-message","poll":{"revision":3,"options":[{"text":"Monday","vote_count":1},{"text":"Friday","vote_count":1}],"total_voters":2,"public_votes":true,"open_answers":true,"shuffle_options":true}}})");
         poll.created = false;
@@ -448,17 +449,34 @@ int main(int argc,char** argv){
         store.apply_checklist_update("room", checklist);
         store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"story-reply","sender_user_id":"blake","text":"Reply","story_reply_to_id":"original-story"}})");
         store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"private-attribution","sender_user_id":"blake","text":"Forwarded text","forwarded_from_name":"Original Name"}})");
+        backend::MessageResult poll_delivery;
+        poll_delivery.ok = true;
+        poll_delivery.message_id = "typed-poll-delivery";
+        poll_delivery.sender_user_id = "alice";
+        poll_delivery.text = "Forwarded poll";
+        poll_delivery.poll = *poll.poll;
+        store.apply_sent_message("room", poll_delivery);
+        store.apply_push("message_deliver", R"({"payload":{"conversation_id":"room","message_id":"pushed-poll-delivery","sender_user_id":"blake","text":"Live poll","poll":{"revision":1,"options":[{"text":"A","vote_count":0},{"text":"B","vote_count":0}],"total_voters":0,"can_close":true}}})");
+        store.apply_push("poll_updated", R"({"payload":{"conversation_id":"room","message_id":"pushed-poll-delivery","poll":{"revision":1,"options":[{"text":"A","vote_count":0},{"text":"B","vote_count":0}],"total_voters":0,"can_close":false}}})");
         store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_member_tag_revision":2,"group_member_tags":{"blake":"Reviewer"}}})");
         store.apply_push("conversation_updated", R"({"payload":{"conversation_id":"room","group_member_tag_revision":1,"group_member_tags":{"blake":"Old tag"}}})");
         std::string error;require(store.save_to_file(argv[1],&error),"Shared cache save failed");chat::ChatStore loaded;loaded.set_account_scope("scope-a");loaded.set_current_user("alice");require(loaded.load_from_file(argv[1],&error)&&loaded.selected_conversation_id()=="room"&&loaded.delivery_state("room","ack_opaque").readers==std::vector<std::string>({"blake","charlie"}),"Shared cache lost identity/read facts");
         const auto& messages = loaded.selected_conversation()->messages;
+        for (const auto id : {"typed-poll-delivery", "pushed-poll-delivery"}) {
+            const auto delivered = std::find_if(messages.begin(), messages.end(), [id](const auto& message) {
+                return message.message_id == id;
+            });
+            require(delivered != messages.end() && delivered->poll && delivered->poll->options.size() == 2
+                    && delivered->poll->can_close == false,
+                    "Typed/live poll delivery or permission revocation was lost through cache");
+        }
         require(loaded.selected_conversation()->group_permissions == backend::GroupPolicy::kChangeInfo,
             "The shared cache lost the group permission updated by the service");
         const auto saved_poll = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == poll.message_id; });
         require(saved_poll != messages.end() && saved_poll->poll && saved_poll->poll->revision == 3
             && saved_poll->poll->total_voters == 2 && saved_poll->poll->public_votes && saved_poll->poll->open_answers
             && saved_poll->poll->shuffle_options && saved_poll->poll->option_order == std::vector<int>({1, 0})
-            && saved_poll->poll->my_choices == std::vector<int>{1},
+            && saved_poll->poll->my_choices == std::vector<int>{1} && saved_poll->poll->can_close == false,
             "Cached poll lost newer tallies or the current account's choices");
         const auto saved_checklist = std::find_if(messages.begin(), messages.end(), [&](const auto& message) { return message.message_id == checklist.message_id; });
         require(saved_checklist != messages.end() && saved_checklist->checklist && saved_checklist->checklist->revision == 2

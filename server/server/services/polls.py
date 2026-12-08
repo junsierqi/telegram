@@ -48,6 +48,7 @@ class PollsService:
         *,
         clock: Callable[[], float] | None = None,
         mutation_guard: Callable[[], AbstractContextManager[None]] | None = None,
+        close_policy: Callable[[ConversationRecord, dict, str], bool] | None = None,
         commit_message: Callable[[ConversationRecord, dict, int, str, list[str], str], None] | None = None,
         commit_update: Callable[[ConversationRecord, dict], None] | None = None,
         commit_vote: Callable[[ConversationRecord, dict, str, list[int] | None], tuple[str, list[dict]]] | None = None,
@@ -55,6 +56,7 @@ class PollsService:
         self._state = state
         self._clock = clock or time.time
         self._mutation_guard = mutation_guard or state.persistence_guard
+        self._close_policy = close_policy
         self._commit_message = commit_message
         self._commit_update = commit_update or (lambda _conversation, _message: self._state.save_runtime_state())
         self._commit_vote = commit_vote
@@ -299,7 +301,10 @@ class PollsService:
     ) -> dict:
         with self._mutation_guard(), self._lock:
             msg, conversation = self._lookup_poll(conversation_id, message_id, actor_user_id)
-            if self.creator_user_id(msg) != actor_user_id:
+            allowed = (self._close_policy(conversation, msg, actor_user_id)
+                       if self._close_policy is not None else
+                       self.creator_user_id(msg) == actor_user_id and not msg.get("poll_forwarded"))
+            if not allowed:
                 raise ServiceError(ErrorCode.POLL_CLOSE_DENIED)
             self._close_locked(conversation, msg)
             return deepcopy(msg)
@@ -427,6 +432,7 @@ class PollsService:
                 {"text": text, "vote_count": tallies[i]}
                 for i, text in enumerate(poll.get("options", []))
             ],
+            "can_close": bool(viewer and viewer == creator and not poll["closed"]),
             "multiple_choice": bool(poll.get("multiple_choice", False)),
             "closed": bool(poll.get("closed", False)),
             "total_voters": len(votes) if available else 0,

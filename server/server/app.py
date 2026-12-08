@@ -384,7 +384,8 @@ class ServerApplication:
         self.polls_service = PollsService(self.state, clock=self.clock, commit_message=self.chat_service.commit_poll_message,
                                           commit_update=self.chat_service.commit_poll_update,
                                           commit_vote=self.chat_service.commit_poll_vote,
-                                          mutation_guard=self.chat_service.message_mutation)
+                                          mutation_guard=self.chat_service.message_mutation,
+                                          close_policy=self.chat_service.can_close_poll)
         # Cheap default health check: state file load completed if we got here.
         self.observability.health.register("state_loaded", lambda: (True, "ok"))
         self.observability.health.register(
@@ -4873,8 +4874,7 @@ class ServerApplication:
             )
 
     def _poll_update_payload(self, conversation: str, message: dict, viewer: str, created: bool) -> PollUpdatedPayload:
-        poll = self.polls_service.wire_descriptor(
-            message, viewer, creator_user_id=self.polls_service.creator_user_id(message))
+        poll = self.chat_service._poll_descriptor(message, viewer, conversation)
         assert poll is not None
         update = PollUpdatedPayload(conversation, message["message_id"], poll, message["sender_user_id"],
                                     message["text"], message["created_at_ms"], created)
@@ -5008,8 +5008,7 @@ class ServerApplication:
                     message = self.polls_service.get(conversation_id, payload.message_id, user_id)
                 except ServiceError:
                     continue
-                poll = self.polls_service.wire_descriptor(
-                    message, user_id, creator_user_id=self.polls_service.creator_user_id(message))
+                poll = self.chat_service._poll_descriptor(message, user_id, conversation_id)
                 user_payload = replace(payload, poll=poll)
             preferences_state = None
             if message_type == MessageType.CONVERSATION_PREFERENCES_CHANGED:

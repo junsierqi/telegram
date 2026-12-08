@@ -3720,6 +3720,7 @@ class ChatService:
             if poll_record is not None:
                 message["poll_id"] = poll_record.poll_id
                 message["poll"] = poll_record.data
+                message["poll_forwarded"] = True
             if source.get("checklist"):
                 checklist = deepcopy(source["checklist"])
                 checklist["revision"] = 1
@@ -3761,7 +3762,7 @@ class ChatService:
             mime_type=mime_type,
             size_bytes=size_bytes,
             contact_card=self._contact_card(message),
-            poll=self._poll_descriptor(message, message["sender_user_id"]),
+            poll=self._poll_descriptor(message, message["sender_user_id"], conversation_id),
             checklist=self._checklist_descriptor(message),
             formatting=message.get("formatting"),
             document_media=message.get("document_media"),
@@ -4428,7 +4429,7 @@ class ChatService:
                     forwarded_from_name=str(message.get("forwarded_from_name", "")),
                     reaction_summary=self._reaction_summary(message),
                     pinned=bool(message.get("pinned", False)),
-                    poll=self._poll_descriptor(message, viewer_user_id),
+                    poll=self._poll_descriptor(message, viewer_user_id, conversation.conversation_id),
                     checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
                     formatting=message.get("formatting") if not message.get("deleted") else None,
@@ -4484,7 +4485,7 @@ class ChatService:
                     scheduled=bool(change.get("scheduled", False)),
                     formatting=change.get("formatting"),
                     poll=self._poll_descriptor(
-                        changed_polls.get(change.get("message_id"), {}), viewer_user_id
+                        changed_polls.get(change.get("message_id"), {}), viewer_user_id, conversation.conversation_id
                     )
                     if change.get("kind") == "poll_updated"
                     else None,
@@ -4607,10 +4608,35 @@ class ChatService:
             parts.append(f"{emoji}:{len(users)}")
         return ",".join(parts)
 
-    def _poll_descriptor(self, message: dict, viewer: str):
+    def can_close_poll(self, conversation: ConversationRecord, message: dict, viewer: str) -> bool:
+        if (not isinstance(message.get("poll"), dict) or message.get("deleted")
+                or message.get("scheduled") or message.get("poll_forwarded")
+                or any(message.get(name) for name in (
+                    "send_request_id", "forwarded_from_name", "forwarded_from_sender_user_id",
+                    "forwarded_from_conversation_id", "forwarded_from_message_id",
+                    "saved_source_conversation_id", "saved_source_message_id"))):
+            return False
+        try:
+            if self.require_post_management(conversation.conversation_id, viewer) is not conversation:
+                return False
+        except ServiceError:
+            return False
         record = poll_record_for_message(message, self._state.poll_records)
         creator = record.creator_user_id if record is not None else message["sender_user_id"]
-        return PollsService.wire_descriptor(message, viewer, creator_user_id=creator)
+        return (viewer == creator or (conversation.effective_peer_kind == "channel"
+                                     and self._role_of(conversation, viewer) in ("owner", "admin")))
+
+    def _poll_descriptor(self, message: dict, viewer: str, conversation_id: str):
+        record = poll_record_for_message(message, self._state.poll_records)
+        if not isinstance(message.get("poll"), dict):
+            return None
+        creator = record.creator_user_id if record is not None else message["sender_user_id"]
+        descriptor = PollsService.wire_descriptor(message, viewer, creator_user_id=creator)
+        if descriptor is not None:
+            conversation = self._state.conversations.get(conversation_id)
+            descriptor.can_close = bool(conversation is not None and not descriptor.closed
+                                        and self.can_close_poll(conversation, message, viewer))
+        return descriptor
 
     def _messages_after(
         self, conversation: ConversationRecord, cursor_message_id: str, viewer_user_id: str = ""

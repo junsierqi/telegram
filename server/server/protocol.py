@@ -1622,6 +1622,7 @@ class PollDescriptor:
     option_order: list[int] | None = None
     option_photo_ids: list[str] | None = None
     explanation_photo_id: str = ""
+    can_close: bool | None = None
 
 
 @dataclass(slots=True)

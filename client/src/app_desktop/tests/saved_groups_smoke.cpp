@@ -804,6 +804,148 @@ void verify_saved_checklist(const SavedGroupsSmokeActions& actions, const QJsonO
         {"native_recipient_copy", true}, {"ordinary_checklist_edited", true}}).toJson());
 }
 
+void click_poll_card(BubbleListView* view, const QString& id) {
+    QModelIndex index;
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        if (view->messageIdAtRow(row) == id) {
+            index = view->model()->index(row, 0);
+            break;
+        }
+    }
+    require(index.isValid() && index.data(BubbleMessageModel::PollMessageRole).toBool(),
+            "Actual poll card lost structured content");
+    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    QApplication::processEvents();
+    QStyleOptionViewItem option;
+    option.initFrom(view->viewport());
+    option.rect = view->visualRect(index);
+    const auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+    require(delegate, "Actual poll delegate missing");
+    const auto rectangle = delegate->contactCardRect(option, index);
+    require(!rectangle.isEmpty(), "Actual poll hit area missing");
+    const auto point = rectangle.center();
+    const QPointF global = view->viewport()->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &press);
+    QApplication::sendEvent(view->viewport(), &release);
+}
+
+void verify_saved_poll(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                       SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    const auto id = config["message_id"].toString();
+    const auto destination = config["destination"].toString();
+    const auto open_group = [&] {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, group);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    const auto ordinary_contains_source = [&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            for (const auto& message : peer.messages) {
+                if (QString::fromStdString(message.message_id) == id) return true;
+            }
+        }
+        return false;
+    };
+    open_group();
+    require(!ordinary_contains_source(), "Older Saved poll merged into ordinary history");
+    const auto cursors = actions.sync_cursors();
+    click_poll_card(history->messages(), id);
+    QPointer<QDialog> page;
+    QAbstractButton* choice = nullptr;
+    QPushButton* vote = nullptr;
+    QPushButton* end = nullptr;
+    QLabel* status = nullptr;
+    wait([&] {
+        page = saved_forward_dialog(actions.host, "pollResultsModal");
+        choice = page ? page->findChild<QAbstractButton*>("pollChoice1") : nullptr;
+        vote = page ? page->findChild<QPushButton*>("pollVote") : nullptr;
+        end = page ? page->findChild<QPushButton*>("pollEnd") : nullptr;
+        status = page ? page->findChild<QLabel*>("pollResultsStatus") : nullptr;
+        return choice && vote && vote->isEnabled() && end && status && status->text().contains("0 voters");
+    }, "Older Saved poll card did not open real data");
+    require(!end->isVisible(), "Forwarding sender acquired creator close controls");
+    require(capture(page, QDir(actions.evidence).filePath("saved-poll-initial.png")), "Poll initial frame failed");
+    choice->click();
+    vote->click();
+    wait([&] { return vote->isEnabled() && status->text().contains("Could not save"); },
+         "Failed Saved poll write did not expose retryable error");
+    require(choice->isChecked() && !end->isVisible(), "Failed vote lost selection or exposed close");
+    require(capture(page, QDir(actions.evidence).filePath("saved-poll-failed-save.png")), "Poll error frame failed");
+    vote->click();
+    wait([&] { return status->text().contains("1 voter") && vote->isEnabled(); },
+         "Saved vote retry did not reach the real service");
+    wait([&] {
+        const auto* peer = history->message_store().selected_conversation();
+        return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+            return QString::fromStdString(message.message_id) == id && message.poll
+                && message.poll->revision == 2 && message.poll->my_choices == std::vector<int>{1};
+        });
+    }, "Saved poll bubble did not refresh actual selected choices");
+    require(!ordinary_contains_source() && actions.sync_cursors() == cursors,
+            "Saved poll actions changed ordinary rows or cursors");
+    require(capture(page, QDir(actions.evidence).filePath("saved-poll-updated.png")), "Poll updated frame failed");
+    QFile ready(QDir(actions.evidence).filePath("saved-poll-close-ready.txt"));
+    require(ready.open(QIODevice::WriteOnly), "Remote poll close barrier unavailable");
+    ready.write("ready");
+    ready.close();
+    wait([&] { return status->text().contains("Poll ended") && !vote->isVisible(); },
+         "Canonical original close did not update the actual Saved dialog");
+    require(capture(page, QDir(actions.evidence).filePath("saved-poll-remote-closed.png")), "Poll closed frame failed");
+    actions.controller->select_group({});
+    wait([&] { return !page || !page->isVisible(); }, "Retired Saved group retained poll controls");
+    open_group();
+    require(history->messages()->selectMessage(id, true), "Saved poll cannot be selected");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* forward = bar ? bar->findChild<QAbstractButton*>("selectionSendNow") : nullptr;
+    require(forward && forward->isVisible() && forward->isEnabled(), "Saved poll Forward control missing");
+    forward->click();
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Saved poll Forward did not open chooser");
+    choose_forward_recipient(chooser, destination);
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(composer && send && preview && preview->isVisible(), "Saved poll recipient draft missing");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Saved poll recipient send did not complete");
+    QString recipient_id;
+    wait([&] {
+        for (const auto& peer : actions.store().conversation_view()) {
+            if (QString::fromStdString(peer.conversation_id) != destination) continue;
+            for (const auto& message : peer.messages) {
+                if (message.poll && message.sender_user_id == actions.store().current_user_id()
+                        && QString::fromStdString(message.message_id) != config["source_id"].toString()) {
+                    recipient_id = QString::fromStdString(message.message_id);
+                }
+            }
+        }
+        return !recipient_id.isEmpty();
+    }, "Typed recipient delivery lost poll data");
+    click_poll_card(actions.host->findChild<BubbleListView*>("chatMessages"), recipient_id);
+    wait([&] {
+        page = saved_forward_dialog(actions.host, "pollResultsModal");
+        status = page ? page->findChild<QLabel*>("pollResultsStatus") : nullptr;
+        return status && status->text().contains("Poll ended") && status->text().contains("1 voter");
+    }, "Recipient ordinary poll lost shared closed state");
+    require(capture(page, QDir(actions.evidence).filePath("saved-poll-recipient.png")), "Poll recipient frame failed");
+    page->close();
+    QFile proof(QDir(actions.evidence).filePath("saved-poll-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved poll native proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_poll_loaded", true},
+        {"failed_save_retry", true}, {"source_creator_permission", true}, {"remote_close", true},
+        {"group_retired", true}, {"native_recipient_copy", true}}).toJson());
+}
+
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                           SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -1186,6 +1328,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["poll"].isObject()) {
+        verify_saved_poll(actions, expected["poll"].toObject(), panel, history);
     }
     if (expected["checklist"].isObject()) {
         verify_saved_checklist(actions, expected["checklist"].toObject(), panel, history);

@@ -366,6 +366,7 @@ Message message_from_result(const std::string& conversation_id,
     message.schedule_repeat_period = source.schedule_repeat_period;
     message.contact_card = source.contact_card;
     message.formatting = source.formatting;
+    message.poll = source.poll;
     message.checklist = source.checklist;
     return message;
 }
@@ -1137,6 +1138,7 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.contact_card = transport::read_envelope_contact_card(envelope_json);
         message.formatting = transport::read_envelope_text_formatting(envelope_json);
         message.checklist = transport::read_checklist(*fields);
+        message.poll = transport::read_poll(*fields);
         message.created_at_ms = extract_number(*fields, "created_at_ms");
         message.delivery_state = "sent";
         message.attachment_id = string_or_empty(*fields, "attachment_id");
@@ -1959,7 +1961,10 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
     } else {
         if (!message.deleted && it->poll) {
             if (!message.poll || message.poll->revision < it->poll->revision) message.poll = it->poll;
-            else if (!message.poll->my_choices) message.poll->my_choices = it->poll->my_choices;
+            else {
+                if (!message.poll->my_choices) message.poll->my_choices = it->poll->my_choices;
+                if (!message.poll->can_close) message.poll->can_close = it->poll->can_close;
+            }
         }
         if (!message.deleted && it->checklist && (!message.checklist || message.checklist->revision < it->checklist->revision))
             message.checklist = it->checklist;
@@ -1981,6 +1986,7 @@ void ChatStore::apply_poll_snapshot(const std::string& conversation_id, const st
     if (message == peer->messages.end() || message->deleted) return;
     if (message->poll) {
         if (message->poll->revision > poll.revision) return;
+        if (!poll.can_close) poll.can_close = message->poll->can_close;
         if (poll.shuffle_options && poll.option_order.empty()
             && message->poll->option_order.size() == poll.options.size())
             poll.option_order = message->poll->option_order;

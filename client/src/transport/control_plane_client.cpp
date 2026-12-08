@@ -205,6 +205,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.contact_card = read_contact_card(payload);
     result.formatting = read_text_formatting(payload);
     result.checklist = read_checklist(payload);
+    result.poll = read_poll(payload);
     result.ok = true;
     result.message_id = extract_string(payload, "message_id");
     result.sender_user_id = extract_string(payload, "sender_user_id");
@@ -1230,7 +1231,7 @@ MessageResult ControlPlaneClient::forward_message_with_options(
         }
         return true;
     };
-    if (!valid_checklist()) {
+    if (!valid_checklist() || !valid_optional_poll(*body)) {
         result = {};
         result.error_code = "bad_response";
         return result;
@@ -1240,7 +1241,7 @@ MessageResult ControlPlaneClient::forward_message_with_options(
     if ((options.drop_author && (!result.forwarded_from_conversation_id.empty()
             || !result.forwarded_from_message_id.empty() || !result.forwarded_from_sender_user_id.empty()
             || !result.forwarded_from_name.empty()))
-            || (options.drop_media_captions && !*replayed && !result.attachment_id.empty()
+            || (options.drop_media_captions && !*replayed && !result.poll && !result.attachment_id.empty()
                 && (!result.text.empty() || !result.formatting.empty()))) {
         result = {};
         result.error_code = "bad_response";

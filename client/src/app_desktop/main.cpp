@@ -9164,7 +9164,8 @@ public:
                 open_info_user(qstr(card.user_id),qstr(card.display_name));
             }
         });
-        connect(messages_, &desktop_ui::BubbleListView::pollRequested, this, &DesktopWindow::show_poll_results);
+        connect(messages_, &desktop_ui::BubbleListView::pollRequested, this,
+                [this](const QString& id) { show_poll_results(id); });
         connect(messages_, &desktop_ui::BubbleListView::checklistRequested, this,
                 [this](const QString& id) { show_checklist_tasks(id); });
         QObject::connect(messages_,&telegram_like::client::app_desktop::BubbleListView::attachmentDownloadRequested,this,[this](const QString& id) {
@@ -15874,7 +15875,7 @@ private:
             refresh_project_presence();
             refresh_project_peer_profile_sections();
         }
-        if (type == "message_deleted" && saved_groups_ && saved_groups_->is_open()
+        if ((type == "message_deleted" || type == "poll_updated") && saved_groups_ && saved_groups_->is_open()
                 && saved_groups_context() == saved_groups_route_context_ && selected_own_saved_messages()) {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope))
                                      .object().value("payload").toObject();
@@ -16234,6 +16235,13 @@ private:
                 qstr(source->conversation.messages.front().attachment_id));
             if (task) {
                 cancel_current_download_task(task->id, owner);
+            }
+        });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::pollRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (source) {
+                show_poll_results(id, source);
             }
         });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::checklistRequested,
@@ -58920,29 +58928,36 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         load();
     }
 
-    void show_poll_results(const QString& message_id) {
-        const auto* peer = store_.selected_conversation();
+    void show_poll_results(const QString& message_id, std::shared_ptr<MessageSourceSnapshot> captured = {}) {
+        const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
         if (!peer || !client_ || scheduled_history_active()) return;
         if (auto* old = first_top_level("pollResultsModal")) { old->raise(); return; }
-        const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& row) {
-            return row.message_id == str(message_id) && !row.deleted && row.poll;
-        });
-        if (message == peer->messages.end()) return;
         const auto conversation = peer->conversation_id;
+        const auto target = str(message_id);
+        const auto current_message = [this, conversation, target, captured]() -> const desktop_ui::DesktopMessage* {
+            if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                    || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                    || !captured->source_valid || !captured->source_valid())) {
+                return nullptr;
+            }
+            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+                                          : store_.selected_conversation();
+            if (!current || current->conversation_id != conversation) return nullptr;
+            for (const auto& row : current->messages) {
+                if (row.message_id == target && !row.deleted && row.poll) return &row;
+            }
+            return nullptr;
+        };
+        const auto* message = current_message();
+        if (!message) return;
         const auto actor = store_.current_user_id();
-        const auto target = message->message_id;
         const auto provider = client_;
         const auto generation = session_generation_;
-        const bool is_author = message->sender_user_id == actor;
         auto sheet = native_settings_sheet("Poll", "pollResultsModal", 440);
         const auto page = QPointer<QDialog>(sheet.dialog);
-        const auto valid = [this, page, provider, generation, actor, conversation, target] {
-            if (!page || shutting_down_ || client_ != provider || session_generation_ != generation
-                    || store_.current_user_id() != actor || store_.selected_conversation_id() != conversation) return false;
-            const auto* current = store_.selected_conversation();
-            return current && std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& row) {
-                return row.message_id == target && !row.deleted && row.poll;
-            });
+        const auto valid = [this, page, provider, generation, actor, current_message] {
+            return page && !shutting_down_ && client_ == provider && session_generation_ == generation
+                && store_.current_user_id() == actor && current_message();
         };
         native_settings_section(sheet.body, qstr(message->text));
         if (!message->attachment_id.empty() && message->inline_mime() == "image/png") {
@@ -59026,10 +59041,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         controls->addWidget(vote);
         sheet.body->addLayout(controls);
         auto painted_revision = std::make_shared<int>(-1);
+        auto painted_capability = std::make_shared<std::optional<bool>>();
         auto confirmed_choices = std::make_shared<QSet<int>>();
         auto choice_photos = std::make_shared<QHash<QString,QImage>>();
         const auto show = [this, page, valid, status, description, explanation, show_feedback_photo, deadline, vote, end, add_option,
-                           is_author, group, options, conversation, target, painted_revision, confirmed_choices, choice_photos](
+                           group, options, conversation, target, painted_revision, painted_capability, confirmed_choices, choice_photos, captured](
                               const backend::PollActionResult& result, bool remote = false) {
             if (!valid()) { if (page) page->reject(); return; }
             if (!result.ok || !result.poll) {
@@ -59052,11 +59068,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (poll.my_choices)
                 for (const auto index : *poll.my_choices) confirmed_choices->insert(index);
             if (!remote) {
-                store_.apply_poll_update(result);
-                save_cache();
-                render_store();
+                if (captured) {
+                    saved_groups_->refresh_history();
+                } else {
+                    store_.apply_poll_update(result);
+                    save_cache();
+                    render_store();
+                }
             }
             *painted_revision = poll.revision;
+            *painted_capability = poll.can_close;
             for (auto* button : group->buttons()) group->removeButton(button);
             while (auto* item = options->takeAt(0)) {
                 if (auto* widget = item->widget()) widget->deleteLater();
@@ -59138,7 +59159,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             vote->setVisible(may_vote);
             vote->setEnabled(may_vote);
-            end->setVisible(is_author && !poll.closed);
+            end->setVisible(poll.can_close.value_or(false) && !poll.closed);
             end->setEnabled(!poll.closed);
             add_option->setVisible(poll.open_answers && !poll.closed && poll.options.size() < 12);
         };
@@ -59224,12 +59245,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         present_dialog(page);
         auto* updates = new QTimer(page);
         updates->setInterval(250);
-        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision] {
+        connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision, painted_capability, captured] {
             if (!page->isVisible()) return;
             if (!valid()) { page->reject(); return; }
-            const auto* current = store_.selected_conversation();
+            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+                                           : store_.selected_conversation();
             for (const auto& row : current->messages) {
-                if (row.message_id != target || !row.poll || row.poll->revision <= *painted_revision) continue;
+                if (row.message_id != target || !row.poll || row.poll->revision < *painted_revision
+                        || (row.poll->revision == *painted_revision && row.poll->can_close == *painted_capability)) continue;
                 backend::PollActionResult update;
                 update.ok = true;
                 update.conversation_id = conversation;

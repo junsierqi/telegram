@@ -29,6 +29,11 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     backend::PollSnapshot result;
     result.multiple_choice = flag("multiple_choice");
     result.closed = flag("closed");
+    if (const auto* capability = find_member(*object, "can_close")) {
+        if (const auto* allowed = std::get_if<bool>(&capability->storage)) {
+            result.can_close = *allowed;
+        }
+    }
     result.revision = integer(find_member(*object, "revision"));
     result.total_voters = integer(find_member(*object, "total_voters"));
     result.description = string_or_empty(*object, "description");
@@ -82,6 +87,100 @@ inline std::optional<backend::PollSnapshot> read_poll(const JsonObject& parent) 
     return result;
 }
 
+inline bool valid_optional_poll(const JsonObject& parent) {
+    const auto* value = find_member(parent, "poll");
+    if (!value || std::holds_alternative<std::nullptr_t>(value->storage)) {
+        return true;
+    }
+    const auto* object = value->as_object();
+    const auto parsed = read_poll(parent);
+    if (!object || !parsed) {
+        return false;
+    }
+    const auto integer = [](const JsonValue* field, double maximum) {
+        const auto* number = field ? std::get_if<double>(&field->storage) : nullptr;
+        return number && std::isfinite(*number) && *number >= 0 && *number <= maximum
+            && std::floor(*number) == *number;
+    };
+    for (const auto key : {"multiple_choice", "closed"}) {
+        const auto* field = find_member(*object, key);
+        if (!field || !std::get_if<bool>(&field->storage)) {
+            return false;
+        }
+    }
+    for (const auto key : {"revoting", "results_hidden", "quiz", "public_votes", "open_answers", "shuffle_options"}) {
+        const auto* field = find_member(*object, key);
+        if (field && !std::get_if<bool>(&field->storage)) {
+            return false;
+        }
+    }
+    const auto* capability = find_member(*object, "can_close");
+    if (capability && !std::holds_alternative<std::nullptr_t>(capability->storage)
+            && !std::get_if<bool>(&capability->storage)) {
+        return false;
+    }
+    for (const auto key : {"revision", "total_voters"}) {
+        if (!integer(find_member(*object, key), (std::numeric_limits<int>::max)())) {
+            return false;
+        }
+    }
+    if (const auto* deadline = find_member(*object, "close_at_ms");
+            deadline && !integer(deadline, 9007199254740991.0)) {
+        return false;
+    }
+    for (const auto& item : *find_member(*object, "options")->as_array()) {
+        if (!integer(find_member(*item.as_object(), "vote_count"), (std::numeric_limits<int>::max)())) {
+            return false;
+        }
+    }
+    const auto option_count = parsed->options.size();
+    for (const auto key : {"my_choices", "correct_options", "option_order"}) {
+        const auto* field = find_member(*object, key);
+        if (!field || (std::string_view(key) != "correct_options"
+                && std::holds_alternative<std::nullptr_t>(field->storage))) {
+            continue;
+        }
+        const auto* choices = field->as_array();
+        if (!choices || choices->size() > option_count
+                || (std::string_view(key) == "option_order" && choices->size() != option_count)) {
+            return false;
+        }
+        std::vector<int> seen;
+        for (const auto& choice : *choices) {
+            if (!integer(&choice, double(option_count - 1))) {
+                return false;
+            }
+            const int index = int(std::get<double>(choice.storage));
+            if (std::find(seen.begin(), seen.end(), index) != seen.end()) {
+                return false;
+            }
+            seen.push_back(index);
+        }
+    }
+    for (const auto key : {"description", "explanation", "explanation_photo_id"}) {
+        const auto* field = find_member(*object, key);
+        if (field && !field->is_string()) {
+            return false;
+        }
+    }
+    const auto valid_attachment = [](const JsonValue& field) {
+        const auto* identifier = field.as_string();
+        return identifier && identifier->size() <= 128 && identifier->find('\0') == std::string::npos;
+    };
+    if (const auto* field = find_member(*object, "explanation_photo_id"); field && !valid_attachment(*field)) {
+        return false;
+    }
+    if (const auto* photos = find_member(*object, "option_photo_ids"); photos
+            && !std::holds_alternative<std::nullptr_t>(photos->storage)) {
+        const auto* entries = photos->as_array();
+        if (!entries || entries->size() != option_count
+                || !std::all_of(entries->begin(), entries->end(), valid_attachment)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 template<typename WriteString>
 void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteString write_string) {
     out << "{\"multiple_choice\":" << (poll.multiple_choice ? "true" : "false")
@@ -94,6 +193,9 @@ void write_poll(std::ostream& out, const backend::PollSnapshot& poll, WriteStrin
         out << ",\"vote_count\":" << poll.options[i].vote_count << '}';
     }
     out << ']';
+    if (poll.can_close) {
+        out << ",\"can_close\":" << (*poll.can_close ? "true" : "false");
+    }
     if (std::any_of(poll.options.begin(), poll.options.end(), [](const auto& option) {
         return !option.photo_attachment_id.empty();
     })) {
