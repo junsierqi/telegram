@@ -13,6 +13,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
+#include <QImage>
+#include <QStyleOptionViewItem>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -460,6 +462,198 @@ void verify_saved_forward_options(const SavedGroupsSmokeActions& actions, const 
         {"original_key_recovery", true}, {"intentional_repeat", true}}).toJson());
 }
 
+
+void click_saved_attachment(BubbleListView* view, const QString& id, bool photo) {
+    QModelIndex index;
+    for (int row = 0; row < view->model()->rowCount(); ++row) {
+        if (view->messageIdAtRow(row) == id) {
+            index = view->model()->index(row, 0);
+            break;
+        }
+    }
+    require(index.isValid(), "Actual Saved media bubble missing");
+    view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+    QApplication::processEvents();
+    QStyleOptionViewItem option;
+    option.initFrom(view->viewport());
+    option.rect = view->visualRect(index);
+    auto* delegate = dynamic_cast<BubbleDelegate*>(view->itemDelegate());
+    require(delegate, "Saved media delegate missing");
+    if (photo) {
+        wait([&] {
+            option.rect = view->visualRect(index);
+            return !delegate->photoRect(option, index).isEmpty();
+        }, "Actual Saved media preview did not produce a photo hit rectangle");
+    }
+    const auto rectangle = photo ? delegate->photoRect(option, index) : delegate->attachmentCardRect(option, index);
+    require(!rectangle.isEmpty(), "Actual Saved media hit rectangle missing");
+    const auto point = rectangle.center();
+    const QPointF global = view->viewport()->mapToGlobal(point);
+    QMouseEvent press(QEvent::MouseButtonPress, QPointF(point), global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QMouseEvent release(QEvent::MouseButtonRelease, QPointF(point), global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(view->viewport(), &press);
+    QApplication::sendEvent(view->viewport(), &release);
+}
+
+QWidget* visible_saved_media_viewer(QWidget* host) {
+    for (auto* widget : host->findChildren<QWidget*>("nativePhotoViewer")) {
+        if (widget->isVisible()) {
+            return widget;
+        }
+    }
+    return nullptr;
+}
+
+void saved_viewer_menu(QWidget* viewer, const QString& label) {
+    auto* more = viewer->findChild<QAbstractButton*>("viewerMore");
+    require(more && more->isEnabled(), "Actual Saved viewer More button missing");
+    more->click();
+    QMenu* menu = nullptr;
+    wait([&] {
+        menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        return menu && menu->objectName() == "photoViewerMenu";
+    }, "Actual Saved viewer menu did not open");
+    QAction* selected = nullptr;
+    for (auto* action : menu->actions()) {
+        if (action->text().remove('&') == label) {
+            selected = action;
+            break;
+        }
+    }
+    require(selected && selected->isEnabled(), "Actual Saved viewer action missing");
+    menu->close();
+    selected->trigger();
+}
+
+void verify_saved_media(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                        SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    require(bool(actions.media_state) && bool(actions.set_save_picker), "Native media boundary missing");
+    const auto photos = config["photos"].toArray();
+    require(photos.size() == 2, "Owned media fixture requires two real photos");
+    const auto first = photos[0].toObject()["message_id"].toString();
+    const auto second = photos[1].toObject()["message_id"].toString();
+    const auto group = config["group_id"].toString();
+    const auto open_group = [&](const QString& id) {
+        actions.restore_saved();
+        actions.open_info();
+        wait([&] { return !actions.controller->groups_loading(); });
+        click(panel->rows, id);
+        wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+        while (actions.controller->history().conversation.has_more) {
+            actions.controller->load_older();
+            wait([&] { return !actions.controller->history_loading(); });
+        }
+    };
+    open_group(group);
+    for (const auto& peer : actions.store().conversation_view()) {
+        for (const auto& message : peer.messages) {
+            require(QString::fromStdString(message.message_id) != first
+                    && QString::fromStdString(message.message_id) != second,
+                    "Older Saved media unexpectedly present in ordinary Store");
+        }
+    }
+    const auto cursors = actions.sync_cursors();
+    click_saved_attachment(history->messages(), first, true);
+    wait([&] { return actions.media_state()["decoded"].toBool(); },
+         "Older Saved photo click did not open the actual decoded viewer");
+    require(actions.media_state()["message_id"].toString() == first, "Viewer opened a foreign photo");
+    QPointer<QWidget> viewer(visible_saved_media_viewer(actions.host));
+    require(viewer && viewer->isVisible(), "Actual Saved photo viewer missing");
+    require(capture(viewer, QDir(actions.evidence).filePath("saved-media-viewer.png")), "Viewer frame failed");
+    QApplication::clipboard()->clear();
+    QKeyEvent copy(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier);
+    QApplication::sendEvent(viewer, &copy);
+    const QImage expected(QDir(actions.evidence).filePath("expected-photo.png"));
+    wait([&] { return QApplication::clipboard()->image() == expected; }, "Saved media Copy used incorrect bytes");
+    actions.set_save_picker([&](QString filename) {
+        require(filename == "saved-photo-0.png", "Saved viewer lost original filename");
+        return QDir(actions.evidence).filePath("saved-media-photo.png");
+    });
+    QKeyEvent save(QEvent::KeyPress, Qt::Key_S, Qt::ControlModifier);
+    QApplication::sendEvent(viewer, &save);
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("saved-media-photo.png")); });
+    QKeyEvent next(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &next);
+    wait([&] { const auto state = actions.media_state(); return state["decoded"].toBool()
+                   && state["message_id"].toString() == second; }, "Saved gallery did not navigate to second photo");
+    QKeyEvent next_video(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+    QApplication::sendEvent(viewer, &next_video);
+    wait([&] {
+        const auto state = actions.media_state();
+        return state["message_id"].toString() == config["video_id"].toString()
+            && state["video"].toBool() && state["decoded"].toBool() && state["duration_ms"].toDouble() > 0;
+    }, "Older Saved video did not decode through the actual native player");
+    require(capture(viewer, QDir(actions.evidence).filePath("saved-media-video.png")), "Saved video frame failed");
+    saved_viewer_menu(viewer, "Show in Chat");
+    wait([&] { return !viewer || !viewer->isVisible(); });
+    require(history->isVisible() && actions.controller->selected_group_id() == group.toStdString(),
+            "Saved media Show in Chat exited its source group");
+    require(actions.sync_cursors() == cursors, "Read-only Saved viewer actions changed ordinary cursors");
+    bool video_thumbnail = false;
+    for (int row = 0; row < history->messages()->model()->rowCount(); ++row) {
+        const auto index = history->messages()->model()->index(row, 0);
+        if (history->messages()->messageIdAtRow(row) == config["video_id"].toString()) {
+            video_thumbnail = !index.data(BubbleMessageModel::ThumbnailRole).value<QPixmap>().isNull();
+        }
+    }
+    require(video_thumbnail, "Decoded Saved video did not update its source preview");
+    click_saved_attachment(history->messages(), first, true);
+    wait([&] { return actions.media_state()["decoded"].toBool(); });
+    viewer = visible_saved_media_viewer(actions.host);
+    saved_viewer_menu(viewer, "Forward");
+    auto* chooser = saved_forward_dialog(actions.host, "forwardRecipientModal");
+    require(chooser, "Saved media Forward lost older source chooser");
+    choose_forward_recipient(chooser, config["destination"].toString());
+    auto* composer = actions.host->findChild<ComposerField*>("composerInput");
+    auto* send = actions.host->findChild<QAbstractButton*>("composerSend");
+    auto* preview = actions.host->findChild<QWidget*>("composerReplyBar");
+    require(composer && send && preview && preview->isVisible(), "Saved photo forwarding lost recipient composer");
+    composer->setText({});
+    send->click();
+    wait([&] { return !preview->isVisible(); }, "Actual Saved viewer photo forwarding did not deliver");
+    open_group(group);
+    const auto after_forward_cursors = actions.sync_cursors();
+    click_saved_attachment(history->messages(), first, true);
+    wait([&] { return actions.media_state()["decoded"].toBool(); });
+    viewer = visible_saved_media_viewer(actions.host);
+    require(actions.sync_cursors() == after_forward_cursors, "Returning to Saved media changed ordinary cursors");
+    saved_viewer_menu(viewer, "Delete");
+    auto* confirmation = saved_forward_dialog(actions.host, "deleteMessageModal");
+    require(confirmation && dialog_button(confirmation, "Delete"), "Saved media Delete lost actual confirmation");
+    dialog_button(confirmation, "Delete")->click();
+    wait([&] {
+        const auto* peer = history->message_store().selected_conversation();
+        return peer && !actions.controller->history_loading()
+            && std::none_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return QString::fromStdString(message.message_id) == first && !message.deleted;
+            });
+    }, "Saved viewer deletion did not refresh its isolated history");
+    click_saved_attachment(history->messages(), second, true);
+    wait([&] { return actions.media_state()["decoded"].toBool(); });
+    viewer = visible_saved_media_viewer(actions.host);
+    actions.controller->select_group({});
+    wait([&] { return !viewer || !viewer->isVisible(); }, "Retired Saved group retained media viewer");
+    const auto after_delete_cursors = actions.sync_cursors();
+    open_group(config["document_group"].toString());
+    actions.set_save_picker([&](QString filename) {
+        require(filename == config["document_filename"].toString(), "Older Saved document lost filename");
+        return QDir(actions.evidence).filePath("saved-media-document.txt");
+    });
+    click_saved_attachment(history->messages(), config["document_id"].toString(), false);
+    wait([&] { return QFile::exists(QDir(actions.evidence).filePath("saved-media-document.txt")); },
+         "Older Saved document click did not download exact attachment");
+    require(actions.sync_cursors() == after_delete_cursors, "Saved document read changed ordinary cursors");
+    actions.set_save_picker({});
+    // Read-only media did not move ordinary cursors. The confirmed delete above
+    // legitimately updates account data; it is checked through durable service evidence.
+    require(!cursors.isEmpty(), "Saved media ordinary cursor baseline missing");
+    QFile proof(QDir(actions.evidence).filePath("saved-media-native.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved media native proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_source_isolated", true}, {"actual_decoded_viewer", true},
+        {"copy_save_gallery", true}, {"native_forward_delete", true}, {"scoped_show_in_chat", true},
+        {"retired_group_closed", true}, {"document_download", true}}).toJson());
+}
+
 void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
                           SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
     const auto group = config["group_id"].toString();
@@ -842,6 +1036,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     }
     if (expected["forward_options"].isObject()) {
         verify_saved_forward_options(actions, expected["forward_options"].toObject(), panel, history);
+    }
+    if (expected["media"].isObject()) {
+        verify_saved_media(actions, expected["media"].toObject(), panel, history);
     }
     if (expected["actions"].isObject()) {
         verify_saved_actions(actions, expected["actions"].toObject(), panel, history);

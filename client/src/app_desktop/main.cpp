@@ -15445,8 +15445,9 @@ private:
         for(auto it=inline_gifs_.begin();it!=inline_gifs_.end();){if(!live.contains(it.key())){messages_->setGifFrame(it.key(),it.value()->attachment,{},false);it=inline_gifs_.erase(it);}else ++it;}
     }
 
-    void request_thumbnails_for_visible_messages() {
-        if(!client_)return;const auto* conv=store_.selected_conversation();if(!conv)return;
+    void request_thumbnails_for_visible_messages(const desktop_ui::DesktopConversation* source = nullptr,
+            std::function<bool()> source_current = {}) {
+        if(!client_)return;const auto* conv=source ? source : store_.selected_conversation();if(!conv)return;
         const auto preferences=native_auto_download_preferences();
         const auto request = [&](const desktop_ui::DesktopMessage& m, const std::string& aid, bool option_photo) {
             if(aid.empty()||thumbnail_inflight_.size()>=8)return;
@@ -15460,7 +15461,7 @@ private:
             const auto ticket=++thumbnail_request_ticket_;thumbnail_inflight_.insert(key,ticket);
             const auto messageId=m.message_id,sourcePeer=conv->conversation_id,filename=m.filename;
             const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto generation=session_generation_;const auto client=client_;
-            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,option_photo]{
+            std::thread([guard=QPointer<DesktopWindow>(this),this,client,key,ticket,aid,messageId,sourcePeer,filename,actor,scope,generation,gif,type,typedAnimation,option_photo,source_current]{
                 const auto fetched=client->fetch_attachment(aid);QImage image;desktop_ui::NativeGifPreviewInfo info;
                 std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset;const auto bytes=qint64(fetched.content.size());
                 if(fetched.ok&&!fetched.content.empty()&&bytes<=32*1024*1024){
@@ -15484,11 +15485,15 @@ private:
                     }
 #endif
                 }
-                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,image=std::move(image),info,asset=std::move(asset)]()mutable{
+                QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
                     bool allowed=false;const auto preferences=native_auto_download_preferences();
-                    for(const auto& peer:store_.conversations())if(peer.conversation_id==sourcePeer)
+                    const auto* grouped = source_current && source_current()
+                        ? saved_group_history_->message_store().selected_conversation() : nullptr;
+                    const auto peers = source_current ? (grouped ? std::vector<desktop_ui::DesktopConversation>{*grouped}
+                        : std::vector<desktop_ui::DesktopConversation>{}) : store_.conversations();
+                    for(const auto& peer:peers)if(peer.conversation_id==sourcePeer)
                         for(const auto& m:peer.messages)if(m.message_id==messageId&&!m.deleted) {
                             const bool attached = option_photo ? m.poll && std::any_of(m.poll->options.begin(), m.poll->options.end(),
                                 [&](const auto& option) { return option.photo_attachment_id == aid; }) : m.attachment_id==aid;
@@ -15506,6 +15511,9 @@ private:
                     }else info.loaded=gif;
                     if(gif)gif_preview_infos_.insert(key,info);
                     thumbnail_cache_.insert(key,QPixmap::fromImage(image));if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
+                    if (grouped) {
+                        saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+                    }
                     if(gif&&info.kind==0&&store_.selected_conversation_id()==sourcePeer&&manual_gif_pending_.remove(qstr(messageId))){open_photo_viewer(qstr(messageId));return;}
                     sync_inline_gifs();
                     if(option_photo&&store_.selected_conversation_id()==sourcePeer&&thumbnail_cache_.size()<64)
@@ -15939,17 +15947,17 @@ private:
         return result;
     }
 
-    struct ForwardMessageSource {
+    struct MessageSourceSnapshot {
         desktop_ui::DesktopConversation conversation;
         std::weak_ptr<backend::ChatBackend> provider;
         std::string actor;
         std::string scope;
         quint64 generation = 0;
-        std::function<bool()> chooser_valid;
+        std::function<bool()> source_valid;
     };
 
     std::optional<desktop_ui::DesktopConversation> forward_source_rows(
-            const QString& conversation, const std::shared_ptr<const ForwardMessageSource>& captured = {}) const {
+            const QString& conversation, const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) const {
         if (captured && (captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
                 || captured->scope != store_.account_scope() || captured->generation != session_generation_
                 || qstr(captured->conversation.conversation_id) != conversation)) {
@@ -15975,13 +15983,13 @@ private:
         return result;
     }
 
-    void forward_saved_group_messages(const QStringList& targets, bool selected) {
+    std::shared_ptr<MessageSourceSnapshot> capture_saved_group_source(const QStringList& targets, bool selected) {
         const auto owner = saved_groups_context();
         const auto group = saved_groups_->selected_group_id();
         if (!saved_group_action_valid(owner, group, targets, selected)) {
-            return;
+            return {};
         }
-        auto source = std::make_shared<ForwardMessageSource>();
+        auto source = std::make_shared<MessageSourceSnapshot>();
         source->conversation = *saved_group_history_->message_store().selected_conversation();
         std::erase_if(source->conversation.messages, [&](const auto& message) {
             return !targets.contains(qstr(message.message_id));
@@ -15991,11 +15999,58 @@ private:
         source->scope = store_.account_scope();
         source->generation = session_generation_;
         const QPointer guard(this);
-        source->chooser_valid = [guard, owner, group, targets, selected] {
+        source->source_valid = [guard, owner, group, targets, selected] {
             return guard && guard->saved_group_action_valid(owner, group, targets, selected);
         };
-        const auto conversation = qstr(source->conversation.conversation_id);
-        forward_messages(targets, conversation, 0, 0, std::move(source));
+        return source;
+    }
+
+    void forward_saved_group_messages(const QStringList& targets, bool selected) {
+        const auto source = capture_saved_group_source(targets, selected);
+        if (source) {
+            forward_messages(targets, qstr(source->conversation.conversation_id), 0, 0, source);
+        }
+    }
+
+    void open_saved_group_attachment(const QString& id) {
+        const auto source = capture_saved_group_source({id}, false);
+        if (!source) {
+            return;
+        }
+        const auto& message = source->conversation.messages.front();
+        if (message.attachment_id.empty()) {
+            return;
+        }
+        const auto mime = message.inline_mime();
+        if (mime.rfind("image/", 0) == 0 || mime.rfind("video/", 0) == 0
+                || client_media::is_animation(message.document_media, message.mime_type)) {
+            QStringList media;
+            const auto* peer = saved_group_history_->message_store().selected_conversation();
+            for (const auto& row : peer->messages) {
+                if (!row.deleted && !row.scheduled && !row.attachment_id.empty()
+                        && (row.inline_mime().rfind("image/", 0) == 0 || row.inline_mime().rfind("video/", 0) == 0
+                            || client_media::is_animation(row.document_media, row.mime_type))) {
+                    media.push_back(qstr(row.message_id));
+                }
+            }
+            const auto selected = media.indexOf(id);
+            if (selected < 0) {
+                return;
+            }
+            // Bound retained viewer metadata around the requested item. The
+            // ordinary account history and its pagination stay independent.
+            const auto begin = std::max<qsizetype>(0, selected - 50);
+            const auto captured = capture_saved_group_source(media.mid(begin, 100), false);
+            if (captured) {
+                open_photo_viewer(id, source->conversation.conversation_id, captured);
+            }
+            return;
+        }
+        const auto attachment = qstr(message.attachment_id);
+        if (!try_open_downloaded_document(attachment)) {
+            save_attachment(attachment, {}, source->conversation.conversation_id,
+                telegram_like::client::downloads::SaveIntent::Download, id, {}, qstr(message.filename));
+        }
     }
 
     struct MessageDeletionSource {
@@ -16164,6 +16219,22 @@ private:
                 saved_group_history_, [this] { update_saved_group_selection(); });
         connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::messageContextMenuRequested,
                 saved_group_history_, [this](const QString& id, const QPoint& point) { show_saved_group_message_menu(id, point); });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::attachmentDownloadRequested,
+                saved_group_history_, [this](const QString& id) { open_saved_group_attachment(id); });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::attachmentDownloadCancelRequested,
+                saved_group_history_, [this](const QString& id) {
+            const auto source = capture_saved_group_source({id}, false);
+            if (!source || source->conversation.messages.empty()) {
+                return;
+            }
+            const auto owner = download_task_owner(client_, session_generation_,
+                                                   store_.current_user_id(), store_.account_scope());
+            const auto task = download_tasks().ordinary_task(owner, qstr(source->conversation.conversation_id),
+                qstr(source->conversation.messages.front().attachment_id));
+            if (task) {
+                cancel_current_download_task(task->id, owner);
+            }
+        });
         auto* copy = new QAction(saved_group_history_);
         copy->setObjectName("savedGroupCopy");
         copy->setShortcut(QKeySequence::Copy);
@@ -16341,6 +16412,17 @@ private:
         const bool history = saved_groups_->is_open() && !saved_groups_->selected_group_id().empty();
         chat_pages_->setCurrentWidget(history ? static_cast<QWidget*>(saved_group_history_) : normal_chat_page_);
         saved_groups_rendering_ = false;
+        saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+        if (history && saved_groups_->history().ok) {
+            const auto context = saved_groups_context();
+            const auto group = saved_groups_->selected_group_id();
+            const auto current = [guard = QPointer<DesktopWindow>(this), context, group] {
+                return guard && !guard->shutting_down_ && guard->saved_groups_context() == context
+                    && guard->saved_groups_->is_open() && guard->selected_own_saved_messages()
+                    && guard->saved_groups_->selected_group_id() == group;
+            };
+            request_thumbnails_for_visible_messages(saved_group_history_->message_store().selected_conversation(), current);
+        }
     }
 
     void run_saved_groups_workflow_smoke() {
@@ -16368,6 +16450,16 @@ private:
             };
             actions.controller = saved_groups_;
             actions.store = [this]() -> const telegram_like::client::chat::ChatStore& { return store_; };
+            actions.media_state = [this] {
+                if (!photo_viewer_ || photo_viewer_->closed() || !photo_viewer_->currentItem()) {
+                    return QJsonObject{};
+                }
+                return QJsonObject{{"message_id", photo_viewer_->currentItem()->id},
+                    {"decoded", !photo_viewer_->currentImage().isNull()},
+                    {"index", photo_viewer_->currentIndex()},
+                    {"video", photo_viewer_->videoMode()}, {"duration_ms", photo_viewer_->videoDuration()}};
+            };
+            actions.set_save_picker = [this](auto picker) { download_save_picker_ = std::move(picker); };
             desktop_ui::verify_saved_groups(actions);
             qApp->exit(0);
         } catch (const std::exception& error) {
@@ -57792,7 +57884,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     struct ComposerSnapshot {
-        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich; std::shared_ptr<const ForwardMessageSource> forward_rows; std::shared_ptr<ForwardCommentState> forward_comment;
+        QString text,target,mode; int position=0,anchor=0; QString forward_source; quint64 forward_token=0; QStringList forward_targets; int forward_options=0; NativeRichTextState rich; std::shared_ptr<const MessageSourceSnapshot> forward_rows; std::shared_ptr<ForwardCommentState> forward_comment;
     };
     static NativeRichTextState composer_snapshot_state(const ComposerSnapshot& snapshot) {
         if(snapshot.rich.text==snapshot.text) return snapshot.rich;
@@ -60037,7 +60129,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void forward_messages(QStringList ids, QString sourcePeer={}, int options=0, quint64 movingToken=0,
-                          std::shared_ptr<const ForwardMessageSource> captured = {}) {
+                          std::shared_ptr<const MessageSourceSnapshot> captured = {}) {
         ids.removeDuplicates();
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),origin=store_.selected_conversation_id();
         const auto source=sourcePeer.isEmpty() ? origin : str(sourcePeer);
@@ -60048,7 +60140,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto valid=[this,owner,generation,user,source,origin,ids,movingToken,captured] {
             if(!owner || preview_content_sharing_disabled(source) || ids.isEmpty() || ids.size()>100 || scheduled_history_active() || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=origin) return false;
             if(movingToken && (composer_reply_mode_!="Forward" || composer_forward_token_!=movingToken || composer_forward_source_!=qstr(source) || composer_forward_targets_!=ids)) return false;
-            if (captured && !movingToken && (!captured->chooser_valid || !captured->chooser_valid())) {
+            if (captured && !movingToken && (!captured->source_valid || !captured->source_valid())) {
                 return false;
             }
             const auto current = forward_source_rows(qstr(source), captured);
@@ -61404,15 +61496,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return 0;
     }
     QPointer<NativePhotoViewer> photo_viewer_;
-    bool open_photo_viewer(const QString& messageId,const std::string& sourcePeer={}) {
+    bool open_photo_viewer(const QString& messageId,const std::string& sourcePeer={},
+            const std::shared_ptr<const MessageSourceSnapshot>& captured={}) {
         if(!client_ || messageId.isEmpty()) return false;
         const auto source=sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
-        if(photo_viewer_&&!photo_viewer_->closed()&&photo_viewer_->property("sourcePeer").toString()==qstr(source)
+        const auto captured_current = [this, captured, source] {
+            return !captured || (captured->provider.lock() == client_ && captured->actor == store_.current_user_id()
+                && captured->scope == store_.account_scope() && captured->generation == session_generation_
+                && captured->conversation.conversation_id == source
+                && captured->source_valid && captured->source_valid());
+        };
+        if (!captured_current()) {
+            return false;
+        }
+        if(!captured && photo_viewer_&&!photo_viewer_->closed()&&photo_viewer_->property("sourcePeer").toString()==qstr(source)
             && photo_viewer_->currentItem() && photo_viewer_->currentItem()->id==messageId) {
             if(photo_viewer_->pictureInPicture())photo_viewer_->restorePictureInPicture();
             if(photo_viewer_&&!photo_viewer_->closed()){photo_viewer_->raise();photo_viewer_->activateWindow();return true;}
         }
-        const auto peers=store_.conversations();
+        const auto peers = captured ? std::vector<desktop_ui::DesktopConversation>{captured->conversation}
+                                    : store_.conversations();
         const auto peer=std::find_if(peers.begin(),peers.end(),[&](const auto& value) { return value.conversation_id==source; });
         if(peer==peers.end()) return false;
         const bool restricted=preview_content_sharing_disabled(source);
@@ -61433,8 +61536,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         auto* viewer=new NativePhotoViewer(std::move(items),selected,this); photo_viewer_=viewer;
         viewer->setProperty("sourcePeer",qstr(source));
         QPointer<NativePhotoViewer> page=viewer;
-        const auto messageCurrent=[this,page,source]{
+        const auto messageCurrent=[this,page,source,captured,captured_current]{
             if(!page||!page->currentItem())return false;const auto item=*page->currentItem();
+            if (captured) {
+                if (!captured_current()) {
+                    return false;
+                }
+                const auto* peer = saved_group_history_->message_store().selected_conversation();
+                return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                    return qstr(message.message_id) == item.id && !message.deleted
+                        && qstr(message.attachment_id) == item.attachment;
+                });
+            }
             for(const auto& peer:store_.conversations())if(peer.conversation_id==source){
                 for(const auto& message:peer.messages)if(qstr(message.message_id)==item.id)return !message.deleted&&qstr(message.attachment_id)==item.attachment;
                 // Cache eviction is not a remote deletion event.
@@ -61442,10 +61555,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             return false;
         };
-        const auto valid=[this,guard=QPointer<DesktopWindow>(this),page,owner,generation,actor,scope,origin,source,restricted,messageCurrent] {
+        const auto valid=[this,guard=QPointer<DesktopWindow>(this),page,owner,generation,actor,scope,origin,source,restricted,messageCurrent,captured] {
             return guard&&page&&!page->closed()&&photo_viewer_==page && !shutting_down_ && client_==owner && session_generation_==generation
                 && store_.current_user_id()==actor && store_.account_scope()==scope && (page->pictureInPicture()||store_.selected_conversation_id()==*origin)
-                && preview_content_sharing_disabled(source)==restricted&&(!page->pictureInPicture()||messageCurrent());
+                && preview_content_sharing_disabled(source)==restricted&&((!captured&&!page->pictureInPicture())||messageCurrent());
         };
         viewer->contextValid=valid;
         viewer->videoPreviewReady=[this,valid,messageCurrent,page](QString attachment,QImage image,qint64 duration){
@@ -61455,6 +61568,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             thumbnail_cache_.insert(attachment,QPixmap::fromImage(image));
             if(duration>=0)video_preview_durations_.insert(attachment,duration);
             if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
+            if (saved_group_history_ && saved_groups_->is_open()) {
+                saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+            }
         };
         viewer->pictureInPictureRestoring=[this,valid,origin]{if(valid())*origin=store_.selected_conversation_id();};
         auto* loader=new NativePhotoImageLoader(viewer,[owner,videoFiles](const QString& attachment,const std::function<bool()>& current) {
@@ -61501,28 +61617,43 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 save_attachment(item.attachment,{},source,policy::SaveIntent::Download,item.id,std::move(saved));
             }
         };
-        viewer->copyRequested=[this,page,valid,source](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->streamingMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source);};
-        viewer->shareRequested=[this,page,valid,source](int) {
+        viewer->copyRequested=[this,page,valid,source,captured](int){if(!valid()||!page->currentItem()||!page->currentItem()->canSave)return;if(page->streamingMode()){const auto frame=page->videoFrameForCopy();if(!frame.isNull())QApplication::clipboard()->setImage(frame);}else copy_attachment_image(page->currentItem()->attachment,source,captured ? valid : std::function<bool()>{});};
+        viewer->shareRequested=[this,page,valid,source,captured](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
-            const auto id=page->currentItem()->id; page->close(); activateWindow(); forward_messages({id},qstr(source));
+            const auto id=page->currentItem()->id; page->close(); activateWindow(); if (captured) {
+                forward_saved_group_messages({id}, false);
+            } else {
+                forward_messages({id},qstr(source));
+            }
         };
-        viewer->showInChatRequested=[this,page,valid,source](int) {
+        viewer->showInChatRequested=[this,page,valid,source,captured](int) {
             if(!valid() || !page->currentItem()) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow();
-            navigate_to_message(source, id);
+            if (captured) {
+                auto* view = saved_group_history_->messages();
+                for (int row = 0; row < view->model()->rowCount(); ++row) {
+                    if (view->messageIdAtRow(row) == id) {
+                        view->scrollTo(view->model()->index(row, 0), QAbstractItemView::PositionAtCenter);
+                        view->setFocus(Qt::OtherFocusReason);
+                        break;
+                    }
+                }
+            } else {
+                navigate_to_message(source, id);
+            }
         };
         const auto canDraw=[this,source] { return client_ && desktop_ui::preview_peer_details(*client_,source).can_send_files.value_or(false); };
         viewer->drawAllowed=[page,valid,canDraw](int) { return valid() && page->currentItem() && !page->streamingMode() && canDraw(); };
-        viewer->drawRequested=[this,page,valid,canDraw,source,owner,generation,actor,scope](int) {
+        viewer->drawRequested=[this,page,valid,canDraw,source,owner,generation,actor,scope,captured,captured_current](int) {
             if(!valid() || !canDraw() || !page->currentItem() || page->streamingMode() || page->currentImage().isNull()) return;
             const auto item=*page->currentItem(); const auto image=page->currentImage();
             page->close(); activateWindow(); modal_host_->dismissAll(); narrow_show_list_=false;
             store_.set_selected_conversation(source); conversation_->setText(qstr(source)); render_store();
             const auto baseline=composer_snapshot();
-            const auto editorValid=[this,guard=QPointer<DesktopWindow>(this),owner,generation,actor,scope,source,item,canDraw] {
+            const auto editorValid=[this,guard=QPointer<DesktopWindow>(this),owner,generation,actor,scope,source,item,canDraw,captured,captured_current] {
                 if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=actor || store_.account_scope()!=scope || store_.selected_conversation_id()!=source || scheduled_history_active() || !canDraw()) return false;
-                const auto* peer=store_.selected_conversation();
-                return peer && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return !message.deleted && !message.scheduled && qstr(message.message_id)==item.id && qstr(message.attachment_id)==item.attachment && message.inline_mime().rfind("image/",0)==0; });
+                const auto* peer = captured ? saved_group_history_->message_store().selected_conversation() : store_.selected_conversation();
+                return captured_current() && peer && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return !message.deleted && !message.scheduled && qstr(message.message_id)==item.id && qstr(message.attachment_id)==item.attachment && message.inline_mime().rfind("image/",0)==0; });
             };
             open_native_photo_editor(this,image,{},"Done",true,[this,editorValid,baseline,item](QImage edited) {
                 if(!editorValid() || edited.isNull()) return;
@@ -61538,9 +61669,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             page->close(); activateWindow(); if(kind=="channel") open_info_loaded_peer(source); else open_info_user(item.senderId,item.sender);
         };
         viewer->showAllRequested=[this,page,valid,source](int) { if(!valid()) return; page->close(); activateWindow(); open_info_loaded_peer(source); set_right_info_mode(RightInfoMode::Media); };
-        viewer->deleteRequested=[this,page,valid,source](int) {
+        viewer->deleteRequested=[this,page,valid,source,captured](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canDelete) return;
-            const auto id=page->currentItem()->id; page->close(); activateWindow(); delete_messages_action({id},false,source);
+            const auto id=page->currentItem()->id; page->close(); activateWindow(); if (captured) {
+                delete_saved_group_messages({id}, false);
+            } else {
+                delete_messages_action({id},false,source);
+            }
         };
         viewer->speedMenuRequested=[this,page,valid](QPoint point){
             if(!valid()||!page->videoMode()||!page->videoAsset())return;
@@ -61580,7 +61715,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
 
     quint64 clipboard_image_request_=0;
-    void copy_attachment_image(const QString& attachmentId,const std::string& sourcePeer={}) {
+    void copy_attachment_image(const QString& attachmentId,const std::string& sourcePeer={},
+            std::function<bool()> source_current={}) {
         const auto peer=sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
         if(!client_ || attachmentId.isEmpty() || preview_content_sharing_disabled(peer)) return;
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope();
@@ -61588,13 +61724,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto request=++clipboard_image_request_,nativeSequence=native_clipboard_sequence();
         auto* lifetime=new QObject(this); lifetime->setObjectName("attachmentCopyRequest"); QPointer<QObject> clipboardGuard=lifetime;
         connect(QApplication::clipboard(),&QClipboard::dataChanged,lifetime,[lifetime] { lifetime->setProperty("changed",true); });
-        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,scope,attachmentId,clipboardGuard,request,nativeSequence] {
+        std::thread([this,guard=QPointer<DesktopWindow>(this),owner,generation,user,peer,scope,attachmentId,clipboardGuard,request,nativeSequence,source_current] {
             const auto result=owner->fetch_attachment(str(attachmentId));
-            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,scope,result,clipboardGuard,request,nativeSequence] {
+            QMetaObject::invokeMethod(qApp,[this,guard,owner,generation,user,peer,scope,result,clipboardGuard,request,nativeSequence,source_current] {
                 if(!guard || !clipboardGuard) return;
                 const bool changed=clipboardGuard->property("changed").toBool(); delete clipboardGuard.data();
                 // Native clipboard ownership may change before Qt emits dataChanged.
-                if(changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope || preview_content_sharing_disabled(peer)) return;
+                if((source_current && !source_current()) || changed || request!=clipboard_image_request_ || nativeSequence!=native_clipboard_sequence() || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.account_scope()!=scope || preview_content_sharing_disabled(peer)) return;
                 if(!result.ok) { show_native_toast("Couldn't copy the image."); return; }
                 const auto image=QImage::fromData(reinterpret_cast<const uchar*>(result.content.data()),int(result.content.size()));
                 if(image.isNull()) { show_native_toast("Couldn't copy the image."); return; }
@@ -61983,7 +62119,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void save_attachment(
         const QString& explicitId = {}, const QString& forcedPath = {}, const std::string& sourcePeer = {},
         telegram_like::client::downloads::SaveIntent intent = telegram_like::client::downloads::SaveIntent::SaveAs,
-        const QString& sourceMessage = {}, std::function<void(QString)> onSaved = {}) {
+        const QString& sourceMessage = {}, std::function<void(QString)> onSaved = {},
+        const QString& source_filename = {}) {
         const auto conversation_id = sourcePeer.empty() ? store_.selected_conversation_id() : sourcePeer;
         if (!client_ || preview_content_sharing_disabled(conversation_id)) {
             return;
@@ -62012,7 +62149,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (ordinary && download_tasks().ordinary_task(taskOwner, qstr(conversation_id), qstr(attachment_id))) {
             return;
         }
-        const auto known_filename = store_.attachment_filename(conversation_id, attachment_id);
+        const auto known_filename = source_filename.isEmpty() ? store_.attachment_filename(conversation_id, attachment_id)
+                                                              : str(source_filename);
         const auto filename = policy::safe_filename(qstr(known_filename.empty() ? attachment_id + ".bin" : known_filename));
         QString directory, path = forcedPath;
         if (ordinary) {
@@ -63884,7 +64022,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     bool composer_restoring_=false;
     QString composer_reply_target_id_;
     QString composer_reply_mode_;
-    std::shared_ptr<const ForwardMessageSource> composer_forward_rows_;
+    std::shared_ptr<const MessageSourceSnapshot> composer_forward_rows_;
     std::shared_ptr<ForwardCommentState> composer_forward_comment_;
     std::unordered_map<std::string, std::weak_ptr<ForwardCommentState>> forward_comment_states_;
     QString composer_forward_source_;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -31,6 +32,28 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     # Retain actual send receipts independently so the native model must page past 50.
     with Peer(endpoint) as carol:
         carol.login("carol")
+        if args.media:
+            photos = []
+            for index, content in enumerate(['iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGklEQVR4nGN8qKHMQApgIkk1w6gG4sBwCFYAzXABRHoBrxMAAAAASUVORK5CYII=', 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAMCAIAAADkharWAAAAGklEQVR4nGNUdnvIQApgIkk1w6gG4sBwCFYAEK8BYh0wAzwAAAAASUVORK5CYII=']):
+                time.sleep(0.21)
+                photo = scenario.expect(carol, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                    "conversation_id": manifest["conversation_id"], "filename": f"saved-photo-{index}.png",
+                    "mime_type": "image/png", "size_bytes": len(base64.b64decode(content)),
+                    "content_b64": content,
+                }, "message_deliver")
+                photos.append({"message_id": photo["message_id"], "content_b64": content,
+                               "attachment_id": photo["attachment_id"], "filename": photo["filename"]})
+                notes["message_ids"].append(photo["message_id"])
+            manifest["media"] = {"group_id": notes["group_id"], "photos": photos}
+            time.sleep(0.21)
+            video_bytes = (ROOT / "scripts/fixtures/round-video.mp4").read_bytes()
+            video = scenario.expect(carol, MessageType.MESSAGE_SEND_ATTACHMENT, {
+                "conversation_id": manifest["conversation_id"], "filename": "saved-video.mp4",
+                "mime_type": "video/mp4", "size_bytes": len(video_bytes),
+                "content_b64": base64.b64encode(video_bytes).decode(),
+            }, "message_deliver")
+            notes["message_ids"].append(video["message_id"])
+            manifest["media"]["video_id"] = video["message_id"]
         for index in range(55):
             time.sleep(0.21)  # Respect the real 5/s message_send token bucket.
             message = scenario.send(carol, manifest["conversation_id"], f"Saved notes page {index}")
@@ -44,7 +67,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     originals = [(peer.conversation_id, message["message_id"], message.get("deleted", False), message.get("text", ""))
                  for peer in app.state.conversations.values() if peer.conversation_id != own
                  for message in peer.messages]
-    if args.actions or args.forward:
+    if args.actions or args.forward or args.media:
         # Exercise the service's real bounded-history contract for the ordinary
         # timeline. Grouped history still independently pages its full subset.
         dispatch = app.dispatch
@@ -60,6 +83,18 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             return dispatch(message, **options)
 
         app.dispatch = bounded_normal_history
+    if args.media:
+        source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
+                            and group["can_open_source"] and len(group["message_ids"]) > 1)
+        own_messages = {message["message_id"]: message for message in app.state.conversations[own].messages}
+        document = next(own_messages[identifier] for identifier in source_group["message_ids"]
+                        if own_messages[identifier].get("attachment_id"))
+        manifest["media"].update({"document_group": source_group["group_id"],
+                                  "destination": source_group["source_conversation_id"],
+                                  "document_id": document["message_id"],
+                                  "document_attachment": document["attachment_id"],
+                                  "document_filename": app.state.attachments[document["attachment_id"]].filename})
+        (evidence / "expected-photo.png").write_bytes(base64.b64decode(manifest["media"]["photos"][0]["content_b64"]))
     if args.actions:
         source_group = next(group for group in manifest["groups"] if group["kind"] == "chat"
                             and group["can_open_source"] and len(group["message_ids"]) > 1)
@@ -230,7 +265,8 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
     preferences = evidence / "Telegram-like"
     preferences.mkdir(exist_ok=False)
     (preferences / "app_desktop_workflow_test.ini").write_text(
-        "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n",
+        "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic")
+        + "\n" + ("[downloads]\nask_path=true\n" if args.media else ""),
         encoding="utf-8",
     )
     environment = dict(os.environ)
@@ -448,6 +484,34 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
             "requests": forward_attempts, "durable_deliveries": len(delivered), "deleted_source_not_delivered": True,
             "source_originals_unchanged": True, "durable_reload": True,
         }, indent=2) + "\n", encoding="utf-8")
+    if args.media:
+        photos = manifest["media"]["photos"]
+        assert (evidence / "saved-media-photo.png").read_bytes() == base64.b64decode(photos[0]["content_b64"])
+        assert (evidence / "saved-media-document.txt").read_bytes() == b"a"
+        own_messages = app.state.conversations[own].messages
+        deleted = next(message for message in own_messages if message["message_id"] == photos[0]["message_id"])
+        assert deleted.get("deleted"), "Viewer delete did not reach durable Saved data"
+        destination = manifest["media"]["destination"]
+        copies = [message for message in app.state.conversations[destination].messages
+                  if message.get("attachment_id") == photos[0]["attachment_id"]]
+        assert len(copies) == 1 and copies[0]["sender_user_id"] == carol.actor
+        after_originals = {(peer.conversation_id, message["message_id"]):
+                           (message.get("deleted", False), message.get("text", ""))
+                           for peer in app.state.conversations.values() for message in peer.messages}
+        assert all(after_originals[(peer, identifier)] == (deleted, text)
+                   for peer, identifier, deleted, text in originals)
+        reloaded = ServerApplication(**({"state_file": str(evidence / "state.json")} if args.storage == "json"
+                                        else {"db_file": str(evidence / "state.sqlite3")}))
+        assert next(message for message in reloaded.state.conversations[own].messages
+                    if message["message_id"] == photos[0]["message_id"]).get("deleted")
+        assert any(message["message_id"] == copies[0]["message_id"]
+                   for message in reloaded.state.conversations[destination].messages)
+        (evidence / "saved-media-service.json").write_text(json.dumps({
+            "exact_photo_bytes": True, "exact_document_bytes": True, "durable_saved_delete": True,
+            "actual_forwarded_photo": True, "source_originals_unchanged": True,
+            "durable_reload": True, "ordinary_history_window": 50,
+            "boundary": "Real native viewer and attachment service; source scope, not full inline playback acceptance.",
+        }, indent=2) + "\n", encoding="utf-8")
     version = re.search(r"\[qt-version\] compile=([0-9.]+) runtime=([0-9.]+)", result.stdout + result.stderr)
     assert version and version.groups() == (args.expected_qt_version, args.expected_qt_version)
     assert "Actual native Saved groups list/bubbles/paging/back/source/sync isolation/context passed" in result.stdout
@@ -469,6 +533,7 @@ def verify_desktop(args: argparse.Namespace, endpoint: tuple, manifest_file: Pat
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--media", action="store_true")
     parser.add_argument("--actions", action="store_true")
     parser.add_argument("--forward", action="store_true")
     parser.add_argument("--forward-options", action="store_true")
@@ -480,6 +545,7 @@ def main() -> None:
     parser.add_argument("--storage", choices=("json", "sqlite"), default="sqlite")
     parser.add_argument("--evidence-dir", type=Path, required=True)
     args = parser.parse_args()
+    assert not (args.media and (args.actions or args.forward or args.forward_options or args.forward_comments))
     args.forward = args.forward or args.forward_options or args.forward_comments
     assert not (args.forward_comments and args.forward_options), "Run independent forwarding fault scenarios separately"
     assert not (args.actions and args.forward), "Run independent Saved action scenarios separately"
