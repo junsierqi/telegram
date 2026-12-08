@@ -3,6 +3,11 @@
 #include "app_desktop/saved_messages/saved_groups_widgets.h"
 
 #include <QApplication>
+#include <QAbstractButton>
+#include <QAction>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -11,8 +16,14 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QMenu>
+#include <QPointer>
+#include <QPushButton>
 #include <QScrollBar>
+#include <QTimer>
 
+#include <algorithm>
+#include <memory>
 #include <set>
 #include <iostream>
 #include <stdexcept>
@@ -25,13 +36,13 @@ void require(bool condition, const char* message) {
     }
 }
 
-void wait(const std::function<bool()>& ready) {
+void wait(const std::function<bool()>& ready, const char* failure = "Actual Saved group native workflow timed out") {
     QElapsedTimer elapsed;
     elapsed.start();
     while (!ready() && elapsed.elapsed() < 10000) {
         QApplication::processEvents(QEventLoop::AllEvents, 10);
     }
-    require(ready(), "Actual Saved group native workflow timed out");
+    require(ready(), failure);
 }
 
 void click(QListWidget* list, const QString& id) {
@@ -58,6 +69,230 @@ bool capture(QWidget* host, const QString& path) {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
     QApplication::processEvents(QEventLoop::AllEvents, 20);
     return host->grab().save(path);
+}
+
+QPushButton* dialog_button(QDialog* page, const QString& text) {
+    if (page) {
+        for (auto* button : page->findChildren<QPushButton*>()) {
+            if (button->text().remove('&').compare(text, Qt::CaseInsensitive) == 0) {
+                return button;
+            }
+        }
+    }
+    return nullptr;
+}
+
+void verify_saved_actions(const SavedGroupsSmokeActions& actions, const QJsonObject& config,
+                          SavedGroupsPanel* panel, SavedGroupHistoryWidget* history) {
+    const auto group = config["group_id"].toString();
+    QStringList targets;
+    for (const auto& value : config["targets"].toArray()) {
+        targets.push_back(value.toString());
+    }
+    require(targets.size() == 2 && !group.isEmpty(), "Owned Saved action input missing");
+    actions.restore_saved();
+    actions.open_info();
+    wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });
+    click(panel->rows, group);
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
+    while (actions.controller->history().conversation.has_more) {
+        actions.controller->load_older();
+        wait([&] { return !actions.controller->history_loading(); });
+    }
+    auto* bubbles = history->messages();
+    auto* model = bubbles->model();
+    auto* ordinary = actions.host->findChild<BubbleListView*>("chatMessages");
+    require(ordinary && ordinary != bubbles, "Saved subset lost its independent normal timeline");
+    QStringList normal_ids;
+    for (int row = 0; row < ordinary->model()->rowCount(); ++row) {
+        normal_ids.push_back(ordinary->messageIdAtRow(row));
+    }
+    QStringList copied;
+    QString remaining;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        const auto index = model->index(row, 0);
+        const auto id = index.data(BubbleMessageModel::MessageIdRole).toString();
+        if (targets.contains(id)) {
+            require(!normal_ids.contains(id), "Owned Saved target was also loaded by normal timeline");
+            copied.push_back(index.data(BubbleMessageModel::TextRole).toString());
+        } else if (!id.isEmpty()) {
+            remaining = id;
+        }
+    }
+    require(copied.size() == 2 && !remaining.isEmpty(), "Older Saved action targets were not actually loaded");
+    const auto remote_target = config["remote_target"].toString();
+    require(!remote_target.isEmpty() && !normal_ids.contains(remote_target), "Older remote deletion target is not isolated");
+    QModelIndex target_index;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        if (bubbles->messageIdAtRow(row) == targets.front()) {
+            target_index = model->index(row, 0);
+            break;
+        }
+    }
+    require(target_index.isValid(), "Actual older context-menu row missing");
+    bubbles->scrollTo(target_index, QAbstractItemView::PositionAtCenter);
+    wait([&] { return bubbles->viewport()->rect().contains(bubbles->visualRect(target_index).center()); });
+    const auto menu_selected = std::make_shared<bool>(false);
+    QTimer::singleShot(0, actions.host, [menu_selected] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (menu && menu->objectName() == "savedGroupMessageMenu") {
+            for (auto* action : menu->actions()) {
+                if (action->objectName() == "savedGroupSelectAction") {
+                    action->trigger();
+                    *menu_selected = true;
+                    break;
+                }
+            }
+            menu->close();
+        }
+    });
+    QTimer::singleShot(1000, actions.host, [] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            menu->close();
+        }
+    });
+    const auto point = bubbles->visualRect(target_index).center();
+    require(bubbles->indexAt(point).data(BubbleMessageModel::MessageIdRole).toString() == targets.front(),
+            "Older Saved context point no longer targets its actual row");
+    QContextMenuEvent context(QContextMenuEvent::Mouse, point, bubbles->viewport()->mapToGlobal(point));
+    const bool delivered = QApplication::sendEvent(bubbles->viewport(), &context);
+    if (!*menu_selected || bubbles->selectedMessageIds() != QStringList{targets.front()}) {
+        std::cerr << "[saved-actions-context] delivered=" << delivered << " accepted=" << context.isAccepted()
+                  << " selected_action=" << *menu_selected << " selected_count=" << bubbles->selectedMessageIds().size() << '\n';
+    }
+    require(*menu_selected && bubbles->selectedMessageIds() == QStringList{targets.front()},
+            "Saved context-menu Select Message did not select its own row");
+    require(bubbles->selectMessage(targets.back(), true), "Second older Saved target could not be selected");
+    auto* bar = history->findChild<QWidget*>("savedGroupSelectionHeader");
+    auto* remove = bar ? bar->findChild<QAbstractButton*>("selectionDelete") : nullptr;
+    require(bar && remove, "Saved native selection header missing");
+    wait([&] { return bar->isVisible() && remove->isVisible() && remove->isEnabled(); });
+    auto* copy = history->findChild<QAction*>("savedGroupCopy");
+    require(copy, "Saved native Copy action missing");
+    copy->trigger();
+    require(QApplication::clipboard()->text() == copied.join("\n\n"), "Saved Copy used normal timeline or wrong selection");
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-actions-selection.png")),
+            "Saved selection frame failed");
+    const auto confirmation = [&] {
+        for (auto* page : actions.host->findChildren<QDialog*>("deleteMessageModal")) {
+            if (page->isVisible()) {
+                return page;
+            }
+        }
+        return static_cast<QDialog*>(nullptr);
+    };
+    remove->click();
+    QPointer<QDialog> page(confirmation());
+    require(page && dialog_button(page, "Cancel"), "Saved delete Cancel confirmation missing");
+    dialog_button(page, "Cancel")->click();
+    wait([&] { return !page || !page->isVisible(); });
+    require(bubbles->selectedMessageIds().size() == 2, "Cancel changed Saved selection");
+    QFile remote_ready(QDir(actions.evidence).filePath("saved-actions-remote-ready.txt"));
+    require(remote_ready.open(QIODevice::WriteOnly) && remote_ready.write("ready") == 5,
+            "Owned remote deletion marker unavailable");
+    remote_ready.close();
+    wait([&] {
+        const auto& messages = actions.controller->history().conversation.messages;
+        return QFile::exists(QDir(actions.evidence).filePath("saved-actions-remote-receipt.json"))
+            && !actions.controller->history_loading() && std::none_of(messages.begin(), messages.end(), [&](const auto& message) {
+                return QString::fromStdString(message.message_id) == remote_target;
+            });
+    }, "Actual remote deletion push retained an older Saved row");
+    require(bubbles->selectedMessageIds().size() == 2, "Unrelated remote deletion cleared Saved selection");
+    remove->click();
+    page = confirmation();
+    auto* confirm = dialog_button(page, "Delete");
+    require(page && confirm && confirm->isEnabled(), "Saved batch confirmation missing");
+    confirm->click();
+    wait([&] { return page && page->isVisible() && confirm->isEnabled(); });
+    require(bubbles->selectedMessageIds().size() == 2, "Failed durable write cleared Saved selection");
+    require(capture(page, QDir(actions.evidence).filePath("saved-actions-failed-save.png")),
+            "Saved failed-save frame failed");
+    confirm->click();
+    bubbles->clearMessageSelection(false);
+    require(bubbles->selectMessage(remaining), "New Saved selection unavailable while prior deletion awaited reply");
+    wait([&] { return page && page->isVisible() && confirm->isEnabled(); });
+    require(bubbles->selectedMessageIds() == QStringList{remaining}, "Lost reply cleared newer Saved selection");
+    wait([&] {
+        const auto& messages = actions.controller->history().conversation.messages;
+        return !actions.controller->history_loading() && std::none_of(messages.begin(), messages.end(), [&](const auto& message) {
+            return targets.contains(QString::fromStdString(message.message_id));
+        });
+    }, "Committed deletion push left old Saved subset rows visible");
+    const auto forwarded_group = config["forward_group_id"].toString();
+    const auto forwarded_target = config["forward_target"].toString();
+    require(!forwarded_group.isEmpty() && !forwarded_target.isEmpty(), "Owned forwarded-copy fixture missing");
+    actions.controller->select_group(forwarded_group.toStdString());
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading()
+        && actions.controller->selected_group_id() == forwarded_group.toStdString(); });
+    require(bubbles->selectMessage(forwarded_target), "Other Saved group selection unavailable during old reply");
+    confirm->click();
+    require(page && page->isVisible() && bubbles->selectedMessageIds() == QStringList{forwarded_target},
+            "Wrong-group retry accepted old deletion or cleared the new selection");
+    actions.controller->select_group(group.toStdString());
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading()
+        && actions.controller->selected_group_id() == group.toStdString(); });
+    require(bubbles->selectMessage(remaining), "Returning group lost the newer selected message");
+    confirm->click();
+    wait([&] { return !page || !page->isVisible(); });
+    wait([&] {
+        if (actions.controller->history_loading()) {
+            return false;
+        }
+        const auto& messages = actions.controller->history().conversation.messages;
+        return std::none_of(messages.begin(), messages.end(), [&](const auto& message) {
+            return targets.contains(QString::fromStdString(message.message_id));
+        });
+    });
+    require(bubbles->selectedMessageIds() == QStringList{remaining}, "Recovered old deletion cleared newer selection");
+    for (int row = 0; row < ordinary->model()->rowCount(); ++row) {
+        require(!targets.contains(ordinary->messageIdAtRow(row)), "Subset deletion merged older history into normal Store");
+    }
+    require(capture(actions.host, QDir(actions.evidence).filePath("saved-actions-recovered.png")),
+            "Saved recovered frame failed");
+    actions.controller->select_group(forwarded_group.toStdString());
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading()
+        && actions.controller->selected_group_id() == forwarded_group.toStdString(); });
+    bool forwarded_copy = false;
+    for (int row = 0; row < model->rowCount(); ++row) {
+        const auto index = model->index(row, 0);
+        if (index.data(BubbleMessageModel::MessageIdRole).toString() == forwarded_target) {
+            forwarded_copy = !index.data(BubbleMessageModel::ForwardedFromRole).toString().isEmpty();
+        }
+    }
+    require(forwarded_copy && bubbles->selectMessage(forwarded_target), "Actual forwarded Saved copy was not selected");
+    wait([&] { return remove->isVisible() && remove->isEnabled(); });
+    remove->click();
+    page = confirmation();
+    confirm = dialog_button(page, "Delete");
+    require(page && confirm, "Forwarded-copy deletion confirmation missing");
+    confirm->click();
+    wait([&] { return !page || !page->isVisible(); });
+    wait([&] {
+        const auto& messages = actions.controller->history().conversation.messages;
+        return !actions.controller->history_loading() && std::none_of(messages.begin(), messages.end(), [&](const auto& message) {
+            return QString::fromStdString(message.message_id) == forwarded_target;
+        });
+    });
+    actions.controller->select_group(group.toStdString());
+    wait([&] { return actions.controller->history().ok && !actions.controller->history_loading()
+        && actions.controller->selected_group_id() == group.toStdString(); });
+    require(bubbles->selectMessage(remaining), "Remaining own Saved note disappeared after forwarded-copy deletion");
+    wait([&] { return remove->isVisible() && remove->isEnabled(); });
+    remove->click();
+    page = confirmation();
+    confirm = dialog_button(page, "Delete");
+    require(page && confirm, "Saved stale confirmation fixture missing");
+    actions.invalidate_context();
+    confirm->click();
+    require(page && page->isVisible() && confirm->isEnabled(), "Stale Saved confirmation was accepted");
+    page->reject();
+    QFile proof(QDir(actions.evidence).filePath("saved-actions-verification.json"));
+    require(proof.open(QIODevice::WriteOnly), "Saved action proof unavailable");
+    proof.write(QJsonDocument(QJsonObject{{"older_subset_absent_normal_store", true},
+        {"native_copy_cancel_delete", true}, {"newer_selection_preserved", true},
+        {"wrong_group_retry_rejected", true}, {"forwarded_copy_only", true},
+        {"remote_older_delete", true}, {"stale_confirmation_rejected", true}}).toJson());
 }
 } // namespace
 
@@ -224,6 +459,9 @@ void verify_saved_groups(const SavedGroupsSmokeActions& actions) {
     wait([&] { return actions.controller->history().ok && !actions.controller->history_loading(); });
     history->findChild<QPushButton*>("savedGroupOpenSource")->click();
     require(!history->isVisible() && !actions.controller->is_open(), "Source action did not leave grouped route");
+    if (expected["actions"].isObject()) {
+        verify_saved_actions(actions, expected["actions"].toObject(), panel, history);
+    }
     actions.restore_saved();
     actions.open_info();
     wait([&] { return actions.controller->groups().ok && !actions.controller->groups_loading(); });

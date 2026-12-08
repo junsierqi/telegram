@@ -35,6 +35,9 @@ public:
                 const QHash<QString, QString>& names, const DesktopBubblePalette& palette,
                 const QString& source_label);
     [[nodiscard]] BubbleListView* messages() const { return messages_; }
+    [[nodiscard]] const DesktopChatStore& message_store() const { return store_; }
+    void set_selection_header(QWidget* header);
+    void show_selection_header(bool active);
     std::function<void()> back_requested;
     std::function<void()> retry_requested;
     std::function<void()> older_requested;
@@ -43,6 +46,8 @@ public:
 private:
     DesktopChatStore store_;
     BubbleListView* messages_;
+    QWidget* header_ = nullptr;
+    QWidget* selection_header_ = nullptr;
     QLabel* title_;
     QLabel* status_;
     QLabel* explanation_;

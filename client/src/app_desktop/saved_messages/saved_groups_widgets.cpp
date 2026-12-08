@@ -122,6 +122,7 @@ SavedGroupHistoryWidget::SavedGroupHistoryWidget(QWidget* parent) : QWidget(pare
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
     auto* header = new QWidget(this);
+    header_ = header;
     header->setObjectName("savedGroupHeader");
     header->setFixedHeight(54);
     auto* bar = new QHBoxLayout(header);
@@ -202,6 +203,22 @@ SavedGroupHistoryWidget::SavedGroupHistoryWidget(QWidget* parent) : QWidget(pare
 SavedGroupHistoryWidget::~SavedGroupHistoryWidget() {
     rendering_ = true;
     messages_->setStore(nullptr, {});
+}
+
+void SavedGroupHistoryWidget::set_selection_header(QWidget* header) {
+    if (!header || selection_header_) {
+        return;
+    }
+    selection_header_ = header;
+    static_cast<QVBoxLayout*>(layout())->insertWidget(0, header);
+    header->hide();
+}
+
+void SavedGroupHistoryWidget::show_selection_header(bool active) {
+    if (selection_header_) {
+        selection_header_->setVisible(active);
+        header_->setVisible(!active);
+    }
 }
 
 void SavedGroupHistoryWidget::render(const SavedGroupsController& controller, const std::string& actor,

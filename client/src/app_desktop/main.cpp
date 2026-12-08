@@ -8553,6 +8553,7 @@ public:
         // context menu are all painted by BubbleDelegate, so we no longer
         // depend on Qt rich text supporting things it doesn't.
         messages_ = new telegram_like::client::app_desktop::BubbleListView();
+        messages_->setObjectName("chatMessages");
         messages_->setCornerNavigationEnabled(true);
         connect(messages_,&desktop_ui::BubbleListView::composeStashRequested,this,[this] { exchange_compose_stash(); });
         connect(messages_,&desktop_ui::BubbleListView::composeStashMenuRequested,this,[this](const QPoint& point) { show_compose_stash_menu(point); });
@@ -15863,6 +15864,14 @@ private:
             refresh_project_presence();
             refresh_project_peer_profile_sections();
         }
+        if (type == "message_deleted" && saved_groups_ && saved_groups_->is_open()
+                && saved_groups_context() == saved_groups_route_context_ && selected_own_saved_messages()) {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope))
+                                     .object().value("payload").toObject();
+            if (payload.value("conversation_id").toString() == qstr(saved_groups_conversation_)) {
+                saved_groups_->refresh_groups();
+            }
+        }
         if (type == "message_deleted" || type == "conversation_history_updated"
             || type == "saved_messages_history_updated") {
             refresh_open_call_history();
@@ -15929,6 +15938,142 @@ private:
         return result;
     }
 
+    struct MessageDeletionSource {
+        desktop_ui::DesktopConversation conversation;
+        std::function<bool(bool)> valid;
+        std::function<void(bool)> state_changed;
+        std::function<void()> applied;
+    };
+
+    bool saved_group_action_valid(const desktop_ui::SavedGroupsContext& owner, const std::string& group,
+                                  const QStringList& targets, bool selected, bool retry = false) const {
+        if (shutting_down_ || !saved_groups_ || !saved_group_history_ || !saved_groups_->is_open()
+                || saved_groups_context() != owner || saved_groups_route_context_ != owner
+                || saved_groups_->selected_group_id() != group || group.empty()
+                || !selected_own_saved_messages() || targets.isEmpty() || targets.size() > 100) {
+            return false;
+        }
+        if (retry) {
+            return true;
+        }
+        const auto* peer = saved_group_history_->message_store().selected_conversation();
+        if (!saved_groups_->history().ok || !peer || peer->conversation_id != saved_groups_conversation_
+                || (selected && saved_group_history_->messages()->selectedMessageIds() != targets)) {
+            return false;
+        }
+        return std::all_of(targets.begin(), targets.end(), [&](const auto& id) {
+            return !id.isEmpty() && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return qstr(message.message_id) == id && !message.deleted && !message.scheduled;
+            });
+        });
+    }
+
+    void update_saved_group_selection() {
+        if (!saved_group_history_ || !saved_groups_) {
+            return;
+        }
+        auto* bar = dynamic_cast<NativeTimelineSelectionBar*>(
+            saved_group_history_->findChild<QWidget*>("savedGroupSelectionHeader"));
+        if (!bar) {
+            return;
+        }
+        const auto selected = saved_group_history_->messages()->selectedMessageIds();
+        const auto owner = saved_groups_context();
+        const auto group = saved_groups_->selected_group_id();
+        const bool valid = saved_group_action_valid(owner, group, selected, true);
+        bar->setCount(selected.size(), valid, ordinary_delete_inflight_, false, false);
+        saved_group_history_->show_selection_header(!selected.isEmpty() && saved_groups_->is_open());
+    }
+
+    void copy_saved_group_messages(const QStringList& targets, bool selected) {
+        if (!saved_group_action_valid(saved_groups_context(), saved_groups_->selected_group_id(), targets, selected)) {
+            return;
+        }
+        QStringList text;
+        const auto* peer = saved_group_history_->message_store().selected_conversation();
+        for (const auto& message : peer->messages) {
+            if (targets.contains(qstr(message.message_id))) {
+                text.push_back(qstr(message.text.empty() ? message.filename : message.text));
+            }
+        }
+        QApplication::clipboard()->setText(text.join("\n\n"));
+    }
+
+    void delete_saved_group_messages(QStringList targets, bool selected) {
+        targets.removeDuplicates();
+        const auto owner = saved_groups_context();
+        const auto group = saved_groups_->selected_group_id();
+        if (!saved_group_action_valid(owner, group, targets, selected)) {
+            return;
+        }
+        auto source = std::make_shared<MessageDeletionSource>();
+        source->conversation = *saved_group_history_->message_store().selected_conversation();
+        const QPointer guard(this);
+        const QPointer history(saved_group_history_);
+        source->valid = [guard, history, owner, group, targets, selected](bool retry) {
+            return guard && history && guard->saved_group_action_valid(owner, group, targets, selected, retry);
+        };
+        source->state_changed = [guard, owner, group, targets](bool reconcile) {
+            if (guard) {
+                guard->update_saved_group_selection();
+                // The initiating session may receive no push after a committed reply is lost.
+                if (reconcile && guard->saved_group_action_valid(owner, group, targets, false, true)) {
+                    guard->saved_groups_->refresh_groups();
+                }
+            }
+        };
+        source->applied = [guard, history, owner, group, targets] {
+            if (!guard || !history || !guard->saved_group_action_valid(owner, group, targets, false, true)) {
+                return;
+            }
+            if (history->messages()->selectedMessageIds() == targets) {
+                history->messages()->clearMessageSelection();
+            }
+            guard->saved_groups_->refresh_groups();
+        };
+        const auto conversation = source->conversation.conversation_id;
+        delete_messages_action(std::move(targets), selected, conversation, std::move(source));
+    }
+
+    void show_saved_group_message_menu(const QString& message, const QPoint& point) {
+        const auto owner = saved_groups_context();
+        const auto group = saved_groups_->selected_group_id();
+        if (!saved_group_action_valid(owner, group, {message}, false)) {
+            return;
+        }
+        const auto selected = saved_group_history_->messages()->selectedMessageIds();
+        const bool selection = selected.contains(message);
+        const auto targets = selection ? selected : QStringList{message};
+        const auto valid = [this, owner, group, targets, selection] {
+            return saved_group_action_valid(owner, group, targets, selection);
+        };
+        NativeMessageMenu menu(this);
+        menu.setObjectName("savedGroupMessageMenu");
+        configure_telegram_menu(&menu);
+        auto* copy = add_peer_menu_action(&menu, selection ? "Copy Selected" : "Copy Text", "copy", [this, valid, targets, selection] {
+            if (valid()) {
+                copy_saved_group_messages(targets, selection);
+            }
+        });
+        copy->setObjectName("savedGroupCopyAction");
+        auto* remove = add_peer_menu_action(&menu, selection ? "Delete Selected" : "Delete", "delete", [this, valid, targets, selection] {
+            if (valid()) {
+                delete_saved_group_messages(targets, selection);
+            }
+        });
+        remove->setObjectName("savedGroupDeleteAction");
+        remove->setEnabled(!ordinary_delete_inflight_);
+        if (!selection) {
+            auto* select = add_peer_menu_action(&menu, "Select Message", "select", [this, valid, message] {
+                if (valid()) {
+                    saved_group_history_->messages()->selectMessage(message);
+                }
+            });
+            select->setObjectName("savedGroupSelectAction");
+        }
+        menu.exec(point);
+    }
+
     void create_saved_group_views() {
         auto* rows = new NativeConversationList();
         rows->setItemDelegate(new ChatListDelegate(rows));
@@ -15936,6 +16081,27 @@ private:
         details_stack_->addWidget(saved_groups_panel_);
         saved_group_history_ = new desktop_ui::SavedGroupHistoryWidget();
         chat_pages_->addWidget(saved_group_history_);
+        auto* selection = new NativeTimelineSelectionBar(saved_group_history_);
+        selection->setObjectName("savedGroupSelectionHeader");
+        saved_group_history_->set_selection_header(selection);
+        connect(selection->cancel, &QAbstractButton::clicked, saved_group_history_, [this] {
+            saved_group_history_->messages()->clearMessageSelection();
+        });
+        connect(selection->remove, &QAbstractButton::clicked, saved_group_history_, [this] {
+            delete_saved_group_messages(saved_group_history_->messages()->selectedMessageIds(), true);
+        });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::messageSelectionChanged,
+                saved_group_history_, [this] { update_saved_group_selection(); });
+        connect(saved_group_history_->messages(), &desktop_ui::BubbleListView::messageContextMenuRequested,
+                saved_group_history_, [this](const QString& id, const QPoint& point) { show_saved_group_message_menu(id, point); });
+        auto* copy = new QAction(saved_group_history_);
+        copy->setObjectName("savedGroupCopy");
+        copy->setShortcut(QKeySequence::Copy);
+        copy->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        saved_group_history_->addAction(copy);
+        connect(copy, &QAction::triggered, saved_group_history_, [this] {
+            copy_saved_group_messages(saved_group_history_->messages()->selectedMessageIds(), true);
+        });
         saved_groups_ = new desktop_ui::SavedGroupsController(this,
             [this] { return saved_groups_context(); }, [this] { render_saved_group_views(); });
         saved_groups_panel_->close_requested = [this] { set_details_panel_visible(false); };
@@ -60064,13 +60230,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         delete_messages_action({target});
     }
 
-    void delete_messages_action(QStringList targets, bool selected = false, const std::string& sourcePeer = {}) {
+    void delete_messages_action(QStringList targets, bool selected = false, const std::string& sourcePeer = {},
+                                std::shared_ptr<MessageDeletionSource> source_context = {}) {
         targets.removeDuplicates();
         const auto origin = store_.selected_conversation_id();
         const auto source = sourcePeer.empty() ? origin : sourcePeer;
         std::optional<desktop_ui::DesktopConversation> independentPeer;
         const auto* peer = store_.selected_conversation();
-        if (source != origin) {
+        if (source_context) {
+            if (!source_context->valid || !source_context->valid(false)
+                    || source_context->conversation.conversation_id != source) {
+                return;
+            }
+            peer = &source_context->conversation;
+        } else if (source != origin) {
             const auto peers = store_.conversations();
             const auto found = std::find_if(peers.begin(), peers.end(),
                                             [&](const auto& item) { return item.conversation_id == source; });
@@ -60134,11 +60307,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto scope = store_.account_scope();
         const bool batch = owner->capabilities().message_batch_delete;
         const bool force_own_only = localOnly || (!self && (peer->peer_kind == "bot" || peer->peer_kind == "service"));
-        const auto valid = [this, owner, generation, user, scope, conversation, origin, targets, selected](bool retry) {
+        const auto valid = [this, owner, generation, user, scope, conversation, origin, targets, selected, source_context](bool retry) {
             if (client_ != owner || session_generation_ != generation || store_.current_user_id() != user ||
                 store_.account_scope() != scope || store_.selected_conversation_id() != origin ||
-                scheduled_history_active() || (!retry && selected && messages_->selectedMessageIds() != targets)) {
+                scheduled_history_active() || (!source_context && !retry && selected && messages_->selectedMessageIds() != targets)) {
                 return false;
+            }
+            if (source_context) {
+                return source_context->valid(retry);
             }
             const auto peers = store_.conversations();
             const auto current = std::find_if(peers.begin(), peers.end(),
@@ -60192,7 +60368,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto batch_attempted = std::make_shared<bool>(false);
         dialog->setConfirmationHandler([this, page, revoke, remember, slide, key, localOnly, batch, force_own_only,
                                         valid, batch_attempted, owner, generation, user, scope, conversation, origin,
-                                        targets] {
+                                        targets, source_context] {
             if (!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled() ||
                 ordinary_delete_inflight_) {
                 return;
@@ -60213,10 +60389,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             ordinary_delete_inflight_ = true;
             set_message_action_enabled(false);
             update_message_selection_bar();
+            if (source_context && source_context->state_changed) {
+                source_context->state_changed(false);
+            }
             *batch_attempted = batch;
             const bool for_everyone = !force_own_only && (!revoke || revoke->isChecked());
             std::thread([this, guard = QPointer<DesktopWindow>(this), page, owner, generation, user, scope,
-                         conversation, origin, targets, batch, for_everyone] {
+                         conversation, origin, targets, batch, for_everyone, source_context] {
                 std::vector<std::pair<QString, backend::AckResult>> results;
                 if (batch) {
                     std::vector<std::string> identifiers;
@@ -60235,7 +60414,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 QMetaObject::invokeMethod(
                     qApp,
-                    [this, guard, page, owner, generation, user, scope, conversation, origin, targets,
+                    [this, guard, page, owner, generation, user, scope, conversation, origin, targets, source_context,
                      results = std::move(results)] {
                         if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation ||
                             store_.current_user_id() != user || store_.account_scope() != scope) {
@@ -60258,6 +60437,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }
                         if (failures < int(targets.size())) {
                             save_cache();
+                        }
+                        if (source_context && source_context->state_changed) {
+                            source_context->state_changed(failures > 0);
+                        }
+                        if (failures == 0 && source_context && source_context->applied) {
+                            source_context->applied();
                         }
                         render_store();
                         if (!current || !page) {
