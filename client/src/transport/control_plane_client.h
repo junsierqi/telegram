@@ -146,6 +146,7 @@ public:
                                                 const std::string& display_name, const std::string& device_id,
                                                 const std::string& code) override;
     [[nodiscard]] ProfileResult profile_get();
+    [[nodiscard]] backend::UserAvatarResult user_avatar(const std::string& user_id) override;
     [[nodiscard]] ProfileResult profile_update(const std::string& display_name);
     [[nodiscard]] ProfileResult profile_bio_update(const std::string& bio) override;
     [[nodiscard]] backend::ProfileUsernameCheckResult profile_username_check(const std::string& username) override;

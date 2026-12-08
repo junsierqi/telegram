@@ -2551,6 +2551,56 @@ ProfileResult ControlPlaneClient::profile_get() {
     return parse_profile_response(*response);
 }
 
+backend::UserAvatarResult ControlPlaneClient::user_avatar(const std::string& target_user_id) {
+    backend::UserAvatarResult result;
+    // The service bounds Unicode characters; continuation bytes do not add characters.
+    const auto characters = std::count_if(target_user_id.begin(), target_user_id.end(), [](unsigned char byte) {
+        return (byte & 0xc0) != 0x80;
+    });
+    if (target_user_id.empty() || target_user_id.size() > 512 || characters > 128) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto expected_user = user_id();
+    const auto expected_session = session_id();
+    const auto response = send_and_wait("user_avatar_get_request", "{\"user_id\":" + quote(target_user_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_user.empty() || expected_session.empty()
+            || user_id() != expected_user || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "session_id") != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_user) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* value = find_member(envelope, "payload");
+    const auto* fields = value ? value->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        fill_ack_error(result, *fields);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto* user = fields ? find_member(*fields, "user_id") : nullptr;
+    const auto* photo = fields ? find_member(*fields, "avatar_attachment_id") : nullptr;
+    if (string_or_empty(envelope, "type") != "user_avatar_response"
+            || !user || !user->is_string() || *user->as_string() != target_user_id
+            || !photo || !photo->is_string()) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.user_id = *user->as_string();
+    result.avatar_attachment_id = *photo->as_string();
+    result.ok = true;
+    return result;
+}
+
 ProfileResult ControlPlaneClient::profile_update(const std::string& display_name) {
     auto response = send_and_wait("profile_update_request", "{\"display_name\":" + quote(display_name) + "}");
     if (!response) {

@@ -117,6 +117,12 @@ public:
         return result;
     }
     virtual ProfileResult profile_get() = 0;
+    virtual UserAvatarResult user_avatar(const std::string&) {
+        UserAvatarResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "User avatars are unavailable.";
+        return result;
+    }
     virtual ProfileResult profile_update(const std::string& display_name) = 0;
     virtual ProfileResult profile_bio_update(const std::string&) {
         ProfileResult result;

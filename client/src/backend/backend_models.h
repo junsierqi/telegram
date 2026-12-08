@@ -635,6 +635,11 @@ struct AckResult {
     std::optional<ConversationPreferencesState> preferences_state;
 };
 
+struct UserAvatarResult : AckResult {
+    std::string user_id;
+    std::string avatar_attachment_id;
+};
+
 struct MessageMediaReadTarget {
     std::string conversation_id;
     std::string message_id;

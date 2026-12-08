@@ -181,3 +181,6 @@ target_link_libraries(conversation_calls_test PRIVATE client_core)
 
 add_executable(message_media_read_test "${core_sources}/transport/message_media_read_test.cpp")
 target_link_libraries(message_media_read_test PRIVATE client_core)
+
+add_executable(user_avatar_test "${core_sources}/transport/user_avatar_test.cpp")
+target_link_libraries(user_avatar_test PRIVATE client_core)
