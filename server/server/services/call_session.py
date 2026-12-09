@@ -204,6 +204,8 @@ class CallSessionService:
                 or not self._active(record)):
             raise ServiceError(ErrorCode.CALL_NOT_RINGING)
         accepted_session_id = self._require_session(actor_user_id, device_id, session_id)
+        if self._state.sessions[accepted_session_id].calls_disabled:
+            raise ServiceError(ErrorCode.CALL_PARTICIPANT_DENIED)
         accepted_key = record.relay_key_b64 or generate_key_b64()
         accepted_at_ms = max(record.started_at_ms, self._now_ms())
         record.state = _ACCEPTED
@@ -245,6 +247,8 @@ class CallSessionService:
 
     def pending(self, actor_user_id: str, device_id: str, *, session_id: str) -> PendingCallsPayload:
         self._require_exact_session(actor_user_id, device_id, session_id)
+        if self._state.sessions[session_id].calls_disabled:
+            return PendingCallsPayload([], False)
         records = []
         ids = self._pending_by_user.get(actor_user_id, set())
         for call_id in list(ids):

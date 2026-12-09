@@ -487,6 +487,9 @@ class MessageType(StrEnum):
     DEVICE_LIST_REQUEST = "device_list_request"
     DEVICE_LIST_RESPONSE = "device_list_response"
     DEVICE_REVOKE_REQUEST = "device_revoke_request"
+    SESSION_CALL_SETTINGS_GET_REQUEST = "session_call_settings_get_request"
+    SESSION_CALL_SETTINGS_UPDATE_REQUEST = "session_call_settings_update_request"
+    SESSION_CALL_SETTINGS = "session_call_settings"
     SESSION_ENDED = "session_ended"
     DEVICE_TRUST_UPDATE_REQUEST = "device_trust_update_request"
     CONTACT_ADD = "contact_add"
@@ -1229,6 +1232,11 @@ class DeviceListResponsePayload:
 @dataclass(slots=True)
 class DeviceRevokeRequestPayload:
     device_id: str
+
+
+@dataclass(slots=True)
+class SessionCallSettingsPayload:
+    calls_disabled: bool
 
 
 @dataclass(slots=True)
@@ -3476,7 +3484,13 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
                 if payload.get("conversation_ids") is not None else None
             ),
         )
-    if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST):
+    if message_type == MessageType.SESSION_CALL_SETTINGS_UPDATE_REQUEST:
+        if (not isinstance(payload, dict) or set(payload) != {"calls_disabled"}
+                or type(payload["calls_disabled"]) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return SessionCallSettingsPayload(calls_disabled=payload["calls_disabled"])
+    if message_type in (MessageType.SESSION_END_REQUEST, MessageType.SESSION_INFO_REQUEST,
+                        MessageType.SESSION_CALL_SETTINGS_GET_REQUEST):
         if not isinstance(payload, dict) or payload:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return EmptyPayload()

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-POSTGRES_SCHEMA_VERSION = 38
+POSTGRES_SCHEMA_VERSION = 39
 
 
 class PostgresStateRepository:
@@ -88,7 +88,8 @@ class PostgresStateRepository:
                       session_id TEXT PRIMARY KEY,
                       user_id TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
                       device_id TEXT NOT NULL REFERENCES devices(device_id) ON DELETE CASCADE,
-                      last_seen_at DOUBLE PRECISION NOT NULL
+                      last_seen_at DOUBLE PRECISION NOT NULL,
+                      calls_disabled BOOLEAN NOT NULL DEFAULT FALSE
                     )
                     """
                 )
@@ -336,6 +337,7 @@ class PostgresStateRepository:
                       PRIMARY KEY (user_id, request_id)
                     )"""
                 )
+                cur.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS calls_disabled BOOLEAN NOT NULL DEFAULT FALSE")
                 cur.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations")
                 if cur.fetchone()[0] < 27:
                     cur.execute("ALTER TABLE attachments ALTER COLUMN uploader_user_id DROP NOT NULL")
@@ -347,7 +349,7 @@ class PostgresStateRepository:
                     """,
                     (
                         POSTGRES_SCHEMA_VERSION,
-                        "persist Story publication order and private read boundaries",
+                        "persist current authorization incoming-call eligibility",
                     ),
                 )
 
@@ -399,12 +401,13 @@ class PostgresStateRepository:
             with conn.cursor() as cur:
                 cur.execute(
                     """
-                    INSERT INTO sessions (session_id, user_id, device_id, last_seen_at)
-                    VALUES (%(session_id)s, %(user_id)s, %(device_id)s, %(last_seen_at)s)
+                    INSERT INTO sessions (session_id, user_id, device_id, last_seen_at, calls_disabled)
+                    VALUES (%(session_id)s, %(user_id)s, %(device_id)s, %(last_seen_at)s, %(calls_disabled)s)
                     ON CONFLICT (session_id) DO UPDATE SET
-                        last_seen_at = EXCLUDED.last_seen_at
+                        last_seen_at = EXCLUDED.last_seen_at,
+                        calls_disabled = EXCLUDED.calls_disabled
                     """,
-                    record,
+                    {**record, "calls_disabled": record.get("calls_disabled", False)},
                 )
 
     def delete_session(self, session_id: str) -> None:
@@ -608,8 +611,8 @@ class PostgresStateRepository:
                 )
                 cur.executemany(
                     """
-                    INSERT INTO sessions (session_id, user_id, device_id, last_seen_at)
-                    VALUES (%s, %s, %s, %s)
+                    INSERT INTO sessions (session_id, user_id, device_id, last_seen_at, calls_disabled)
+                    VALUES (%s, %s, %s, %s, %s)
                     """,
                     [
                         (
@@ -617,6 +620,7 @@ class PostgresStateRepository:
                             s["user_id"],
                             s["device_id"],
                             float(s.get("last_seen_at", 0.0)),
+                            s.get("calls_disabled", False),
                         )
                         for s in payload.get("sessions", [])
                     ],
@@ -822,13 +826,14 @@ class PostgresStateRepository:
                     }
                     for row in cur.fetchall()
                 ]
-                cur.execute("SELECT session_id, user_id, device_id, last_seen_at FROM sessions")
+                cur.execute("SELECT session_id, user_id, device_id, last_seen_at, calls_disabled FROM sessions")
                 sessions = [
                     {
                         "session_id": row[0],
                         "user_id": row[1],
                         "device_id": row[2],
                         "last_seen_at": float(row[3]),
+                        "calls_disabled": row[4],
                     }
                     for row in cur.fetchall()
                 ]

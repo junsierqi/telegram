@@ -103,6 +103,11 @@ class SessionRecord:
     user_id: str
     device_id: str
     last_seen_at: float = 0.0
+    calls_disabled: bool = False
+
+    def __post_init__(self) -> None:
+        if type(self.calls_disabled) is not bool:
+            raise ValueError("Session calls_disabled must be a boolean")
 
 
 @dataclass(slots=True)
@@ -716,6 +721,7 @@ class InMemoryState:
                     user_id=entry["user_id"],
                     device_id=entry["device_id"],
                     last_seen_at=float(entry.get("last_seen_at", 0.0)),
+                    calls_disabled=entry.get("calls_disabled", False),
                 )
                 for entry in sessions
             }
@@ -885,7 +891,8 @@ class InMemoryState:
               session_id TEXT PRIMARY KEY,
               user_id TEXT NOT NULL,
               device_id TEXT NOT NULL,
-              last_seen_at REAL NOT NULL
+              last_seen_at REAL NOT NULL,
+              calls_disabled INTEGER NOT NULL DEFAULT 0 CHECK (calls_disabled IN (0, 1))
             );
             CREATE TABLE IF NOT EXISTS conversations (
               conversation_id TEXT PRIMARY KEY,
@@ -1019,6 +1026,9 @@ class InMemoryState:
                      "ON conversations(channel_username) WHERE channel_username <> ''")
         if "avatar_attachment_id" not in columns:
             conn.execute("ALTER TABLE conversations ADD COLUMN avatar_attachment_id TEXT NOT NULL DEFAULT ''")
+        if not any(row[1] == "calls_disabled" for row in conn.execute("PRAGMA table_info(sessions)")):
+            conn.execute("ALTER TABLE sessions ADD COLUMN calls_disabled INTEGER NOT NULL DEFAULT 0 "
+                         "CHECK (calls_disabled IN (0, 1))")
         rs_columns = {
             row[1]
             for row in conn.execute("PRAGMA table_info(remote_sessions)").fetchall()
@@ -1208,8 +1218,10 @@ class InMemoryState:
             )
             replace_snapshot_rows(
                 conn,
-                "INSERT INTO sessions (session_id, user_id, device_id, last_seen_at) VALUES (?, ?, ?, ?)",
-                [(s.session_id, s.user_id, s.device_id, s.last_seen_at) for s in self.sessions.values()],
+                "INSERT INTO sessions (session_id, user_id, device_id, last_seen_at, calls_disabled) "
+                "VALUES (?, ?, ?, ?, ?)",
+                [(s.session_id, s.user_id, s.device_id, s.last_seen_at, s.calls_disabled)
+                 for s in self.sessions.values()],
             )
             replace_snapshot_rows(
                 conn,
@@ -1373,9 +1385,10 @@ class InMemoryState:
                         "user_id": row[1],
                         "device_id": row[2],
                         "last_seen_at": row[3],
+                        "calls_disabled": bool(row[4]),
                     }
                     for row in conn.execute(
-                        "SELECT session_id, user_id, device_id, last_seen_at FROM sessions"
+                        "SELECT session_id, user_id, device_id, last_seen_at, calls_disabled FROM sessions"
                     ).fetchall()
                 ],
                 "conversations": [

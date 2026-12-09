@@ -36,6 +36,7 @@ from .protocol import (
     CallHistoryListRequestPayload,
     CallInviteRequestPayload,
     CallStatePayload,
+    SessionCallSettingsPayload,
     ConferenceRequestPayload,
     ConversationCallRequestPayload,
     ConversationCallsRequestPayload,
@@ -255,6 +256,7 @@ from .services.presence import DEFAULT_TTL_SECONDS, PresenceService
 from .services.push_dispatch import PushDispatchWorker
 from .services.push_tokens import PushTokenService
 from .services.call_session import CallSessionService
+from .services.session_call_settings import SessionCallSettingsService
 from .services.conference import ConferenceService
 from .services.conversation_calls import ConversationCallsService, changes_conversation_calls
 from .services.remote_session import RemoteSessionService
@@ -350,6 +352,7 @@ class ServerApplication:
         )
         self.presence_service.set_transition_handler(self._fanout_presence_transition)
         self.remote_session_service = RemoteSessionService(self.state)
+        self.session_call_settings_service = SessionCallSettingsService(self.state)
         self.call_session_service = CallSessionService(
             self.state, clock=self.clock, default_relay=call_relay_endpoint,
             membership_clock=call_membership_clock, history_messages=self.chat_service,
@@ -472,6 +475,7 @@ class ServerApplication:
         ending_token = self._session_endings.set(session_endings)
         try:
             with self._access_state(exclusive=message_type in (
+                MessageType.SESSION_CALL_SETTINGS_UPDATE_REQUEST.value,
                 MessageType.ACCOUNT_DELETE_REQUEST.value, MessageType.DEVICE_REVOKE_REQUEST.value,
                 MessageType.DEVICE_TRUST_UPDATE_REQUEST.value, MessageType.EMAIL_PASSWORD_RESET_REQUEST.value,
                 MessageType.INVITE_LINK_REDEEM_REQUEST.value, MessageType.JOIN_REQUEST_RESOLVE_REQUEST.value,
@@ -3209,6 +3213,26 @@ class ServerApplication:
                     correlation_id=correlation_id, session_id=session_id, actor_user_id=session.user_id, message=exc,
                 )
 
+        if message_type in (MessageType.SESSION_CALL_SETTINGS_GET_REQUEST,
+                            MessageType.SESSION_CALL_SETTINGS_UPDATE_REQUEST):
+            try:
+                if message_type == MessageType.SESSION_CALL_SETTINGS_UPDATE_REQUEST:
+                    assert isinstance(payload, SessionCallSettingsPayload)
+                    settings = self.session_call_settings_service.update(
+                        session_id, session.user_id, payload.calls_disabled,
+                    )
+                else:
+                    settings = self.session_call_settings_service.get(session_id, session.user_id)
+                return make_response(
+                    MessageType.SESSION_CALL_SETTINGS, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=settings,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
+
         if message_type == MessageType.SESSION_INFO_REQUEST:
             try:
                 identity = self.auth_service.session_info(session_id)
@@ -5117,6 +5141,10 @@ class ServerApplication:
                 if session.session_id == origin_session_id:
                     continue
                 if device and session.device_id != device:
+                    continue
+                if (message_type == MessageType.CALL_STATE and isinstance(user_payload, CallStatePayload)
+                        and user_payload.state == "ringing" and user_id == user_payload.callee_user_id
+                        and session.calls_disabled):
                     continue
                 if session.session_id in seen_sessions:
                     continue
