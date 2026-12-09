@@ -2,6 +2,7 @@
 
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/bubble_list_view.h"
+#include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_local_passcode.h"
 
 #include <QAction>
@@ -23,6 +24,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
+#include <QLabel>
 #include <QKeyEvent>
 #include <QPushButton>
 #include <QPointer>
@@ -33,6 +35,7 @@
 #include <QWidget>
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace telegram_like::client::app_desktop {
@@ -159,6 +162,90 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         settle.start();
         wait_for([&] { return settle.elapsed() >= 350; }, 600);
         require(actions.host->grab().save(folder.filePath(name + ".png")), "Runtime screenshot failed");
+    };
+    // Fixture-only numeric boundaries; account values below always come from the
+    // actual service and retained canonical sessions, never these test inputs.
+    for (const auto& [count, text] : std::vector<std::pair<quint64, QString>>{
+            {0, "0"}, {9999, "9999"}, {10000, "10K"}, {10999, "10.9K"},
+            {999999, "999.9K"}, {1000000, "1M"}, {1234567, "1.2M"},
+            {1000000000, "1B"}, {std::numeric_limits<quint64>::max(), "18446744073.7B"}}) {
+        require(desktop_assets::short_unread_count(count) == text, "Source short unread count boundary changed");
+    }
+    QPointer<QWidget> badge_drawer;
+    bool name_elision_checked = false;
+    const auto verify_drawer_badges = [&](quint64 expected_other, bool muted, const QString& frame) {
+        if (!badge_drawer) {
+            badge_drawer = actions.open_drawer();
+        }
+        require(badge_drawer && badge_drawer->isVisible(), "Actual unread account drawer disappeared");
+        auto* toggle = badge_drawer->findChild<QPushButton*>("drawerAccountSwitchRow");
+        auto* accounts = badge_drawer->findChild<QWidget*>("drawerAccountSwitcher");
+        auto* name = badge_drawer->findChild<QLabel*>("drawerName");
+        auto* status = badge_drawer->findChild<QLabel*>("drawerStatus");
+        require(toggle && accounts && name && status, "Actual unread drawer header controls missing");
+        if (accounts->isVisible()) {
+            toggle->click();
+        }
+        require(wait_for([&] {
+            return toggle->property("nativeUnreadCount").toULongLong() == expected_other
+                && toggle->property("nativeUnreadMuted").toBool() == (expected_other && muted)
+                && toggle->property("nativeUnreadVisible").toBool() == (expected_other && !muted);
+        }), "Collapsed drawer did not reflect real other-account unread and mute state");
+        const auto skip = toggle->property("nativeUnreadRightSkip").toInt();
+        require(skip >= 42 && (expected_other && !muted ? skip > 54 : skip == 42)
+            && name->geometry().right() < toggle->width() - skip
+            && status->geometry().right() < toggle->width() - skip,
+            "Account header name/status overlap the source unread badge reserve");
+        require(!badge_drawer->isWindow() && badge_drawer->window() == actions.host->window(),
+            "Unread drawer unexpectedly created a top-level popup");
+        if (!name_elision_checked) {
+            // Fixture-only long-name presentation, restored before any frame.
+            // Counts, rules and owning sessions still use the real service.
+            const auto original = name->property("drawerFullName").toString();
+            const QString long_name(80, QLatin1Char('W'));
+            name->setText(long_name);
+            actions.refresh_unread();
+            require(name->text().contains(QChar(0x2026)) && name->accessibleName() == long_name
+                && name->toolTip() == long_name,
+                "Elided account name lost its full accessible name or tooltip");
+            name->setText(original);
+            actions.refresh_unread();
+            require(name->accessibleName() == original, "Restored account name kept stale accessibility text");
+            name_elision_checked = true;
+        }
+        capture(frame + "-collapsed");
+        toggle->click();
+        require(accounts->isVisible() && !toggle->property("nativeUnreadVisible").toBool()
+            && toggle->property("nativeUnreadRightSkip").toInt() == 42,
+            "Expanded account switcher retained its collapsed unread badge");
+        const auto alice = actions.runtime("u_alice");
+        require(alice && actions.user() == "u_bob", "Unread drawer probe lost its actual account owners");
+        QPushButton* other = nullptr;
+        for (auto* row : badge_drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+            if (row->property("savedAccountKey").toString() == QString::fromStdString(alice->session()->key())) {
+                require(!other, "The same retained account has duplicate unread drawer rows");
+                other = row;
+            }
+        }
+        require(other && other->property("nativeUnreadCount").toULongLong() == expected_other
+            && other->property("nativeUnreadMuted").toBool() == (expected_other && muted)
+            && other->property("nativeUnreadVisible").toBool() == (expected_other > 0),
+            "Expanded account row did not retain its own authoritative unread/muted state");
+        auto* add = badge_drawer->findChild<QPushButton*>("drawerAddAccountButton");
+        require(add && !add->property("nativeUnreadVisible").toBool(), "Add Account received another owner's unread");
+        auto* current = badge_drawer->findChild<QPushButton*>("drawerAccountCurrent");
+        require(current && !current->property("nativeUnreadVisible").toBool()
+            && current->property("nativeUnreadCount").toULongLong() == 0,
+            "The active account row must not show an unread badge");
+        capture(frame + "-expanded");
+    };
+    const auto close_badge_drawer = [&] {
+        if (badge_drawer) {
+            badge_drawer->parentWidget()->close();
+            require(wait_for([&] { return !badge_drawer || !badge_drawer->isVisible(); }),
+                "Actual unread drawer did not close");
+            badge_drawer.clear();
+        }
     };
     if (config["phase"].toString() == "restart") {
         std::unique_ptr<AdoptionDisconnectFixture> disconnect_fixture;
@@ -414,6 +501,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         }), "Actual desktop command did not establish the service-backed Bob badge baseline");
     }
     const auto badge_before = actions.unread_count();
+    if (scenario == "badge" || scenario == "badge-policy") {
+        verify_drawer_badges(unread, scenario == "badge-policy", "runtime-drawer-before-push");
+    }
     actions.set_text("Runtime native Bob message");
     actions.send();
     require(wait_for([&] {
@@ -437,11 +527,13 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         }), "Inactive account category policy did not classify the actual Root badge as muted");
         const auto total = actions.unread_count();
         require(total > 0 && actions.user() == "u_bob", "Badge policy has no real inactive unread baseline");
+        verify_drawer_badges(total, true, "runtime-drawer-muted-push");
         QSettings prefs;
         const auto include_key = "notifications/Include muted chats in unread count";
         prefs.setValue(include_key, false);
         actions.refresh_unread();
         require(actions.unread_count() == 0, "Category-muted inactive unread survived badge exclusion");
+        verify_drawer_badges(0, false, "runtime-drawer-muted-excluded");
         prefs.setValue(include_key, true);
         actions.refresh_unread();
         const auto controller = backend::make_backend("project");
@@ -472,6 +564,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         change(request);
         require(actions.unread_count() == total && !actions.unread_muted(),
                 "An explicit unmute did not override the muted account category in Root badge");
+        verify_drawer_badges(total, false, "runtime-drawer-rules-unmuted");
         prefs.setValue(include_key, false);
         actions.refresh_unread();
         require(actions.unread_count() == total, "Explicitly unmuted inactive unread was excluded");
@@ -482,17 +575,21 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         request.category_muted_until_ms = QDateTime::currentMSecsSinceEpoch() + 2500;
         change(request);
         require(actions.unread_muted(), "A timed category mute did not classify the inactive badge");
+        verify_drawer_badges(total, true, "runtime-drawer-timed-mute");
         require(!alice->session()->settle_notification_rules(alice->session()->store().account_scope(), stale),
                 "An old captured GET overwrote a newer accepted private push");
         require(wait_for([&] {
             actions.refresh_unread();
             return !actions.unread_muted() && actions.unread_count() == total;
         }, 6000), "Timed category mute did not expire locally without another rules fetch");
+        verify_drawer_badges(total, false, "runtime-drawer-expired-mute");
         request = {};
         request.category = "private";
         request.enabled = false;
         change(request);
         require(actions.unread_muted(), "Restored durable category mute did not reach Root badge");
+        verify_drawer_badges(total, true, "runtime-drawer-restored-mute");
+        close_badge_drawer();
         require(controller->end_current_session().ok, "Owned policy controller credential cleanup failed");
         controller->disconnect();
         capture("runtime-after-badge-policy");
@@ -1459,6 +1556,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         capture("runtime-after-" + scenario);
     }
     if (scenario == "remote-read") {
+        verify_drawer_badges(unread + 1, false, "runtime-drawer-before-remote-read");
         mark("runtime-other-read-arm");
         require(wait_for([&] {
             const auto* current = conversation(alice->session()->store(), "conv_alice_bob");
@@ -1467,6 +1565,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         }), "Other-device authoritative read did not clear the actual inactive account badge");
         require(actions.user() == "u_bob" && actions.client() == bob_provider,
                 "Other-device read changed the visible account or its provider");
+        verify_drawer_badges(0, false, "runtime-drawer-after-remote-read");
+        close_badge_drawer();
         capture("runtime-after-remote-read");
     } else if (scenario == "read-race") {
         click_saved_account(actions, QString::fromStdString(alice->session()->key()));
@@ -1512,15 +1612,18 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(actions.unread_count() == badge_before + 2
                     && actions.host->windowTitle().endsWith(QString("(%1)").arg(badge_before + 2)),
                 "Account badge/title lost a real unread message or counted the active model twice");
+        verify_drawer_badges(unread + 2, false, "runtime-drawer-second-push");
         QSettings prefs;
         prefs.setValue("notifications/Count unread messages", false);
         actions.refresh_unread();
         require(actions.unread_count() == 1 && actions.host->windowTitle().endsWith("(1)"),
                 "Unread-chat preference counted messages instead of distinct chats");
+        verify_drawer_badges(1, false, "runtime-drawer-chat-count");
         prefs.setValue("notifications/Count unread messages", true);
         actions.refresh_unread();
         require(actions.user() == "u_bob" && actions.client() == bob_provider,
                 "Computing a background badge switched the visible account");
+        close_badge_drawer();
         click_saved_account(actions, QString::fromStdString(alice->session()->key()));
         require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
                 "Actual account row did not activate Alice for the read command");
@@ -1528,6 +1631,16 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(peer && peer->unread_count == unread + 2,
                 "Account activation cleared an unselected chat before the read command");
         const auto read_target = peer->last_message_id;
+        auto* current_drawer = actions.open_drawer();
+        const QPointer<QPushButton> current_row = current_drawer
+            ? current_drawer->findChild<QPushButton*>("drawerAccountCurrent") : nullptr;
+        require(current_row && !current_row->property("nativeUnreadVisible").toBool()
+            && current_row->property("nativeUnreadCount").toULongLong() == 0,
+            "Actual unread chats in the active account produced a forbidden account-row badge");
+        capture("runtime-drawer-active-account-unread");
+        current_drawer->parentWidget()->close();
+        require(wait_for([&] { return !current_row || !current_row->isVisible(); }),
+            "Active unread drawer did not close");
         actions.mark_read("conv_alice_bob", QString::fromStdString(read_target));
         require(wait_for([&] {
             const auto* updated = conversation(alice->session()->store(), "conv_alice_bob");
@@ -1539,6 +1652,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         click_saved_account(actions, QString::fromStdString(bob->session()->key()));
         require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
                 "Returning after the read command replaced Bob's accepted provider");
+        verify_drawer_badges(0, false, "runtime-drawer-after-read-switch");
+        close_badge_drawer();
         capture("runtime-after-badge");
     }
     actions.set_text("Bob isolated retained draft");

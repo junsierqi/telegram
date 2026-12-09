@@ -1154,6 +1154,31 @@ UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool i
     }
     result.muted=result.count>0 && !hasUnmuted; return result;
 }
+QString short_unread_count(quint64 count) {
+    quint64 divider = 1;
+    QChar suffix;
+    if (count >= 1'000'000'000) {
+        divider = 1'000'000'000;
+        suffix = QLatin1Char('B');
+    } else if (count >= 1'000'000) {
+        divider = 1'000'000;
+        suffix = QLatin1Char('M');
+    } else if (count >= 10'000) {
+        divider = 1'000;
+        suffix = QLatin1Char('K');
+    } else {
+        return QString::number(count);
+    }
+    // Divide before multiplying so even an aggregate saturated at uint64 max
+    // stays representable. The reference truncates rather than rounds up.
+    const auto tenths = count / (divider / 10);
+    auto result = QString::number(tenths / 10);
+    if (tenths % 10) {
+        result += QLatin1Char('.') + QString::number(tenths % 10);
+    }
+    return result + suffix;
+}
+
 QImage with_tray_unread(QImage image,quint64 count,bool muted,bool monochrome,QColor activeColor,QColor mutedColor,QColor textColor) {
     if(image.isNull() || !count) return image;
     const qreal ratio=image.devicePixelRatio(); const qreal side=image.width()/ratio;

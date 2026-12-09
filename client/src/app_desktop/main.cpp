@@ -2125,6 +2125,37 @@ protected:
     }
 };
 
+QFont native_account_badge_font() {
+    QFont font("Open Sans");
+    font.setPixelSize(11);
+    font.setBold(true);
+    return font;
+}
+
+int native_account_badge_width(const QString& text) {
+    return text.isEmpty() ? 0 : std::max(18, QFontMetrics(native_account_badge_font()).horizontalAdvance(text) + 10);
+}
+
+void paint_native_account_badge(QPainter& painter, const QString& text, int right, int top,
+        bool muted, bool hovered) {
+    if (text.isEmpty()) {
+        return;
+    }
+    const QRect badge(right - native_account_badge_width(text), top, native_account_badge_width(text), 18);
+    const auto background = QStringLiteral("dialogsUnreadBg")
+        + (muted ? QStringLiteral("Muted") : QString()) + (hovered ? QStringLiteral("Over") : QString());
+    const auto foreground = hovered ? QStringLiteral("dialogsUnreadFgOver") : QStringLiteral("dialogsUnreadFg");
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(native_resolved_color(background, muted ? QColor("#b6c5d0") : QColor("#4da6ea")));
+    painter.drawRoundedRect(badge, 9, 9);
+    painter.setFont(native_account_badge_font());
+    painter.setPen(native_resolved_color(foreground, Qt::white));
+    painter.drawText(badge, Qt::AlignCenter, text);
+    painter.restore();
+}
+
 class NativeDrawerRow final : public QPushButton {
 public:
     explicit NativeDrawerRow(const QString& text,QWidget* parent=nullptr) : QPushButton(text,parent),ripple_(this) {
@@ -2132,6 +2163,21 @@ public:
         connect(this,&QAbstractButton::released,this,[this] { ripple_.stop(); });
     }
     QSize sizeHint() const override { return QSize(274,40); }
+    void set_unread_badge(desktop_assets::UnreadBadgeState state) {
+        const auto text = state.count ? desktop_assets::short_unread_count(state.count) : QString();
+        if (badge_text_ == text && badge_count_ == state.count && badge_muted_ == state.muted) {
+            return;
+        }
+        badge_text_ = text;
+        badge_count_ = state.count;
+        badge_muted_ = state.muted;
+        setProperty("nativeUnreadCount", QVariant::fromValue<qulonglong>(state.count));
+        setProperty("nativeUnreadMuted", state.muted);
+        setProperty("nativeUnreadVisible", !text.isEmpty());
+        setAccessibleDescription(state.count ? QString("%1 unread%2").arg(state.count)
+            .arg(state.muted ? ", muted" : "") : QString());
+        update();
+    }
 protected:
     void focusInEvent(QFocusEvent* event) override {
         keyboard_focus_=event->reason()==Qt::TabFocusReason || event->reason()==Qt::BacktabFocusReason || event->reason()==Qt::ShortcutFocusReason;
@@ -2159,13 +2205,19 @@ protected:
         p.fillRect(rect(),desktop_ui::design::colorize_theme_color(QColor(isEnabled() && (isDown() || underMouse()) ? overs[scheme] : backgrounds[scheme]),variant));
         p.save(); p.setClipRect(rect()); ripple_.paint(p,desktop_ui::design::colorize_theme_color(QColor(ripples[scheme]),variant)); p.restore();
         QFont f=font(); f.setPixelSize(13); f.setWeight(QFont::DemiBold); p.setFont(f); p.setPen(QColor(desktop_ui::design::native_settings_colors().body));
-        const QFontMetrics metrics(f); const auto value=metrics.elidedText(text(),Qt::ElideRight,std::max(0,width()-81));
+        const auto badge_skip = badge_text_.isEmpty() ? 0 : native_account_badge_width(badge_text_) + 12;
+        const QFontMetrics metrics(f); const auto value=metrics.elidedText(text(),Qt::ElideRight,std::max(0,width()-81-badge_skip));
         p.drawText(QPointF(61,11+qRound(QFontMetricsF(f).ascent())),value);
         if(!icon().isNull()) icon().paint(&p,QRect(21,8,24,24),Qt::AlignCenter,isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        paint_native_account_badge(p, badge_text_, width() - 20, (height() - 18) / 2,
+            badge_muted_, isEnabled() && (isDown() || underMouse()));
         if(hasFocus() && keyboard_focus_) { p.setPen(QPen(QColor(t.primary),1,Qt::DotLine)); p.setBrush(Qt::NoBrush); p.drawRect(rect().adjusted(2,2,-3,-3)); }
     }
 private:
     NativeRippleAnimation ripple_; bool keyboard_focus_=false;
+    QString badge_text_;
+    quint64 badge_count_ = 0;
+    bool badge_muted_ = false;
 };
 
 QString native_favorite_reaction_symbol(const QString& token) {
@@ -2441,7 +2493,14 @@ private:
 class NativeAccountToggle final : public QPushButton {
 public:
     explicit NativeAccountToggle(QWidget* parent=nullptr) : QPushButton(parent) { setCursor(Qt::PointingHandCursor); setStyleSheet("background:transparent;border:none;padding:0;min-height:0;"); setAccessibleName("Switch accounts"); }
-    void setExpanded(bool expanded) { expanded_=expanded; update(); }
+    void setExpanded(bool expanded) { expanded_=expanded; refresh_badge(); }
+    void set_unread_badge(desktop_assets::UnreadBadgeState state) {
+        badge_state_ = state;
+        refresh_badge();
+    }
+    int right_skip() const {
+        return 42 + (badge_text_.isEmpty() ? 0 : 12 + native_account_badge_width(badge_text_));
+    }
 protected:
     void focusInEvent(QFocusEvent* event) override {
         keyboard_focus_=event->reason()==Qt::TabFocusReason || event->reason()==Qt::BacktabFocusReason || event->reason()==Qt::ShortcutFocusReason;
@@ -2452,11 +2511,26 @@ protected:
         QPainter p(this); p.setRenderHint(QPainter::Antialiasing); p.setPen(QPen(native_settings_header_ink(),1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin));
         const QPointF center(width()-30,20); const int sign=expanded_ ? -1 : 1;
         QPainterPath path; path.moveTo(center+QPointF(-6,-3*sign)); path.lineTo(center+QPointF(0,3*sign)); path.lineTo(center+QPointF(6,-3*sign)); p.drawPath(path);
+        paint_native_account_badge(p, badge_text_, width() - 48, 11, false, false);
         if(hasFocus() && keyboard_focus_) { p.setPen(QPen(native_settings_header_ink(),1,Qt::DotLine)); p.setBrush(Qt::NoBrush); p.drawRect(rect().adjusted(2,2,-3,-3)); }
     }
 private:
+    void refresh_badge() {
+        badge_text_ = !expanded_ && badge_state_.count && !badge_state_.muted
+            ? desktop_assets::short_unread_count(badge_state_.count) : QString();
+        setProperty("nativeUnreadCount", QVariant::fromValue<qulonglong>(badge_state_.count));
+        setProperty("nativeUnreadMuted", badge_state_.muted);
+        setProperty("nativeUnreadVisible", !badge_text_.isEmpty());
+        setProperty("nativeUnreadRightSkip", right_skip());
+        setAccessibleDescription(!expanded_ && badge_state_.count
+            ? QString("%1 unread in other accounts%2").arg(badge_state_.count)
+                .arg(badge_state_.muted ? ", muted" : "") : QString());
+        update();
+    }
     bool expanded_=false;
     bool keyboard_focus_=false;
+    desktop_assets::UnreadBadgeState badge_state_;
+    QString badge_text_;
 };
 
 // Settings::Cover uses ordinary selectable text and a local session spoiler.
@@ -18130,6 +18204,7 @@ private:
             QSettings().setValue("window/main_menu_accounts_shown",drawer_accounts_expanded_);
             accounts->setVisible(drawer_accounts_expanded_);
             account_switch_row->setExpanded(drawer_accounts_expanded_);
+            refresh_drawer_unread_badges();
             if (account_drawer_ != nullptr) sync_account_drawer_geometry();
         });
 
@@ -18286,6 +18361,7 @@ private:
         auto* footer=new NativeDrawerFooter(content,args_.gui_smoke || (client_ && desktop_ui::is_preview_backend(*client_))); content_layout->addWidget(footer);
         QObject::connect(footer->about,&QPushButton::clicked,drawer,[this,close_drawer] { close_drawer(); show_about_dialog(); });
         layer->show();
+        refresh_drawer_unread_badges();
         drawer->show();
         layer->raise();
         layer->setFocus();
@@ -18594,36 +18670,99 @@ protected:
         return result;
     }
 
+    QVector<desktop_assets::UnreadBadgeItem> account_unread_items(const telegram_like::client::chat::ChatStore& store,
+            const backend::NotificationRules* rules, bool project, qint64 now_ms) const {
+        QVector<desktop_assets::UnreadBadgeItem> items;
+        if (store.current_user_id().empty()) {
+            return items;
+        }
+        for (const auto& peer : store.conversation_view()) {
+            const auto policy = peer_notification_mute_policy_for(
+                peer, store.current_user_id(), rules, project, now_ms);
+            const bool muted = !policy.known || policy.muted;
+            items.push_back({quint64(peer.unread_count), muted ? -1 : 0, peer.unread_mark});
+        }
+        return items;
+    }
+
+    desktop_assets::UnreadBadgeState configured_unread_state(
+            const QVector<desktop_assets::UnreadBadgeItem>& items, qint64 now_ms) const {
+        QSettings prefs;
+        return desktop_assets::unread_badge_state(
+            items, prefs.value("notifications/Include muted chats in unread count", true).toBool(),
+            prefs.value("notifications/Count unread messages", true).toBool(), now_ms);
+    }
+
+    void refresh_drawer_unread_badges() {
+        if (!account_drawer_) {
+            return;
+        }
+        const auto now_ms = QDateTime::currentMSecsSinceEpoch();
+        // MakeAccountButton passes hasUnread = !active to ComposedBadge.
+        // The active account row has no unread badge, even with unread chats.
+        QMap<QString, desktop_assets::UnreadBadgeState> other_accounts;
+        QVector<desktop_assets::UnreadBadgeItem> other_items;
+        if (account_runtimes_) {
+            for (const auto& runtime : account_runtimes_->all()) {
+                const auto session = runtime->session();
+                if (session->provider() == client_ || !session->owns_identity()) {
+                    continue;
+                }
+                const auto key = qstr(session->key());
+                if (other_accounts.contains(key)) {
+                    continue;
+                }
+                const auto items = account_unread_items(
+                    session->store(), session->notification_rules(), true, now_ms);
+                other_accounts.insert(key, configured_unread_state(items, now_ms));
+                other_items += items;
+            }
+        }
+        for (auto* button : account_drawer_->findChildren<QPushButton*>("drawerAccountRow")) {
+            if (auto* row = dynamic_cast<NativeDrawerRow*>(button)) {
+                row->set_unread_badge(other_accounts.value(row->property("savedAccountKey").toString()));
+            }
+        }
+        auto* toggle = dynamic_cast<NativeAccountToggle*>(
+            account_drawer_->findChild<QPushButton*>("drawerAccountSwitchRow"));
+        if (!toggle) {
+            return;
+        }
+        toggle->set_unread_badge(configured_unread_state(other_items, now_ms));
+        if (auto* name = account_drawer_->findChild<QLabel*>("drawerName")) {
+            // Profile changes still set the full QLabel text through the existing
+            // account update path. Keep that value separate from our elided paint.
+            if (name->text() != name->property("drawerElidedName").toString()) {
+                name->setProperty("drawerFullName", name->text());
+            }
+            name->setFixedWidth(std::max(0, toggle->width() - name->x() - toggle->right_skip()));
+            const auto full_name = name->property("drawerFullName").toString();
+            const auto elided = name->fontMetrics().elidedText(full_name, Qt::ElideRight, name->width());
+            name->setProperty("drawerElidedName", elided);
+            name->setAccessibleName(full_name);
+            name->setToolTip(elided == full_name ? QString() : full_name);
+            name->setText(elided);
+        }
+        if (auto* status = account_drawer_->findChild<QLabel*>("drawerStatus")) {
+            status->setFixedWidth(std::max(0, toggle->width() - status->x() - toggle->right_skip()));
+        }
+    }
+
     desktop_assets::UnreadBadgeState tray_unread_state() const {
         if (account_owner_) {
             return account_owner_->tray_unread_state();
         }
-        QVector<desktop_assets::UnreadBadgeItem> items;
         const auto now = QDateTime::currentMSecsSinceEpoch();
-        const auto append = [&](const auto& store, const backend::NotificationRules* rules, bool project) {
-            if (!store.current_user_id().empty()) {
-                for (const auto& peer : store.conversation_view()) {
-                    const auto policy = peer_notification_mute_policy_for(
-                        peer, store.current_user_id(), rules, project, now);
-                    const bool muted = !policy.known || policy.muted;
-                    items.push_back({quint64(peer.unread_count), muted ? -1 : 0, peer.unread_mark});
-                }
-            }
-        };
-        append(store_, project_notification_rules(), uses_project_backend());
+        auto items = account_unread_items(store_, project_notification_rules(), uses_project_backend(), now);
         if (account_runtimes_) {
             for (const auto& runtime : account_runtimes_->all()) {
                 const auto session = runtime->session();
                 if (session->provider() != client_ && session->owns_identity()) {
-                    append(session->store(), session->notification_rules(), true);
+                    items += account_unread_items(session->store(), session->notification_rules(), true, now);
                 }
             }
         }
-        QSettings prefs;
-        return desktop_assets::unread_badge_state(
-            items, prefs.value("notifications/Include muted chats in unread count", true).toBool(),
-            prefs.value("notifications/Count unread messages", true).toBool(),
-            QDateTime::currentMSecsSinceEpoch());
+        return configured_unread_state(items, now);
     }
     void refresh_account_unread_badges() {
         if (account_owner_) {
@@ -18631,6 +18770,7 @@ protected:
             return;
         }
         update_tray_unread_icon();
+        refresh_drawer_unread_badges();
         refresh_custom_folder_badges();
         refresh_native_window_title();
         if (archive_window_) {

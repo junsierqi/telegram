@@ -1955,3 +1955,13 @@ Qt 无关静态 client_core 加入兼容的可选查询/清空接口、严格身
 失败没有覆盖或计作通过：新旧二进制的已验证归属子进程栈显示 Qt WASAPI 探测线程池析构等待 Windows AudioSES 格式 RPC，与既有外部退出问题一致；专项退出保留未验收，整体通过不能替代它。v4图片缺失修复了把所有来源当成收藏的假设；首轮九图 fixture 错用文本速率，按既有每秒两次附件限制修正，生产限速和原超时均未放宽。诊断快照连接现显式关闭，避免诊断工具本身占用临时 SQLite；早期工具导入/路径和规范化属性断言错误保留为工具/fixture记录。真实 Windows人工/全部页面像素、PostgreSQL、旧并行登录原因和完整桌面/服务验收继续开放；预览提供器的部分置顶列表仍明确不支持。
 
 下一节点先按固定来源补核 D-01 的非当前账号未读显示：当前折叠账号按钮只绘箭头，固定来源有其他账号计数/全静音条件；既有后台账号和权威未读数据已存在，不据此捏造缺少服务。完成有界功能后继续菜单顺序的剩余功能与整页布局验收。Android/iOS 第三阶段、Wallet 第四阶段，官方 provider 兼容独立验收。
+
+
+## TASK-239 ordinary account drawer unread presentation
+
+Collapsed other-account and expanded per-account badges now project the existing authoritative account unread/mark and notification models. Tray and drawer reuse per-store mute classification and aggregation, preserve active-account exclusion, measured source badge/header geometry, count preferences and live mute expiry without recreating a popup. Real retained-account native badge/policy/read cases are extended; validation results are recorded after execution.
+
+Source unreadWithMentionsBadge additionally requires a durable viewer-specific unread-mention projection, absent from the current service/Core contract. That vertical service/data/UI follow-up remains open; ordinary unread presentation is not full mention parity. See [account unread badges](../development/account-unread-badges.md). Full desktop/service acceptance remains open; mobile stage3 and Wallet stage4 follow.
+
+
+TASK-239 bounded verification passed: actual Qt6113 full build/four units, isolated candidate Root/components, five real TCP/SQLite native account scenarios (two with cold restart) and two existing unread service regressions. Overall regression remains unaccepted: initial native operations completed but original300s exit failed in Qt WASAPI; the unchanged retry exposed a real peer-profile avatar rendering race. TASK-240 must repair cache-to-profile invalidation and rerun affected/overall checks. This is not an all130 pass or an external-only failure. Active account rows have no unread badge. See [account unread badges](../development/account-unread-badges.md) for fixture/frame/process boundaries. Service/Core protocol inputs and the protected preview stayed unchanged; mention projection, account-row identity/context actions and full desktop/service acceptance remain open.

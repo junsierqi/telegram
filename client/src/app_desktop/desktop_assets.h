@@ -109,6 +109,8 @@ void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
 struct UnreadBadgeItem { quint64 unread=0; qint64 mutedUntilMs=0; bool marked=false; };
 struct UnreadBadgeState { quint64 count=0; bool muted=false; };
 UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool includeMuted,bool countMessages,qint64 nowMs);
+// Main-menu counters use the pinned source's decimal K/M/B display thresholds.
+QString short_unread_count(quint64 count);
 // Windows native tray behavior: monochrome dot; colored small counter.
 QImage with_tray_unread(QImage image,quint64 count,bool muted,bool monochrome,
     QColor activeColor=QColor("#f23c34"),QColor mutedColor=QColor("#888888"),QColor textColor=Qt::white);
