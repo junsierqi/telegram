@@ -10,6 +10,8 @@
 #include "app_desktop/desktop_chat_export.h"
 #include "app_desktop/design_tokens.h"
 #include "app_desktop/settings/native_settings_search_index.h"
+#include "app_desktop/folders/native_folder_tab.h"
+#include "app_desktop/tests/folder_badges_smoke.h"
 #include "app_desktop/desktop_widgets.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_peer_qr.h"
@@ -480,6 +482,7 @@ struct Args {
     bool ui_support_chat_smoke = false;
     bool ui_notification_sound_smoke = false;
     bool ui_notification_rules_smoke = false;
+    bool ui_folder_badges_smoke = false;
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
@@ -3797,6 +3800,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
+        } else if (arg == "--ui-folder-badges-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_folder_badges_smoke = true;
         } else if (arg == "--ui-notification-rules-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_rules_smoke = true;
@@ -10470,6 +10476,8 @@ public:
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_folder_badges_smoke) {
+                        run_folder_badges_workflow_smoke();
                     } else if (args_.ui_notification_rules_smoke) {
                         run_notification_rules_workflow_smoke();
                     } else if (args_.ui_notification_sound_smoke) {
@@ -18296,8 +18304,10 @@ protected:
             return;
         }
         update_tray_unread_icon();
+        refresh_custom_folder_badges();
         refresh_native_window_title();
         if (archive_window_) {
+            archive_window_->refresh_custom_folder_badges();
             archive_window_->refresh_native_window_title();
         }
     }
@@ -18342,7 +18352,7 @@ protected:
             menu->addAction("Quit",this,[this] { quitting_=true; qApp->quit(); }); tray_icon_->setContextMenu(menu);
             QObject::connect(tray_icon_,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason) { if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) { showNormal(); raise(); activateWindow(); } });
         }
-        if(tray_icon_) { update_tray_unread_icon(true); tray_icon_->setVisible(show_tray); ensure_tray_badge_timer(); if(show_tray) tray_badge_timer_->start(); else tray_badge_timer_->stop(); }
+        if(tray_icon_) { update_tray_unread_icon(true); tray_icon_->setVisible(show_tray); ensure_tray_badge_timer(); if(show_tray || !native_folder_buttons_.empty()) tray_badge_timer_->start(); else tray_badge_timer_->stop(); }
         const bool usable_tray=tray_icon_ && tray_icon_->isVisible();
         const bool show_taskbar=account_owner_ || prefs.value("appearance/show_taskbar_icon",true).toBool() || !usable_tray;
         if(!show_taskbar && !show_tray) prefs.setValue("appearance/show_taskbar_icon",true);
@@ -27027,11 +27037,60 @@ protected:
             native_folders_signature_=signature; auto* layout=qobject_cast<QHBoxLayout*>(sidebar_folders_tabs_->layout());
             for(const auto& button:native_folder_buttons_) if(button) { layout->removeWidget(button); button->hide(); button->deleteLater(); } native_folder_buttons_.clear();
             bool found=selected_native_folder_.isEmpty();
-            for(const auto& item:folders) { const auto folder=item.toMap(); const auto id=folder.value("id").toString(); if(id==selected_native_folder_) found=true; auto* button=new QPushButton(folder.value("name").toString()); button->setProperty("nativeFolderId",id); button->setMinimumHeight(28); button->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed); button->setObjectName(id==selected_native_folder_ ? "sidebarFolderTabActive" : "sidebarFolderTab"); layout->insertWidget(layout->count()-1,button); native_folder_buttons_.push_back(button); QObject::connect(button,&QPushButton::clicked,this,[this,id] { select_native_folder(id); }); }
+            for(const auto& item:folders) { const auto folder=item.toMap(); const auto id=folder.value("id").toString(); if(id==selected_native_folder_) found=true; auto* button=new desktop_ui::NativeFolderTab(folder.value("name").toString()); button->setProperty("nativeFolderId",id); button->setMinimumHeight(28); button->setSizePolicy(QSizePolicy::Fixed,QSizePolicy::Fixed); button->setObjectName(id==selected_native_folder_ ? "sidebarFolderTabActive" : "sidebarFolderTab"); layout->insertWidget(layout->count()-1,button); native_folder_buttons_.push_back(button); QObject::connect(button,&QPushButton::clicked,this,[this,id] { select_native_folder(id); }); }
             if(!found) { selected_native_folder_.clear(); refresh_sidebar_folder_tabs(); }
         }
         for(const auto& button:native_folder_buttons_) if(button) { button->setObjectName(button->property("nativeFolderId").toString()==selected_native_folder_ ? "sidebarFolderTabActive" : "sidebarFolderTab"); button->style()->unpolish(button); button->style()->polish(button); }
         sidebar_folders_tabs_->setVisible(!folders.empty()); sidebar_folders_scroll_->setVisible(!folders.empty());
+        refresh_custom_folder_badges();
+        if (!account_owner_ && !folders.empty()) {
+            // The same unread clock serves folder counters without a registered tray.
+            ensure_tray_badge_timer();
+            if (!tray_badge_timer_->isActive()) {
+                tray_badge_timer_->start();
+            }
+        }
+    }
+
+    void refresh_custom_folder_badges() {
+        if (native_folder_buttons_.empty()) {
+            return;
+        }
+        std::vector<chat_folders::FolderConversationState> states;
+        if (client_ && !store_.current_user_id().empty() && client_->user_id() == store_.current_user_id()) {
+            for (const auto& peer : store_.conversations()) {
+                if (peer.unread_count > 0 || peer.unread_mark) {
+                    states.push_back(native_folder_conversation_state(peer));
+                }
+            }
+        }
+        const auto folders = native_chat_folders();
+        const bool include_muted = QSettings().value(desktop_ui::include_muted_folder_chats_key, true).toBool();
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        for (const auto& button : native_folder_buttons_) {
+            auto* tab = button ? dynamic_cast<desktop_ui::NativeFolderTab*>(button.data()) : nullptr;
+            if (!tab) {
+                continue;
+            }
+            const auto id = tab->property("nativeFolderId").toString();
+            const auto found = std::find_if(folders.begin(), folders.end(), [&](const auto& item) {
+                return item.toMap().value("id").toString() == id;
+            });
+            if (found == folders.end()) {
+                tab->set_unread({});
+                continue;
+            }
+            const auto fields = found->toMap();
+            const auto folder = native_folder_payload(fields);
+            QVector<desktop_assets::UnreadBadgeItem> unread;
+            for (const auto& state : states) {
+                if (chat_folders::folder_contains_conversation(folder, state, fields.value("all").toBool())) {
+                    unread.push_back({1, state.muted ? -1LL : 0LL, false});
+                }
+            }
+            // Folder badges count chats, independently of the tray's message-count setting.
+            tab->set_unread(desktop_assets::unread_badge_state(unread, include_muted, false, now));
+        }
     }
 
     QString native_folder_peer_category(const telegram_like::client::app_desktop::DesktopConversation& peer) const {
@@ -28728,7 +28787,55 @@ protected:
         }
         section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",fixture);
         section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body,true);
-        section(sheet.body,"Badge counter"); toggle(sheet.body,"Include muted chats in unread count","notifications/Include muted chats in unread count"); toggle(sheet.body,"Count unread messages","notifications/Count unread messages");
+        section(sheet.body, "Badge counter");
+        toggle(sheet.body, "Include muted chats in unread count", "notifications/Include muted chats in unread count");
+        if (!native_chat_folders().empty()) {
+            auto* row = new NativeSettingsToggleRow("Include muted chats in folder counters");
+            row->setObjectName("notificationFolderCounterRow");
+            auto* check = row->toggleButton();
+            check->setObjectName("notificationFolderCounterToggle");
+            check->setChecked(QSettings().value(desktop_ui::include_muted_folder_chats_key, true).toBool());
+            sheet.body->addWidget(row);
+            const auto context = account_dialog_context(sheet.dialog);
+            const QPointer<QDialog> owner(sheet.dialog);
+            const auto provider = client_;
+            const auto actor = store_.current_user_id();
+            const auto session = provider ? provider->session_id() : std::string();
+            row->setEnabled(provider && !actor.empty() && provider->user_id() == actor);
+            const auto current = [this, context, owner, provider, actor, session] {
+                return context() && owner && owner->isVisible() && modal_host_ &&
+                    modal_host_->activeDialog() == owner && provider && provider == client_ &&
+                    provider->user_id() == actor && provider->session_id() == session;
+            };
+            QObject::connect(check, &QPushButton::toggled, sheet.dialog,
+                [this, current, owner, check](bool include) {
+                    QSettings settings;
+                    const auto key = desktop_ui::include_muted_folder_chats_key;
+                    const bool previous = settings.value(key, true).toBool();
+                    if (!current()) {
+                        const QSignalBlocker block(check);
+                        check->setChecked(previous);
+                        return;
+                    }
+                    const bool present = settings.contains(key);
+                    settings.setValue(key, include);
+                    settings.sync();
+                    if (settings.status() != QSettings::NoError) {
+                        if (present) {
+                            settings.setValue(key, previous);
+                        } else {
+                            settings.remove(key);
+                        }
+                        settings.sync();
+                        const QSignalBlocker block(check);
+                        check->setChecked(previous);
+                        show_native_toast("The folder counter preference could not be saved.", owner);
+                        return;
+                    }
+                    refresh_account_unread_badges();
+                });
+        }
+        toggle(sheet.body, "Count unread messages", "notifications/Count unread messages");
         section(sheet.body,"System integration"); auto* native=toggle(sheet.body,"Use Windows notifications","preview/notifications/native",{},fixture); native->setChecked(fixture && QSettings().value("preview/notifications/native",false).toBool());
         auto* advanced=new QWidget(); auto* advancedBody=new QVBoxLayout(advanced); advancedBody->setContentsMargins(0,0,0,0); advancedBody->setSpacing(0);
         toggle(advancedBody,"Respect system Focus mode","preview/notifications/focus",{},fixture);
@@ -46853,6 +46960,67 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 failed.write("failed");
             }
             std::cerr << "Desktop notification tones failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_folder_badges_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Folder badges require the actual project service");
+            }
+            auto sender = backend::make_backend();
+            if (!sender || !sender->connect(str(host_->text()), static_cast<unsigned short>(port_->value())) ||
+                !sender->login("bob", "bob_pw", "folder-badges-sender").ok) {
+                throw std::runtime_error("The owned folder counter sender could not sign in");
+            }
+            desktop_ui::FolderBadgesSmokeActions actions;
+            actions.window = this;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.sender = sender;
+            actions.notifications = [this] { show_native_notifications_page(); };
+            actions.cover = [this] { show_native_privacy_page(); };
+            actions.close = [this] { if (modal_host_) modal_host_->dismissAll(); };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.refresh = [this] {
+                const auto snapshot = client_->conversation_sync();
+                if (!snapshot.ok) {
+                    throw std::runtime_error("The owned folder counter sync failed");
+                }
+                store_.apply_sync(snapshot);
+                refresh_project_notification_rules();
+                load_project_chat_folders();
+                render_store();
+            };
+            actions.select_conversation = [this](const QString& id) {
+                if (!loaded_info_conversation(str(id))) {
+                    throw std::runtime_error("The neutral service conversation was not loaded");
+                }
+                store_.set_selected_conversation(str(id));
+                conversation_->setText(id);
+                render_store();
+            };
+            actions.tab = [this](const QString& id) -> desktop_ui::NativeFolderTab* {
+                for (const auto& button : native_folder_buttons_) {
+                    if (button && button->property("nativeFolderId").toString() == id) {
+                        return dynamic_cast<desktop_ui::NativeFolderTab*>(button.data());
+                    }
+                }
+                return nullptr;
+            };
+            actions.selected_folder = [this] { return selected_native_folder_; };
+            actions.visible_conversations = [this] { return conversations_->count(); };
+            actions.tray_state = [this] { return tray_unread_state(); };
+            const auto generation = session_generation_;
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.restore_owner = [this, generation] { session_generation_ = generation; };
+            desktop_ui::verify_folder_badges(store_, actions);
+            std::cout << "[ok] actual desktop custom folder unread badges and independent muted preference\n";
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Folder counter workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }

@@ -177,6 +177,8 @@ target_sources(app_desktop PRIVATE
     app_desktop/media/native_image_saved_toast.cpp app_desktop/media/native_image_saved_toast.h
     app_desktop/settings/native_file_open_confirmations_pane.cpp app_desktop/settings/native_file_open_confirmations_pane.h
     app_desktop/tests/download_history_smoke.cpp app_desktop/tests/download_history_smoke.h
+    app_desktop/folders/native_folder_tab.cpp app_desktop/folders/native_folder_tab.h
+    app_desktop/tests/folder_badges_smoke.cpp app_desktop/tests/folder_badges_smoke.h
     app_desktop/tests/cache_storage_smoke.cpp app_desktop/tests/cache_storage_smoke.h
     app_desktop/tests/local_download_smoke.cpp app_desktop/tests/local_download_smoke.h
     app_desktop/platform/local_file_actions.cpp app_desktop/platform/local_file_actions.h
