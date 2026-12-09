@@ -336,6 +336,8 @@ public:
                                                           const std::string& kind,
                                                           int offset = 0,
                                                           int limit = 30);
+    [[nodiscard]] backend::SessionCallSettingsResult session_call_settings(
+        std::optional<bool> calls_disabled = {}) override;
     [[nodiscard]] DeviceListResult list_devices();
     [[nodiscard]] DeviceListResult revoke_device(const std::string& device_id);
     [[nodiscard]] DeviceListResult update_device_trust(const std::string& device_id, bool trusted);

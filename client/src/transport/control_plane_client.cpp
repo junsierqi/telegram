@@ -3366,6 +3366,49 @@ backend::SavedMessageGroupHistoryResult ControlPlaneClient::saved_message_group_
     return result;
 }
 
+backend::SessionCallSettingsResult ControlPlaneClient::session_call_settings(std::optional<bool> calls_disabled) {
+    backend::SessionCallSettingsResult result;
+    const auto expected_actor = user_id();
+    const auto expected_session = session_id();
+    const auto payload = calls_disabled.has_value()
+        ? std::string("{\"calls_disabled\":") + (*calls_disabled ? "true}" : "false}")
+        : std::string("{}");
+    const auto response = send_and_wait(calls_disabled.has_value()
+        ? "session_call_settings_update_request" : "session_call_settings_get_request", payload);
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_actor.empty() || expected_session.empty()
+            || user_id() != expected_actor || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_actor
+            || string_or_empty(*root.as_object(), "session_id") != expected_session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* body = find_member(envelope, "payload");
+    const auto* fields = body ? body->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        fill_ack_error(result, *fields);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto* setting = fields ? find_member(*fields, "calls_disabled") : nullptr;
+    const auto* disabled = setting ? std::get_if<bool>(&setting->storage) : nullptr;
+    if (string_or_empty(envelope, "type") != "session_call_settings" || !disabled) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.calls_disabled = *disabled;
+    result.ok = true;
+    return result;
+}
+
 DeviceListResult ControlPlaneClient::list_devices() {
     auto response = send_and_wait("device_list_request", "{}");
     if (!response) {

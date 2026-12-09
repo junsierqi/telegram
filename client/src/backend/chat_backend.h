@@ -382,6 +382,11 @@ public:
         return {false,"unsupported_provider",{}};
     }
     virtual SharedMediaPageResult shared_media_page(const std::string& conversation_id, const std::string& kind, int offset = 0, int limit = 30) = 0;
+    virtual SessionCallSettingsResult session_call_settings(std::optional<bool> = {}) {
+        SessionCallSettingsResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual DeviceListResult list_devices() = 0;
     virtual DeviceListResult revoke_device(const std::string& device_id) = 0;
     virtual DeviceListResult update_device_trust(const std::string& device_id, bool trusted) = 0;

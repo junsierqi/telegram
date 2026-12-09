@@ -636,6 +636,11 @@ struct AckResult {
     std::optional<ConversationPreferencesState> preferences_state;
 };
 
+struct SessionCallSettingsResult : AckResult {
+    // Only ok confirms authorization; failures never imply incoming calls are enabled.
+    bool calls_disabled {true};
+};
+
 struct UserAvatarResult : AckResult {
     std::string user_id;
     std::string avatar_attachment_id;

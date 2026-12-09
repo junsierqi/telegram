@@ -4,7 +4,7 @@
 
 ## 当前证据基线与阅读顺序
 
-当前已验证节点为 TASK-227：通话消息扫描原失败已查明为canonical poll维护混入通话索引计量；分开计数且各保留两遍上限，原完整候选/工作树/Qt-free SDK及相关8组回归通过，未改产品。继续接听授权SDK/实际桌面绑定；完整桌面/Python/整页视觉未完成，移动端第三阶段、Wallet第四阶段。
+当前已验证节点为 TASK-228：Qt-free静态Core当前授权get/update已接入，候选/工作树纯Core、预览后端/Qt移动桥接对象编译及96例真实SDK场景通过；立即继续真实桌面通知/媒体开关与来电窗口集成。完整桌面/Python/整页视觉未完成，移动端第三阶段、Wallet第四阶段。
 
 `f0826b4` 的私有保存来源基础之后，继续同一 D-07 分组特性。本节点已加入
 当前账号自己的 Saved 分组列表与分页历史读取接口，分组由可见、未删除、
@@ -1853,3 +1853,7 @@ TASK-225：自定义文件夹增加真实未读聊天计数（包含手动未读
 TASK-226：Accept calls on this device 的服务端基础按固定7.4.4 authorizations.callsDisabledHere 实现为当前登录授权 calls_disabled（默认false），没有混成账号／设备共用开关。新增严格当前SID get/update接口，仅接受空get及一个布尔update字段，拒绝额外目标SID／device、非布尔、伪造actor和无效／已注销会话。Python SessionCallSettingsService在持久化guard内保存、失败恢复；状态覆盖JSON、SQLite旧表迁移／约束／快照／读取，以及PostgreSQL39迁移与normalized upsert/save/load。禁用授权不收被叫ringing推送、pending为空且accept被拒绝，不全局decline、不影响同设备另一授权、其他设备、主叫、已接通通话或终态清理。实际TCP JSON／SQLite分别通过这些流程及重新加载；新登录默认开启、旧授权仍关闭。遗留JSON与实际缺列SQLite迁移通过；存储失败注入是明确夹具，PostgreSQL记录游标验证适配器参数／schema／保存／加载，不冒充真实SQL执行，独立可丢弃PostgreSQL环境验收待外部条件。候选归档与实际工作树分别运行新验证通过，Ruff通过。V2已通过的12组原有来电／通话／会话撤销／设备／权限／占线／成员／替换／账号清理／SQLite快照／持久化／backend契约保留；V3仅新测试连接改用closing，修复Windows临时SQLite句柄清理，未更改领域实现。另一个原有validate_call_messages性能断言失败，在未修改HEAD59d01cd归档也复现：Private deletion repeatedly scanned linked messages，明确未通过、立即单独修复，不能称整体回归全绿。初始SQLite丢失字段和测试句柄失败均保留。此节点未接入Core／桌面行，不代表该功能或桌面／服务端验收完成；先处理已确认性能缺陷，再立即继续纯C++ SDK／实际桌面授权开关／来电窗口联调及两主题重绘，最终再跑整体。保护的用户预览未关闭／覆盖。Android/iOS第三阶段、Wallet第四阶段。
 
 TASK-227：通话消息扫描断言的产品性能缺陷假设已被实际来源计数推翻。1000条私有删除共4000次访问，两个linked_call_message索引2000次，canonical poll绑定1000次、引用清理1000次，均为固定线性扫描。验证器按迭代调用者模块分开通话索引与投票维护，每次迭代器仅检查一次来源；保留原通话<=2*size断言，新增投票<=2*size独立断言，没有直接抬高旧阈值、关闭canonical持久化或修改产品。完整原通话消息验证在精确隔离候选及实际工作树分别通过，使用新独立输出的Qt-free client_core/call_message_test，真实SDK关联/删除通过；原JSON/SQLite、批量、清空、过期、并发失败回滚及导出场景均保留。canonical poll记录/共享/投票、通话批量/持久回执及当前授权设置回归全部通过（8组）。只修改验证器及本两文档，源哈希冻结、候选与工作树兼容性独立检查、用户预览不变。TASK226记录的旧失败现已解除，不能称为产品N+1修复；接听授权服务端仍需下一任务纯C++SDK及实际桌面通知/媒体两入口、来电窗口行为与真实原生界面/最终整体回归。完整桌面/Python和视觉轮未完成；移动端第三阶段、Wallet第四阶段。
+
+TASK-228：独立Qt-free STATIC client_core接入当前授权接听设置。新增SessionCallSettingsResult及ChatBackend可选get/update，未实现provider返回unsupported，不新增抽象方法破坏旧实现。ControlPlaneClient仅发当前SID空get或calls_disabled布尔update，false明确为更新；RPC前后检查当前actor/SID，严格验证回包同actor/SID/type及真正bool字段。错误／缺字段／错误类型／错授权／传输失败均不产生已确认设置，Python仍拥有权限与持久数据。候选归档与实际工作树分别纯Core构建及三个原生单元检查通过，session_end/session_resume也编译；预览后端和现有Qt移动桥接/MOC在两边分别对象编译通过，不冒充完整桌面／移动应用验收。两边各48例实际SDK/TCP JSON/SQLite（共96例）通过，覆盖get/off/on、同设备不同授权、关闭后pending／accept拒绝而另一授权可接、字段／actor／SID／type错误、结构化错误、首次更新回包丢失后read-back／幂等重试及新服务实例持久化读取。故障为真实服务首回包变换／丢弃的明确夹具，不是伪造服务成功，不代表真实客户端并发换号或独立进程重启。daemon恢复前两边各24例JSON已完成，源哈希和成功manifest核对后保留，只补跑SQLite及余项，中断目录保留。原完整call-message Qt-free SDK候选和工作树各自通过，当前授权服务验证及Ruff通过。此节点未改变桌面行或窗口，下一项立即继续Qt界面授权controller、通知/媒体两入口、旧modal/actor/SID回调退休、关闭本地待接窗口但不全局拒接、真实来电与两主题重绘，最后整体回归。保护预览未关闭／覆盖。完整桌面/Python/整页视觉尚未完成；Android/iOS第三阶段、Wallet第四阶段。
+
+TASK-228???????????SDK?????CRLF???????????LF?????????token?????/Core/?????????LF???????????????????96???SDK????????????????????LF??????96??
