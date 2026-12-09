@@ -4,7 +4,7 @@
 
 ## 当前证据基线与阅读顺序
 
-当前已验证节点为 TASK-228：Qt-free静态Core当前授权get/update已接入，候选/工作树纯Core、预览后端/Qt移动桥接对象编译及96例真实SDK场景通过；立即继续真实桌面通知/媒体开关与来电窗口集成。完整桌面/Python/整页视觉未完成，移动端第三阶段、Wallet第四阶段。
+当前已验证节点为 TASK-229：真实桌面接听授权两入口/来电窗口、Core和Python持久数据贯通，候选/工作树控制器和两主题实际UI通过；整体130/130/音频及浅色完整drawer通过；深色退出仍720秒超时，同WASAPI等待旧版已复现，按用户外部条件授权暂跳过这项未验收退出检查。继续群组置顶通知选项及相关后端语义；完整桌面/Python/整页视觉未完成，移动端第三阶段、Wallet第四阶段。
 
 `f0826b4` 的私有保存来源基础之后，继续同一 D-07 分组特性。本节点已加入
 当前账号自己的 Saved 分组列表与分页历史读取接口，分组由可见、未删除、
@@ -1856,4 +1856,6 @@ TASK-227：通话消息扫描断言的产品性能缺陷假设已被实际来源
 
 TASK-228：独立Qt-free STATIC client_core接入当前授权接听设置。新增SessionCallSettingsResult及ChatBackend可选get/update，未实现provider返回unsupported，不新增抽象方法破坏旧实现。ControlPlaneClient仅发当前SID空get或calls_disabled布尔update，false明确为更新；RPC前后检查当前actor/SID，严格验证回包同actor/SID/type及真正bool字段。错误／缺字段／错误类型／错授权／传输失败均不产生已确认设置，Python仍拥有权限与持久数据。候选归档与实际工作树分别纯Core构建及三个原生单元检查通过，session_end/session_resume也编译；预览后端和现有Qt移动桥接/MOC在两边分别对象编译通过，不冒充完整桌面／移动应用验收。两边各48例实际SDK/TCP JSON/SQLite（共96例）通过，覆盖get/off/on、同设备不同授权、关闭后pending／accept拒绝而另一授权可接、字段／actor／SID／type错误、结构化错误、首次更新回包丢失后read-back／幂等重试及新服务实例持久化读取。故障为真实服务首回包变换／丢弃的明确夹具，不是伪造服务成功，不代表真实客户端并发换号或独立进程重启。daemon恢复前两边各24例JSON已完成，源哈希和成功manifest核对后保留，只补跑SQLite及余项，中断目录保留。原完整call-message Qt-free SDK候选和工作树各自通过，当前授权服务验证及Ruff通过。此节点未改变桌面行或窗口，下一项立即继续Qt界面授权controller、通知/媒体两入口、旧modal/actor/SID回调退休、关闭本地待接窗口但不全局拒接、真实来电与两主题重绘，最后整体回归。保护预览未关闭／覆盖。完整桌面/Python/整页视觉尚未完成；Android/iOS第三阶段、Wallet第四阶段。
 
-TASK-228???????????SDK?????CRLF???????????LF?????????token?????/Core/?????????LF???????????????????96???SDK????????????????????LF??????96??
+TASK-228格式补充：提交前将新SDK测试文件从CRLF转换为仓库要求的LF；逻辑文本与预处理token相同，产品/Core/接口字节未变。最终LF候选与工作树重新构建及原生单元通过，96例真实SDK结果按未变领域输入保留，不声称在LF重编译后重跑96例。
+
+TASK-229：固定7.4.4 Accept calls on this device 已贯通实际桌面→独立纯C++Core→Python当前SID持久授权。新增桌面Qt CallAuthorizationController只管理异步展示/待定/确认/错误与生命周期，两个原生设置入口共享同一账号controller，保留原caption/icon/38或40px行/ID，加载及更新时禁用，真实权限不写QSettings，旧preview分支保留。失败更新回包不能确认是否提交，先取消确认再自动read-back；初次加载失败可重开/实际来电重试。provider/actor/SID/代次/页面scope/活动modal守卫阻止旧页写入，迟到/销毁回包不落新状态。被叫ringing在busy拒接和窗口创建前检查当前已确认授权；确认关闭只退休本机未接听窗口，沿用已存在的禁止远端finish标记，不向其他登录全局decline/end；既有已接通/呼出路径不变。精确候选Qt控制器/UI对象/MOC通过并引用已核对未变的独立Core候选库，实际完整桌面/controller/anchor构建通过。候选及工作树各6组Qt/TCP控制器JSON/SQLite场景通过，包括明确注入的迟到/销毁/失效owner/异常ACK/read-back/加载失败重试；不是实际Root换号证明。实际Root两个主题/两种存储通过真实行鼠标点击、同步/重开、covered旧页/旧epoch注入、关闭后不显示来电、恢复后显示真实Bob来电、当前待接窗口opt-out且另一同设备登录仍能接听同一通话；新服务实例重新读取授权flags和ended历史，preview键未改变。8张实际功能图逐一复查，未冒充整页像素/物理音频/独立服务进程重启验收。旧来电恢复/排序/同设备授权回归及Ruff通过。初次完整浅色drawer界面断言与完成marker通过，但退出卡在Qt WASAPI系统音频RPC探测，原720秒TIMEOUT保留为失败；旧已验证程序同Qt DLL哈希也捕获相同探测/析构等待，最终自然退出0。未改代码/音频/断言/超时，原整体独立执行130/130及原生音频/父断言通过；恢复后完整浅色drawer自然通过；深色界面断言及完成marker通过，但退出仍在相同WASAPI探测等待，原720秒TIMEOUT保留为未通过。按用户已授权的外部条件处理，系统音频设备条件的深色退出验收暂跳过并保留待复测，不把失败标绿；原超时及对照栈不覆盖。保护用户预览未关闭/覆盖。此接听设置功能的实际UI/API/数据局部验收完成；深色全菜单退出检查仍未验收，完整桌面/Python与整页视觉仍未完成。下一项继续源码已确认的群组置顶被通知选项无实现分支阻断的问题，先核对silent和pm_oneside、数据/通知/持久化合同再推进UI/Core/服务；不能把已有置顶权限检查误报为缺失。Android/iOS第三阶段、Wallet第四阶段。

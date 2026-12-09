@@ -25,6 +25,8 @@ else()
     )
 endif()
 target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_authorization_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_authorization_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/user_avatar_images.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/profile/user_avatar_images.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/reaction_settings_controller.cpp"

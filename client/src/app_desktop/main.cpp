@@ -71,6 +71,8 @@
 #include "app_desktop/notifications/notification_volume_settings.h"
 #include "app_desktop/tests/preview_document_media_test.h"
 #include "app_desktop/calls/incoming_call_controller.h"
+#include "app_desktop/calls/call_authorization_controller.h"
+#include "app_desktop/tests/call_authorization_smoke.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
@@ -483,6 +485,7 @@ struct Args {
     bool ui_notification_sound_smoke = false;
     bool ui_notification_rules_smoke = false;
     bool ui_folder_badges_smoke = false;
+    bool ui_call_authorization_smoke = false;
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
@@ -3800,6 +3803,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
+        } else if (arg == "--ui-call-authorization-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_call_authorization_smoke = true;
         } else if (arg == "--ui-folder-badges-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_folder_badges_smoke = true;
@@ -10476,6 +10482,8 @@ public:
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_call_authorization_smoke) {
+                        run_call_authorization_workflow_smoke();
                     } else if (args_.ui_folder_badges_smoke) {
                         run_folder_badges_workflow_smoke();
                     } else if (args_.ui_notification_rules_smoke) {
@@ -13174,6 +13182,8 @@ private:
                 && incoming_calls_actor_ == actor && incoming_calls_session_ == session) {
             return;
         }
+        delete call_authorization_controller_.data();
+        call_authorization_controller_ = nullptr;
         delete incoming_calls_controller_.data();
         incoming_calls_controller_ = nullptr;
         incoming_calls_owner_ = client_;
@@ -13191,6 +13201,24 @@ private:
                 && owner->session_generation_ == generation && owner->store_.current_user_id() == actor
                 && provider->session_id() == session;
         };
+        auto* authorization = new desktop_ui::CallAuthorizationController({provider, valid}, this);
+        call_authorization_controller_ = authorization;
+        QObject::connect(authorization, &desktop_ui::CallAuthorizationController::state_changed, this,
+            [owner, valid, authorization] {
+                if (!valid() || !authorization->state().loaded || authorization->state().pending
+                        || !authorization->state().calls_disabled) {
+                    return;
+                }
+                const auto call = owner->native_call_session_;
+                if (call && owner->native_call_window_ && call->incoming && !call->accepted.load()
+                        && !call->closed.load() && !call->ended_remotely.load()) {
+                    // This device opts out; another authorization may still answer.
+                    // Existing destruction handling must not decline the shared call.
+                    call->ended_remotely.store(true);
+                    owner->native_call_window_->close();
+                    owner->native_call_window_ = nullptr;
+                }
+            });
         desktop_ui::IncomingCallOptions options;
         options.provider = provider;
         options.actor_user_id = actor;
@@ -13241,6 +13269,16 @@ private:
         const bool caller = event.caller_user_id == current;
         const bool callee = event.callee_user_id == current;
         if (!caller && !callee) return;
+        if (callee && event.state == "ringing" && client_ && !desktop_ui::is_preview_backend(*client_)) {
+            ensure_incoming_call_controller();
+            const auto authorization = call_authorization_controller_;
+            if (!authorization || !authorization->accepts_calls()) {
+                if (authorization && !authorization->state().loaded && !authorization->state().pending) {
+                    authorization->refresh();
+                }
+                return;
+            }
+        }
         const auto call = native_call_session_;
         if (call && native_call_window_ && !call->closed.load() && !call->ended_remotely.load()
                 && !call->incoming && caller && call->id.empty()
@@ -28402,7 +28440,77 @@ protected:
         return "preview/notifications/acceptCalls/"+QString::fromLatin1(QUrl::toPercentEncoding(qstr(store_.current_user_id())));
     }
 
-    NativeSettingsToggleRow* add_native_accept_calls_row(QVBoxLayout* body,bool withIcon) {
+    NativeSettingsToggleRow* add_project_accept_calls_row(QVBoxLayout* body, bool with_icon, QDialog* page) {
+        auto* row = new NativeSettingsToggleRow("Accept calls on this device");
+        row->setObjectName(with_icon ? "notificationRow_Accept calls on this device" : "mediaAcceptCalls");
+        row->setProperty("nativeAcceptCallsPreview", false);
+        row->setProperty("nativeAcceptCallsGeneration", QVariant::fromValue<qulonglong>(session_generation_));
+        row->toggleButton()->setObjectName("nativeCallAuthorizationToggle");
+        if (with_icon) {
+            row->setIcon(line_icon("notify_receive_calls", 24, native_settings_muted_ink()));
+            row->setFixedHeight(40);
+            row->setProperty("nativeSettingsIcon", "notify_receive_calls");
+            row->setProperty("nativeSettingsIconTone", "muted");
+        }
+        body->addWidget(row);
+        auto* account = account_owner_ ? account_owner_.data() : this;
+        account->ensure_incoming_call_controller();
+        const QPointer authorization(account->call_authorization_controller_);
+        const QPointer<QDialog> owner(page);
+        const auto context = account_dialog_context(page);
+        const auto provider = client_;
+        const auto actor = store_.current_user_id();
+        const auto session = provider ? provider->session_id() : std::string();
+        const auto current = [this, context, owner, provider, actor, session] {
+            return context() && owner && owner->isVisible() && modal_host_ &&
+                modal_host_->activeDialog() == owner && provider && client_ == provider &&
+                provider->user_id() == actor && provider->session_id() == session;
+        };
+        const auto render = [row = QPointer(row), authorization] {
+            if (!row) {
+                return;
+            }
+            const auto state = authorization ? authorization->state() : desktop_ui::CallAuthorizationState{};
+            const QSignalBlocker block(row->toggleButton());
+            row->toggleButton()->setChecked(!state.calls_disabled);
+            row->setAccessibleDescription(state.pending ? "Loading" :
+                !state.loaded ? "Unavailable" : state.calls_disabled ? "Off" : "On");
+            row->setEnabled(state.loaded && !state.pending);
+            row->setToolTip(state.pending ? "Loading call settings..." :
+                !state.loaded ? "Call settings are unavailable. Reopen this page to try again." :
+                QString::fromStdString(state.error_message));
+        };
+        QObject::connect(row->toggleButton(), &QPushButton::toggled, row,
+            [authorization, current, render](bool enabled) {
+                if (!current() || !authorization || !authorization->state().loaded || authorization->state().pending) {
+                    render();
+                    return;
+                }
+                authorization->set_calls_disabled(!enabled);
+            });
+        if (authorization) {
+            QObject::connect(authorization, &desktop_ui::CallAuthorizationController::state_changed, row,
+                [this, authorization, row, owner, current, render] {
+                    render();
+                    const auto& state = authorization->state();
+                    if (state.error_code.empty()) {
+                        row->setProperty("nativeCallAuthorizationError", {});
+                    } else if (current() && row->property("nativeCallAuthorizationError").toString() != qstr(state.error_code)) {
+                        row->setProperty("nativeCallAuthorizationError", qstr(state.error_code));
+                        show_native_toast(state.error_message.empty() ? "Call settings could not be saved or loaded. Please try again." :
+                            qstr(state.error_message), owner);
+                    }
+                });
+            authorization->refresh();
+        }
+        render();
+        return row;
+    }
+
+    NativeSettingsToggleRow* add_native_accept_calls_row(QVBoxLayout* body, bool withIcon, QDialog* page) {
+        if (!client_ || !desktop_ui::is_preview_backend(*client_)) {
+            return add_project_accept_calls_row(body, withIcon, page);
+        }
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         const auto key=preview_accept_calls_key(); const auto user=store_.current_user_id();
         auto* row=new NativeSettingsToggleRow("Accept calls on this device");
@@ -28786,7 +28894,7 @@ protected:
             });
         }
         section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",fixture);
-        section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body,true);
+        section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body, true, sheet.dialog);
         section(sheet.body, "Badge counter");
         toggle(sheet.body, "Include muted chats in unread count", "notifications/Include muted chats in unread count");
         if (!native_chat_folders().empty()) {
@@ -32082,7 +32190,7 @@ protected:
         });
 
         section("Other settings", true);
-        add_native_accept_calls_row(sheet.body, false);
+        add_native_accept_calls_row(sheet.body, false, sheet.dialog);
         auto* system = new NativeSettingsRow("Open system sound preferences");
         system->setObjectName("mediaSystemSoundPreferences");
         sheet.body->addWidget(system);
@@ -46960,6 +47068,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 failed.write("failed");
             }
             std::cerr << "Desktop notification tones failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_call_authorization_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Call authorization requires the actual project service");
+            }
+            auto caller = backend::make_backend();
+            auto mirror = backend::make_backend();
+            if (!caller || !mirror || !caller->connect(str(host_->text()), static_cast<unsigned short>(port_->value())) ||
+                    !mirror->connect(str(host_->text()), static_cast<unsigned short>(port_->value())) ||
+                    !caller->login("bob", "bob_pw", "call-authorization-caller").ok ||
+                    !mirror->login("alice", "alice_pw", current_device_id_).ok) {
+                throw std::runtime_error("The owned call authorization peers could not sign in");
+            }
+            desktop_ui::CallAuthorizationSmokeActions actions;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.caller = caller;
+            actions.mirror = mirror;
+            actions.notifications = [this] { show_native_notifications_page(); };
+            actions.media = [this] { show_media_preferences_dialog(); };
+            actions.cover = [this] { show_native_privacy_page(); };
+            actions.close = [this] { if (modal_host_) modal_host_->dismissAll(); };
+            actions.active = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
+            actions.call_window = [this]() -> QWidget* { return native_call_window_.data(); };
+            const auto generation = session_generation_;
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.restore = [this, generation] { session_generation_ = generation; };
+            desktop_ui::verify_call_authorization(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Call authorization workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
@@ -65021,6 +65165,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QPointer<QMainWindow> native_call_window_;
     std::shared_ptr<CallWindowSession> native_call_session_;
     std::shared_ptr<PendingConferenceJoin> pending_conference_join_;
+    QPointer<desktop_ui::CallAuthorizationController> call_authorization_controller_;
     QPointer<desktop_ui::IncomingCallController> incoming_calls_controller_;
     std::weak_ptr<backend::ChatBackend> incoming_calls_owner_;
     quint64 incoming_calls_generation_ = 0;
