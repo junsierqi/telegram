@@ -419,6 +419,8 @@ private:
     bool restoring_viewport_=false;
     bool follow_bottom_=true;
     QString highlight_query_,focused_message_id_;
+    QString navigation_focus_id_;
+    quint64 navigation_focus_generation_ = 0;
     quint64 focus_generation_=0;
 };
 

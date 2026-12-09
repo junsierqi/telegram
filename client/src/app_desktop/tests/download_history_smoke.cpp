@@ -11,6 +11,9 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
@@ -23,6 +26,7 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <QToolButton>
 #include <array>
 #include <algorithm>
@@ -279,7 +283,7 @@ void run_download_history_smoke(const std::shared_ptr<backend::ChatBackend>& bac
     while (top->parentWidget()) {
         top = top->parentWidget();
     }
-    QPointer<BubbleListView> messages = top->findChild<BubbleListView*>();
+    QPointer<BubbleListView> messages = top->findChild<BubbleListView*>("chatMessages");
     require(messages, "Main chat view missing from history navigation fixture");
     pane()->contextRequested(id, list->viewport()->mapToGlobal(QPoint(120, 20)));
     choose("Show in Chat");
@@ -292,7 +296,101 @@ void run_download_history_smoke(const std::shared_ptr<backend::ChatBackend>& bac
             focused = index.data(BubbleMessageModel::FocusedRole).toBool();
         }
     }
+    QJsonArray view_diagnostics;
+    for (auto* view : top->findChildren<BubbleListView*>()) {
+        QJsonArray focused_rows;
+        int target_row = -1;
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            const auto message = index.data(BubbleMessageModel::MessageIdRole).toString();
+            if (message == QString::fromStdString(document.message_id)) {
+                target_row = row;
+            }
+            if (index.data(BubbleMessageModel::FocusedRole).toBool()) {
+                focused_rows.push_back(message);
+            }
+        }
+        view_diagnostics.push_back(QJsonObject{{"chosen", view == messages}, {"visible", view->isVisible()},
+            {"name", view->objectName()}, {"row_count", view->model()->rowCount()},
+            {"target_row", target_row}, {"focused_rows", focused_rows}});
+    }
+    QJsonArray searches;
+    for (auto* field : top->findChildren<QLineEdit*>()) {
+        if (field->placeholderText() == "Search in this chat") {
+            searches.push_back(QJsonObject{{"visible", field->isVisible()}, {"query", field->text()}});
+        }
+    }
+    QFile focus_diagnostic(QDir(a.output).filePath("download-source-focus-diagnostic.json"));
+    require(focus_diagnostic.open(QIODevice::WriteOnly), "Source focus diagnostic file unavailable");
+    focus_diagnostic.write(QJsonDocument(QJsonObject{{"target", QString::fromStdString(document.message_id)},
+        {"views", view_diagnostics}, {"searches", searches}}).toJson());
+    focus_diagnostic.close();
+    if (!focused) {
+        top->grab().save(QDir(a.output).filePath("download-source-focus-failure.png"));
+    }
     require(focused, "Show in Chat did not focus exact source message");
+    const auto target = QString::fromStdString(document.message_id);
+    const auto has_focus = [](BubbleListView* view, const QString& message) {
+        for (int row = 0; row < view->model()->rowCount(); ++row) {
+            const auto index = view->model()->index(row, 0);
+            if (index.data(BubbleMessageModel::MessageIdRole).toString() == message) {
+                return index.data(BubbleMessageModel::FocusedRole).toBool();
+            }
+        }
+        return false;
+    };
+    a.refresh();
+    settle();
+    require(messages && has_focus(messages, target), "Ordinary Root sync/render erased navigation focus");
+    require(messages->grab().save(QDir(a.output).filePath("download-source-focus-runtime.png")),
+            "Actual download source focus capture failed");
+    require(wait([&] { return !messages || !has_focus(messages, target); }),
+            "Navigation highlight outlived its original timer");
+    require(messages, "Source view retired during owned navigation check");
+
+    // Additional component-only lifecycle inputs do not impersonate Root account switching.
+    auto focus_store = store;
+    BubbleListView focus_view;
+    focus_view.setStore(&focus_store, focus_store.current_user_id());
+    require(focus_view.focusMessage(target), "Scoped navigation lifecycle target missing");
+    focus_view.setSearchHighlight({}, {});
+    focus_view.setStore(&focus_store, focus_store.current_user_id());
+    focus_view.setSearchHighlight({}, {});
+    require(has_focus(&focus_view, target), "Empty current-owner projection cleared temporary focus");
+    focus_view.setSearchHighlight("resume", target);
+    bool old_timer_elapsed = false;
+    QTimer::singleShot(1650, &focus_view, [&] { old_timer_elapsed = true; });
+    require(wait([&] { return old_timer_elapsed; }) && has_focus(&focus_view, target),
+            "Superseded navigation timer cleared an explicit search target");
+    focus_view.setSearchHighlight({}, {});
+    require(!has_focus(&focus_view, target), "Explicit search could not clear after navigation retirement");
+    require(focus_view.focusMessage(target), "Scope retirement fixture target missing");
+    focus_store.set_account_scope(focus_store.account_scope() + "-retired");
+    focus_store.set_current_user(store.current_user_id());
+    focus_store.apply_sync(backend->conversation_sync());
+    focus_store.set_selected_conversation(peer);
+    focus_view.setStore(&focus_store, focus_store.current_user_id());
+    bool target_present = false;
+    for (int row = 0; row < focus_view.model()->rowCount(); ++row) {
+        target_present |= focus_view.messageIdAtRow(row) == target;
+    }
+    require(target_present && !has_focus(&focus_view, target),
+            "Account scope change retained old navigation target or lost fixture row");
+    std::string other_peer;
+    for (const auto& conversation : focus_store.conversations()) {
+        if (conversation.conversation_id != peer) {
+            other_peer = conversation.conversation_id;
+            break;
+        }
+    }
+    require(!other_peer.empty() && focus_view.focusMessage(target), "Peer retirement fixture incomplete");
+    focus_store.set_selected_conversation(other_peer);
+    focus_view.setStore(&focus_store, focus_store.current_user_id());
+    focus_store.set_selected_conversation(peer);
+    focus_view.setStore(&focus_store, focus_store.current_user_id());
+    require(!has_focus(&focus_view, target), "Returning to a peer resurrected its retired navigation target");
+    std::cout << "[ok] actual download source focus survives Root sync/render and expires; "
+                 "component-only empty projection/search precedence/old timer/scope retirement\n";
     open();
     list = pane()->findChild<QListWidget*>("downloadHistoryList");
     button(pane(), "downloadHistorySearchButton")->click();

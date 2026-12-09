@@ -2652,6 +2652,13 @@ void BubbleListView::setStore(const DesktopChatStore* store,const std::string& u
     if(!same_account) { wallpaper_transition_->stop(); wallpaper_phase_=previous_wallpaper_phase_=0; wallpaper_account_scope_=store ? store->account_scope() : std::string(); }
     const bool same=store_==store && current_user_id_==user && conversation_id_==next_id;
     if(!same || !same_account) reply_returns_.clear();
+    if (!same || !same_account) {
+        navigation_focus_id_.clear();
+        focused_message_id_.clear();
+        ++navigation_focus_generation_;
+        ++focus_generation_;
+        model_->setSearchHighlight(highlight_query_, {});
+    }
     if(!same || !same_account) delegate_->clearRevealedSpoilers();
     if(!same || !same_account) clearMessageSelection(false);
     const bool own_pending=same && next && !next->messages.empty() && next->messages.back().message_id!=previous_last_message_id_ && next->messages.back().sender_user_id==user && next->messages.back().delivery_state=="pending";
@@ -2728,24 +2735,72 @@ void BubbleListView::refresh() {
     viewport()->update();
 }
 
-void BubbleListView::setSearchHighlight(const QString& query,const QString& focused) {
-    const bool changed=highlight_query_!=query || focused_message_id_!=focused;
-    if(changed) ++focus_generation_;
-    highlight_query_=query; focused_message_id_=focused; model_->setSearchHighlight(query,focused);
-    if(changed && !focused.isEmpty()) for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==focused) {
-        const bool restoring=restoring_viewport_; restoring_viewport_=true; scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=restoring; follow_bottom_=false;
-        if(!restoring) { updateCornerNavigation(); emit readingPositionChanged(); } break;
+void BubbleListView::setSearchHighlight(const QString& query, const QString& focused) {
+    if (!navigation_focus_id_.isEmpty() &&
+        (!query.isEmpty() || (!focused.isEmpty() && focused != navigation_focus_id_))) {
+        navigation_focus_id_.clear();
+        ++navigation_focus_generation_;
+    }
+    // Root also projects the current (possibly empty) search on ordinary redraw.
+    // It must not erase an unrelated, still-live message navigation highlight.
+    const auto effective = query.isEmpty() && focused.isEmpty() ? navigation_focus_id_ : focused;
+    const bool changed = highlight_query_ != query || focused_message_id_ != effective;
+    if (changed) {
+        ++focus_generation_;
+    }
+    highlight_query_ = query;
+    focused_message_id_ = effective;
+    model_->setSearchHighlight(query, effective);
+    if (changed && !effective.isEmpty()) {
+        for (int row = 0; row < model_->rowCount(); ++row) {
+            if (model_->messageIdAt(row) != effective) {
+                continue;
+            }
+            const bool restoring = restoring_viewport_;
+            restoring_viewport_ = true;
+            scrollTo(model_->index(row), QAbstractItemView::PositionAtCenter);
+            restoring_viewport_ = restoring;
+            follow_bottom_ = false;
+            if (!restoring) {
+                updateCornerNavigation();
+                emit readingPositionChanged();
+            }
+            break;
+        }
     }
 }
+
 bool BubbleListView::focusMessage(const QString& id) {
-    for(int row=0;row<model_->rowCount();++row) if(model_->messageIdAt(row)==id) {
-        while(!reply_returns_.isEmpty() && reply_returns_.back()==id) reply_returns_.removeLast();
-        const bool restoring=restoring_viewport_; restoring_viewport_=true;
-        focused_message_id_=id; model_->setSearchHighlight(highlight_query_,id);
-        scrollTo(model_->index(row),QAbstractItemView::PositionAtCenter); restoring_viewport_=restoring; follow_bottom_=false;
-        if(!restoring) { updateCornerNavigation(); emit readingPositionChanged(); }
-        const auto generation=++focus_generation_;
-        QTimer::singleShot(1500,this,[this,generation] { if(generation==focus_generation_) { focused_message_id_.clear(); model_->setSearchHighlight(highlight_query_,{}); } });
+    for (int row = 0; row < model_->rowCount(); ++row) {
+        if (model_->messageIdAt(row) != id) {
+            continue;
+        }
+        while (!reply_returns_.isEmpty() && reply_returns_.back() == id) {
+            reply_returns_.removeLast();
+        }
+        const auto generation = ++navigation_focus_generation_;
+        ++focus_generation_;
+        const bool restoring = restoring_viewport_;
+        restoring_viewport_ = true;
+        navigation_focus_id_ = id;
+        focused_message_id_ = id;
+        model_->setSearchHighlight(highlight_query_, id);
+        scrollTo(model_->index(row), QAbstractItemView::PositionAtCenter);
+        restoring_viewport_ = restoring;
+        follow_bottom_ = false;
+        QTimer::singleShot(1500, this, [this, generation] {
+            if (generation != navigation_focus_generation_) {
+                return;
+            }
+            navigation_focus_id_.clear();
+            focused_message_id_.clear();
+            ++focus_generation_;
+            model_->setSearchHighlight(highlight_query_, {});
+        });
+        if (!restoring) {
+            updateCornerNavigation();
+            emit readingPositionChanged();
+        }
         return true;
     }
     return false;
