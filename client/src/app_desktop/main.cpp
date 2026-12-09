@@ -73,6 +73,7 @@
 #include "app_desktop/calls/incoming_call_controller.h"
 #include "app_desktop/calls/call_authorization_controller.h"
 #include "app_desktop/tests/call_authorization_smoke.h"
+#include "app_desktop/tests/private_pin_smoke.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
@@ -486,6 +487,7 @@ struct Args {
     bool ui_notification_rules_smoke = false;
     bool ui_folder_badges_smoke = false;
     bool ui_call_authorization_smoke = false;
+    bool ui_private_pin_smoke = false;
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
@@ -3803,6 +3805,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
+        } else if (arg == "--ui-private-pin-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_private_pin_smoke = true;
         } else if (arg == "--ui-call-authorization-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_call_authorization_smoke = true;
@@ -10482,6 +10487,8 @@ public:
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_private_pin_smoke) {
+                        run_private_pin_workflow_smoke();
                     } else if (args_.ui_call_authorization_smoke) {
                         run_call_authorization_workflow_smoke();
                     } else if (args_.ui_folder_badges_smoke) {
@@ -38636,7 +38643,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         select(userPeer); composer_->setText("Keep pin draft"); auto* page=open(true,own.message_id); auto* option=page->findChild<NativeCheckBox*>("pinForPeer"); auto* text=page->findChild<QTextBrowser*>("nativeMessageText");
         require(page->width()==320 && text && text->toPlainText()=="Would you like to pin this message?" && text->mapTo(page,QPoint())==QPoint(24,14) && option && !option->isChecked() && option->mapTo(page,QPoint()).y()==14+text->height()+16,"source private pin text/default/16px row gap drifted");
         require(!page->standardButton(QMessageBox::Yes)->property("nativeMessageAttention").toBool() && page->standardButton(QMessageBox::Yes)->text()=="Pin","pin footer is not ordinary native Pin"); capture(page,"pin-private"); page->standardButton(QMessageBox::No)->click(); settle(); require(!state(userPeer,own.message_id) && composer_->text()=="Keep pin draft","pin Cancel mutated backend/draft");
-        page=open(true,own.message_id); option=page->findChild<NativeCheckBox*>("pinForPeer"); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !option->isChecked() && !state(userPeer,own.message_id) && page->findChild<QLabel*>("nativeMessageError"),"unsupported one-sided pin was silently sent"); capture(page,"pin-private-one-sided-unavailable");
+        page=open(true,own.message_id); option=page->findChild<NativeCheckBox*>("pinForPeer"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return page->findChild<QLabel*>("nativeMessageError")!=nullptr; }) && page->isVisible() && !option->isChecked() && option->isEnabled() && !state(userPeer,own.message_id) && page->standardButton(QMessageBox::Yes)->isEnabled(),"unsupported one-sided pin was silently sent"); capture(page,"pin-private-one-sided-unavailable");
         option->setChecked(true); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("pinMessageModal"); }) && state(userPeer,own.message_id) && composer_->text()=="Keep pin draft","global private pin failed or erased draft");
         page=open(false,own.message_id); require(page->findChildren<NativeCheckBox*>().isEmpty() && page->findChild<QTextBrowser*>("nativeMessageText")->toPlainText()=="Would you like to unpin this message?" && page->standardButton(QMessageBox::Yes)->text()=="Unpin","native unpin confirmation drifted"); capture(page,"unpin-message"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("unpinMessageModal"); }) && !state(userPeer,own.message_id),"actual unpin failed");
         select(groupPeer); page=open(true,group.message_id); option=page->findChild<NativeCheckBox*>("pinNotifyMembers"); require(option && option->isChecked() && option->accessibleName()=="Notify all members","group pin notify default missing"); capture(page,"pin-group"); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !state(groupPeer,group.message_id),"unsupported group notification option was discarded"); option->setChecked(false); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !option->isChecked() && !state(groupPeer,group.message_id),"unsupported silent pin flag was invented"); capture(page,"pin-group-options-unavailable"); page->reject(); settle();
@@ -47068,6 +47075,63 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 failed.write("failed");
             }
             std::cerr << "Desktop notification tones failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_private_pin_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Private pin workflow requires the actual project service");
+            }
+            auto peer = backend::make_backend();
+            auto mirror = backend::make_backend();
+            if (!peer || !mirror || !peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    || !mirror->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    || !peer->login("bob", "bob_pw", "private-pin-peer").ok
+                    || !mirror->login("alice", "alice_pw", current_device_id_).ok) {
+                throw std::runtime_error("Owned private pin peers could not sign in");
+            }
+            desktop_ui::PrivatePinSmokeActions actions;
+            actions.host = this;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.peer = peer;
+            actions.mirror = mirror;
+            actions.open = [this](bool pinned, const std::string& id) -> QDialog* {
+                pin_message(pinned, qstr(id));
+                auto* page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                return page && page->objectName() == (pinned ? "pinMessageModal" : "unpinMessageModal")
+                    ? page : nullptr;
+            };
+            actions.refresh = [this] {
+                const auto snapshot = client_->conversation_sync();
+                if (!snapshot.ok) {
+                    throw std::runtime_error("Actual private pin desktop sync failed");
+                }
+                store_.apply_sync(snapshot);
+                store_.set_selected_conversation("conv_alice_bob");
+                conversation_->setText("conv_alice_bob");
+                render_store();
+            };
+            actions.cover = [this] { show_native_privacy_page(); };
+            actions.close = [this] { if (modal_host_) modal_host_->dismissAll(); };
+            actions.local_pinned = [this](const std::string& id) {
+                const auto* conversation = store_.selected_conversation();
+                return conversation && std::any_of(conversation->messages.begin(), conversation->messages.end(),
+                    [&](const auto& message) { return message.message_id == id && !message.deleted && message.pinned; });
+            };
+            actions.bar_visible = [this] { return pin_bar_ && pin_bar_->isVisible(); };
+            actions.draft = [this] { return composer_->text(); };
+            actions.set_draft = [this](const QString& draft) { composer_->setText(draft); };
+            const auto generation = session_generation_;
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.restore = [this, generation] { session_generation_ = generation; };
+            desktop_ui::verify_private_pin(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Private pin workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
@@ -61988,45 +62052,134 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check->setFixedSize(272,std::max(22,text->height()+1)); return check;
     }
 
-    void pin_message(bool pinned,const QString& explicitId={}) {
-        const auto target=explicitId.isEmpty() ? message_action_id_->text().trimmed() : explicitId;
-        const auto* peer=store_.selected_conversation(); if(!client_ || !peer || target.isEmpty()) return;
-        const auto message=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted; });
-        if(message==peer->messages.end() || message->pinned==pinned) return;
-        const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),conversation=peer->conversation_id;
-        const bool group=peer->peer_kind=="group" || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup";
-        const bool privatePeer=!group && peer->peer_kind!="channel" && !is_saved_messages_peer(*peer);
-        const auto valid=[this,owner,generation,user,conversation,target,pinned] {
-            if(client_!=owner || session_generation_!=generation || store_.current_user_id()!=user || store_.selected_conversation_id()!=conversation || scheduled_history_active()) return false;
-            const auto* current=store_.selected_conversation(); return current && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& m) { return qstr(m.message_id)==target && !m.deleted && m.pinned!=pinned; });
-        };
-        const auto prompt=!pinned ? QStringLiteral("Would you like to unpin this message?") : group ? QStringLiteral("Pin this message in the group?") : QStringLiteral("Would you like to pin this message?");
-        auto* dialog=new NativeMessageDialog(this,{},prompt,QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,pinned ? "Pin" : "Unpin","Cancel"); dialog->setObjectName(pinned ? "pinMessageModal" : "unpinMessageModal"); dialog->setAttribute(Qt::WA_DeleteOnClose);
-        NativeCheckBox* option=nullptr;
-        if(pinned && (privatePeer || group)) {
-            option=make_native_confirmation_check(group ? QStringLiteral("Notify all members") : "Also pin for "+peer_display_title(*peer),group); option->setObjectName(group ? "pinNotifyMembers" : "pinForPeer");
-            // ConfirmBox label bottom8 plus the following row top8.
-            dialog->appendContent(option,16);
+    void pin_message(bool pinned, const QString& explicit_id = {}) {
+        const auto target = explicit_id.isEmpty() ? message_action_id_->text().trimmed() : explicit_id;
+        const auto* peer = store_.selected_conversation();
+        if (!client_ || !peer || target.isEmpty()) {
+            return;
         }
-        const auto page=QPointer<NativeMessageDialog>(dialog);
-        dialog->setConfirmationHandler([this,page,option,valid,owner,generation,user,conversation,target,pinned,group,privatePeer] {
-            if(!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled()) return;
-            if(!valid()) { page->setErrorMessage("This message is no longer available in the current chat."); return; }
-            if(pinned && option && privatePeer && !option->isChecked()) { page->setErrorMessage("Pinning only for you isn't available for this account yet."); return; }
-            if(pinned && option && group) { page->setErrorMessage("Pin notification options aren't available for this account yet."); return; }
-            page->setErrorMessage({}); page->standardButton(QMessageBox::Yes)->setEnabled(false); set_message_action_enabled(false);
-            std::thread([this,guard=QPointer<DesktopWindow>(this),page,owner,generation,user,conversation,target,pinned] {
-                const auto result=owner->set_message_pin(conversation,str(target),pinned);
-                QMetaObject::invokeMethod(qApp,[this,guard,page,owner,generation,user,conversation,result] {
-                    if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=user) return;
+        const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+            return qstr(item.message_id) == target && !item.deleted;
+        });
+        if (message == peer->messages.end() || message->pinned == pinned) {
+            return;
+        }
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto user = store_.current_user_id();
+        const auto session = owner->session_id();
+        const auto conversation = peer->conversation_id;
+        const bool group = peer->peer_kind == "group" || peer->peer_kind == "supergroup"
+            || peer->peer_kind == "megagroup";
+        const bool private_peer = !group && peer->peer_kind != "channel" && !is_saved_messages_peer(*peer);
+        const auto valid = [this, owner, generation, user, session, conversation, target, pinned] {
+            if (client_ != owner || session_generation_ != generation || store_.current_user_id() != user
+                    || owner->session_id() != session || store_.selected_conversation_id() != conversation
+                    || scheduled_history_active()) {
+                return false;
+            }
+            const auto* current = store_.selected_conversation();
+            return current && std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& item) {
+                return qstr(item.message_id) == target && !item.deleted && item.pinned != pinned;
+            });
+        };
+        const auto prompt = !pinned ? QStringLiteral("Would you like to unpin this message?")
+            : group ? QStringLiteral("Pin this message in the group?")
+            : QStringLiteral("Would you like to pin this message?");
+        auto* dialog = new NativeMessageDialog(this, {}, prompt, QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::NoButton, pinned ? "Pin" : "Unpin", "Cancel");
+        dialog->setObjectName(pinned ? "pinMessageModal" : "unpinMessageModal");
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        NativeCheckBox* option = nullptr;
+        if (pinned && (private_peer || group)) {
+            option = make_native_confirmation_check(group ? QStringLiteral("Notify all members")
+                : "Also pin for " + peer_display_title(*peer), group);
+            option->setObjectName(group ? "pinNotifyMembers" : "pinForPeer");
+            // ConfirmBox label bottom8 plus the following row top8.
+            dialog->appendContent(option, 16);
+        }
+        const auto page = QPointer<NativeMessageDialog>(dialog);
+        dialog->setConfirmationHandler([this, page, option, valid, owner, generation, user, session,
+                                       conversation, target, pinned, group, private_peer] {
+            if (!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled()
+                    || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            if (!valid()) {
+                page->setErrorMessage("This message is no longer available in the current chat.");
+                return;
+            }
+            if (pinned && option && group) {
+                page->setErrorMessage("Pin notification options aren't available for this account yet.");
+                return;
+            }
+            const bool only_for_me = pinned && private_peer && option && !option->isChecked();
+            page->setErrorMessage({});
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            if (option) {
+                option->setEnabled(false);
+            }
+            set_message_action_enabled(false);
+            std::thread([this, guard = QPointer<DesktopWindow>(this), page, option, owner, generation,
+                         user, session, conversation, target, pinned, only_for_me] {
+                const auto result = only_for_me
+                    ? owner->set_message_pin_scoped(conversation, str(target), pinned, backend::MessagePinScope::OnlyMe)
+                    : owner->set_message_pin(conversation, str(target), pinned);
+                backend::SyncResult readback;
+                if (!result.ok && only_for_me && (result.error_code == "transport_error"
+                        || result.error_code == "bad_response" || result.error_code == "unknown")) {
+                    readback = owner->conversation_sync();
+                }
+                QMetaObject::invokeMethod(qApp, [this, guard, page, option, owner, generation, user, session,
+                                               conversation, target, pinned, result, readback = std::move(readback)] {
+                    if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
+                            || store_.current_user_id() != user || owner->session_id() != session) {
+                        return;
+                    }
                     set_message_action_enabled(true);
-                    const bool current=page && page->isVisible() && store_.selected_conversation_id()==conversation;
-                    if(!result.ok) { if(current) { page->standardButton(QMessageBox::Yes)->setEnabled(true); page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't update the pinned message." : result.error_message)); } return; }
-                    store_.apply_pin_state(result.conversation_id,result.message_id,result.pinned); save_cache(); render_store(); if(current && page) page->accept();
-                },Qt::QueuedConnection);
+                    if (page) {
+                        page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                        if (option) {
+                            option->setEnabled(true);
+                        }
+                    }
+                    const bool current = page && page->isVisible() && modal_host_
+                        && modal_host_->activeDialog() == page && store_.selected_conversation_id() == conversation;
+                    bool confirmed_by_readback = false;
+                    if (readback.ok) {
+                        for (const auto& peer : readback.conversations) {
+                            if (peer.conversation_id != conversation) {
+                                continue;
+                            }
+                            confirmed_by_readback = std::any_of(peer.messages.begin(), peer.messages.end(),
+                                [&](const auto& item) {
+                                    return qstr(item.message_id) == target && !item.deleted && item.pinned == pinned;
+                                });
+                        }
+                        store_.apply_sync(readback);
+                        save_cache();
+                        render_store();
+                    }
+                    if (!result.ok && !confirmed_by_readback) {
+                        if (current) {
+                            page->setErrorMessage(qstr(result.error_message.empty()
+                                ? "Couldn't update the pinned message." : result.error_message));
+                        }
+                        return;
+                    }
+                    if (result.ok) {
+                        store_.apply_pin_state(result.conversation_id, result.message_id, result.pinned);
+                        save_cache();
+                        render_store();
+                    }
+                    if (current && page) {
+                        page->accept();
+                    }
+                }, Qt::QueuedConnection);
             }).detach();
         });
-        present_dialog(dialog); refresh_calls_dialog_palette(dialog);
+        present_dialog(dialog);
+        refresh_calls_dialog_palette(dialog);
     }
 
     void edit_message_action(const QString& inline_text = QString(), const NativeRichTextState& formatted={}) {
