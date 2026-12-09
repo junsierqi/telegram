@@ -53049,6 +53049,37 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return !peer_project_avatar_.isNull() && !image.isNull()
                         && image.pixelColor(image.width() / 2, image.height() / 2) == peer_photo_color;
                 }), "the real peer profile did not render the newly published photo");
+                const auto avatar_user = qstr(member->user_id());
+                const auto cached_photo_ready = [&] {
+                    const auto image = user_avatar_images_ ? user_avatar_images_->lookup(
+                        avatar_user, client_, store_.current_user_id(), store_.account_scope(), session_generation_)
+                        : std::optional<QImage>{};
+                    return image && !image->isNull()
+                        && image->pixelColor(image->width() / 2, image->height() / 2) == peer_photo_color;
+                };
+                const auto profile_photo_ready = [&] {
+                    const auto image = detail_avatar_label_->pixmap().toImage();
+                    return !image.isNull()
+                        && image.pixelColor(image.width() / 2, image.height() / 2) == peer_photo_color;
+                };
+                require(wait_for(cached_photo_ready), "the actual peer avatar cache did not accept the public photo");
+                // Fixture-only ordering: invalidate the real owning cache while
+                // profile metadata still holds authorized pixels. Pending cache
+                // state must hide them; actual TCP refetch must repaint them.
+                user_avatar_images_->invalidate(avatar_user);
+                require(!peer_project_avatar_.isNull() && !profile_photo_ready(),
+                    "pending avatar cache invalidation retained old pixels in the visible profile");
+                if (!args_.smoke_save_dir.empty()) {
+                    require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-avatar-cache-invalidated.png")),
+                        "the pending profile avatar frame could not be retained");
+                }
+                require(wait_for([&] { return cached_photo_ready() && profile_photo_ready(); }),
+                    "the authoritative avatar cache completed without repainting the visible profile");
+                if (!args_.smoke_save_dir.empty()) {
+                    require(grab().save(QDir(qstr(args_.smoke_save_dir)).filePath("profile-avatar-cache-revalidated.png")),
+                        "the revalidated profile avatar frame could not be retained");
+                }
+                std::cout << "[ok ] real avatar cache invalidation hid old profile pixels and actual refetch repainted them\n";
                 require(member->profile_photo_privacy(backend::PeoplePrivacyRule{shared.rule.revision, "nobody", {}}).ok
                         && wait_for([&] { return peer_project_avatar_.isNull(); }),
                         "the visible profile retained a photo after its owner revoked it");
@@ -57381,6 +57412,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
         }
         refresh_sidebar_user_images(images);
+        if (detail_avatar_label_ && details_panel_ && !details_panel_->isHidden()
+                && right_info_mode_ == RightInfoMode::Profile && info_context_valid()) {
+            if (const auto* peer = right_info_peer(); peer && peer->peer_kind == "user") {
+                detail_avatar_label_->setPixmap(avatar_pixmap_for(
+                    peer_avatar_seed(*peer), peer_display_title(*peer), detail_avatar_label_->width()));
+            }
+        }
         if (pinned_view_) {
             auto* results = pinned_view_->search_results();
             for (int row = 0; row < results->count(); ++row) {

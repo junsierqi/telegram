@@ -469,7 +469,8 @@ def run_workflows(args, binary: Path, database_path: str) -> int:
                 (args.evidence_dir / "peer-profile-responses.json").write_text(
                     json.dumps(profile_frames, indent=2) + "\n", encoding="utf-8"
                 )
-                for name in ("real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
+                for name in ("profile-avatar-cache-invalidated.png", "profile-avatar-cache-revalidated.png",
+                             "real-invitation-switch-retry.png", "real-conference-switch-retry.png", "real-call-replacement-retry.png", "real-received-call-link.png", "real-incoming-conference.png", "profile-photo-history.png", "profile-photo-delete.png",
                              "personal-channel-picker.png", "profile-personal-channel.png", "peer-personal-channel.png", "profile-stories.png", "real-gif-library.png", "real-sticker-library.png", "real-sticker-timeline.png", "real-animated-sticker-timeline.png", "real-normalized-media.png", "real-profile-music.png", "real-profile-voice.png", "real-profile-gifs.png",
                          "owned-groups-runtime.png", "owned-channels-runtime.png",
                          "configured-animation-failed.png", "peer-personal-channel-failed.png"):
