@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace telegram_like::client::app_desktop {
@@ -328,6 +329,7 @@ public:
         model_->set_document_transfers(std::move(peer), std::move(transfers));
     }
     void refresh();
+    [[nodiscard]] std::pair<QString, bool> bottom_visible_message() const;
     void setSearchHighlight(const QString& query,
                             const QString& focused_message_id);
     void setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration);
@@ -349,6 +351,7 @@ signals:
     void composeStashRequested();
     void composeStashMenuRequested(const QPoint& globalPos);
     void readingPositionChanged();
+    void userReadingPositionChanged();
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
     void pinActorProfileRequested(const QString& message_id);

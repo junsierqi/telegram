@@ -1011,6 +1011,50 @@ struct NotificationActorPolicyResult : AckResult {
     long long next_change_ms {0};
 };
 
+struct MessagePinsQuery {
+    std::string conversation_id;
+    std::string around_message_id;
+    bool include_anchor {true};
+    std::string before_message_id;
+    std::string after_message_id;
+    int limit {50};
+    std::string text_query;
+    std::string expected_token;
+    std::string sender_user_id;
+    long long around_created_at_ms {0};
+
+    bool operator==(const MessagePinsQuery&) const = default;
+};
+
+struct MessagePinsResult : AckResult {
+    MessagePinsQuery query;
+    SyncedConversation conversation;
+    int count {0};
+    int matched_count {0};
+    int start_index {0};
+    int selected_index {-1};
+    std::optional<SyncedMessage> selected_message;
+    std::string top_message_id;
+    std::string oldest_message_id;
+    std::string next_before_message_id;
+    std::string next_after_message_id;
+    std::string state_token;
+    std::string page_token;
+    bool can_manage {false};
+    bool target_can_pin {false};
+    bool target_pinned {false};
+    bool target_is_old {false};
+};
+
+struct MessagePinsClearResult : AckResult {
+    std::string conversation_id;
+    std::string expected_token;
+    int affected_count {0};
+    int remaining_count {0};
+    std::string state_token;
+    int version {0};
+};
+
 struct NotificationException {
     std::string conversation_id;
     std::string category;

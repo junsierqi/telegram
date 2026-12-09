@@ -113,6 +113,8 @@ from .protocol import (
     MessageForwardRequestPayload,
     MessagePinRequestPayload,
     MessagePinNotifyRequestPayload,
+    MessagePinsRequestPayload,
+    MessagePinsClearRequestPayload,
     MessageReactionRequestPayload,
     MessageReadRequestPayload,
     MessageSearchRequestPayload,
@@ -2650,6 +2652,39 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type in (MessageType.MESSAGE_PINS_REQUEST, MessageType.MESSAGE_PINS_CLEAR_REQUEST):
+            try:
+                if message_type == MessageType.MESSAGE_PINS_REQUEST:
+                    assert isinstance(payload, MessagePinsRequestPayload)
+                    result = self.chat_service.message_pins(actor_user_id=session.user_id, query=payload)
+                    response_type = MessageType.MESSAGE_PINS_RESPONSE
+                else:
+                    assert isinstance(payload, MessagePinsClearRequestPayload)
+                    result, events = self.chat_service.clear_message_pins(
+                        actor_user_id=session.user_id, conversation_id=payload.conversation_id,
+                        expected_token=payload.expected_token, expected_count=payload.expected_count,
+                    )
+                    for updated, own_only in events:
+                        fanout = dict(
+                            origin_session_id=session_id, actor_user_id=session.user_id,
+                            message_type=MessageType.MESSAGE_PIN_UPDATED, payload=updated,
+                            correlation_id=f"push_pin_clear_{updated.message_id}_{session.user_id}",
+                        )
+                        if own_only:
+                            self._fanout_to_users(user_ids=[session.user_id], **fanout)
+                        else:
+                            self._fanout_to_conversation(conversation_id=payload.conversation_id, **fanout)
+                    response_type = MessageType.MESSAGE_PINS_CLEAR_RESPONSE
+                return make_response(
+                    response_type, correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type == MessageType.MESSAGE_PIN_NOTIFY_REQUEST:

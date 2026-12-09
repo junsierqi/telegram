@@ -198,6 +198,9 @@ public:
     [[nodiscard]] MessagePinResult set_message_pin_scoped(
         const std::string& conversation_id, const std::string& message_id,
         bool pinned, backend::MessagePinScope scope) override;
+    [[nodiscard]] backend::MessagePinsResult message_pins(const backend::MessagePinsQuery& query) override;
+    [[nodiscard]] backend::MessagePinsClearResult clear_message_pins(
+        const std::string& conversation_id, const std::string& expected_token, int expected_count) override;
     [[nodiscard]] MessagePinResult set_message_pin_notify(
         const std::string& conversation_id, const std::string& message_id, bool notify_members) override;
     [[nodiscard]] MessageResult send_attachment(const std::string& conversation_id,

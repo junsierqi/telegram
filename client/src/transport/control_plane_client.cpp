@@ -1,5 +1,6 @@
 #include "transport/control_plane_client.h"
 #include "backend/contact_selection.h"
+#include "chat/pinned_messages.h"
 #include "shared/protocol/errors.h"
 #include "transport/mutation_request_cache.h"
 #include "transport/poll_codec.h"
@@ -1457,6 +1458,237 @@ MessagePinResult ControlPlaneClient::set_message_pin_notify(
         + ",\"message_id\":" + quote(message_id)
         + ",\"notify_members\":" + (notify_members ? "true}" : "false}");
     return request_pin_update("message_pin_notify_request", payload, conversation_id, message_id, true);
+}
+
+namespace {
+
+bool read_pin_integer(const JsonObject& object, const char* key, int& output, int minimum = 0) {
+    const auto* value = find_member(object, key);
+    const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+    if (!number || !std::isfinite(*number) || std::floor(*number) != *number
+            || *number < minimum || *number > 2'147'483'647) {
+        return false;
+    }
+    output = static_cast<int>(*number);
+    return true;
+}
+
+bool read_pin_boolean(const JsonObject& object, const char* key, bool& output) {
+    const auto* value = find_member(object, key);
+    const auto* boolean = value ? std::get_if<bool>(&value->storage) : nullptr;
+    if (!boolean) {
+        return false;
+    }
+    output = *boolean;
+    return true;
+}
+
+bool read_pin_string(const JsonObject& object, const char* key, std::string& output) {
+    const auto* value = find_member(object, key);
+    if (!value || !value->is_string()) {
+        return false;
+    }
+    output = *value->as_string();
+    return true;
+}
+
+std::string pin_query_json(const backend::MessagePinsQuery& query) {
+    return "{\"conversation_id\":" + quote(query.conversation_id)
+        + ",\"around_message_id\":" + quote(query.around_message_id)
+        + ",\"include_anchor\":" + (query.include_anchor ? "true" : "false")
+        + ",\"before_message_id\":" + quote(query.before_message_id)
+        + ",\"after_message_id\":" + quote(query.after_message_id)
+        + ",\"limit\":" + std::to_string(query.limit)
+        + ",\"text_query\":" + quote(query.text_query)
+        + ",\"expected_token\":" + quote(query.expected_token)
+        + ",\"sender_user_id\":" + quote(query.sender_user_id)
+        + ",\"around_created_at_ms\":" + std::to_string(query.around_created_at_ms) + "}";
+}
+
+bool pin_message_shape(const JsonObject& object) {
+    bool pinned = false, deleted = true, scheduled = true;
+    return read_pin_boolean(object, "pinned", pinned) && pinned
+        && read_pin_boolean(object, "deleted", deleted) && !deleted
+        && read_pin_boolean(object, "scheduled", scheduled) && !scheduled;
+}
+
+bool read_pins_payload(const JsonObject& fields, const backend::MessagePinsQuery& query,
+                       backend::MessagePinsResult& result) {
+    const auto* echoed = find_member(fields, "query");
+    const auto* echo = echoed ? echoed->as_object() : nullptr;
+    backend::MessagePinsQuery parsed;
+    const auto* timestamp_value = echo ? find_member(*echo, "around_created_at_ms") : nullptr;
+    const auto* timestamp = timestamp_value ? std::get_if<double>(&timestamp_value->storage) : nullptr;
+    if (!timestamp || !std::isfinite(*timestamp) || std::floor(*timestamp) != *timestamp
+            || *timestamp < 0 || *timestamp > 9'007'199'254'740'991.0) {
+        return false;
+    }
+    parsed.around_created_at_ms = static_cast<long long>(*timestamp);
+    if (!echo || echo->size() != 10
+            || !read_pin_string(*echo, "conversation_id", parsed.conversation_id)
+            || !read_pin_string(*echo, "around_message_id", parsed.around_message_id)
+            || !read_pin_boolean(*echo, "include_anchor", parsed.include_anchor)
+            || !read_pin_string(*echo, "before_message_id", parsed.before_message_id)
+            || !read_pin_string(*echo, "after_message_id", parsed.after_message_id)
+            || !read_pin_integer(*echo, "limit", parsed.limit)
+            || !read_pin_string(*echo, "text_query", parsed.text_query)
+            || !read_pin_string(*echo, "expected_token", parsed.expected_token)
+            || !read_pin_string(*echo, "sender_user_id", parsed.sender_user_id)
+            || parsed != query
+            || !read_pin_integer(fields, "count", result.count)
+            || !read_pin_integer(fields, "matched_count", result.matched_count)
+            || !read_pin_integer(fields, "start_index", result.start_index)
+            || !read_pin_integer(fields, "selected_index", result.selected_index, -1)
+            || !read_pin_string(fields, "top_message_id", result.top_message_id)
+            || !read_pin_string(fields, "oldest_message_id", result.oldest_message_id)
+            || !read_pin_string(fields, "next_before_message_id", result.next_before_message_id)
+            || !read_pin_string(fields, "next_after_message_id", result.next_after_message_id)
+            || !read_pin_string(fields, "state_token", result.state_token)
+            || !read_pin_string(fields, "page_token", result.page_token)
+            || !read_pin_boolean(fields, "can_manage", result.can_manage)
+            || !read_pin_boolean(fields, "target_can_pin", result.target_can_pin)
+            || !read_pin_boolean(fields, "target_pinned", result.target_pinned)
+            || !read_pin_boolean(fields, "target_is_old", result.target_is_old)
+            || (!query.expected_token.empty() && query.expected_token != result.page_token)) {
+        return false;
+    }
+    const auto* conversation_value = find_member(fields, "conversation");
+    const auto* conversation_object = conversation_value ? conversation_value->as_object() : nullptr;
+    const auto* messages = conversation_object ? find_member(*conversation_object, "messages") : nullptr;
+    if (!conversation_object || !messages || !messages->is_array()) {
+        return false;
+    }
+    for (const auto& value : *messages->as_array()) {
+        if (!value.is_object() || !pin_message_shape(*value.as_object())) {
+            return false;
+        }
+    }
+    auto conversation = parse_conversation_descriptor(*conversation_object);
+    if (!conversation || conversation->messages.size() != messages->as_array()->size()
+            || conversation->conversation_id != query.conversation_id
+            || std::find(conversation->participant_user_ids.begin(), conversation->participant_user_ids.end(),
+                std::string{}) != conversation->participant_user_ids.end()) {
+        return false;
+    }
+    const auto* selected = find_member(fields, "selected_message");
+    if (!selected) {
+        return false;
+    }
+    if (!std::holds_alternative<std::nullptr_t>(selected->storage)) {
+        if (!selected->is_object() || !pin_message_shape(*selected->as_object())) {
+            return false;
+        }
+        auto wrapper = *conversation_object;
+        wrapper["messages"] = JsonValue{JsonArray{*selected}};
+        auto selected_conversation = parse_conversation_descriptor(wrapper);
+        if (!selected_conversation || selected_conversation->messages.size() != 1) {
+            return false;
+        }
+        result.selected_message = std::move(selected_conversation->messages.front());
+    }
+    result.conversation = std::move(*conversation);
+    result.query = query;
+    result.ok = true;
+    auto initial = result;
+    initial.query.before_message_id.clear();
+    initial.query.after_message_id.clear();
+    chat::PinnedMessagesState validation;
+    validation.reset("response", query.conversation_id);
+    return validation.apply("response", initial);
+}
+
+} // namespace
+
+backend::MessagePinsResult ControlPlaneClient::message_pins(const backend::MessagePinsQuery& query) {
+    backend::MessagePinsResult result;
+    if (!chat::valid_message_pins_query(query)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id();
+    const auto session = session_id();
+    const auto response = send_and_wait("message_pins_request", pin_query_json(query));
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object() || actor.empty() || session.empty()
+            || user_id() != actor || session_id() != session
+            || string_or_empty(*root.as_object(), "actor_user_id") != actor
+            || string_or_empty(*root.as_object(), "session_id") != session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* value = find_member(envelope, "payload");
+    const auto* fields = value ? value->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        fill_ack_error(result, *fields);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    if (!fields || string_or_empty(envelope, "type") != "message_pins_response"
+            || !read_pins_payload(*fields, query, result)
+            || std::find(result.conversation.participant_user_ids.begin(),
+                result.conversation.participant_user_ids.end(), actor) == result.conversation.participant_user_ids.end()) {
+        result = {};
+        result.error_code = "bad_response";
+    }
+    return result;
+}
+
+backend::MessagePinsClearResult ControlPlaneClient::clear_message_pins(
+    const std::string& conversation_id, const std::string& expected_token, int expected_count) {
+    backend::MessagePinsClearResult result;
+    if (conversation_id.empty() || !chat::valid_pin_token(expected_token) || expected_count < 0) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto actor = user_id();
+    const auto session = session_id();
+    const auto response = send_and_wait("message_pins_clear_request", "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"expected_token\":" + quote(expected_token) + ",\"expected_count\":" + std::to_string(expected_count) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object() || actor.empty() || session.empty()
+            || user_id() != actor || session_id() != session
+            || string_or_empty(*root.as_object(), "actor_user_id") != actor
+            || string_or_empty(*root.as_object(), "session_id") != session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* value = find_member(envelope, "payload");
+    const auto* fields = value ? value->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        fill_ack_error(result, *fields);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    if (!fields || string_or_empty(envelope, "type") != "message_pins_clear_response"
+            || !read_pin_string(*fields, "conversation_id", result.conversation_id)
+            || result.conversation_id != conversation_id
+            || !read_pin_string(*fields, "expected_token", result.expected_token)
+            || result.expected_token != expected_token
+            || !read_pin_integer(*fields, "affected_count", result.affected_count)
+            || (result.affected_count != 0 && result.affected_count != expected_count)
+            || !read_pin_integer(*fields, "remaining_count", result.remaining_count) || result.remaining_count != 0
+            || !read_pin_string(*fields, "state_token", result.state_token) || !chat::valid_pin_token(result.state_token)
+            || !read_pin_integer(*fields, "version", result.version)) {
+        result = {};
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.ok = true;
+    return result;
 }
 
 MessagePinResult ControlPlaneClient::request_pin_update(

@@ -20,7 +20,7 @@ from ..contact_cards import ContactCardIntent
 from ..pin_actions import pin_action_payload, reject_pin_action_mutation
 from ..message_pins import (
     PIN_OWNER_KEY, apply_pin_update, is_private_pin_peer, pin_update, pinned_for_viewer,
-    private_pin_change_visible,
+    private_pin_change_visible, pinned_messages_page,
 )
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
 from ..media_read import (
@@ -58,6 +58,9 @@ from ..protocol import (
     MessageDescriptor,
     MessageEditedPayload,
     MessagePinUpdatedPayload,
+    MessagePinsRequestPayload,
+    MessagePinsResponsePayload,
+    MessagePinsClearResponsePayload,
     PinMessageActionPayload,
     MessageSearchResultDescriptor,
     ScheduledMessagesResponsePayload,
@@ -4067,15 +4070,19 @@ class ChatService:
                      for item in activity_records(message) if item.event_id in wanted]
             return {"items": [item for item in items if item is not None], "next_cursor": ""}
 
-    def _require_pin_target(
-        self, conversation_id: str, actor: str, message_id: str,
-    ) -> tuple[ConversationRecord, dict]:
+    def _require_pin_management(self, conversation_id: str, actor: str) -> ConversationRecord:
         # The caller owns membership and delivery locks.
         conversation = self.require_post_management(conversation_id, actor)
         if (conversation.effective_peer_kind == "group"
                 and not self._group_policy(conversation).allowed & GroupPermission.PIN
                 and self._role_of(conversation, actor) not in ("owner", "admin")):
             raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+        return conversation
+
+    def _require_pin_target(
+        self, conversation_id: str, actor: str, message_id: str,
+    ) -> tuple[ConversationRecord, dict]:
+        conversation = self._require_pin_management(conversation_id, actor)
         message = self._find_visible_message(conversation, message_id, actor)
         if message.get("deleted"):
             raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
@@ -4083,6 +4090,94 @@ class ChatService:
             raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be pinned.")
         reject_pin_action_mutation(message)
         return conversation, message
+
+    def message_pins(
+        self, *, actor_user_id: str, query: MessagePinsRequestPayload,
+    ) -> MessagePinsResponsePayload:
+        self.release_due_scheduled()
+        self.expire_messages()
+        with self.message_mutation():
+            conversation = self._require_participant(query.conversation_id, actor_user_id)
+            can_manage = True
+            try:
+                self._require_pin_management(query.conversation_id, actor_user_id)
+            except ServiceError as exc:
+                if exc.code not in (
+                    ErrorCode.CONVERSATION_PERMISSION_DENIED, ErrorCode.CHANNEL_POST_FORBIDDEN,
+                ):
+                    raise
+                can_manage = False
+            page = pinned_messages_page(
+                conversation, actor_user_id, self._visible_history(conversation, actor_user_id),
+                **{key: value for key, value in asdict(query).items() if key != "conversation_id"},
+            )
+            rows = list(page.messages)
+            if page.selected and page.selected not in rows:
+                rows.append(page.selected)
+            descriptor = self._descriptor(conversation, viewer_user_id=actor_user_id, messages=rows)
+            descriptors = {message.message_id: message for message in descriptor.messages}
+            target = page.target
+            target_can_pin = bool(
+                can_manage and target and not target.get("deleted")
+                and not target.get("call_action") and not target.get("pin_action")
+            )
+            return MessagePinsResponsePayload(
+                query, replace(descriptor, messages=[descriptors[row["message_id"]] for row in page.messages]),
+                page.count, page.matched_count, page.start_index, page.selected_index,
+                descriptors[page.selected["message_id"]] if page.selected else None,
+                page.top_message_id, page.oldest_message_id,
+                page.next_before_message_id, page.next_after_message_id,
+                page.state_token, page.page_token, can_manage, target_can_pin,
+                bool(target and pinned_for_viewer(conversation, target, actor_user_id)),
+                page.target_is_old,
+            )
+
+    def clear_message_pins(
+        self, *, conversation_id: str, actor_user_id: str, expected_token: str, expected_count: int,
+    ) -> tuple[MessagePinsClearResponsePayload, list[tuple[MessagePinUpdatedPayload, bool]]]:
+        self.release_due_scheduled()
+        self.expire_messages()
+        with self.message_mutation():
+            conversation = self._require_pin_management(conversation_id, actor_user_id)
+            visible = self._visible_history(conversation, actor_user_id)
+            page = pinned_messages_page(conversation, actor_user_id, visible)
+            if page.count and (page.state_token != expected_token or page.count != expected_count):
+                raise ServiceError(ErrorCode.MESSAGE_PINS_CONFLICT)
+            targets = [row for row in visible if pinned_for_viewer(conversation, row, actor_user_id)]
+            previous = [(row, dict(row)) for row in targets]
+            sequence, changes = conversation.change_seq, list(conversation.changes)
+            events: list[tuple[MessagePinUpdatedPayload, bool]] = []
+            try:
+                for row in targets:
+                    own_only = is_private_pin_peer(conversation) and not any(
+                        user != actor_user_id and pinned_for_viewer(conversation, row, user)
+                        for user in conversation.participant_user_ids
+                    )
+                    update = pin_update(conversation, row, actor_user_id, False, False)
+                    if update is None:
+                        continue
+                    apply_pin_update(row, update)
+                    self._record_change(
+                        conversation, kind="message_pin_updated", message_id=row["message_id"],
+                        sender_user_id=actor_user_id, pinned=False,
+                        pin_owner_user_id=actor_user_id if own_only else "",
+                    )
+                    events.append((MessagePinUpdatedPayload(
+                        conversation_id, row["message_id"], actor_user_id, False,
+                    ), own_only))
+                if events:
+                    self._state.save_runtime_state()
+            except Exception:
+                for row, original in previous:
+                    row.clear()
+                    row.update(original)
+                conversation.change_seq, conversation.changes = sequence, changes
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the pinned messages. Try again.") from None
+            empty = pinned_messages_page(conversation, actor_user_id, visible)
+            return MessagePinsClearResponsePayload(
+                conversation_id, expected_token, len(events), empty.count, empty.state_token,
+                conversation.change_seq,
+            ), events
 
     def set_pin_notify(
         self, *, conversation_id: str, actor_user_id: str, message_id: str, notify_members: bool,

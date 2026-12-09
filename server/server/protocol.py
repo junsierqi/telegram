@@ -65,6 +65,7 @@ class ErrorCode(StrEnum):
     VOICE_MESSAGES_RESTRICTED = "voice_messages_restricted"
     MESSAGES_RESTRICTED = "messages_restricted"
     MESSAGE_PRIVACY_CONFLICT = "message_privacy_conflict"
+    MESSAGE_PINS_CONFLICT = "message_pins_conflict"
     MESSAGE_PRIVACY_PREMIUM_REQUIRED = "message_privacy_premium_required"
     INVALID_GROUP_PROFILE = "invalid_group_profile"
     CHANNEL_OWNER_CANNOT_LEAVE = "channel_owner_cannot_leave"
@@ -274,6 +275,7 @@ _ERROR_MESSAGES: dict[ErrorCode, str] = {
     ErrorCode.VOICE_PRIVACY_CONFLICT: "Your voice message privacy settings changed on another device. Reload and try again.",
     ErrorCode.VOICE_MESSAGES_RESTRICTED: "This person limits who can send them voice and video messages.",
     ErrorCode.MESSAGE_PRIVACY_CONFLICT: "Your message privacy settings changed on another device. Reload and try again.",
+    ErrorCode.MESSAGE_PINS_CONFLICT: "Pinned messages changed on another device. Reload and try again.",
     ErrorCode.MESSAGES_RESTRICTED: "This person limits who can send them messages.",
     ErrorCode.MESSAGE_PRIVACY_PREMIUM_REQUIRED: "This message privacy setting requires Premium.",
     ErrorCode.SCHEDULE_REPEAT_PREMIUM_REQUIRED: "Repeating scheduled messages require Premium.",
@@ -469,6 +471,10 @@ class MessageType(StrEnum):
     MESSAGE_PIN = "message_pin"
     MESSAGE_PIN_SCOPED_REQUEST = "message_pin_scoped_request"
     MESSAGE_PIN_NOTIFY_REQUEST = "message_pin_notify_request"
+    MESSAGE_PINS_REQUEST = "message_pins_request"
+    MESSAGE_PINS_RESPONSE = "message_pins_response"
+    MESSAGE_PINS_CLEAR_REQUEST = "message_pins_clear_request"
+    MESSAGE_PINS_CLEAR_RESPONSE = "message_pins_clear_response"
     MESSAGE_PIN_UPDATED = "message_pin_updated"
     # M146: client-driven typing presence pulse. Client sends one with
     # is_typing=true while composing (debounced ~2s) and one with
@@ -2079,6 +2085,58 @@ class MessagePinNotifyRequestPayload:
 
 
 @dataclass(slots=True)
+class MessagePinsRequestPayload:
+    conversation_id: str
+    around_message_id: str = ""
+    include_anchor: bool = True
+    before_message_id: str = ""
+    after_message_id: str = ""
+    limit: int = 50
+    text_query: str = ""
+    expected_token: str = ""
+    sender_user_id: str = ""
+    around_created_at_ms: int = 0
+
+
+@dataclass(slots=True)
+class MessagePinsResponsePayload:
+    query: MessagePinsRequestPayload
+    conversation: ConversationDescriptor
+    count: int
+    matched_count: int
+    start_index: int
+    selected_index: int
+    selected_message: MessageDescriptor | None
+    top_message_id: str
+    oldest_message_id: str
+    next_before_message_id: str
+    next_after_message_id: str
+    state_token: str
+    page_token: str
+    can_manage: bool
+    target_can_pin: bool
+    target_pinned: bool
+    target_is_old: bool
+
+
+@dataclass(slots=True)
+class MessagePinsClearRequestPayload:
+    conversation_id: str
+    expected_token: str
+    expected_count: int
+
+
+@dataclass(slots=True)
+class MessagePinsClearResponsePayload:
+    conversation_id: str
+    expected_token: str
+    affected_count: int
+    remaining_count: int
+    state_token: str
+    version: int
+
+
+@dataclass(slots=True)
 class MessagePinUpdatedPayload:
     conversation_id: str
     message_id: str
@@ -3412,6 +3470,40 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             pinned=payload.get("pinned", True),
             only_for_me=payload.get("only_for_me", False),
         )
+    if message_type == MessageType.MESSAGE_PINS_REQUEST:
+        defaults = MessagePinsRequestPayload("")
+        allowed = set(asdict(defaults))
+        if (not isinstance(payload, dict) or set(payload) - allowed
+                or not isinstance(payload.get("conversation_id"), str) or not payload["conversation_id"]
+                or type(payload.get("include_anchor", True)) is not bool
+                or type(payload.get("limit", 50)) is not int
+                or not 1 <= payload.get("limit", 50) <= 100
+                or any(not isinstance(payload.get(key, ""), str) for key in (
+                    "around_message_id", "before_message_id", "after_message_id", "text_query", "expected_token", "sender_user_id",
+                ))
+                or type(payload.get("around_created_at_ms", 0)) is not int
+                or not 0 <= payload.get("around_created_at_ms", 0) <= 9_007_199_254_740_991
+                or len(payload.get("text_query", "")) > 256
+                or sum(bool(payload.get(key)) for key in (
+                    "around_message_id", "before_message_id", "after_message_id",
+                )) + bool(payload.get("around_created_at_ms", 0)) > 1):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        token = payload.get("expected_token", "")
+        if token and (len(token) != 64 or any(char not in "0123456789abcdef" for char in token)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        if (payload.get("before_message_id") or payload.get("after_message_id")) and not token:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return MessagePinsRequestPayload(**payload)
+    if message_type == MessageType.MESSAGE_PINS_CLEAR_REQUEST:
+        if (not isinstance(payload, dict)
+                or set(payload) != {"conversation_id", "expected_token", "expected_count"}
+                or not isinstance(payload.get("conversation_id"), str) or not payload["conversation_id"]
+                or not isinstance(payload.get("expected_token"), str)
+                or len(payload["expected_token"]) != 64
+                or any(char not in "0123456789abcdef" for char in payload["expected_token"])
+                or type(payload.get("expected_count")) is not int or payload["expected_count"] < 0):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return MessagePinsClearRequestPayload(**payload)
     if message_type == MessageType.MESSAGE_PIN_NOTIFY_REQUEST:
         if (not isinstance(payload, dict)
                 or set(payload) != {"conversation_id", "message_id", "notify_members"}

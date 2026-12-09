@@ -76,6 +76,7 @@
   "phone": "settings/settings_phone_number",
   "photo": "menu/image",
   "pin": "menu/pin",
+  "pinned_show_all": "pinned_show_all",
   "poll": "menu/create_poll",
   "premium": "menu/premium",
   "profile": "menu/profile",

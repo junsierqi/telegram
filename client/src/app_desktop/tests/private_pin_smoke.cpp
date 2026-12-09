@@ -94,6 +94,8 @@ void verify_private_pin(const PrivatePinSmokeActions& actions) {
     const auto open = [&](bool desired) {
         const QPointer<QDialog> page(actions.open(desired, id));
         require(page && confirm(page), "Actual pin confirmation is missing");
+        await([&] { return !page || confirm(page)->isEnabled(); }, "Authoritative pin context did not arrive");
+        require(page, "Pin context lost its modal");
         return page;
     };
     auto page = open(true);
@@ -135,6 +137,7 @@ void verify_private_pin(const PrivatePinSmokeActions& actions) {
         click(confirm(page));
     }
     await([&] { return !page || !page->isVisible(); }, "Private pin retry/readback failed");
+    await([&] { return actions.bar_visible(); }, "Authoritative PinBar did not arrive");
     require(actions.local_pinned(id) && actions.bar_visible() && pinned(*actions.provider, id)
             && pinned(*actions.mirror, id) && !pinned(*actions.peer, id),
             "Actual private pin leaked to partner or did not update PinBar/mirror");
@@ -146,6 +149,7 @@ void verify_private_pin(const PrivatePinSmokeActions& actions) {
     capture(page, "private-pin-unpin");
     click(confirm(page));
     await([&] { return !page || !page->isVisible(); }, "Actual global unpin did not finish");
+    await([&] { return !actions.bar_visible(); }, "Authoritative PinBar did not clear");
     require(!actions.local_pinned(id) && !actions.bar_visible() && !pinned(*actions.peer, id),
             "Actual unpin retained stale PinBar");
 
@@ -155,6 +159,7 @@ void verify_private_pin(const PrivatePinSmokeActions& actions) {
     require(option->isChecked(), "Actual peer checkbox did not toggle");
     click(confirm(page));
     await([&] { return !page || !page->isVisible(); }, "Actual checked global pin did not finish");
+    await([&] { return actions.bar_visible(); }, "Authoritative shared PinBar did not arrive");
     require(actions.local_pinned(id) && actions.bar_visible() && pinned(*actions.peer, id),
             "Checked private confirmation did not pin for both participants");
     capture(actions.host, "private-pin-both-bar");
@@ -165,6 +170,7 @@ void verify_private_pin(const PrivatePinSmokeActions& actions) {
     page = open(true);
     click(confirm(page));
     await([&] { return !page || !page->isVisible(); }, "Final actual private pin did not finish");
+    await([&] { return actions.bar_visible(); }, "Final authoritative PinBar did not arrive");
     require(actions.local_pinned(id) && actions.bar_visible() && !pinned(*actions.peer, id)
             && actions.draft() == "Keep private pin draft", "Final private state or composer draft lost");
     QFile result(QDir(actions.output).filePath("private-pin-result.json"));

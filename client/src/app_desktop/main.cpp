@@ -75,8 +75,10 @@
 #include "app_desktop/tests/call_authorization_smoke.h"
 #include "app_desktop/tests/private_pin_smoke.h"
 #include "app_desktop/history/pin_service_text.h"
+#include "app_desktop/history/pinned_messages_widgets.h"
 #include "app_desktop/notifications/actor_policy_cache.h"
 #include "app_desktop/tests/group_pin_smoke.h"
+#include "app_desktop/tests/pinned_messages_smoke.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
@@ -492,6 +494,7 @@ struct Args {
     bool ui_call_authorization_smoke = false;
     bool ui_private_pin_smoke = false;
     bool ui_group_pin_smoke = false;
+    bool ui_pinned_messages_smoke = false;
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
@@ -3377,27 +3380,6 @@ protected:
     void paintEvent(QPaintEvent*) override { const auto& theme=telegram_like::client::app_desktop::design::active_theme(); QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); QFont font("Open Sans"); font.setPixelSize(16); painter.setFont(font); painter.setPen(QColor(theme.text_primary)); painter.drawText(QRect(3,27,width()-27,27),Qt::AlignLeft|Qt::AlignVCenter,text()); painter.setPen(QPen(QColor(hasFocus() ? theme.primary : theme.border_input),hasFocus() ? 2 : 1)); painter.drawLine(0,height()-1,width(),height()-1); painter.setPen(QPen(QColor(theme.text_muted),1.5,Qt::SolidLine,Qt::RoundCap,Qt::RoundJoin)); painter.drawLine(QPointF(width()-15,41),QPointF(width()-11,45)); painter.drawLine(QPointF(width()-11,45),QPointF(width()-7,41)); }
 };
 
-class NativePinnedBar final : public QPushButton {
-public:
-    explicit NativePinnedBar(QWidget* parent=nullptr):QPushButton(parent) {
-        setFixedHeight(49); setMouseTracking(true);
-        close_=new QToolButton(this); close_->setFixedSize(49,49); close_->setIcon(desktop_assets::native_icon("close",24,QColor("#999999"))); close_->setIconSize(QSize(24,24)); close_->setAccessibleName("Hide pinned message"); close_->setToolTip("Hide pinned message"); close_->setStyleSheet("QToolButton {border:none;background:transparent;padding:0;min-width:49px;min-height:49px;}");
-        QObject::connect(close_,&QToolButton::clicked,this,[this] { setProperty("dismissedMessage",property("messageId")); hide(); });
-    }
-protected:
-    void resizeEvent(QResizeEvent* event) override { QPushButton::resizeEvent(event); close_->move(width()-49,0); }
-    void paintEvent(QPaintEvent*) override {
-        const auto& theme=telegram_like::client::app_desktop::design::active_theme();
-        QPainter painter(this); painter.setRenderHint(QPainter::Antialiasing); painter.fillRect(rect(),QColor(underMouse() ? theme.hover : theme.surface));
-        painter.setPen(Qt::NoPen); painter.setBrush(QColor(theme.primary)); painter.drawRoundedRect(QRectF(10,6,2,36),1,1);
-        QFont font("Open Sans"); font.setPixelSize(13); font.setWeight(QFont::DemiBold); painter.setFont(font); painter.setPen(QColor(theme.primary)); const int available=std::max(0,width()-69);
-        painter.drawText(QRect(20,6,available,19),Qt::AlignLeft|Qt::AlignTop,painter.fontMetrics().elidedText(text().section('\n',0,0),Qt::ElideRight,available));
-        font.setWeight(QFont::Normal); painter.setFont(font); painter.setPen(QColor(theme.text_primary)); painter.drawText(QRect(20,25,available,19),Qt::AlignLeft|Qt::AlignTop,painter.fontMetrics().elidedText(text().section('\n',1),Qt::ElideRight,available));
-    }
-private:
-    QToolButton* close_=nullptr;
-};
-
 void paint_native_toggle(QPainter& painter,qreal progress,const QColor& off,const QColor& on,const QColor& background,bool rtl) {
     painter.save(); painter.setRenderHint(QPainter::Antialiasing);
     if(rtl) { painter.translate(34,0); painter.scale(-1,1); }
@@ -3809,6 +3791,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
+        } else if (arg == "--ui-pinned-messages-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_pinned_messages_smoke = true;
         } else if (arg == "--ui-group-pin-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_group_pin_smoke = true;
@@ -5871,6 +5856,7 @@ public:
         block.setLineHeight(line_height_,QTextBlockFormat::FixedHeight); cursor.mergeBlockFormat(block);
         document()->setTextWidth(width_); setFixedHeight(qCeil(document()->documentLayout()->documentSize().height()));
     }
+    void set_message_html(QString html) { html_ = std::move(html); refreshNativePalette(); }
     void setResponsive() { responsive_=true;setMinimumWidth(0);setMaximumWidth(QWIDGETSIZE_MAX);setSizePolicy(QSizePolicy::Expanding,QSizePolicy::Fixed); }
 protected:
     void resizeEvent(QResizeEvent* event) override {
@@ -5987,6 +5973,12 @@ public:
     QSize sizeHint() const override { return QSize(body_width_+48,content_ ? content_->sizeHint().height()+(property("nativeStoryConfirm").toBool()?50:54)+heading_height_ : 106); }
     QPushButton* standardButton(QMessageBox::StandardButton id) const { for(auto* button:findChildren<QPushButton*>()) if(button->property("nativeStandardButton").isValid() && button->property("nativeStandardButton").toInt()==int(id)) return button; return nullptr; }
     void setConfirmationHandler(std::function<void()> handler) { confirm_=std::move(handler); }
+    void set_message_text(const QString& text) {
+        auto html = text.toHtmlEscaped();
+        html.replace("\n", "<br>");
+        text_->set_message_html(html);
+        refreshContentGeometry();
+    }
     void setStoryPalette(){
         setProperty("nativeStoryConfirm",true);if(text_)text_->setProperty("nativeRichSourceColor","groupCallMembersFg");
         if(default_){auto* footer=default_->parentWidget();footer->setFixedHeight(50);if(auto* layout=qobject_cast<QHBoxLayout*>(footer->layout()))layout->setContentsMargins(8,8,8,8);}
@@ -9151,7 +9143,7 @@ public:
         // surfaces the most-recent pinned message snippet. Click jumps to
         // the message in-line. Hidden entirely when nothing is pinned so
         // the chat area gets the full vertical space.
-        pin_bar_ = new NativePinnedBar();
+        pin_bar_ = new desktop_ui::PinnedMessagesBar();
         pin_bar_->setObjectName("pinBar");
         pin_bar_->setVisible(false);
         pin_bar_->setCursor(Qt::PointingHandCursor);
@@ -10494,6 +10486,8 @@ public:
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_pinned_messages_smoke) {
+                        run_pinned_messages_workflow_smoke();
                     } else if (args_.ui_group_pin_smoke) {
                         run_group_pin_workflow_smoke();
                     } else if (args_.ui_private_pin_smoke) {
@@ -10575,13 +10569,29 @@ public:
             [this, apply_theme](bool checked) { if (checked) apply_theme(false); });
         QObject::connect(appearance_dark_, &QRadioButton::toggled,
             [this, apply_theme](bool checked) { if (checked) apply_theme(true); });
-        // M144: clicking the pin bar focuses the pinned message — same
-        // mechanism as in-chat search "Use Match" so the bubble scrolls
-        // into view + the focused outline lights up.
-        QObject::connect(pin_bar_, &QPushButton::clicked, [this] {
-            if (pin_bar_target_id_.isEmpty() || messages_ == nullptr) return;
-            messages_->setSearchHighlight(message_search_->text().trimmed(),
-                                          pin_bar_target_id_);
+        QObject::connect(pin_bar_, &QPushButton::clicked, this, [this] {
+            if (pin_bar_target_id_.isEmpty() || !pinned_bar_controller_) {
+                return;
+            }
+            const auto* metadata = pinned_bar_controller_->state().metadata();
+            const auto target = pin_bar_target_id_;
+            const auto conversation = store_.selected_conversation_id();
+            const auto next = metadata && metadata->selected_index == 0 ? metadata->top_message_id : str(target);
+            const bool wrap = metadata && metadata->selected_index == 0;
+            navigate_to_message(conversation, target);
+            pinned_bar_controller_->refresh(next, wrap);
+        });
+        static_cast<desktop_ui::PinnedMessagesBar*>(pin_bar_)->action_requested = [this] {
+            pinned_bar_action();
+        };
+        QObject::connect(messages_, &desktop_ui::BubbleListView::userReadingPositionChanged, this, [this] {
+            if (!pinned_bar_controller_ || !pin_bar_->isVisible() || scheduled_history_active()) {
+                return;
+            }
+            const auto anchor = messages_->bottom_visible_message();
+            if (!anchor.first.isEmpty()) {
+                pinned_bar_controller_->refresh(str(anchor.first), anchor.second);
+            }
         });
         // M147: composer typing → debounced TYPING_PULSE(true). Only fires
         // once every 2s so a fast typist doesn't generate a flood; the
@@ -10832,8 +10842,8 @@ public:
             const auto id=store_.selected_conversation_id();
             if(client_ && !id.empty() && store_.history_has_more(id)) load_older_history();
         });
-        QObject::connect(messages_, &telegram_like::client::app_desktop::BubbleListView::replyTargetUnavailable,this,[this](const QString&) {
-            statusBar()->showMessage(QStringLiteral("This message isn't loaded. Load earlier messages to view it."),5000);
+        QObject::connect(messages_, &desktop_ui::BubbleListView::replyTargetUnavailable, this, [this](const QString& target) {
+            navigate_to_message(store_.selected_conversation_id(), target);
         });
         QObject::connect(server_search_, &QPushButton::clicked, [this] { search_server_messages(); });
         QObject::connect(composer_, &ComposerField::returnPressed, [this] { send_message(); });
@@ -15702,11 +15712,28 @@ private:
         std::string scope;
         quint64 generation = 0;
         std::function<bool()> source_valid;
+        std::function<const desktop_ui::DesktopConversation*()> current_conversation;
+        QPointer<desktop_ui::BubbleListView> view;
+        std::function<void()> refresh;
+        std::function<void(QStringList, bool)> remove;
+        std::function<void(const QString&)> show_in_chat;
+        std::function<void(const QString&)> open_attachment;
     };
+
+    const desktop_ui::DesktopConversation* captured_conversation(
+        const std::shared_ptr<const MessageSourceSnapshot>& captured) const {
+        if (!captured || captured->provider.lock() != client_ || captured->actor != store_.current_user_id()
+                || captured->scope != store_.account_scope() || captured->generation != session_generation_
+                || (captured->source_valid && !captured->source_valid())) {
+            return nullptr;
+        }
+        return captured->current_conversation ? captured->current_conversation() : &captured->conversation;
+    }
 
     struct MediaReadIntent {
         std::shared_ptr<backend::ChatBackend> provider;
         backend::MessageMediaReadTarget target;
+        std::shared_ptr<const MessageSourceSnapshot> source;
         std::string actor;
         std::string scope;
         std::string session;
@@ -15730,6 +15757,17 @@ private:
             return source;
         }
         const QPointer guard(this);
+        if (pinned_view_open_ && pinned_view_ && chat_pages_->currentWidget() == pinned_view_) {
+            const auto context = pinned_messages_context();
+            source.view = pinned_view_->messages();
+            source.conversation = pinned_view_->message_store().selected_conversation();
+            source.group = "pinned/" + qstr(context.conversation);
+            source.current = [guard, context] {
+                return guard && guard->pinned_view_open_ && context == guard->pinned_messages_context()
+                    && guard->chat_pages_->currentWidget() == guard->pinned_view_;
+            };
+            return source;
+        }
         if (saved_group_history_ && saved_groups_ && saved_groups_->is_open()
                 && !saved_groups_->selected_group_id().empty()
                 && chat_pages_->currentWidget() == saved_group_history_) {
@@ -15782,8 +15820,8 @@ private:
             const bool typed_mp4 = client_media::is_gifv(message.document_media, message.mime_type);
             if ((info.kind == 0 && !typed_mp4) || gif_autoplay_allowed(*peer, message)
                     || qint64(info.dimensions.width()) * info.dimensions.height() > 1920 * 1920) {
-                if (captured) {
-                    open_saved_group_attachment(id);
+                if (captured && captured->open_attachment) {
+                    captured->open_attachment(id);
                 } else {
                     open_photo_viewer(id);
                 }
@@ -16018,20 +16056,33 @@ private:
                 QMetaObject::invokeMethod(qApp,[this,guard,client,key,ticket,messageId,sourcePeer,actor,scope,generation,gif,type,bytes,option_photo,aid,source_current,image=std::move(image),info,asset=std::move(asset)]()mutable{
                     if(!guard||thumbnail_inflight_.value(key)!=ticket)return;thumbnail_inflight_.remove(key);
                     if(shutting_down_||client_!=client||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
-                    bool allowed=false;const auto preferences=native_auto_download_preferences();
-                    const auto* grouped = source_current && source_current()
-                        ? saved_group_history_->message_store().selected_conversation() : nullptr;
-                    const auto peers = source_current ? (grouped ? std::vector<desktop_ui::DesktopConversation>{*grouped}
-                        : std::vector<desktop_ui::DesktopConversation>{}) : store_.conversations();
-                    for(const auto& peer:peers)if(peer.conversation_id==sourcePeer)
-                        for(const auto& m:peer.messages)if(m.message_id==messageId&&!m.deleted) {
-                            const bool attached = option_photo ? m.poll && std::any_of(m.poll->options.begin(), m.poll->options.end(),
-                                [&](const auto& option) { return option.photo_attachment_id == aid; }) : m.attachment_id==aid;
-                            const bool manual = !option_photo&&store_.selected_conversation_id()==sourcePeer
-                                &&manual_gif_pending_.contains(qstr(messageId));
-                            allowed=attached&&(manual||preferences.allows(desktop_ui::native_auto_download_source(qstr(peer.peer_kind)),
-                                type,option_photo ? bytes : m.size_bytes,qstr(peer.conversation_id)));
+                    const auto preferences = native_auto_download_preferences();
+                    const auto allowed_in_peer = [&](const desktop_ui::DesktopConversation& peer) {
+                        if (peer.conversation_id != sourcePeer) {
+                            return false;
                         }
+                        return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                            if (message.message_id != messageId || message.deleted) {
+                                return false;
+                            }
+                            const bool attached = option_photo
+                                ? message.poll && std::any_of(message.poll->options.begin(), message.poll->options.end(),
+                                    [&](const auto& option) { return option.photo_attachment_id == aid; })
+                                : message.attachment_id == aid;
+                            const bool manual = !option_photo && store_.selected_conversation_id() == sourcePeer
+                                && manual_gif_pending_.contains(qstr(messageId));
+                            return attached && (manual || preferences.allows(
+                                desktop_ui::native_auto_download_source(qstr(peer.peer_kind)), type,
+                                option_photo ? bytes : message.size_bytes, qstr(peer.conversation_id)));
+                        });
+                    };
+                    const auto subset = inline_media_source();
+                    const bool current_matches = subset.conversation && subset.current && subset.current()
+                        && allowed_in_peer(*subset.conversation);
+                    const auto& peers = store_.conversation_view();
+                    const bool allowed = source_current ? source_current() && current_matches
+                        : std::any_of(peers.begin(), peers.end(), allowed_in_peer) || current_matches;
+                    const auto* grouped = current_matches && subset.view != messages_ ? subset.conversation : nullptr;
                     if(!allowed||image.isNull())return;
                     if(!thumbnail_cache_.contains(key)&&thumbnail_cache_.size()>=64){const auto old=thumbnail_cache_.begin().key();video_preview_durations_.remove(old);gif_preview_infos_.remove(old);if(const auto asset=gif_assets_.take(old))gif_asset_bytes_-=asset->content.size();thumbnail_cache_.remove(old);}
                     if(gif&&asset){
@@ -16040,13 +16091,18 @@ private:
                         gif_assets_.insert(key,std::move(asset));gif_asset_bytes_+=bytes;info.loaded=true;
                     }else info.loaded=gif;
                     if(gif)gif_preview_infos_.insert(key,info);
-                    thumbnail_cache_.insert(key,QPixmap::fromImage(image));if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
-                    if (grouped) {
-                        saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+                    thumbnail_cache_.insert(key, QPixmap::fromImage(image));
+                    for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr,
+                                       pinned_view_ ? pinned_view_->messages() : nullptr}) {
+                        if (view) {
+                            view->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+                        }
                     }
                     if (gif && info.kind == 0 && store_.selected_conversation_id() == sourcePeer
                             && manual_gif_pending_.remove(qstr(messageId))) {
-                        if (grouped) {
+                        if (grouped && pinned_view_ && subset.view == pinned_view_->messages()) {
+                            open_pinned_attachment(qstr(messageId));
+                        } else if (grouped) {
                             open_saved_group_attachment(qstr(messageId));
                         } else {
                             open_photo_viewer(qstr(messageId));
@@ -16054,8 +16110,21 @@ private:
                         return;
                     }
                     sync_inline_gifs();
-                    if(option_photo&&store_.selected_conversation_id()==sourcePeer&&thumbnail_cache_.size()<64)
-                        QTimer::singleShot(0,this,[this] { request_thumbnails_for_visible_messages(); });
+                    if (thumbnail_cache_.size() < 64) {
+                        QTimer::singleShot(0, this, [this, source_current] {
+                            if (!source_current) {
+                                request_thumbnails_for_visible_messages();
+                                return;
+                            }
+                            if (!source_current()) {
+                                return;
+                            }
+                            const auto source = inline_media_source();
+                            if (source.conversation && source.current && source.current()) {
+                                request_thumbnails_for_visible_messages(source.conversation, source.current);
+                            }
+                        });
+                    }
                 },Qt::QueuedConnection);
             }).detach();
         };
@@ -16406,6 +16475,19 @@ private:
             }
             reader->store_.apply_push(type, envelope);
         }
+        if (type == "message_pin_updated" || type == "message_edited" || type == "message_deleted"
+                || type == "message_media_read_update"
+                || type == "poll_updated" || type == "checklist_updated" || type == "conversation_updated") {
+            const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
+            const auto conversation = str(payload.value("conversation_id").toString());
+            if (!conversation.empty() && conversation == store_.selected_conversation_id()) {
+                pinned_render_version_ = -1;
+            }
+            if (archive_window_ && !conversation.empty()
+                    && conversation == archive_window_->store_.selected_conversation_id()) {
+                archive_window_->pinned_render_version_ = -1;
+            }
+        }
         if (update && group_membership_changed && uses_project_backend()) {
             ++project_presence_revision_;
             project_presence_status_.clear();
@@ -16533,6 +16615,39 @@ private:
         const QPointer guard(this);
         source->source_valid = [guard, owner, group, targets, selected] {
             return guard && guard->saved_group_action_valid(owner, group, targets, selected);
+        };
+        source->view = saved_group_history_->messages();
+        source->current_conversation = [guard]() -> const desktop_ui::DesktopConversation* {
+            return guard && guard->saved_group_history_
+                ? guard->saved_group_history_->message_store().selected_conversation() : nullptr;
+        };
+        source->refresh = [guard] {
+            if (guard && guard->saved_groups_) {
+                guard->saved_groups_->refresh_history();
+            }
+        };
+        source->remove = [guard](QStringList ids, bool selection) {
+            if (guard) {
+                guard->delete_saved_group_messages(std::move(ids), selection);
+            }
+        };
+        source->show_in_chat = [guard](const QString& id) {
+            if (!guard || !guard->saved_group_history_) {
+                return;
+            }
+            auto* view = guard->saved_group_history_->messages();
+            for (int row = 0; row < view->model()->rowCount(); ++row) {
+                if (view->messageIdAtRow(row) == id) {
+                    view->scrollTo(view->model()->index(row, 0), QAbstractItemView::PositionAtCenter);
+                    view->setFocus(Qt::OtherFocusReason);
+                    break;
+                }
+            }
+        };
+        source->open_attachment = [guard](const QString& id) {
+            if (guard) {
+                guard->open_saved_group_attachment(id);
+            }
         };
         return source;
     }
@@ -16997,7 +17112,12 @@ private:
                                      names, bubble_palette_from_theme(), source_label);
         refresh_contact_card_context();
         const bool history = saved_groups_->is_open() && !saved_groups_->selected_group_id().empty();
-        chat_pages_->setCurrentWidget(history ? static_cast<QWidget*>(saved_group_history_) : normal_chat_page_);
+        if (history) {
+            pinned_view_open_ = false;
+            chat_pages_->setCurrentWidget(saved_group_history_);
+        } else if (!pinned_view_open_) {
+            chat_pages_->setCurrentWidget(normal_chat_page_);
+        }
         saved_groups_rendering_ = false;
         refresh_voice_playback();
         saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
@@ -33450,7 +33570,7 @@ protected:
                 return false;
             }
             const auto* source = captured
-                ? guard->saved_group_history_->message_store().selected_conversation()
+                ? guard->captured_conversation(captured)
                 : guard->store_.selected_conversation();
             return source && source->conversation_id == conversation
                 && std::any_of(source->messages.begin(), source->messages.end(), [&](const auto& message) {
@@ -47241,6 +47361,77 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    void run_pinned_messages_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Pinned history requires the actual project service");
+            }
+            desktop_ui::PinnedMessagesSmokeActions actions;
+            actions.host = this;
+            actions.bar = pin_bar_;
+            actions.messages = messages_;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.conversation = args_.conversation;
+            actions.refresh = [this](bool partial) {
+                const auto snapshot = partial ? client_->conversation_history_page(args_.conversation, {}, 3)
+                                              : client_->conversation_sync();
+                if (!snapshot.ok) {
+                    throw std::runtime_error("Pinned history desktop refresh failed");
+                }
+                store_.apply_sync(snapshot);
+                store_.set_selected_conversation(args_.conversation);
+                conversation_->setText(qstr(args_.conversation));
+                render_store();
+            };
+            actions.current = [this] {
+                const auto* peer = store_.selected_conversation();
+                if (!peer) {
+                    throw std::runtime_error("Pinned history selected peer missing");
+                }
+                return *peer;
+            };
+            actions.focused = [this] {
+                for (int row = 0; row < messages_->model()->rowCount(); ++row) {
+                    const auto index = messages_->model()->index(row, 0);
+                    if (index.data(desktop_ui::BubbleMessageModel::FocusedRole).toBool()) {
+                        return index.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString();
+                    }
+                }
+                return QString();
+            };
+            actions.show_list = [this] { show_pinned_messages(); };
+            actions.media_ready = [this] { return photo_viewer_ && !photo_viewer_->currentImage().isNull(); };
+            actions.audio_playing = [this] { return voice_playback_ && voice_playback_->playing(); };
+            actions.pin = [this](const std::string& id) -> QDialog* {
+                pin_message(true, qstr(id));
+                return modal_host_ ? modal_host_->activeDialog() : nullptr;
+            };
+            actions.close = [this] { if (modal_host_) { modal_host_->dismissAll(); } };
+            actions.pin_newer = [this] {
+                auto actor = backend::make_backend("project");
+                if (!actor || !actor->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                        || !actor->login("alice", "alice_pw", "pinned-history-other-owner").ok) {
+                    throw std::runtime_error("Owned pinned history author could not connect");
+                }
+                const auto* current = store_.selected_conversation();
+                const auto target = std::find_if(current->messages.begin(), current->messages.end(), [](const auto& row) {
+                    return row.text == "native pin source 79";
+                });
+                if (target == current->messages.end()
+                        || !actor->set_message_pin_notify(args_.conversation, target->message_id, true).ok) {
+                    throw std::runtime_error("Owned new pin did not commit");
+                }
+            };
+            desktop_ui::verify_pinned_messages(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Pinned messages workflow failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
     void run_group_pin_workflow_smoke() {
         try {
             connect_for_direct_workflow_smoke();
@@ -57044,12 +57235,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void refresh_user_avatar_views() {
         const auto images = current_user_avatar_images();
-        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr, pinned_view_ ? pinned_view_->messages() : nullptr}) {
             if (view) {
                 view->set_contact_images(store_.current_user_id(), store_.account_scope(), images);
             }
         }
         refresh_sidebar_user_images(images);
+        if (pinned_view_) {
+            auto* results = pinned_view_->search_results();
+            for (int row = 0; row < results->count(); ++row) {
+                auto* item = results->item(row);
+                item->setData(ChatAvatarImageRole, images.value(item->data(ChatAvatarUserRole).toString()));
+            }
+        }
     }
 
     void schedule_user_avatar_targets() {
@@ -57066,7 +57264,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (!shutting_down_ && logged_in_ && client_ && args_.backend_provider == "project"
                     && !args_.ui_preview && !desktop_ui::is_preview_backend(*client_)
                     && isVisible() && !isMinimized()) {
-                for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+                for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr, pinned_view_ ? pinned_view_->messages() : nullptr}) {
                     if (view) {
                         targets.unite(view->visible_contact_users());
                     }
@@ -57102,7 +57300,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         user_avatar_images_->set_context(real ? client_ : nullptr, store_.current_user_id(),
                                         store_.account_scope(), session_generation_);
         const bool known = client_ && logged_in_ && contact_cache_loaded_ && contact_cache_owner_.lock() == client_;
-        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr}) {
+        for (auto* view : {messages_, saved_group_history_ ? saved_group_history_->messages() : nullptr, pinned_view_ ? pinned_view_->messages() : nullptr}) {
             if (view) {
                 view->set_contact_state(store_.current_user_id(), store_.account_scope(), contact_ids_, known);
             }
@@ -57854,17 +58052,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || intent.provider->user_id() != intent.actor || intent.provider->session_id() != intent.session) {
             return false;
         }
-        for (const auto& peer : store_.conversation_view()) {
+        const auto matches = [&](const desktop_ui::DesktopConversation& peer) {
             if (peer.conversation_id != intent.target.conversation_id) {
-                continue;
+                return false;
             }
             return std::any_of(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
                 return !message.deleted && !message.scheduled && message.message_id == intent.target.message_id
                     && message.attachment_id == intent.target.attachment_id && message.sender_user_id == intent.sender
                     && message.mime_type == intent.mime && message.document_media == intent.document;
             });
+        };
+        if (intent.source) {
+            const auto* peer = captured_conversation(intent.source);
+            return peer && matches(*peer);
         }
-        return false;
+        const auto& peers = store_.conversation_view();
+        return std::any_of(peers.begin(), peers.end(), matches);
     }
 
     void dispatch_next_media_read() {
@@ -57925,6 +58128,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     guard->save_cache();
                     guard->render_store();
                 }
+                if (result.ok && intent->source && intent->source->refresh) {
+                    intent->source->refresh();
+                }
                 if (guard) {
                     guard->finish_media_read(intent);
                 }
@@ -57942,39 +58148,57 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         auto targets = store_.media_read_targets(playing.attachment_id);
+        const auto* subset = voice_playback_in_subset_ ? captured_conversation(voice_playback_source_) : nullptr;
+        if (subset && !playing.deleted && !playing.scheduled && !playing.sender_user_id.empty()
+                && playing.media_unread == std::optional<bool>(true)
+                && playing.sender_user_id != store_.current_user_id()) {
+            const backend::MessageMediaReadTarget target{
+                playing.conversation_id, playing.message_id, playing.attachment_id};
+            if (std::find(targets.begin(), targets.end(), target) == targets.end()) {
+                targets.insert(targets.begin(), target);
+            }
+        }
         std::stable_partition(targets.begin(), targets.end(), [&](const auto& target) {
             return target.conversation_id == playing.conversation_id && target.message_id == playing.message_id;
         });
         for (const auto& target : targets) {
-            for (const auto& peer : store_.conversation_view()) {
-                if (peer.conversation_id != target.conversation_id) {
-                    continue;
-                }
-                const auto found = std::find_if(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
-                    return message.message_id == target.message_id;
-                });
-                if (found == peer.messages.end()) {
-                    continue;
-                }
-                auto intent = std::make_shared<MediaReadIntent>();
-                intent->provider = client_;
-                intent->target = target;
-                intent->actor = store_.current_user_id();
-                intent->scope = store_.account_scope();
-                intent->session = client_->session_id();
-                intent->generation = session_generation_;
-                intent->sender = found->sender_user_id;
-                intent->mime = found->mime_type;
-                intent->document = found->document_media;
-                intent->key = QString::fromUtf8(QJsonDocument(QJsonArray{
-                    QString::number(reinterpret_cast<quintptr>(client_.get())), qstr(intent->actor),
-                    qstr(intent->scope), qstr(intent->session), QString::number(intent->generation), qstr(target.conversation_id),
-                    qstr(target.message_id), qstr(target.attachment_id),
-                }).toJson(QJsonDocument::Compact));
-                if (!media_read_pending_.contains(intent->key)) {
-                    media_read_pending_.insert(intent->key);
-                    media_read_queue_.push_back(std::move(intent));
-                }
+            const auto& peers = store_.conversation_view();
+            const auto canonical = std::find_if(peers.begin(), peers.end(), [&](const auto& peer) {
+                return peer.conversation_id == target.conversation_id;
+            });
+            const auto* peer = subset && target.conversation_id == playing.conversation_id
+                    && target.message_id == playing.message_id
+                ? subset : canonical == peers.end() ? nullptr : &*canonical;
+            if (!peer) {
+                continue;
+            }
+            const auto found = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                return message.message_id == target.message_id;
+            });
+            if (found == peer->messages.end()) {
+                continue;
+            }
+            auto intent = std::make_shared<MediaReadIntent>();
+            intent->provider = client_;
+            intent->target = target;
+            if (peer == subset) {
+                intent->source = voice_playback_source_;
+            }
+            intent->actor = store_.current_user_id();
+            intent->scope = store_.account_scope();
+            intent->session = client_->session_id();
+            intent->generation = session_generation_;
+            intent->sender = found->sender_user_id;
+            intent->mime = found->mime_type;
+            intent->document = found->document_media;
+            intent->key = QString::fromUtf8(QJsonDocument(QJsonArray{
+                QString::number(reinterpret_cast<quintptr>(client_.get())), qstr(intent->actor),
+                qstr(intent->scope), qstr(intent->session), QString::number(intent->generation), qstr(target.conversation_id),
+                qstr(target.message_id), qstr(target.attachment_id),
+            }).toJson(QJsonDocument::Compact));
+            if (!media_read_pending_.contains(intent->key)) {
+                media_read_pending_.insert(intent->key);
+                media_read_queue_.push_back(std::move(intent));
             }
         }
         dispatch_next_media_read();
@@ -57988,8 +58212,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || (source->source_valid && !source->source_valid())) {
             return false;
         }
-        const auto* peer = voice_playback_from_saved_
-            ? saved_group_history_->message_store().selected_conversation() : store_.selected_conversation();
+        const auto* peer = voice_playback_in_subset_
+            ? captured_conversation(source) : store_.selected_conversation();
         if (!peer || peer->conversation_id != source->conversation.conversation_id) {
             return false;
         }
@@ -58012,10 +58236,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto playing = voice_playback_->playing();
         const auto position = voice_playback_->position();
         const auto duration = voice_playback_->duration();
-        messages_->setVoicePlayback(voice_playback_from_saved_ ? QString() : voice_playback_id_, playing, position, duration);
-        if (saved_group_history_) {
-            saved_group_history_->messages()->setVoicePlayback(
-                voice_playback_from_saved_ ? voice_playback_id_ : QString(), playing, position, duration);
+        messages_->setVoicePlayback(voice_playback_in_subset_ ? QString() : voice_playback_id_, playing, position, duration);
+        for (auto* view : {saved_group_history_ ? saved_group_history_->messages() : nullptr,
+                           pinned_view_ ? pinned_view_->messages() : nullptr}) {
+            if (view) {
+                const bool active = voice_playback_in_subset_ && voice_playback_source_
+                    && voice_playback_source_->view == view;
+                view->setVoicePlayback(active ? voice_playback_id_ : QString(), playing, position, duration);
+            }
         }
     }
 
@@ -58025,7 +58253,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         voice_playback_pending_seek_ = -1;
         voice_playback_id_.clear();
         voice_playback_source_.reset();
-        voice_playback_from_saved_ = false;
+        voice_playback_in_subset_ = false;
         voice_playback_->stop();
         refresh_voice_playback();
     }
@@ -58037,8 +58265,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || !captured->source_valid || !captured->source_valid())) {
             return;
         }
-        const bool from_saved = bool(captured);
-        const auto* conversation = from_saved ? saved_group_history_->message_store().selected_conversation()
+        const bool from_subset = bool(captured);
+        const auto* conversation = from_subset ? captured_conversation(captured)
                                               : store_.selected_conversation();
         if (!client_ || !conversation) {
             return;
@@ -58050,7 +58278,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 || found->inline_mime().rfind("audio/", 0) != 0) {
             return;
         }
-        if (voice_playback_id_ == id && voice_playback_from_saved_ == from_saved && voice_playback_current()) {
+        if (voice_playback_id_ == id && voice_playback_in_subset_ == from_subset && voice_playback_current()) {
             if (voice_playback_loading_) {
                 if (progress >= 0) {
                     voice_playback_pending_seek_ = progress;
@@ -58082,7 +58310,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         stop_voice_playback();
         voice_playback_id_ = id;
         voice_playback_source_ = std::move(captured);
-        voice_playback_from_saved_ = from_saved;
+        voice_playback_in_subset_ = from_subset;
         voice_playback_loading_ = true;
         voice_playback_pending_seek_ = progress;
         const auto generation = voice_playback_generation_;
@@ -58265,33 +58493,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             typing_indicator_->setDotColor(QColor(desktop_ui::design::native_settings_colors().active_text));
             typing_indicator_->setLabelColor(QColor(desktop_ui::design::native_settings_colors().active_text));
         }
-        // M144: refresh the pin bar — show the first (oldest) pinned
-        // message in the conversation, hide the bar when nothing is pinned.
-        if (pin_bar_ != nullptr) {
-            const auto* conv = store_.selected_conversation();
-            const telegram_like::client::app_desktop::DesktopMessage* pinned = nullptr;
-            if (conv != nullptr) {
-                for (const auto& m : conv->messages) {
-                    if (m.pinned && !m.deleted) { pinned = &m; break; }
-                }
-            }
-            if (pinned == nullptr) {
-                pin_bar_->setVisible(false);
-                pin_bar_target_id_.clear();
-            } else {
-                pin_bar_target_id_ = qstr(pinned->message_id);
-                const QString sender = qstr(pinned->sender_user_id);
-                const QString snippet = qstr(pinned->text).left(80);
-                pin_bar_->setIcon(line_icon("pin", 22, QColor(t.primary)));
-                pin_bar_->setIconSize(QSize(22, 22));
-                pin_bar_->setText(QStringLiteral("Pinned message\n%1")
-                    .arg(snippet.isEmpty() ? sender : snippet));
-                const QString pin_key=qstr(conv->conversation_id)+"/"+qstr(pinned->message_id);
-                pin_bar_->setProperty("messageId",pin_key);
-                pin_bar_->setVisible(pin_bar_->property("dismissedMessage").toString()!=pin_key);
-
-            }
-        }
+        synchronize_pinned_messages();
         render_conversation_list();
         render_search_status();
         update_chat_header();
@@ -60426,7 +60628,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_checklist_tasks(const QString& message_id,
             const std::shared_ptr<const MessageSourceSnapshot>& captured = {}) {
-        const auto* peer = captured ? saved_group_history_->message_store().selected_conversation()
+        const auto* peer = captured ? captured_conversation(captured)
                                     : store_.selected_conversation();
         if (!peer || !client_ || scheduled_history_active()) return;
         if (auto* existing = first_top_level("checklistTasksModal")) { existing->raise(); return; }
@@ -60438,7 +60640,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     || !captured->source_valid || !captured->source_valid())) {
                 return nullptr;
             }
-            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+            const auto* current = captured ? captured_conversation(captured)
                                           : store_.selected_conversation();
             if (!current || current->conversation_id != conversation) return nullptr;
             for (const auto& row : current->messages) if (row.message_id == target && !row.deleted && row.checklist) return &row;
@@ -60506,8 +60708,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             tasks->setEnabled(true);
             entry->setEnabled(true);
             if (result.ok && result.checklist) {
-                if (captured) {
-                    saved_groups_->refresh_history();
+                if (captured && captured->refresh) {
+                    captured->refresh();
                 } else {
                     store_.apply_checklist_update(conversation, result);
                     save_cache();
@@ -60641,7 +60843,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     || !captured->source_valid || !captured->source_valid())) {
                 return nullptr;
             }
-            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+            const auto* current = captured ? captured_conversation(captured)
                                           : store_.selected_conversation();
             if (!current || current->conversation_id != conversation) return nullptr;
             for (const auto& row : current->messages) {
@@ -60769,8 +60971,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (poll.my_choices)
                 for (const auto index : *poll.my_choices) confirmed_choices->insert(index);
             if (!remote) {
-                if (captured) {
-                    saved_groups_->refresh_history();
+                if (captured && captured->refresh) {
+                    captured->refresh();
                 } else {
                     store_.apply_poll_update(result);
                     save_cache();
@@ -60949,7 +61151,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         connect(updates, &QTimer::timeout, page, [this, valid, page, conversation, target, show, painted_revision, painted_capability, captured] {
             if (!page->isVisible()) return;
             if (!valid()) { page->reject(); return; }
-            const auto* current = captured ? saved_group_history_->message_store().selected_conversation()
+            const auto* current = captured ? captured_conversation(captured)
                                            : store_.selected_conversation();
             for (const auto& row : current->messages) {
                 if (row.message_id != target || !row.poll || row.poll->revision < *painted_revision
@@ -61921,12 +62123,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             const auto details=desktop_ui::preview_peer_details(*owner,destination);
             if(details.can_send.has_value() && !*details.can_send) { show_native_toast("You can't send messages to this chat.",page); return; }
-            if (captured && saved_group_history_ && saved_group_history_->messages()->selectedMessageIds() == ids) {
-                saved_group_history_->messages()->clearMessageSelection();
+            if (captured && captured->view && captured->view->selectedMessageIds() == ids) {
+                captured->view->clearMessageSelection();
             }
             if(messages_->selectedMessageIds()==ids) messages_->clearMessageSelection();
-            if (captured && saved_groups_ && saved_groups_->is_open()) {
+            if (captured && saved_group_history_ && captured->view == saved_group_history_->messages() && saved_groups_ && saved_groups_->is_open()) {
                 saved_groups_->select_group({});
+            }
+            if (captured && pinned_view_ && captured->view == pinned_view_->messages()) {
+                pinned_view_open_ = false;
+                chat_pages_->setCurrentWidget(normal_chat_page_);
             }
             if(movingToken) hide_composer_reply_bar();
             page->accept(); store_.set_selected_conversation(destination); conversation_->setText(qstr(destination)); render_store();
@@ -62310,6 +62516,772 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         check->setFixedSize(272,std::max(22,text->height()+1)); return check;
     }
 
+    desktop_ui::PinnedMessagesContext pinned_messages_context() const {
+        desktop_ui::PinnedMessagesContext context;
+        if (shutting_down_ || !client_ || scheduled_history_active()) {
+            return context;
+        }
+        context.provider = client_;
+        context.actor = store_.current_user_id();
+        context.session = client_->session_id();
+        context.scope = store_.account_scope();
+        if (context.scope.empty() && desktop_ui::is_preview_backend(*client_)) {
+            context.scope = "preview/" + context.actor;
+        }
+        context.conversation = store_.selected_conversation_id();
+        context.generation = session_generation_;
+        context.route = message_navigation_route_;
+        context.clear_epoch = cleared_history_epochs_.value(qstr(context.conversation));
+        return context;
+    }
+
+    QString pinned_hidden_key() const {
+        const auto context = pinned_messages_context();
+        const auto identity = QByteArray::fromStdString(context.scope + "\n" + context.actor + "\n" + context.conversation);
+        return "pinned_messages/hidden/" + QString::fromLatin1(QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex());
+    }
+
+    void render_pinned_messages() {
+        if (!pinned_bar_controller_ || !pin_bar_) {
+            return;
+        }
+        const auto* metadata = pinned_bar_controller_->state().metadata();
+        const auto context = pinned_messages_context();
+        if (!metadata || !metadata->selected_message || context != pinned_render_context_) {
+            pin_bar_->hide();
+            pin_bar_target_id_.clear();
+        } else {
+            const auto& message = *metadata->selected_message;
+            const auto title = metadata->selected_index + 1 >= metadata->count ? QStringLiteral("Pinned message")
+                : metadata->count == 2 ? QStringLiteral("Previous message")
+                : QString("Pinned message #%1").arg(metadata->selected_index + 1);
+            auto snippet = qstr(message.text);
+            for (const auto& span : message.formatting.spans) {
+                if (span.is_spoiler() && span.offset >= 0 && span.length > 0 && span.offset < snippet.size()) {
+                    const int length = std::min(span.length, int(snippet.size()) - span.offset);
+                    snippet.replace(span.offset, length, QString(length, QChar(0x2588)));
+                }
+            }
+            if (snippet.isEmpty()) {
+                snippet = !message.filename.empty() ? qstr(message.filename)
+                    : message.contact_card ? QStringLiteral("Contact")
+                    : message.poll ? QStringLiteral("Poll") : message.checklist ? QStringLiteral("Checklist")
+                    : !message.attachment_id.empty() ? QStringLiteral("Media") : QStringLiteral("Message");
+            }
+            pin_bar_target_id_ = qstr(message.message_id);
+            pin_bar_->setText(title + "\n" + snippet);
+            pin_bar_->setProperty("messageId", qstr(context.conversation) + "/" + pin_bar_target_id_);
+            static_cast<desktop_ui::PinnedMessagesBar*>(pin_bar_)->set_position(metadata->selected_index, metadata->count);
+            pin_bar_->setVisible(!scheduled_history_active()
+                && QSettings().value(pinned_hidden_key()).toString() != qstr(metadata->top_message_id));
+        }
+        if (pinned_view_open_ && pinned_view_ && pinned_list_controller_) {
+            pinned_view_->render(*pinned_list_controller_, context, sender_names_, bubble_palette_from_theme(), pinned_search_controller_);
+            pinned_view_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+            update_pinned_selection();
+            const auto current = [guard = QPointer<DesktopWindow>(this), context] {
+                return guard && guard->pinned_view_open_ && context == guard->pinned_messages_context();
+            };
+            request_thumbnails_for_visible_messages(pinned_view_->message_store().selected_conversation(), current);
+        }
+    }
+
+    void synchronize_pinned_messages() {
+        if (!pinned_bar_controller_) {
+            pinned_bar_controller_ = new desktop_ui::PinnedMessagesController(this,
+                [this] { return pinned_messages_context(); }, [this] { render_pinned_messages(); });
+        }
+        const auto context = pinned_messages_context();
+        const auto* peer = store_.selected_conversation();
+        const int version = peer ? peer->sync_version : -1;
+        if (client_ && desktop_ui::is_preview_backend(*client_)) {
+            // The preview provider owns a complete local fixture. This path is
+            // never used to infer metadata for a real or unsupported service.
+            pinned_render_context_ = context;
+            pinned_render_version_ = version;
+            backend::MessagePinsResult preview;
+            preview.ok = true;
+            preview.query.conversation_id = context.conversation;
+            preview.conversation.conversation_id = context.conversation;
+            preview.can_manage = true;
+            if (peer && !store_.history_has_more(peer->conversation_id)) {
+                preview.conversation.participant_user_ids = peer->participant_user_ids;
+                preview.conversation.peer_kind = peer->peer_kind;
+                for (const auto& row : peer->messages) {
+                    if (!row.pinned || row.deleted || row.scheduled || row.call_action || row.pin_action) {
+                        continue;
+                    }
+                    backend::SyncedMessage message;
+                    message.message_id = row.message_id;
+                    message.sender_user_id = row.sender_user_id;
+                    message.text = row.text;
+                    message.formatting = row.formatting;
+                    message.pinned = true;
+                    preview.conversation.messages.push_back(std::move(message));
+                }
+            }
+            preview.count = preview.matched_count = int(preview.conversation.messages.size());
+            preview.selected_index = preview.count - 1;
+            QByteArray identity = QByteArray::fromStdString(context.conversation);
+            for (const auto& row : preview.conversation.messages) {
+                identity += '\n' + QByteArray::fromStdString(row.message_id);
+            }
+            preview.state_token = preview.page_token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex().toStdString();
+            if (preview.count) {
+                preview.selected_message = preview.conversation.messages.back();
+                preview.top_message_id = preview.selected_message->message_id;
+                preview.oldest_message_id = preview.conversation.messages.front().message_id;
+            }
+            if (preview.count > 50) {
+                preview.start_index = preview.count - 50;
+                preview.conversation.messages.erase(preview.conversation.messages.begin(),
+                    preview.conversation.messages.begin() + preview.start_index);
+                preview.next_before_message_id = preview.conversation.messages.front().message_id;
+            }
+            pinned_bar_controller_->set_preview(preview);
+            render_pinned_messages();
+            return;
+        }
+        if (context != pinned_render_context_) {
+            pinned_view_open_ = false;
+            if (pinned_view_ && chat_pages_->currentWidget() == pinned_view_) {
+                chat_pages_->setCurrentWidget(normal_chat_page_);
+            }
+            pinned_render_context_ = context;
+            pinned_render_version_ = version;
+            pinned_bar_controller_->synchronize();
+            if (pinned_list_controller_) {
+                pinned_list_controller_->synchronize();
+            }
+            if (pinned_search_controller_) {
+                pinned_search_controller_->synchronize();
+            }
+        } else if (version != pinned_render_version_) {
+            pinned_render_version_ = version;
+            const auto* metadata = pinned_bar_controller_->state().metadata();
+            pinned_bar_controller_->refresh(metadata ? metadata->query.around_message_id : std::string{},
+                metadata ? metadata->query.include_anchor : true);
+            if (pinned_view_open_ && pinned_list_controller_) {
+                refresh_pinned_list();
+                if (pinned_view_->is_searching()) {
+                    refresh_pinned_search();
+                }
+            }
+        }
+        render_pinned_messages();
+    }
+
+    void hide_pinned_messages() {
+        const auto* metadata = pinned_bar_controller_ ? pinned_bar_controller_->state().metadata() : nullptr;
+        if (!metadata || !metadata->count) {
+            return;
+        }
+        const auto context = pinned_messages_context();
+        const auto top = metadata->top_message_id;
+        auto* page = new NativeMessageDialog(this, {},
+            "Do you want to hide the pinned message bar? It will stay hidden until a new message is pinned.",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Hide", "Cancel");
+        page->setObjectName("hidePinnedMessagesModal");
+        page->setAttribute(Qt::WA_DeleteOnClose);
+        page->setConfirmationHandler([this, page = QPointer<NativeMessageDialog>(page), context, top] {
+            if (!page || context != pinned_messages_context() || !modal_host_ || modal_host_->activeDialog() != page) {
+                return;
+            }
+            QSettings().setValue(pinned_hidden_key(), qstr(top));
+            pinned_view_open_ = false;
+            chat_pages_->setCurrentWidget(normal_chat_page_);
+            page->accept();
+            render_pinned_messages();
+        });
+        present_dialog(page);
+    }
+
+    void unpin_index_message(const std::string& message) {
+        const auto context = pinned_messages_context();
+        if (!context.provider || message.empty()) {
+            return;
+        }
+        auto* page = new NativeMessageDialog(this, {}, "Would you like to unpin this message?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Unpin", "Cancel");
+        page->setObjectName("unpinMessageModal");
+        page->setAttribute(Qt::WA_DeleteOnClose);
+        page->setConfirmationHandler([this, page = QPointer<NativeMessageDialog>(page), context, message] {
+            if (!page || context != pinned_messages_context() || !modal_host_ || modal_host_->activeDialog() != page
+                    || !page->standardButton(QMessageBox::Yes)->isEnabled()) {
+                return;
+            }
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            std::thread([guard = QPointer<DesktopWindow>(this), page, context, message] {
+                const auto result = context.provider->set_message_pin(context.conversation, message, false);
+                QMetaObject::invokeMethod(qApp, [guard, page, context, message, result] {
+                    if (!guard || context != guard->pinned_messages_context()) {
+                        return;
+                    }
+                    if (page) {
+                        page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                    }
+                    if (result.ok) {
+                        guard->store_.apply_pin_state(context.conversation, message, false);
+                        guard->save_cache();
+                        guard->pinned_bar_controller_->refresh();
+                        if (guard->pinned_list_controller_) {
+                            guard->pinned_list_controller_->refresh();
+                        }
+                        if (page && guard->modal_host_->activeDialog() == page) {
+                            page->accept();
+                        }
+                        guard->render_store();
+                    } else if (page && guard->modal_host_->activeDialog() == page) {
+                        page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't unpin this message." : result.error_message));
+                    }
+                }, Qt::QueuedConnection);
+            }).detach();
+        });
+        present_dialog(page);
+    }
+
+    void clear_pinned_messages() {
+        const auto* metadata = pinned_list_controller_ ? pinned_list_controller_->state().metadata() : nullptr;
+        if (!metadata || !pinned_view_open_) {
+            return;
+        }
+        if (!metadata->can_manage) {
+            hide_pinned_messages();
+            return;
+        }
+        const auto context = pinned_messages_context();
+        const auto token = metadata->state_token;
+        auto* page = new NativeMessageDialog(this, {}, "Do you want to unpin all messages?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::NoButton, "Unpin all", "Cancel");
+        page->setObjectName("clearPinnedMessagesModal");
+        page->setAttribute(Qt::WA_DeleteOnClose);
+        page->setConfirmationHandler([this, page = QPointer<NativeMessageDialog>(page), context, token] {
+            const auto* current = pinned_list_controller_->state().metadata();
+            if (!page || context != pinned_messages_context() || !pinned_view_open_
+                    || !current || current->state_token != token || !modal_host_ || modal_host_->activeDialog() != page
+                    || !page->standardButton(QMessageBox::Yes)->isEnabled()) {
+                if (page) {
+                    page->setErrorMessage("Pinned messages changed. Close this confirmation and try again.");
+                }
+                return;
+            }
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            pinned_list_controller_->clear_all([this, page, context](const backend::MessagePinsClearResult& result) {
+                if (!page || context != pinned_messages_context()) {
+                    return;
+                }
+                page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                if (!result.ok) {
+                    page->setErrorMessage(qstr(result.error_message.empty() ? "Couldn't unpin messages. Refresh and try again." : result.error_message));
+                    return;
+                }
+                sync_after_server_mutation();
+                pinned_bar_controller_->refresh();
+                if (modal_host_ && modal_host_->activeDialog() == page) {
+                    page->accept();
+                }
+                render_store();
+            });
+        });
+        present_dialog(page);
+    }
+
+    void show_pinned_messages() {
+        if (!pinned_view_) {
+            pinned_view_ = new desktop_ui::PinnedMessagesView();
+            chat_pages_->addWidget(pinned_view_);
+            pinned_view_->search_results()->setItemDelegate(new ChatListDelegate(pinned_view_->search_results()));
+            pinned_view_->decorate_search_result = [this](QListWidgetItem* item, const backend::SyncedMessage& message) {
+                const auto sender = qstr(message.sender_user_id);
+                item->setData(ChatTitleRole, sender_names_.value(sender, sender));
+                item->setData(ChatSnippetRole, qstr(message.text.empty() ? message.filename : message.text));
+                const auto date = QDateTime::fromMSecsSinceEpoch(message.created_at_ms);
+                item->setData(ChatTimeRole, message.created_at_ms > 0
+                    ? date.toString(date.date() == QDate::currentDate() ? "h:mm AP" : "M/d/yyyy") : QString());
+                item->setData(ChatAvatarSeedRole, sender);
+                item->setData(ChatAvatarUserRole, sender);
+                item->setData(ChatAvatarImageRole, current_user_avatar_images().value(sender));
+                item->setData(ChatDeliveryRole, message.sender_user_id == store_.current_user_id() ? "sent" : "");
+            };
+            connect(chat_pages_, &QStackedWidget::currentChanged, pinned_view_, [this] {
+                if (pinned_view_open_ && chat_pages_->currentWidget() != pinned_view_) {
+                    pinned_view_open_ = false;
+                }
+            });
+            pinned_list_controller_ = new desktop_ui::PinnedMessagesController(this,
+                [this] { return pinned_messages_context(); }, [this] { render_pinned_messages(); });
+            pinned_search_controller_ = new desktop_ui::PinnedMessagesController(this,
+                [this] { return pinned_messages_context(); }, [this] { render_pinned_messages(); });
+            auto* selection = new NativeTimelineSelectionBar(pinned_view_);
+            selection->setObjectName("pinnedSelectionHeader");
+            pinned_view_->set_selection_header(selection);
+            connect(selection->cancel, &QAbstractButton::clicked, pinned_view_, [this] {
+                pinned_view_->messages()->clearMessageSelection();
+            });
+            connect(selection->remove, &QAbstractButton::clicked, pinned_view_, [this] {
+                delete_pinned_messages(pinned_view_->messages()->selectedMessageIds(), true);
+            });
+            connect(selection->sendNow, &QAbstractButton::clicked, pinned_view_, [this] {
+                const auto targets = pinned_view_->messages()->selectedMessageIds();
+                const auto captured = capture_pinned_source(targets, true);
+                if (captured) {
+                    forward_messages(targets, qstr(captured->conversation.conversation_id), 0, 0, captured);
+                }
+            });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::messageSelectionChanged,
+                pinned_view_, [this] { update_pinned_selection(); });
+            auto* copy = new QAction(pinned_view_);
+            copy->setShortcut(QKeySequence::Copy);
+            copy->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+            pinned_view_->addAction(copy);
+            connect(copy, &QAction::triggered, pinned_view_, [this] {
+                copy_pinned_messages(pinned_view_->messages()->selectedMessageIds(), true);
+            });
+            pinned_view_->back_requested = [this] {
+                pinned_view_open_ = false;
+                chat_pages_->setCurrentWidget(normal_chat_page_);
+                messages_->setFocus();
+            };
+            pinned_view_->retry_requested = [this] {
+                if (pinned_view_->is_searching()) {
+                    refresh_pinned_search();
+                } else {
+                    refresh_pinned_list();
+                }
+            };
+            pinned_view_->search_requested = [this](const QString&) {
+                if (pinned_view_open_) {
+                    refresh_pinned_search();
+                }
+            };
+            pinned_view_->search_older_requested = [this] { pinned_search_controller_->load_older(); };
+            pinned_view_->search_newer_requested = [this] { pinned_search_controller_->load_newer(); };
+            pinned_view_->search_focus_requested = [this](const QString& id) {
+                if (pinned_view_open_) {
+                    pinned_list_controller_->refresh(str(id));
+                }
+            };
+            pinned_view_->sender_requested = [this] { show_pinned_sender_picker(); };
+            pinned_view_->date_requested = [this] { show_pinned_calendar(); };
+            pinned_view_->older_requested = [this] { pinned_list_controller_->load_older(); };
+            pinned_view_->newer_requested = [this] { pinned_list_controller_->load_newer(); };
+            pinned_view_->footer_requested = [this] { clear_pinned_messages(); };
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::messageActivated, this, [this](const QString& id) {
+                const auto conversation = store_.selected_conversation_id();
+                pinned_view_open_ = false;
+                chat_pages_->setCurrentWidget(normal_chat_page_);
+                navigate_to_message(conversation, id);
+            });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::messageContextMenuRequested,
+                this, [this](const QString& id, const QPoint& point) { show_pinned_message_menu(id, point); });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::attachmentDownloadRequested,
+                pinned_view_, [this](const QString& id) { open_pinned_attachment(id); });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::attachmentDownloadCancelRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (!source) {
+                        return;
+                    }
+                    const auto owner = download_task_owner(client_, session_generation_,
+                        store_.current_user_id(), store_.account_scope());
+                    const auto task = download_tasks().ordinary_task(owner, qstr(source->conversation.conversation_id),
+                        qstr(source->conversation.messages.front().attachment_id));
+                    if (task) {
+                        cancel_current_download_task(task->id, owner);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::voicePlaybackRequested,
+                pinned_view_, [this](const QString& id, qreal progress) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        toggle_voice_playback(id, progress, source);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::contactProfileRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        activate_contact_card(id, source, ContactCardAction::OpenChat);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::contactDetailsRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        activate_contact_card(id, source, ContactCardAction::Details);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::contactAddRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        activate_contact_card(id, source, ContactCardAction::Add);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::pollRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        show_poll_results(id, source);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::checklistRequested,
+                pinned_view_, [this](const QString& id) {
+                    const auto source = capture_pinned_source({id});
+                    if (source) {
+                        show_checklist_tasks(id, source);
+                    }
+                });
+            connect(pinned_view_->messages(), &desktop_ui::BubbleListView::replyTargetUnavailable,
+                pinned_view_, [this](const QString& id) {
+                    const auto conversation = store_.selected_conversation_id();
+                    pinned_view_open_ = false;
+                    chat_pages_->setCurrentWidget(normal_chat_page_);
+                    navigate_to_message(conversation, id);
+                });
+        }
+        pinned_view_open_ = true;
+        chat_pages_->setCurrentWidget(pinned_view_);
+        pinned_list_controller_->refresh(str(pin_bar_target_id_));
+        render_pinned_messages();
+    }
+
+    void pinned_bar_action() {
+        const auto* metadata = pinned_bar_controller_ ? pinned_bar_controller_->state().metadata() : nullptr;
+        if (!metadata || !metadata->selected_message) {
+            return;
+        }
+        if (metadata->count > 1) {
+            show_pinned_messages();
+        } else if (metadata->can_manage) {
+            unpin_index_message(metadata->selected_message->message_id);
+        } else {
+            hide_pinned_messages();
+        }
+    }
+
+    std::shared_ptr<MessageSourceSnapshot> capture_pinned_source(const QStringList& targets, bool selected = false) {
+        const auto context = pinned_messages_context();
+        const auto* peer = pinned_view_ ? pinned_view_->message_store().selected_conversation() : nullptr;
+        if (!pinned_view_open_ || !peer || targets.isEmpty() || targets.size() > 100
+                || (selected && pinned_view_->messages()->selectedMessageIds() != targets)) {
+            return {};
+        }
+        auto source = std::make_shared<MessageSourceSnapshot>();
+        source->conversation = *peer;
+        std::erase_if(source->conversation.messages, [&](const auto& message) {
+            return !targets.contains(qstr(message.message_id)) || message.deleted;
+        });
+        if (source->conversation.messages.size() != static_cast<std::size_t>(targets.size())) {
+            return {};
+        }
+        source->provider = client_;
+        source->actor = context.actor;
+        source->scope = context.scope;
+        source->generation = context.generation;
+        const QPointer guard(this);
+        source->source_valid = [guard, context, targets, selected] {
+            if (!guard || !guard->pinned_view_open_ || context != guard->pinned_messages_context()) {
+                return false;
+            }
+            if (selected && guard->pinned_view_->messages()->selectedMessageIds() != targets) {
+                return false;
+            }
+            const auto* current = guard->pinned_view_->message_store().selected_conversation();
+            return current && std::all_of(targets.begin(), targets.end(), [&](const auto& id) {
+                return std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& row) {
+                    return qstr(row.message_id) == id && !row.deleted;
+                });
+            });
+        };
+        source->current_conversation = [guard]() -> const desktop_ui::DesktopConversation* {
+            return guard && guard->pinned_view_ ? guard->pinned_view_->message_store().selected_conversation() : nullptr;
+        };
+        source->view = pinned_view_->messages();
+        source->refresh = [guard] {
+            if (guard && guard->pinned_view_open_) {
+                guard->refresh_pinned_list();
+            }
+        };
+        source->remove = [guard](QStringList ids, bool selection) {
+            if (guard) {
+                guard->delete_pinned_messages(std::move(ids), selection);
+            }
+        };
+        source->show_in_chat = [guard, context](const QString& id) {
+            if (guard && context == guard->pinned_messages_context()) {
+                guard->pinned_view_open_ = false;
+                guard->chat_pages_->setCurrentWidget(guard->normal_chat_page_);
+                guard->navigate_to_message(context.conversation, id);
+            }
+        };
+        source->open_attachment = [guard](const QString& id) {
+            if (guard) {
+                guard->open_pinned_attachment(id);
+            }
+        };
+        return source;
+    }
+
+    void refresh_pinned_list() {
+        if (!pinned_view_ || !pinned_list_controller_ || !pinned_view_open_) {
+            return;
+        }
+        const auto anchor = pinned_view_->messages()->bottom_visible_message();
+        pinned_list_controller_->refresh(str(anchor.first), anchor.second);
+    }
+
+    void refresh_pinned_search() {
+        if (pinned_view_open_ && pinned_view_ && pinned_search_controller_ && pinned_view_->is_searching()) {
+            pinned_search_controller_->refresh({}, true, str(pinned_view_->search_text()), pinned_view_->sender_id());
+        }
+    }
+
+    void show_pinned_sender_picker() {
+        const auto context = pinned_messages_context();
+        const auto* peer = pinned_view_ ? pinned_view_->message_store().selected_conversation() : nullptr;
+        if (!peer || !pinned_view_open_ || !pinned_view_->is_searching()) {
+            return;
+        }
+        const auto sheet = native_settings_sheet("Search by sender", "pinnedSearchSenderModal", 420);
+        const QPointer<QDialog> page(sheet.dialog);
+        auto* filter = new QLineEdit(sheet.dialog);
+        filter->setObjectName("pinnedSearchSenderFilter");
+        filter->setPlaceholderText("Search");
+        sheet.body->addWidget(filter);
+        auto users = peer->participant_user_ids;
+        for (const auto& row : peer->messages) {
+            if (std::find(users.begin(), users.end(), row.sender_user_id) == users.end()) {
+                users.push_back(row.sender_user_id);
+            }
+        }
+        users.insert(users.begin(), std::string{});
+        for (const auto& user : users) {
+            const auto label = user.empty() ? QStringLiteral("All senders") : sender_names_.value(qstr(user), qstr(user));
+            auto* row = native_settings_row(sheet.body, label);
+            row->setProperty("pinnedSenderId", qstr(user));
+            connect(filter, &QLineEdit::textChanged, row, [row, label](const QString& text) {
+                row->setVisible(label.contains(text.trimmed(), Qt::CaseInsensitive));
+            });
+            connect(row, &QPushButton::clicked, sheet.dialog, [this, page, context, user, label] {
+                if (page && context == pinned_messages_context() && pinned_view_open_ && pinned_view_->is_searching()) {
+                    pinned_view_->set_sender(user, label);
+                    page->accept();
+                }
+            });
+        }
+        present_dialog(sheet.dialog);
+    }
+
+    void show_pinned_calendar() {
+        const auto context = pinned_messages_context();
+        const auto* metadata = pinned_list_controller_ ? pinned_list_controller_->state().metadata() : nullptr;
+        if (!metadata || !metadata->count || !pinned_view_open_ || !pinned_view_->is_searching()) {
+            return;
+        }
+        const auto oldest = metadata->oldest_message_id;
+        std::thread([guard = QPointer<DesktopWindow>(this), context, oldest] {
+            backend::MessagePinsQuery query;
+            query.conversation_id = context.conversation;
+            query.around_message_id = oldest;
+            query.limit = 1;
+            const auto result = context.provider->message_pins(query);
+            QMetaObject::invokeMethod(qApp, [guard, context, result] {
+                if (!guard || context != guard->pinned_messages_context() || !guard->pinned_view_open_
+                        || !guard->pinned_view_->is_searching()) {
+                    return;
+                }
+                if (!result.ok || !result.selected_message) {
+                    guard->show_native_toast("Couldn't load the pinned calendar. Try again.");
+                    return;
+                }
+                const auto minimum = QDateTime::fromMSecsSinceEpoch(result.selected_message->created_at_ms).date();
+                const auto maximum = QDate::currentDate();
+                auto* calendar = new NativeCalendarDialog(maximum, maximum, minimum, maximum, guard);
+                calendar->setObjectName("pinnedSearchCalendarModal");
+                calendar->refreshNativePalette();
+                connect(calendar->view, &desktop_ui::NativeCalendarView::monthYearRequested, calendar,
+                    [guard, page = QPointer<NativeCalendarDialog>(calendar), context](QDate month) {
+                        if (!guard || !page || context != guard->pinned_messages_context() || !guard->pinned_view_open_) {
+                            return;
+                        }
+                        auto* picker = new NativeCalendarMonthDialog(month, page->view->minimum(), page->view->maximum(), guard);
+                        picker->chosen = [guard, page, context](QDate date) {
+                            if (guard && page && context == guard->pinned_messages_context() && guard->pinned_view_open_) {
+                                page->view->showMonth(date);
+                            }
+                        };
+                        guard->present_dialog(picker);
+                    });
+                connect(calendar->view, &desktop_ui::NativeCalendarView::dateChosen, calendar,
+                    [guard, page = QPointer<NativeCalendarDialog>(calendar), context](QDate date) {
+                        if (!guard || !page || context != guard->pinned_messages_context() || !guard->pinned_view_open_) {
+                            return;
+                        }
+                        const auto timestamp = date.addDays(1).startOfDay().toMSecsSinceEpoch() - 1;
+                        guard->pinned_list_controller_->refresh({}, true, {}, {}, timestamp);
+                        page->accept();
+                    });
+                guard->present_dialog(calendar);
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void copy_pinned_messages(const QStringList& targets, bool selected) {
+        const auto source = capture_pinned_source(targets, selected);
+        if (!source || preview_content_sharing_disabled(source->conversation.conversation_id)) {
+            return;
+        }
+        QStringList text;
+        for (const auto& row : source->conversation.messages) {
+            text.push_back(qstr(row.text.empty() ? row.filename : row.text));
+        }
+        QApplication::clipboard()->setText(text.join("\n\n"));
+    }
+
+    void delete_pinned_messages(QStringList targets, bool selected) {
+        targets.removeDuplicates();
+        const auto captured = capture_pinned_source(targets, selected);
+        if (!captured) {
+            return;
+        }
+        const auto context = pinned_messages_context();
+        auto source = std::make_shared<MessageDeletionSource>();
+        source->conversation = captured->conversation;
+        const QPointer guard(this);
+        source->valid = [guard, context, captured, selected, targets](bool retry) {
+            if (!guard || !guard->pinned_view_open_ || context != guard->pinned_messages_context()) {
+                return false;
+            }
+            return retry || (captured->source_valid()
+                && (!selected || guard->pinned_view_->messages()->selectedMessageIds() == targets));
+        };
+        source->state_changed = [guard, context](bool reconcile) {
+            if (guard && context == guard->pinned_messages_context()) {
+                guard->update_pinned_selection();
+                if (reconcile) {
+                    guard->refresh_pinned_list();
+                }
+            }
+        };
+        source->applied = [guard, context] {
+            if (guard && context == guard->pinned_messages_context()) {
+                guard->pinned_view_->messages()->clearMessageSelection();
+                guard->refresh_pinned_list();
+                guard->pinned_bar_controller_->refresh();
+            }
+        };
+        delete_messages_action(std::move(targets), selected, context.conversation, std::move(source));
+    }
+
+    void open_pinned_attachment(const QString& id) {
+        const auto source = capture_pinned_source({id});
+        if (!source || source->conversation.messages.front().attachment_id.empty()) {
+            return;
+        }
+        const auto& message = source->conversation.messages.front();
+        const auto mime = message.inline_mime();
+        const auto gif = gif_preview_infos_.value(qstr(message.attachment_id));
+        if (client_media::is_animation(message.document_media, message.mime_type)
+                && (client_media::is_gifv(message.document_media, message.mime_type) || gif.kind != 0)
+                && !gif_autoplay_allowed(source->conversation, message)
+                && qint64(gif.dimensions.width()) * gif.dimensions.height() <= 1920 * 1920) {
+            toggle_inline_gif(id, source);
+            return;
+        }
+        if (mime.rfind("image/", 0) == 0 || mime.rfind("video/", 0) == 0
+                || client_media::is_animation(message.document_media, message.mime_type)) {
+            QStringList media;
+            const auto* peer = pinned_view_->message_store().selected_conversation();
+            for (const auto& row : peer->messages) {
+                if (!row.deleted && !row.attachment_id.empty()) {
+                    media.push_back(qstr(row.message_id));
+                }
+            }
+            const auto position = media.indexOf(id);
+            const auto captured = capture_pinned_source(media.mid(std::max<qsizetype>(0, position - 50), 100));
+            if (captured) {
+                open_photo_viewer(id, source->conversation.conversation_id, captured);
+            }
+            return;
+        }
+        const auto attachment = qstr(message.attachment_id);
+        if (!try_open_downloaded_document(attachment)) {
+            save_attachment(attachment, {}, source->conversation.conversation_id,
+                telegram_like::client::downloads::SaveIntent::Download, id, {}, qstr(message.filename));
+        }
+    }
+
+    void update_pinned_selection() {
+        if (!pinned_view_) {
+            return;
+        }
+        auto* bar = dynamic_cast<NativeTimelineSelectionBar*>(pinned_view_->findChild<QWidget*>("pinnedSelectionHeader"));
+        if (!bar) {
+            return;
+        }
+        const auto selected = pinned_view_->messages()->selectedMessageIds();
+        const auto source = capture_pinned_source(selected, true);
+        const bool sharing = source && !preview_content_sharing_disabled(source->conversation.conversation_id);
+        const bool may_delete = source && std::all_of(source->conversation.messages.begin(), source->conversation.messages.end(),
+            [this, source](const auto& row) {
+                const auto& peer = source->conversation;
+                return row.sender_user_id == store_.current_user_id() || peer.peer_kind == "user"
+                    || peer.peer_kind == "group" || is_saved_messages_peer(peer);
+            });
+        bar->setCount(selected.size(), may_delete, ordinary_delete_inflight_ || forward_inflight_, false, sharing);
+        pinned_view_->show_selection_header(!selected.isEmpty() && pinned_view_open_);
+    }
+
+    void show_pinned_message_menu(const QString& id, const QPoint& point) {
+        const auto selection = pinned_view_->messages()->selectedMessageIds();
+        const bool selected = selection.contains(id);
+        const auto targets = selected ? selection : QStringList{id};
+        const auto source = capture_pinned_source(targets, selected);
+        if (!source) {
+            return;
+        }
+        NativeMessageMenu menu(this);
+        menu.setObjectName("pinnedMessageMenu");
+        configure_telegram_menu(&menu);
+        add_peer_menu_action(&menu, "Go to Message", "call_show_in_chat", [this, id, source] {
+            if (source->source_valid()) {
+                pinned_view_open_ = false;
+                chat_pages_->setCurrentWidget(normal_chat_page_);
+                navigate_to_message(source->conversation.conversation_id, id);
+            }
+        });
+        if (!preview_content_sharing_disabled(source->conversation.conversation_id)) {
+            add_peer_menu_action(&menu, selected ? "Copy Selected" : "Copy Text", "copy", [this, targets, selected] {
+                copy_pinned_messages(targets, selected);
+            });
+            add_peer_menu_action(&menu, selected ? "Forward Selected" : "Forward", "forward", [this, targets, source] {
+                if (source->source_valid()) {
+                    forward_messages(targets, qstr(source->conversation.conversation_id), 0, 0, source);
+                }
+            });
+        }
+        add_peer_menu_action(&menu, selected ? "Delete Selected" : "Delete", "delete", [this, targets, selected] {
+            delete_pinned_messages(targets, selected);
+        });
+        const auto* metadata = pinned_list_controller_->state().metadata();
+        if (metadata && metadata->can_manage) {
+            add_peer_menu_action(&menu, "Unpin", "unpin", [this, id, source] {
+                if (source->source_valid()) {
+                    unpin_index_message(str(id));
+                }
+            });
+        }
+        if (!selected) {
+            add_peer_menu_action(&menu, "Select Message", "select", [this, id, source] {
+                if (source->source_valid()) {
+                    pinned_view_->messages()->selectMessage(id);
+                }
+            });
+        }
+        menu.exec(point);
+    }
+
     void pin_message(bool pinned, const QString& explicit_id = {}) {
         const auto target = explicit_id.isEmpty() ? message_action_id_->text().trimmed() : explicit_id;
         const auto* peer = store_.selected_conversation();
@@ -62323,6 +63295,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         const auto owner = client_;
+        const auto pin_context = pinned_messages_context();
         const auto generation = session_generation_;
         const auto user = store_.current_user_id();
         const auto session = owner->session_id();
@@ -62330,8 +63303,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const bool group = peer->peer_kind == "group" || peer->peer_kind == "supergroup"
             || peer->peer_kind == "megagroup";
         const bool private_peer = !group && peer->peer_kind != "channel" && !is_saved_messages_peer(*peer);
-        const auto valid = [this, owner, generation, user, session, conversation, target, pinned] {
-            if (client_ != owner || session_generation_ != generation || store_.current_user_id() != user
+        const auto valid = [this, owner, generation, user, session, conversation, target, pinned, pin_context] {
+            if (pin_context != pinned_messages_context() || client_ != owner || session_generation_ != generation || store_.current_user_id() != user
                     || owner->session_id() != session || store_.selected_conversation_id() != conversation
                     || scheduled_history_active()) {
                 return false;
@@ -62349,16 +63322,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         dialog->setObjectName(pinned ? "pinMessageModal" : "unpinMessageModal");
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         NativeCheckBox* option = nullptr;
+        QWidget* option_row = nullptr;
         if (pinned && (private_peer || group)) {
             option = make_native_confirmation_check(group ? QStringLiteral("Notify all members")
                 : "Also pin for " + peer_display_title(*peer), group);
             option->setObjectName(group ? "pinNotifyMembers" : "pinForPeer");
             // ConfirmBox label bottom8 plus the following row top8.
-            dialog->appendContent(option, 16);
+            option_row = new QWidget(dialog);
+            auto* row_layout = new QVBoxLayout(option_row);
+            row_layout->setContentsMargins(0, 16, 0, 0);
+            row_layout->setSpacing(0);
+            row_layout->addWidget(option);
+            dialog->appendContent(option_row, 0);
         }
         const auto page = QPointer<NativeMessageDialog>(dialog);
         dialog->setConfirmationHandler([this, page, option, valid, owner, generation, user, session,
-                                       conversation, target, pinned, group, private_peer] {
+                                       conversation, target, pinned, group, private_peer, pin_context] {
             if (!page || !page->isVisible() || !page->standardButton(QMessageBox::Yes)->isEnabled()
                     || !modal_host_ || modal_host_->activeDialog() != page) {
                 return;
@@ -62367,8 +63346,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page->setErrorMessage("This message is no longer available in the current chat.");
                 return;
             }
-            const bool group_pin = pinned && group && option;
-            const bool notify_members = group_pin && option->isChecked();
+            const bool group_pin = pinned && group;
+            const bool notify_members = group_pin && (!option || page->property("pinningOld").toBool() || option->isChecked());
             const auto cursors = store_.sync_cursors();
             const auto baseline_version = store_.selected_conversation()->sync_version;
             const bool only_for_me = pinned && private_peer && option && !option->isChecked();
@@ -62379,7 +63358,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             set_message_action_enabled(false);
             std::thread([this, guard = QPointer<DesktopWindow>(this), page, option, owner, generation,
-                         user, session, conversation, target, pinned, only_for_me, group_pin, notify_members, cursors, baseline_version] {
+                         user, session, conversation, target, pinned, only_for_me, group_pin, notify_members, cursors, baseline_version, pin_context] {
                 const auto result = group_pin
                     ? owner->set_message_pin_notify(conversation, str(target), notify_members)
                     : only_for_me
@@ -62395,8 +63374,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 }
                 QMetaObject::invokeMethod(qApp, [this, guard, page, option, owner, generation, user, session,
                                                conversation, target, pinned, result, group_pin, notify_members, baseline_version,
-                                               readback = std::move(readback)] {
-                    if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
+                                               readback = std::move(readback), pin_context] {
+                    if (!guard || pin_context != pinned_messages_context() || shutting_down_ || client_ != owner || session_generation_ != generation
                             || store_.current_user_id() != user || owner->session_id() != session) {
                         return;
                     }
@@ -62463,6 +63442,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     }
                     if (result.ok) {
                         store_.apply_pin_state(result.conversation_id, result.message_id, result.pinned);
+                        pinned_render_version_ = -1;
                         save_cache();
                         render_store();
                     }
@@ -62474,6 +63454,64 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         });
         present_dialog(dialog);
         refresh_calls_dialog_palette(dialog);
+        if (pinned && !desktop_ui::is_preview_backend(*owner)) {
+            page->standardButton(QMessageBox::Yes)->setEnabled(false);
+            if (option) {
+                option->setEnabled(false);
+            }
+            const auto fetch_context = [this, page, option, option_row, valid, owner, conversation, target, group, prompt] {
+                if (!page || !valid() || page->property("pinContextPending").toBool()) {
+                    return;
+                }
+                page->setProperty("pinContextPending", true);
+                page->setErrorMessage({});
+                std::thread([guard = QPointer<DesktopWindow>(this), page, option, row = QPointer<QWidget>(option_row),
+                             valid, owner, conversation, target, group, prompt] {
+                    backend::MessagePinsQuery query;
+                    query.conversation_id = conversation;
+                    query.around_message_id = str(target);
+                    query.limit = 1;
+                    const auto result = owner->message_pins(query);
+                    QMetaObject::invokeMethod(qApp, [guard, page, option, row, valid, result, group, prompt] {
+                        if (!guard || !page) {
+                            return;
+                        }
+                        page->setProperty("pinContextPending", false);
+                        auto* retry = page->findChild<QPushButton*>("pinContextRetry");
+                        if (!valid()) {
+                            return;
+                        }
+                        if (!result.ok || !result.target_can_pin || result.target_pinned) {
+                            page->setErrorMessage(qstr(result.error_message.empty()
+                                ? "This message cannot be pinned right now. Retry or close this confirmation."
+                                : result.error_message));
+                            if (retry) {
+                                retry->show();
+                            }
+                            return;
+                        }
+                        if (retry) {
+                            retry->hide();
+                        }
+                        page->setProperty("pinningOld", result.target_is_old);
+                        page->set_message_text(result.target_is_old
+                            ? QStringLiteral("Do you want to pin an older message while leaving a more recent one pinned?") : prompt);
+                        if (row) {
+                            row->setVisible(!(group && result.target_is_old));
+                        }
+                        if (option) {
+                            option->setEnabled(true);
+                        }
+                        page->standardButton(QMessageBox::Yes)->setEnabled(true);
+                        page->refreshContentGeometry();
+                    }, Qt::QueuedConnection);
+                }).detach();
+            };
+            auto* retry = dialog->addLeftAction("Retry", fetch_context);
+            retry->setObjectName("pinContextRetry");
+            retry->hide();
+            fetch_context();
+        }
     }
 
     void edit_message_action(const QString& inline_text = QString(), const NativeRichTextState& formatted={}) {
@@ -63413,7 +64451,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (!captured_current()) {
                     return false;
                 }
-                const auto* peer = saved_group_history_->message_store().selected_conversation();
+                const auto* peer = captured_conversation(captured);
                 return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
                     return qstr(message.message_id) == item.id && !message.deleted
                         && qstr(message.attachment_id) == item.attachment;
@@ -63441,6 +64479,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(messages_)messages_->setThumbnailCache(thumbnail_cache_,video_preview_durations_,gif_preview_infos_);
             if (saved_group_history_ && saved_groups_->is_open()) {
                 saved_group_history_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
+            }
+            if (pinned_view_open_ && pinned_view_) {
+                pinned_view_->messages()->setThumbnailCache(thumbnail_cache_, video_preview_durations_, gif_preview_infos_);
             }
         };
         viewer->pictureInPictureRestoring=[this,valid,origin]{if(valid())*origin=store_.selected_conversation_id();};
@@ -63492,7 +64533,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         viewer->shareRequested=[this,page,valid,source,captured](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canSave) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow(); if (captured) {
-                forward_saved_group_messages({id}, false);
+                forward_messages({id}, qstr(source), 0, 0, captured);
             } else {
                 forward_messages({id},qstr(source));
             }
@@ -63501,13 +64542,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if(!valid() || !page->currentItem()) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow();
             if (captured) {
-                auto* view = saved_group_history_->messages();
-                for (int row = 0; row < view->model()->rowCount(); ++row) {
-                    if (view->messageIdAtRow(row) == id) {
-                        view->scrollTo(view->model()->index(row, 0), QAbstractItemView::PositionAtCenter);
-                        view->setFocus(Qt::OtherFocusReason);
-                        break;
-                    }
+                if (captured->show_in_chat) {
+                    captured->show_in_chat(id);
                 }
             } else {
                 navigate_to_message(source, id);
@@ -63523,7 +64559,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto baseline=composer_snapshot();
             const auto editorValid=[this,guard=QPointer<DesktopWindow>(this),owner,generation,actor,scope,source,item,canDraw,captured,captured_current] {
                 if(!guard || shutting_down_ || client_!=owner || session_generation_!=generation || store_.current_user_id()!=actor || store_.account_scope()!=scope || store_.selected_conversation_id()!=source || scheduled_history_active() || !canDraw()) return false;
-                const auto* peer = captured ? saved_group_history_->message_store().selected_conversation() : store_.selected_conversation();
+                const auto* peer = captured ? captured_conversation(captured) : store_.selected_conversation();
                 return captured_current() && peer && std::any_of(peer->messages.begin(),peer->messages.end(),[&](const auto& message) { return !message.deleted && !message.scheduled && qstr(message.message_id)==item.id && qstr(message.attachment_id)==item.attachment && message.inline_mime().rfind("image/",0)==0; });
             };
             open_native_photo_editor(this,image,{},"Done",true,[this,editorValid,baseline,item](QImage edited) {
@@ -63543,7 +64579,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         viewer->deleteRequested=[this,page,valid,source,captured](int) {
             if(!valid() || !page->currentItem() || !page->currentItem()->canDelete) return;
             const auto id=page->currentItem()->id; page->close(); activateWindow(); if (captured) {
-                delete_saved_group_messages({id}, false);
+                if (captured->remove) { captured->remove({id}, false); }
             } else {
                 delete_messages_action({id},false,source);
             }
@@ -65633,7 +66669,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     VoicePlayback* voice_playback_=nullptr;
     QString voice_playback_id_;
     std::shared_ptr<const MessageSourceSnapshot> voice_playback_source_;
-    bool voice_playback_from_saved_ = false;
+    bool voice_playback_in_subset_ = false;
     quint64 voice_playback_fetch_completions_ = 0;
     bool voice_playback_last_fetch_ok_ = false;
     QSet<QString> media_read_pending_;
@@ -65819,6 +66855,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     // click jumps to the message in the bubble view.
     QPushButton* pin_bar_ {nullptr};
     QString pin_bar_target_id_;
+    desktop_ui::PinnedMessagesController* pinned_bar_controller_ = nullptr;
+    desktop_ui::PinnedMessagesController* pinned_list_controller_ = nullptr;
+    desktop_ui::PinnedMessagesController* pinned_search_controller_ = nullptr;
+    desktop_ui::PinnedMessagesView* pinned_view_ = nullptr;
+    desktop_ui::PinnedMessagesContext pinned_render_context_;
+    int pinned_render_version_ = -1;
+    bool pinned_view_open_ = false;
     // M145: chat info dialog trigger; the dialog itself is constructed
     // on-demand so the QListWidget contents stay in sync with the latest
     // store snapshot.

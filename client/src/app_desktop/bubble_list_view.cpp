@@ -2567,6 +2567,12 @@ BubbleListView::BubbleListView(QWidget* parent)
     stash->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(stash,&QWidget::customContextMenuRequested,this,[this,stash](const QPoint& point) { emit composeStashMenuRequested(stash->mapToGlobal(point)); });
     connect(verticalScrollBar(),&QScrollBar::rangeChanged,this,[this] { updateCornerNavigation(); });
+    connect(verticalScrollBar(), &QScrollBar::actionTriggered, this, [this] {
+        QTimer::singleShot(0, this, [this] { emit userReadingPositionChanged(); });
+    });
+    connect(verticalScrollBar(), &QScrollBar::sliderMoved, this, [this] {
+        QTimer::singleShot(0, this, [this] { emit userReadingPositionChanged(); });
+    });
     connect(verticalScrollBar(),&QScrollBar::valueChanged,this,[this] { updateCornerNavigation(); });
     selection_animation_=new NativeVariantAnimation(this); selection_animation_->setDuration(160); selection_animation_->setStartValue(0.); selection_animation_->setEndValue(1.);
     connect(selection_animation_,&QVariantAnimation::valueChanged,this,[this](const QVariant& value) { const qreal t=value.toReal(); selection_progress_=selection_start_+(selection_end_-selection_start_)*t; for(auto it=selection_from_.cbegin();it!=selection_from_.cend();++it) selection_levels_[it.key()]=it.value()+(selection_to_.value(it.key())-it.value())*t; delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); viewport()->update(); });
@@ -2648,6 +2654,23 @@ void BubbleListView::pruneReplyReturns() {
 
 void BubbleListView::animateMessageSelection() {
     selection_animation_->stop(); selection_from_=selection_levels_; for(const auto& id:selected_ids_) if(!selection_from_.contains(id)) selection_from_[id]=0.; selection_to_.clear(); for(auto it=selection_from_.cbegin();it!=selection_from_.cend();++it) selection_to_[it.key()]=selected_ids_.contains(it.key()) ? 1. : 0.; selection_start_=selection_progress_; selection_end_=selected_ids_.isEmpty() ? 0. : 1.; delegate_->setMessageSelection(selected_ids_,selection_levels_,selection_progress_); selection_animation_->start(); emit messageSelectionChanged(); viewport()->update();
+}
+
+std::pair<QString, bool> BubbleListView::bottom_visible_message() const {
+    for (int row = model_->rowCount() - 1; row >= 0; --row) {
+        const auto index = model_->index(row, 0);
+        const auto bounds = visualRect(index);
+        if (bounds.top() >= viewport()->height() || bounds.bottom() < 0
+                || index.data(BubbleMessageModel::DeletedRole).toBool()
+                || index.data(BubbleMessageModel::DateChipRole).toBool()) {
+            continue;
+        }
+        const auto identifier = index.data(BubbleMessageModel::MessageIdRole).toString();
+        if (!identifier.isEmpty()) {
+            return {identifier, bounds.bottom() < viewport()->height()};
+        }
+    }
+    return {};
 }
 
 static bool selectable_timeline_message(const QModelIndex& index) {

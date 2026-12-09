@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 791,
+  "asset_count": 794,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -14912,6 +14912,48 @@
       "handling_decision": "Reuse exact pinned grayscale coverage mask at native scale; tint through the existing runtime icon renderer.",
       "status": "reused",
       "implementation_target": "client/src/app_desktop/assets/native/icons/menu/new_window@3x.png"
+    },
+    {
+      "path": "icons/pinned_show_all.png",
+      "sha256": "8a4034ee473f62e966571a335467343d9f3362e028734ddf131b1d470ef31ad1",
+      "bytes": 649,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all.png",
+      "license": "GPL-3.0-or-later",
+      "id": "A-native-icons-pinned-show-all-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all.png",
+      "handling_decision": "Reuse exact Telegram Desktop 7.4.4 pinned history button artwork.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/pinned_show_all.png"
+    },
+    {
+      "path": "icons/pinned_show_all@2x.png",
+      "sha256": "73110550e1262ba4f00a62bea85f38012f728d28959d187a2d2779477d454bc8",
+      "bytes": 1202,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all@2x.png",
+      "license": "GPL-3.0-or-later",
+      "id": "A-native-icons-pinned-show-all-2x-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all@2x.png",
+      "handling_decision": "Reuse exact Telegram Desktop 7.4.4 pinned history button artwork.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/pinned_show_all@2x.png"
+    },
+    {
+      "path": "icons/pinned_show_all@3x.png",
+      "sha256": "afd80a0b0f7421caa98e1340ca72e6d77a3a6790f65e17550d49759134e80724",
+      "bytes": 1608,
+      "source_url": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all@3x.png",
+      "license": "GPL-3.0-or-later",
+      "id": "A-native-icons-pinned-show-all-3x-png",
+      "type": "icon",
+      "required": true,
+      "source_evidence": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/pinned_show_all@3x.png",
+      "handling_decision": "Reuse exact Telegram Desktop 7.4.4 pinned history button artwork.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/pinned_show_all@3x.png"
     }
   ],
   "missing_variants": [],
@@ -14932,11 +14974,11 @@
     },
     {
       "path": "NOTICE.md",
-      "sha256": "f2f3140a2c413484758bbfc321aee10b35dd3a08b642c658e6b6db0fba6d8961"
+      "sha256": "49306f56797e15681ba5b0f8d31902d5defe3e9b7f7eede4fbeec7537ab8cbbe"
     },
     {
       "path": "icon-map.json",
-      "sha256": "9968e26e4c85d2c6202c88884934dfa1c8683cb8a41dc9e0302b691c9fba81d0"
+      "sha256": "53e1b263743b1a73450bccd81974b5dfd5825b320be7382b06609e57821ebc65"
     },
     {
       "path": "qrcodegen/LICENSE-MIT.txt",

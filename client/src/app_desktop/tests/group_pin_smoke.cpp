@@ -161,6 +161,8 @@ void verify_group_pin(const GroupPinSmokeActions& actions) {
     const auto open = [&](bool pin) {
         QPointer<QDialog> page(actions.open(pin, sent.message_id));
         require(page && confirm(page), "Actual group confirmation missing");
+        await([&] { return !page || confirm(page)->isEnabled(); }, "Authoritative pin context did not arrive");
+        require(page, "Pin context lost its modal");
         return page;
     };
     auto page = open(true);

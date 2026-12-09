@@ -140,6 +140,16 @@ public:
         return result;
     }
     virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
+    virtual MessagePinsResult message_pins(const MessagePinsQuery&) {
+        MessagePinsResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual MessagePinsClearResult clear_message_pins(const std::string&, const std::string&, int) {
+        MessagePinsClearResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual MessagePinResult set_message_pin_notify(const std::string&, const std::string&, bool) {
         MessagePinResult result;
         result.error_code = "unsupported_provider";

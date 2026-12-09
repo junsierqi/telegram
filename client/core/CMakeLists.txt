@@ -18,6 +18,8 @@ add_library(client_core STATIC
     "${core_sources}/sync/read_acknowledgement_queue.h"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
+    "${core_sources}/chat/pinned_messages.h"
+    "${core_sources}/chat/pinned_messages.cpp"
     "${core_sources}/folders/chat_folder_membership.h"
     "${core_sources}/folders/chat_folder_membership.cpp"
     "${core_sources}/transfers/attachment_download.h"
@@ -122,6 +124,9 @@ target_link_libraries(pin_action_store_test PRIVATE client_core)
 
 add_executable(group_pin_notify_test "${core_sources}/transport/group_pin_notify_test.cpp")
 target_link_libraries(group_pin_notify_test PRIVATE client_core)
+
+add_executable(pinned_messages_test "${core_sources}/chat/pinned_messages_test.cpp")
+target_link_libraries(pinned_messages_test PRIVATE client_core)
 
 add_executable(message_pin_scope_test "${core_sources}/transport/message_pin_scope_test.cpp")
 target_link_libraries(message_pin_scope_test PRIVATE client_core)

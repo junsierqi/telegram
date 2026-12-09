@@ -416,3 +416,12 @@ locations. Catalog counts include source/support inputs; they do not describe
 the runtime resource count. Source code and exporter recipes are not embedded
 as artwork. The QR MIT license and provenance retain their original resource
 aliases, while image/font/animation bytes and aliases remain unchanged.
+
+## Pinned history button
+
+`icons/pinned_show_all.png`, `icons/pinned_show_all@2x.png` and
+`icons/pinned_show_all@3x.png` are exact Telegram Desktop 7.4.4 bytes from
+commit `bf4f714036f21c750d535dab199c811b3f9bfdd4`, `Telegram/Resources/icons/`,
+under the existing Telegram Desktop GPL-3.0-or-later license. Per-file source URLs,
+SHA-256 hashes and byte counts are recorded in `manifest.json`. This import does
+not change the base revision of the existing resource catalog.

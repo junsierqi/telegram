@@ -28,29 +28,25 @@ def main() -> int:
     assert 0 <= pin_idx < bubble_idx, "pin_bar_ must be inserted above messages_ in center_layout"
     print("[ok ] pin_bar_ declared, hidden, inserted above bubble view")
 
-    print("[scenario] M144 — render_store fills the bar from the first pinned message")
-    rs_match = re.search(r"void\s+render_store\s*\(\s*\)\s*\{(?P<body>.*?)\n\s{4}\}", m, re.DOTALL)
-    assert rs_match, "render_store body not found"
-    rs = rs_match.group("body")
-    assert "pin_bar_" in rs, "render_store must touch pin_bar_"
-    assert "selected_conversation()" in rs, "render_store must read the selected conversation"
-    assert ".pinned" in rs and ".deleted" in rs, "render_store must filter pinned + non-deleted"
-    assert 'pin_bar_->setVisible(pin_bar_->property("dismissedMessage").toString()!=pin_key)' in rs, \
-        "render_store must show the pinned message until that chat and message are dismissed"
-    assert "pin_bar_->setVisible(false)" in rs, "render_store must hide the bar when nothing pinned"
-    assert "pin_bar_target_id_" in rs, "render_store must record the target message id"
-    pin_bar = m.split("class NativePinnedBar final", 1)[1].split("\n};", 1)[0]
-    assert "design::active_theme()" in pin_bar and "theme.surface" in pin_bar and "theme.text_primary" in pin_bar, \
-        "the pinned bar painter must use the active theme for its background and text"
-    print("[ok ] render_store keeps pin_bar_ in sync with the conversation snapshot")
+    print("[scenario] source-only — authoritative pin metadata and scoped hide")
+    widgets = (REPO / "client/src/app_desktop/history/pinned_messages_widgets.cpp").read_text(encoding="utf-8")
+    assert "synchronize_pinned_messages();" in m
+    assert "pinned_bar_controller_->state().metadata()" in m
+    assert "metadata->selected_index" in m and "metadata->count" in m
+    assert "metadata->top_message_id" in m and "pinned_hidden_key()" in m
+    assert "Pinned message #%1" in m and "Previous message" in m
+    assert "theme.surface" in widgets and "theme.text_primary" in widgets
+    assert 'count_ > 1 ? "pinned_show_all" : "close"' in widgets
+    print("[ok ] source-only metadata/count/title/hide/native-control wiring; runtime is tested separately")
 
-    print("[scenario] M144 — click jumps to the pinned message via setSearchHighlight")
-    click_match = re.search(
-        r"QObject::connect\s*\(\s*pin_bar_\s*,[^}]+messages_->setSearchHighlight",
-        m, re.DOTALL,
-    )
-    assert click_match, "pin_bar_ click must call messages_->setSearchHighlight"
-    print("[ok ] pin_bar_ click routes through setSearchHighlight")
+    print("[scenario] source-only — loaded and unloaded pin navigation")
+    click_start = m.index("QObject::connect(pin_bar_, &QPushButton::clicked")
+    click_end = m.index("// M147:", click_start)
+    click_body = m[click_start:click_end]
+    assert "navigate_to_message(conversation, target);" in click_body
+    assert "pinned_bar_controller_->refresh(next, wrap);" in click_body
+    assert "message_anchor_navigator_->navigate" in m
+    print("[ok ] source-only routes through the existing bounded history navigator")
 
     print("[scenario] M145 — chat_info_btn_ in header + show_chat_info_dialog wired")
     assert "QToolButton* chat_info_btn_" in m, "chat_info_btn_ member missing"
