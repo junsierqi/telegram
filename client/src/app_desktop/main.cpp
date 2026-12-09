@@ -74,6 +74,9 @@
 #include "app_desktop/calls/call_authorization_controller.h"
 #include "app_desktop/tests/call_authorization_smoke.h"
 #include "app_desktop/tests/private_pin_smoke.h"
+#include "app_desktop/history/pin_service_text.h"
+#include "app_desktop/notifications/actor_policy_cache.h"
+#include "app_desktop/tests/group_pin_smoke.h"
 #include "app_desktop/calls/call_panel_window.h"
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
 #include "app_desktop/native_call_audio.h"
@@ -488,6 +491,7 @@ struct Args {
     bool ui_folder_badges_smoke = false;
     bool ui_call_authorization_smoke = false;
     bool ui_private_pin_smoke = false;
+    bool ui_group_pin_smoke = false;
     bool ui_notification_tones_smoke = false;
     bool ui_custom_notification_tones_smoke = false;
     bool ui_notification_volume_smoke = false;
@@ -3805,6 +3809,9 @@ bool parse_args(int argc, char** argv, Args& out) {
         } else if (arg == "--ui-notification-tones-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_notification_tones_smoke = true;
+        } else if (arg == "--ui-group-pin-smoke") {
+            out.ui_workflow_smoke = true;
+            out.ui_group_pin_smoke = true;
         } else if (arg == "--ui-private-pin-smoke") {
             out.ui_workflow_smoke = true;
             out.ui_private_pin_smoke = true;
@@ -10487,6 +10494,8 @@ public:
                         run_reaction_settings_workflow_smoke();
                     } else if (args_.ui_notification_tones_smoke || args_.ui_notification_volume_smoke) {
                         run_notification_tones_workflow_smoke();
+                    } else if (args_.ui_group_pin_smoke) {
+                        run_group_pin_workflow_smoke();
                     } else if (args_.ui_private_pin_smoke) {
                         run_private_pin_workflow_smoke();
                     } else if (args_.ui_call_authorization_smoke) {
@@ -10705,6 +10714,20 @@ public:
                 NativeMessageMenu menu(this);
                 populate_message_context_menu(&menu,message_id);
                 menu.exec(globalPos);
+            });
+        connect(messages_, &desktop_ui::BubbleListView::pinActorProfileRequested, this,
+            [this](const QString& id) {
+                const auto* peer = store_.selected_conversation();
+                if (!peer || scheduled_history_active()) {
+                    return;
+                }
+                const auto found = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+                    return qstr(item.message_id) == id && !item.deleted && item.pin_action;
+                });
+                if (found != peer->messages.end()) {
+                    const auto user = qstr(found->sender_user_id);
+                    open_info_user(user, sender_names_.value(user, user));
+                }
             });
         QObject::connect(messages_, &desktop_ui::BubbleListView::callRequested, this,
             [this](const QString& id) {
@@ -11033,6 +11056,19 @@ private:
         present_dialog(sheet.dialog); refresh_native_shortcut_actions(); pane->searchField()->setFocus();
     }
 
+    desktop_ui::PinServiceText pin_service_text_for(
+            const desktop_ui::DesktopConversation& peer, const desktop_ui::DesktopMessage& message) const {
+        if (!message.pin_action) {
+            return {};
+        }
+        const auto target = std::find_if(peer.messages.begin(), peer.messages.end(), [&](const auto& item) {
+            return item.message_id == message.pin_action->message_id;
+        });
+        const auto actor = qstr(message.sender_user_id);
+        return desktop_ui::pin_service_text(sender_names_.value(actor, actor),
+            target == peer.messages.end() ? nullptr : &*target);
+    }
+
     void refresh_native_notification_appearance(NativeMessageNotification* notice,const desktop_ui::DesktopConversation& conversation,const desktop_ui::DesktopMessage& message) {
         const auto& theme=desktop_ui::design::active_theme(); const auto variant=desktop_ui::design::active_theme_variant(); const int scheme=int(variant);
         const char* borders[]={"#f1f1f1","#f1f1f1","#17212b","#282e33"},*service[]={"#168acd","#168acd","#73b9f5","#ebebeb"};
@@ -11052,9 +11088,12 @@ private:
             const bool channel=conversation.peer_kind=="channel"; auto* type=notice->findChild<QLabel*>("notificationChatType"); if(!type) { type=new QLabel(notice); type->setObjectName("notificationChatType"); } type->show(); type->setGeometry(titleLeft+(channel ? 3 : 1),11,channel ? 12 : 16,channel ? 11 : 10); type->setAttribute(Qt::WA_TransparentForMouseEvents); type->setPixmap(QPixmap::fromImage(desktop_assets::native_mask_image(channel ? "notify_channel_type" : "notify_group_type",std::clamp(qCeil(notice->devicePixelRatioF()),1,3),QColor(theme.text_primary)))); titleLeft+=(channel ? 15 : 17)+3;
         }
         auto* title=notice->findChild<QLabel*>("notificationTitle"); if(!title) { title=new QLabel(notice); title->setObjectName("notificationTitle"); } title->setGeometry(titleLeft,7,289-titleLeft,18); title->setAlignment(Qt::AlignLeft|Qt::AlignTop); title->setTextFormat(Qt::PlainText); title->setAttribute(Qt::WA_TransparentForMouseEvents); title->setFont(titleFont); title->setText(title->fontMetrics().elidedText(names ? reminder ? QStringLiteral("Reminder") : peer_display_title(conversation) : QStringLiteral("Telegram Desktop"),Qt::ElideRight,title->width())); title->setStyleSheet(QString("background:transparent;color:%1;").arg(theme.text_primary));
-        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(previews&&!is_sample_message_prefix(message.text,"[system]"))if(const auto summary=client_presentation::message_media_summary(message))text=*summary; if(text.isEmpty()) text=message.document_media&&message.document_media->kind==client_media::DocumentMediaKind::Animation ? "GIF" : message.inline_mime().rfind("image/",0)==0 ? "Photo" : message.inline_mime().rfind("video/",0)==0 ? "Video" : message.inline_mime().rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
+        QString text=previews ? qstr(message.text) : QStringLiteral("You have a new message"); if(previews&&is_sample_message_prefix(message.text,"[system]")) text=text.mid(8).trimmed(); if(previews&&!is_sample_message_prefix(message.text,"[system]"))if(const auto summary=client_presentation::message_media_summary(message))text=*summary; if (previews && message.pin_action) {
+            text = pin_service_text_for(conversation, message).text;
+        }
+        if(text.isEmpty()) text=message.document_media&&message.document_media->kind==client_media::DocumentMediaKind::Animation ? "GIF" : message.inline_mime().rfind("image/",0)==0 ? "Photo" : message.inline_mime().rfind("video/",0)==0 ? "Video" : message.inline_mime().rfind("audio/",0)==0 ? "Voice message" : !message.filename.empty() ? qstr(message.filename) : "New message";
         if(previews && message.formatting.has_spoilers()) text=QStringLiteral("Spoiler");
-        if(previews && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
+        if(previews && !message.pin_action && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup")) text=sender_names_.value(qstr(message.sender_user_id),"Member")+": "+text;
         auto* body=notice->findChild<QLabel*>("notificationBody"); if(!body) { body=new QLabel(notice); body->setObjectName("notificationBody"); } body->setGeometry(83,30,206,36); body->setTextFormat(Qt::PlainText); body->setWordWrap(true); body->setAlignment(Qt::AlignLeft|Qt::AlignTop); body->setAttribute(Qt::WA_TransparentForMouseEvents); QFont bodyFont("Open Sans"); bodyFont.setPixelSize(13); body->setFont(bodyFont); body->setText(body->fontMetrics().elidedText(text,Qt::ElideRight,400)); body->setStyleSheet(QString("background:transparent;color:%1;").arg(previews ? QString::fromUtf8(theme.text_muted) : hiddenInk.name()));
         const auto details=client_ ? desktop_ui::preview_peer_details(*client_,conversation.conversation_id) : desktop_ui::PreviewPeerDetails{};
         auto* actions=dynamic_cast<NativeNotificationActions*>(notice->findChild<QWidget*>("notificationActions"));
@@ -11616,38 +11655,156 @@ private:
         for(auto i=desktop_notices_.rbegin();i!=desktop_notices_.rend();++i) if(*i) { const bool left=corner.endsWith("Left"); const bool top=corner.startsWith("Top"); (*i)->move(left ? area.left()+6 : area.right()-(*i)->width()-5,top ? area.top()+offset : area.bottom()-offset-(*i)->height()+1); offset+=(*i)->height()+7; }
     }
 
+    std::optional<bool> message_notification_allowed(
+            const desktop_ui::DesktopConversation& peer, const desktop_ui::DesktopMessage& message) {
+        const auto policy = peer_notification_mute_policy(peer);
+        const bool pinned_mentions = QSettings().value("notifications/Pinned messages", true).toBool();
+        std::optional<backend::NotificationActorPolicyResult> actor_policy;
+        const auto* rules = project_notification_rules();
+        if (uses_project_backend() && rules && policy.known && policy.muted && message.pin_action
+                && message.pin_action->notify_members && pinned_mentions) {
+            if (!notification_actor_policy_ || !notification_actor_policy_->owns(client_)
+                    || notification_actor_policy_generation_ != session_generation_) {
+                delete notification_actor_policy_.data();
+                const auto provider = client_;
+                const auto generation = session_generation_;
+                const auto actor = store_.current_user_id(), session = provider->session_id();
+                const QPointer owner(this);
+                const auto valid = [owner, provider, generation, actor, session] {
+                    return owner && !owner->shutting_down_ && owner->client_ == provider
+                        && owner->session_generation_ == generation && owner->store_.current_user_id() == actor
+                        && provider->session_id() == session;
+                };
+                auto* cache = new desktop_ui::ActorPolicyCache({provider, valid}, this);
+                notification_actor_policy_ = cache;
+                notification_actor_policy_generation_ = generation;
+                connect(cache, &desktop_ui::ActorPolicyCache::policy_changed, this, [owner, valid] {
+                    if (valid()) {
+                        owner->refresh_native_notifications();
+                    }
+                });
+                connect(cache, &desktop_ui::ActorPolicyCache::rules_refresh_requested, this, [owner, valid] {
+                    if (valid()) {
+                        owner->refresh_project_notification_rules();
+                    }
+                });
+            }
+            actor_policy = notification_actor_policy_->lookup(message.sender_user_id, rules->revision);
+        }
+        return notification_policy::message_notification_allowed(
+            policy, actor_policy ? &*actor_policy : nullptr,
+            message.pin_action ? &*message.pin_action : nullptr, pinned_mentions);
+    }
+
     void refresh_native_notifications() {
-        if (account_owner_) {
+        if (account_owner_ || local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke) {
             return;
         }
-        if(local_desktop_locked_ || args_.gui_smoke || args_.preview_smoke ||
-            (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke && !args_.ui_notification_tones_smoke && !args_.ui_notification_volume_smoke && !args_.ui_notification_activity_smoke)) return;
-        if(!logged_in_ || !client_) { notification_seeded_=false; notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); return; }
-        if(!notification_seeded_ || notification_generation_!=session_generation_) { notification_seen_.clear(); for(const auto& notice:desktop_notices_) if(notice) notice->close(); for(const auto& conversation:store_.conversations()) if(!conversation.messages.empty()) notification_seen_[qstr(conversation.conversation_id)]=qstr(conversation.messages.back().message_id); notification_seeded_=true; notification_generation_=session_generation_; refresh_project_notification_rules(); return; }
+        if (args_.ui_workflow_smoke && !args_.ui_notification_sound_smoke && !args_.ui_notification_rules_smoke
+                && !args_.ui_notification_tones_smoke && !args_.ui_notification_volume_smoke
+                && !args_.ui_notification_activity_smoke && !args_.ui_group_pin_smoke) {
+            return;
+        }
+        if (!logged_in_ || !client_) {
+            notification_seeded_ = false;
+            notification_seen_.clear();
+            for (const auto& notice : desktop_notices_) {
+                if (notice) {
+                    notice->close();
+                }
+            }
+            return;
+        }
+        if (!notification_seeded_ || notification_generation_ != session_generation_) {
+            notification_seen_.clear();
+            for (const auto& notice : desktop_notices_) {
+                if (notice) {
+                    notice->close();
+                }
+            }
+            for (const auto& peer : store_.conversations()) {
+                if (!peer.messages.empty()) {
+                    notification_seen_[qstr(peer.conversation_id)] = qstr(peer.messages.back().message_id);
+                }
+            }
+            notification_seeded_ = true;
+            notification_generation_ = session_generation_;
+            refresh_project_notification_rules();
+            return;
+        }
         if (uses_project_backend() && !project_notification_rules()) {
             refresh_project_notification_rules();
             return;
         }
-        QSettings prefs; const auto now=QDateTime::currentMSecsSinceEpoch();
-        for(const auto& conversation:store_.conversations()) {
-            if(conversation.messages.empty()) continue; const auto& message=conversation.messages.back(); const auto id=qstr(conversation.conversation_id); const auto mid=qstr(message.message_id); if(notification_seen_.value(id)==mid) continue; notification_seen_[id]=mid;
-            if(message.deleted || message.sender_user_id==store_.current_user_id() || message.created_at_ms<notification_started_at_ || isActiveWindow() || (conversation.muted_until_ms!=0 && (conversation.muted_until_ms<0 || conversation.muted_until_ms>now))) continue;
-            const QString type=conversation.peer_kind=="channel" ? "Channels" : conversation.peer_kind=="group" || conversation.peer_kind=="supergroup" ? "Groups" : "Private chats";
-            const auto category=project_notification_category(type);
-            const auto rule=project_notification_exception(conversation.conversation_id,category);
-            const auto* rules=project_notification_rules();
-            const bool inherited=rules ? rules->category_enabled(category, now) : notification_category_enabled(type);
-            const auto until=rule.muted_until_ms;
-            const auto policy = peer_notification_mute_policy(conversation);
-            const bool enabled = uses_project_backend() ? policy.known && !policy.muted
-                : until == 0 || ((!until || (*until > 0 && *until <= now)) && inherited);
-            if(!enabled || (rules && !rules->account_enabled)) continue;
-            bool read=false; for(const auto& marker:conversation.read_markers) if(marker.user_id==store_.current_user_id() && marker.last_read_message_id==message.message_id) read=true; if(read) continue;
-            if(!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound",true).toBool() && peer_notification_sound_enabled(conversation)) play_notification_tone(rules ? rules->conversation_tone_id(conversation.conversation_id, category) : std::string(), notification_volume_settings().effective_volume(qstr(category), qstr(conversation.conversation_id))); if(prefs.value("notifications/Flash the taskbar icon",true).toBool()) QApplication::alert(this);
-            if(!prefs.value("notifications/Desktop notifications",true).toBool()) continue;
-            auto* notice=make_native_message_notification(conversation,message); desktop_notices_.push_back(notice); const int maximum=std::clamp(prefs.value("notifications/maximum",3).toInt(),1,5); while(desktop_notices_.size()>maximum) { const auto oldest=desktop_notices_.takeFirst(); if(oldest) oldest->close(); }
-            QObject::connect(notice,&QObject::destroyed,this,[this] { if(!shutting_down_) position_native_notifications(); }); position_native_notifications(); notice->show();
-            auto* fade=new NativePropertyAnimation(notice,"windowOpacity",notice); fade->setDuration(150); fade->setStartValue(0.0); fade->setEndValue(1.0); fade->start(QAbstractAnimation::DeleteWhenStopped); notice->findChild<QTimer*>("notificationHideTimer")->start();
+        QSettings prefs;
+        const auto now = QDateTime::currentMSecsSinceEpoch();
+        for (const auto& peer : store_.conversations()) {
+            if (peer.messages.empty()) {
+                continue;
+            }
+            const auto& message = peer.messages.back();
+            const auto id = qstr(peer.conversation_id), mid = qstr(message.message_id);
+            if (notification_seen_.value(id) == mid) {
+                continue;
+            }
+            const auto* rules = project_notification_rules();
+            const bool read = std::any_of(peer.read_markers.begin(), peer.read_markers.end(), [&](const auto& marker) {
+                return marker.user_id == store_.current_user_id() && marker.last_read_message_id == message.message_id;
+            });
+            if (message.deleted || message.sender_user_id == store_.current_user_id()
+                    || message.created_at_ms < notification_started_at_ || isActiveWindow() || read
+                    || (rules && !rules->account_enabled)) {
+                notification_seen_[id] = mid;
+                continue;
+            }
+            const QString type = peer.peer_kind == "channel" ? "Channels"
+                : peer.peer_kind == "group" || peer.peer_kind == "supergroup" ? "Groups" : "Private chats";
+            const auto category = project_notification_category(type);
+            const auto rule = project_notification_exception(peer.conversation_id, category);
+            const bool inherited = rules ? rules->category_enabled(category, now) : notification_category_enabled(type);
+            const auto until = rule.muted_until_ms;
+            const std::optional<bool> enabled = uses_project_backend() ? message_notification_allowed(peer, message)
+                : std::optional<bool>(until == 0 || ((!until || (*until > 0 && *until <= now)) && inherited));
+            if (!enabled.has_value()) {
+                continue;
+            }
+            notification_seen_[id] = mid;
+            if (!*enabled) {
+                continue;
+            }
+            if (!message.silent && rule.sound_enabled && prefs.value("notifications/Play a sound", true).toBool()
+                    && peer_notification_sound_enabled(peer)) {
+                play_notification_tone(rules ? rules->conversation_tone_id(peer.conversation_id, category) : std::string(),
+                    notification_volume_settings().effective_volume(qstr(category), id));
+            }
+            if (prefs.value("notifications/Flash the taskbar icon", true).toBool()) {
+                QApplication::alert(this);
+            }
+            if (!prefs.value("notifications/Desktop notifications", true).toBool()) {
+                continue;
+            }
+            auto* notice = make_native_message_notification(peer, message);
+            desktop_notices_.push_back(notice);
+            const int maximum = std::clamp(prefs.value("notifications/maximum", 3).toInt(), 1, 5);
+            while (desktop_notices_.size() > maximum) {
+                const auto oldest = desktop_notices_.takeFirst();
+                if (oldest) {
+                    oldest->close();
+                }
+            }
+            connect(notice, &QObject::destroyed, this, [this] {
+                if (!shutting_down_) {
+                    position_native_notifications();
+                }
+            });
+            position_native_notifications();
+            notice->show();
+            auto* fade = new NativePropertyAnimation(notice, "windowOpacity", notice);
+            fade->setDuration(150);
+            fade->setStartValue(0.0);
+            fade->setEndValue(1.0);
+            fade->start(QAbstractAnimation::DeleteWhenStopped);
+            notice->findChild<QTimer*>("notificationHideTimer")->start();
         }
     }
 
@@ -14086,7 +14243,7 @@ private:
         }
         constexpr qint64 read_time_window_ms = 7LL * 24 * 60 * 60 * 1000;
         if (uses_project_backend() && peer->peer_kind == "user" && !is_saved_messages_peer(*peer)
-            && message->sender_user_id == user && !message->scheduled && !message->call_action
+            && message->sender_user_id == user && !message->scheduled && !message->call_action && !message->pin_action
             && message->delivery_state != "pending" && message->delivery_state != "failed"
             && message->created_at_ms > QDateTime::currentMSecsSinceEpoch() - read_time_window_ms) {
             const auto marker = std::find_if(peer->read_markers.begin(), peer->read_markers.end(), [&user](const auto& value) {
@@ -14117,9 +14274,14 @@ private:
                 }
             }
         }
-        add("Reply","reply",[this,messageId] { show_composer_reply_bar(messageId,"Reply"); composer_->setFocus(); });
+        if (!message->pin_action) {
+            add("Reply", "reply", [this, messageId] {
+                show_composer_reply_bar(messageId, "Reply");
+                composer_->setFocus();
+            });
+        }
         const bool own=can_modify_message(str(messageId));
-        if(own && !message->contact_card && !message->poll && !message->checklist && !message->call_action) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
+        if(own && !message->contact_card && !message->poll && !message->checklist && !message->call_action && !message->pin_action) add("Edit","edit",[this,messageId] { show_composer_reply_bar(messageId,"Edit"); load_message_into_composer(messageId); });
         if (message->poll) add("View poll", "poll", [this, messageId] { show_poll_results(messageId); });
         if (message->checklist) add("Open checklist", "header_checklist", [this, messageId] { show_checklist_tasks(messageId); });
         if(const auto& card=message->contact_card; card && !card->user_id.empty()) {
@@ -14128,7 +14290,7 @@ private:
             });
         }
         const bool pinned=message->pinned;
-        if (!message->call_action) add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
+        if (!message->call_action && !message->pin_action) add(pinned ? "Unpin" : "Pin",pinned ? "unpin" : "pin",[this,messageId,pinned] { pin_message(!pinned,messageId); });
         const auto attachment=attachment_id_for_message(messageId);
         if(!attachment.isEmpty()) {
             addShared("Save As...",message->inline_mime().rfind("image/",0)==0 ? "menu_save_image" : "menu_download",[this,attachment,messageId,peerId] { save_attachment(attachment,{},peerId,telegram_like::client::downloads::SaveIntent::SaveAs,messageId); });
@@ -14149,7 +14311,7 @@ private:
             });
         }
         if(!message->text.empty()) addShared("Copy Text","copy",[this,messageId] { ++clipboard_image_request_; QApplication::clipboard()->setText(message_full_text_for(messageId)); });
-        if (!message->call_action) addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
+        if (!message->call_action && !message->pin_action) addShared("Forward","forward",[this,messageId] { forward_message(messageId); });
         const bool canDelete=own || peer->peer_kind=="user" || peer->peer_kind=="bot" || peer->peer_kind=="service" || peer->peer_kind=="group" || is_saved_messages_peer(*peer);
         if(canDelete) add("Delete","delete",[this,messageId] { delete_message_action(messageId); });
         // HistoryItem::suggestReport: regular incoming bot/channel messages.
@@ -14159,9 +14321,9 @@ private:
             && (peer->peer_kind=="bot" || peer->peer_kind=="channel"
                 || peer->peer_kind=="supergroup" || peer->peer_kind=="megagroup");
         if(reportable) add("Report","header_report",[this,messageId] { show_native_report_dialog({messageId}); });
-        if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && !is_sample_message_prefix(message->text,"[system]")) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
+        if(!message->scheduled && message->delivery_state!="pending" && message->delivery_state!="failed" && !message->pin_action && !is_sample_message_prefix(message->text,"[system]")) add("Select","header_checklist",[this,messageId] { messages_->selectMessage(messageId); messages_->setFocus(); });
         // The source selector floats above the menu body inside the same popup.
-        if (!message->call_action) add_quick_reaction_selector(menu,messageId);
+        if (!message->call_action && !message->pin_action) add_quick_reaction_selector(menu,messageId);
     }
 
     QAction* add_peer_menu_action(QMenu* menu,const QString& text,const QString& icon,std::function<void()> callback={},bool attention=false) {
@@ -28900,7 +29062,7 @@ protected:
                 child.body->addStretch(); present_dialog(child.dialog);
             });
         }
-        section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin",fixture);
+        section(sheet.body,"Events"); toggle(sheet.body,"Contact joined Telegram","notifications/Contact joined Telegram","notify_invite",fixture); toggle(sheet.body,"Pinned messages","notifications/Pinned messages","pin");
         section(sheet.body,"Calls"); add_native_accept_calls_row(sheet.body, true, sheet.dialog);
         section(sheet.body, "Badge counter");
         toggle(sheet.body, "Include muted chats in unread count", "notifications/Include muted chats in unread count");
@@ -38646,7 +38808,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         page=open(true,own.message_id); option=page->findChild<NativeCheckBox*>("pinForPeer"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return page->findChild<QLabel*>("nativeMessageError")!=nullptr; }) && page->isVisible() && !option->isChecked() && option->isEnabled() && !state(userPeer,own.message_id) && page->standardButton(QMessageBox::Yes)->isEnabled(),"unsupported one-sided pin was silently sent"); capture(page,"pin-private-one-sided-unavailable");
         option->setChecked(true); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("pinMessageModal"); }) && state(userPeer,own.message_id) && composer_->text()=="Keep pin draft","global private pin failed or erased draft");
         page=open(false,own.message_id); require(page->findChildren<NativeCheckBox*>().isEmpty() && page->findChild<QTextBrowser*>("nativeMessageText")->toPlainText()=="Would you like to unpin this message?" && page->standardButton(QMessageBox::Yes)->text()=="Unpin","native unpin confirmation drifted"); capture(page,"unpin-message"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("unpinMessageModal"); }) && !state(userPeer,own.message_id),"actual unpin failed");
-        select(groupPeer); page=open(true,group.message_id); option=page->findChild<NativeCheckBox*>("pinNotifyMembers"); require(option && option->isChecked() && option->accessibleName()=="Notify all members","group pin notify default missing"); capture(page,"pin-group"); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !state(groupPeer,group.message_id),"unsupported group notification option was discarded"); option->setChecked(false); page->standardButton(QMessageBox::Yes)->click(); require(page->isVisible() && !option->isChecked() && !state(groupPeer,group.message_id),"unsupported silent pin flag was invented"); capture(page,"pin-group-options-unavailable"); page->reject(); settle();
+        select(groupPeer); page=open(true,group.message_id); option=page->findChild<NativeCheckBox*>("pinNotifyMembers"); require(option && option->isChecked() && option->accessibleName()=="Notify all members","group pin notify default missing"); capture(page,"pin-group"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return page->isVisible() && page->standardButton(QMessageBox::Yes)->isEnabled() && page->findChild<QLabel*>("nativeMessageError"); }) && !state(groupPeer,group.message_id),"unsupported group notification option was discarded"); option->setChecked(false); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return page->isVisible() && page->standardButton(QMessageBox::Yes)->isEnabled() && page->findChild<QLabel*>("nativeMessageError"); }) && !option->isChecked() && !state(groupPeer,group.message_id),"unsupported silent pin flag was invented"); capture(page,"pin-group-options-unavailable"); page->reject(); settle();
         select("pin-saved"); page=open(true,self.message_id); require(page->findChildren<NativeCheckBox*>().isEmpty(),"Saved Messages pin exposed peer/notify flags"); capture(page,"pin-saved"); page->standardButton(QMessageBox::Yes)->click(); require(wait([&] { return !first_top_level("pinMessageModal"); }) && state("pin-saved",self.message_id),"Saved Messages global pin failed");
         select("pin-channel"); page=open(true,"channel-pin-note"); require(page->findChildren<NativeCheckBox*>().isEmpty(),"channel pin exposed group notify checkbox"); capture(page,"pin-channel"); page->reject(); settle();
         select(userPeer); page=open(true,own.message_id); option=page->findChild<NativeCheckBox*>("pinForPeer"); option->setChecked(true); ++session_generation_; page->standardButton(QMessageBox::Yes)->click(); require(!state(userPeer,own.message_id) && page->isVisible(),"old-generation confirmation sent pin"); --session_generation_; page->reject(); settle();
@@ -47075,6 +47237,98 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 failed.write("failed");
             }
             std::cerr << "Desktop notification tones failed: " << error.what() << '\n';
+            qApp->exit(1);
+        }
+    }
+
+    void run_group_pin_workflow_smoke() {
+        try {
+            connect_for_direct_workflow_smoke();
+            if (!uses_project_backend()) {
+                throw std::runtime_error("Group pin needs the actual project service");
+            }
+            auto peer = backend::make_backend(), mirror = backend::make_backend();
+            if (!peer || !mirror || !peer->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    || !mirror->connect(str(host_->text()), static_cast<unsigned short>(port_->value()))
+                    || !peer->login("bob", "bob_pw", "group-pin-peer").ok
+                    || !mirror->login("alice", "alice_pw", current_device_id_).ok) {
+                throw std::runtime_error("Owned group pin peers could not sign in");
+            }
+            desktop_ui::GroupPinSmokeActions actions;
+            actions.host = this;
+            actions.messages = messages_;
+            actions.output = qstr(args_.smoke_save_dir);
+            actions.provider = client_;
+            actions.peer = peer;
+            actions.mirror = mirror;
+            actions.open = [this](bool pinned, const std::string& id) -> QDialog* {
+                pin_message(pinned, qstr(id));
+                auto* page = modal_host_ ? modal_host_->activeDialog() : nullptr;
+                return page && page->objectName() == (pinned ? "pinMessageModal" : "unpinMessageModal") ? page : nullptr;
+            };
+            actions.refresh = [this](const std::string& id) {
+                const auto snapshot = client_->conversation_sync();
+                if (!snapshot.ok) {
+                    throw std::runtime_error("Actual group desktop sync failed");
+                }
+                store_.apply_sync(snapshot);
+                store_.set_selected_conversation(id);
+                conversation_->setText(qstr(id));
+                save_project_notification_snapshot(client_->notification_rules());
+                render_store();
+            };
+            actions.current = [this] {
+                const auto* peer = store_.selected_conversation();
+                if (!peer) {
+                    throw std::runtime_error("Actual group selection missing");
+                }
+                return *peer;
+            };
+            actions.notification_settings = [this]() -> QDialog* {
+                show_native_notifications_page();
+                return modal_host_ ? modal_host_->activeDialog() : nullptr;
+            };
+            actions.cover = [this] { show_native_privacy_page(); };
+            actions.close = [this] { if (modal_host_) modal_host_->dismissAll(); };
+            actions.close_profile = [this] { set_details_panel_visible(false); };
+            actions.profile_user = [this] { return info_subject_ ? qstr(info_subject_->user_id) : QString(); };
+            actions.sidebar_preview = [this] {
+                const auto* row = conversations_->currentItem();
+                return row ? row->data(ChatSnippetRole).toString() : QString();
+            };
+            const auto generation = session_generation_;
+            actions.invalidate = [this] { ++session_generation_; };
+            actions.restore = [this, generation] { session_generation_ = generation; };
+            actions.notification_allowed = [this](const std::string& id) -> std::optional<bool> {
+                const auto* peer = store_.selected_conversation();
+                if (!peer) {
+                    return {};
+                }
+                const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+                    return item.message_id == id;
+                });
+                return message == peer->messages.end() ? std::nullopt : message_notification_allowed(*peer, *message);
+            };
+            actions.seed_notifications = [this] {
+                for (const auto& notice : desktop_notices_) {
+                    if (notice) {
+                        notice->close();
+                    }
+                }
+                notification_seeded_ = false;
+                refresh_native_notifications();
+            };
+            actions.notification_processed = [this](const std::string& id) {
+                return notification_seen_.value(qstr(store_.selected_conversation_id())) == qstr(id);
+            };
+            actions.notification = [this]() -> QWidget* {
+                for (const auto& notice : desktop_notices_) if (notice && notice->isVisible()) return notice;
+                return nullptr;
+            };
+            desktop_ui::verify_group_pin(actions);
+            qApp->exit(0);
+        } catch (const std::exception& error) {
+            std::cerr << "Group pin workflow failed: " << error.what() << '\n';
             qApp->exit(1);
         }
     }
@@ -58136,9 +58390,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     ? (last.attachment_id.empty() ? QStringLiteral("Message") : QStringLiteral("Photo"))
                     : qstr(last.text);
                 const bool service_text=is_sample_message_prefix(last.text,"[system]");
-                const auto clean_text=last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
+                const auto clean_text = last.pin_action ? pin_service_text_for(conversation, last).text
+                    : last.formatting.has_spoilers() ? QStringLiteral("Spoiler")
                     : service_text ? text.mid(8).trimmed() : client_presentation::message_media_summary(last).value_or(text);
-                snippet = !service_text && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup") && !sender.isEmpty() ? sender + QStringLiteral(": ") + clean_text : clean_text;
+                snippet = !last.pin_action && !service_text && (conversation.peer_kind=="group" || conversation.peer_kind=="supergroup") && !sender.isEmpty() ? sender + QStringLiteral(": ") + clean_text : clean_text;
                 if (last.created_at_ms > 0) {
                     const auto dt = QDateTime::fromMSecsSinceEpoch(last.created_at_ms);
                     const auto now = QDateTime::currentDateTime();
@@ -59162,6 +59417,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const std::string needle = str(message_id);
         for (const auto& message : conversation->messages) {
             if (message.message_id == needle) {
+                if (message.pin_action && !message.deleted) {
+                    return pin_service_text_for(*conversation, message).text;
+                }
                 return message.call_action
                     ? desktop_ui::native_call_message_title(*message.call_action,
                         message.sender_user_id == store_.current_user_id()) : qstr(message.text);
@@ -61632,7 +61890,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return false;
             }
             const auto current = forward_source_rows(qstr(source), captured);
-            return current && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
+            return current && std::all_of(ids.begin(),ids.end(),[&](const auto& id) { return !id.isEmpty() && std::any_of(current->messages.begin(),current->messages.end(),[&](const auto& message) { return qstr(message.message_id)==id && !message.deleted && !message.scheduled && !message.call_action && !message.pin_action && message.delivery_state!="pending" && message.delivery_state!="failed"; }); });
         };
         if(!valid()) return; const auto id=ids.front();
         auto* dialog=new QDialog(this); dialog->setObjectName("forwardRecipientModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
@@ -61996,7 +62254,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (!client_ || !react_->isEnabled() || target.trimmed().isEmpty()
             || token.trimmed().isEmpty()) return;
         const auto* selected=store_.selected_conversation();
-        if(!selected || std::none_of(selected->messages.begin(),selected->messages.end(),[&](const auto& message) { return qstr(message.message_id)==target.trimmed() && !message.deleted && !message.call_action; })) return;
+        if(!selected || std::none_of(selected->messages.begin(),selected->messages.end(),[&](const auto& message) { return qstr(message.message_id)==target.trimmed() && !message.deleted && !message.call_action && !message.pin_action; })) return;
         // Visible selection is authoritative; diagnostic inputs can lag behind
         // navigation and must never route a reaction to a different peer.
         const auto conversation = selected->conversation_id;
@@ -62059,7 +62317,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
-            return qstr(item.message_id) == target && !item.deleted;
+            return qstr(item.message_id) == target && !item.deleted && !item.pin_action;
         });
         if (message == peer->messages.end() || message->pinned == pinned) {
             return;
@@ -62109,10 +62367,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 page->setErrorMessage("This message is no longer available in the current chat.");
                 return;
             }
-            if (pinned && option && group) {
-                page->setErrorMessage("Pin notification options aren't available for this account yet.");
-                return;
-            }
+            const bool group_pin = pinned && group && option;
+            const bool notify_members = group_pin && option->isChecked();
+            const auto cursors = store_.sync_cursors();
+            const auto baseline_version = store_.selected_conversation()->sync_version;
             const bool only_for_me = pinned && private_peer && option && !option->isChecked();
             page->setErrorMessage({});
             page->standardButton(QMessageBox::Yes)->setEnabled(false);
@@ -62121,17 +62379,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             }
             set_message_action_enabled(false);
             std::thread([this, guard = QPointer<DesktopWindow>(this), page, option, owner, generation,
-                         user, session, conversation, target, pinned, only_for_me] {
-                const auto result = only_for_me
+                         user, session, conversation, target, pinned, only_for_me, group_pin, notify_members, cursors, baseline_version] {
+                const auto result = group_pin
+                    ? owner->set_message_pin_notify(conversation, str(target), notify_members)
+                    : only_for_me
                     ? owner->set_message_pin_scoped(conversation, str(target), pinned, backend::MessagePinScope::OnlyMe)
                     : owner->set_message_pin(conversation, str(target), pinned);
                 backend::SyncResult readback;
-                if (!result.ok && only_for_me && (result.error_code == "transport_error"
+                if (group_pin && (result.ok || result.error_code == "transport_error"
+                        || result.error_code == "bad_response" || result.error_code == "unknown")) {
+                    readback = owner->conversation_sync_since(cursors);
+                } else if (!result.ok && only_for_me && (result.error_code == "transport_error"
                         || result.error_code == "bad_response" || result.error_code == "unknown")) {
                     readback = owner->conversation_sync();
                 }
                 QMetaObject::invokeMethod(qApp, [this, guard, page, option, owner, generation, user, session,
-                                               conversation, target, pinned, result, readback = std::move(readback)] {
+                                               conversation, target, pinned, result, group_pin, notify_members, baseline_version,
+                                               readback = std::move(readback)] {
                     if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
                             || store_.current_user_id() != user || owner->session_id() != session) {
                         return;
@@ -62151,12 +62415,42 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                             if (peer.conversation_id != conversation) {
                                 continue;
                             }
-                            confirmed_by_readback = std::any_of(peer.messages.begin(), peer.messages.end(),
-                                [&](const auto& item) {
-                                    return qstr(item.message_id) == target && !item.deleted && item.pinned == pinned;
-                                });
+                            if (!group_pin) {
+                                confirmed_by_readback = std::any_of(peer.messages.begin(), peer.messages.end(),
+                                    [&](const auto& item) {
+                                        return qstr(item.message_id) == target && !item.deleted && item.pinned == pinned;
+                                    });
+                                continue;
+                            }
+                            std::optional<bool> current_pin;
+                            for (const auto& item : peer.messages) {
+                                if (qstr(item.message_id) == target && !item.deleted) {
+                                    current_pin = item.pinned;
+                                }
+                            }
+                            bool own_action = false;
+                            int pin_version = baseline_version;
+                            for (const auto& change : peer.changes) {
+                                if (change.version <= baseline_version) {
+                                    continue;
+                                }
+                                if (change.kind == "message_pin_updated" && qstr(change.message_id) == target
+                                        && change.version > pin_version) {
+                                    current_pin = change.pinned;
+                                    pin_version = change.version;
+                                }
+                                own_action = own_action || (change.kind == "message_deliver"
+                                    && change.sender_user_id == user && change.pin_action
+                                    && qstr(change.pin_action->message_id) == target
+                                    && change.pin_action->notify_members == notify_members);
+                            }
+                            confirmed_by_readback = own_action && current_pin.value_or(false);
                         }
-                        store_.apply_sync(readback);
+                        if (group_pin) {
+                            store_.apply_incremental_sync(readback);
+                        } else {
+                            store_.apply_sync(readback);
+                        }
                         save_cache();
                         render_store();
                     }
@@ -65319,6 +65613,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::shared_ptr<CallWindowSession> native_call_session_;
     std::shared_ptr<PendingConferenceJoin> pending_conference_join_;
     QPointer<desktop_ui::CallAuthorizationController> call_authorization_controller_;
+    QPointer<desktop_ui::ActorPolicyCache> notification_actor_policy_;
+    std::uint64_t notification_actor_policy_generation_ = 0;
     QPointer<desktop_ui::IncomingCallController> incoming_calls_controller_;
     std::weak_ptr<backend::ChatBackend> incoming_calls_owner_;
     quint64 incoming_calls_generation_ = 0;

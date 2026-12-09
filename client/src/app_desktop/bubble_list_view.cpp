@@ -1,4 +1,5 @@
 #include "app_desktop/bubble_list_view.h"
+#include "app_desktop/history/pin_service_text.h"
 #include "presentation/message_media_summary.h"
 
 #include "contacts/vcard.h"
@@ -627,6 +628,9 @@ bool sample_system_message(const QModelIndex& index) {
     return index.data(BubbleMessageModel::SampleMetadataRole).toBool()
         && index.data(BubbleMessageModel::TextRole).toString().startsWith("[system]");
 }
+bool native_service_message(const QModelIndex& index) {
+    return index.data(BubbleMessageModel::PinServiceRole).toBool() || sample_system_message(index);
+}
 bool sample_poll_message(const QModelIndex& index) {
     return index.data(BubbleMessageModel::SampleMetadataRole).toBool()
         && index.data(BubbleMessageModel::TextRole).toString().startsWith("[poll]");
@@ -636,7 +640,7 @@ bool sample_poll_message(const QModelIndex& index) {
 // regular message rows may reserve a33px avatar.
 int timeline_row_height(const QModelIndex& index,int bubble_height) {
     if(index.data(BubbleMessageModel::UnreadBarRole).toBool()) return 40;
-    const bool service=sample_system_message(index) || index.data(BubbleMessageModel::DateChipRole).toBool();
+    const bool service=native_service_message(index) || index.data(BubbleMessageModel::DateChipRole).toBool();
     return service ? bubble_height+12 : std::max(kAvatarSize,bubble_height)+(index.data(BubbleMessageModel::AttachedPreviousRole).toBool() ? 0 : 6)+2;
 }
 
@@ -1007,7 +1011,7 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
     const auto adjacent=[&](int other_row) {
         if(!conv || conv->conversation_id!=conversation_id_ || conv->peer_kind=="channel" || other_row<0 || other_row>=static_cast<int>(messages_.size())) return false;
         const auto& other=messages_[other_row];
-        if(m.message_id.empty() || other.message_id.empty() || m.deleted || other.deleted || m.sender_user_id.empty() || m.sender_user_id!=other.sender_user_id || m.created_at_ms<=0 || other.created_at_ms<=0) return false;
+        if(m.pin_action || other.pin_action || m.message_id.empty() || other.message_id.empty() || m.deleted || other.deleted || m.sender_user_id.empty() || m.sender_user_id!=other.sender_user_id || m.created_at_ms<=0 || other.created_at_ms<=0) return false;
         if(sample_metadata_enabled_ && (m.text.rfind("[system]",0)==0 || other.text.rfind("[system]",0)==0 || m.text.rfind("[date]",0)==0 || other.text.rfind("[date]",0)==0)) return false;
         const auto time=scheduled_mode_ ? m.scheduled_at_ms : m.created_at_ms,otherTime=scheduled_mode_ ? other.scheduled_at_ms : other.created_at_ms;
         if(std::max(time,otherTime)-std::min(time,otherTime)>=900000) return false;
@@ -1022,14 +1026,15 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case SampleMetadataRole: return sample_metadata_enabled_;
         case AttachedPreviousRole: return adjacent(row-1);
         case AttachedNextRole: return adjacent(row+1);
-        case AvatarVisibleRole: return !adjacent(row+1);
+        case AvatarVisibleRole: return !m.pin_action && !adjacent(row+1);
         case AvatarNameRole: { const auto id=QString::fromStdString(m.sender_user_id); return sender_names_.value(id,id); }
         case ColorSeedRole: return QString::fromStdString(conv && conv->peer_kind=="channel" ? conv->conversation_id : m.sender_user_id);
-        case TailRole: return !m.message_id.empty() && (!sample_metadata_enabled_ || (m.text.rfind("[system]",0)!=0 && m.text.rfind("[date]",0)!=0)) && !adjacent(row+1)
+        case TailRole: return !m.pin_action && !m.message_id.empty() && (!sample_metadata_enabled_ || (m.text.rfind("[system]",0)!=0 && m.text.rfind("[date]",0)!=0)) && !adjacent(row+1)
             && !(!m.deleted && (m.inline_mime().rfind("image/",0)==0 || m.inline_mime().rfind("video/",0)==0) && strip_message_markers(QString::fromStdString(m.text),sample_metadata_enabled_).trimmed().isEmpty());
         case MessageIdRole:    return QString::fromStdString(m.message_id);
         case OutgoingRole:     return m.sender_user_id==current_user_id_ && (!conv || conv->peer_kind!="channel");
         case SenderRole: {
+            if (m.pin_action) return QString();
             if (!conv || (conv->peer_kind != "group" && conv->peer_kind != "megagroup" && conv->peer_kind != "supergroup" && conv->peer_kind != "channel")) return QString();
             if(adjacent(row-1)) return QString();
             if(conv->peer_kind=="channel") return QString::fromStdString(conv->title);
@@ -1043,7 +1048,15 @@ QVariant BubbleMessageModel::data(const QModelIndex& index, int role) const {
         case CallKindRole: return m.call_action ? QString::fromStdString(m.call_action->kind) : QString();
         case CallOutcomeRole: return m.call_action ? QString::fromStdString(m.call_action->outcome) : QString();
         case CallDurationRole: return m.call_action ? qint64(m.call_action->duration_ms) : qint64(0);
+        case PinServiceRole: return !m.deleted && m.pin_action.has_value();
+        case PinServiceHtmlRole:
+            return !m.deleted && m.pin_action ? pin_service_text(
+                sender_names_.value(QString::fromStdString(m.sender_user_id), QString::fromStdString(m.sender_user_id)),
+                reply_target()).html : QString();
         case TextRole:
+            if (!m.deleted && m.pin_action) return pin_service_text(
+                sender_names_.value(QString::fromStdString(m.sender_user_id), QString::fromStdString(m.sender_user_id)),
+                reply_target()).text;
             if (m.deleted) return QStringLiteral("<deleted>");
             if (m.call_action) return native_call_message_title(*m.call_action, m.sender_user_id == current_user_id_);
             if (const auto& card=m.contact_card) {
@@ -1321,6 +1334,8 @@ QHash<int, QByteArray> BubbleMessageModel::roleNames() const {
         {MediaUnreadRole, "mediaUnread"},
         {ContactBodyRole, "contactBody"},
         {ContactAvatarRole, "contactAvatar"},
+        {PinServiceRole, "pinService"},
+        {PinServiceHtmlRole, "pinServiceHtml"},
         {CallMessageRole, "callMessage"},
         {CallKindRole, "callKind"},
         {CallOutcomeRole, "callOutcome"},
@@ -1669,11 +1684,11 @@ BubbleDelegate::LayoutMetrics BubbleDelegate::measure(const QModelIndex& index,
     const QString filename = index.data(BubbleMessageModel::FilenameRole).toString();
     const QString mimeType = index.data(BubbleMessageModel::AttachmentMimeRole).toString();
     const bool deleted = index.data(BubbleMessageModel::DeletedRole).toBool();
-    const bool systemMessage = sample_system_message(index);
+    const bool systemMessage = native_service_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
     const auto poll_body = index.data(BubbleMessageModel::PollBodyRole).toMap();
     const bool pollMessage = sample_poll_message(index) || !poll_body.isEmpty();
-    if(systemMessage || dateChipMessage) { m.bubbleSize=service_pill_size(strip_message_markers(text,true),viewportWidth); m.systemHeight=m.bubbleSize.height(); return m; }
+    if(systemMessage || dateChipMessage) { m.bubbleSize=service_pill_size(index.data(BubbleMessageModel::PinServiceRole).toBool() ? text : strip_message_markers(text,true),viewportWidth); m.systemHeight=m.bubbleSize.height(); return m; }
     // Section heights are shared with paint().
     if (!outgoing && !sender.isEmpty()) m.senderHeight = 18;
 
@@ -1870,7 +1885,7 @@ void BubbleDelegate::paint_selection_marker(QPainter& painter, const QRect& row,
                                             const QModelIndex& index) const {
     const auto id = index.data(BubbleMessageModel::MessageIdRole).toString();
     if (selection_progress_ <= 0. || id.isEmpty() || index.data(BubbleMessageModel::DeletedRole).toBool()
-        || sample_system_message(index) || index.data(BubbleMessageModel::PendingRole).toBool()
+        || native_service_message(index) || index.data(BubbleMessageModel::PendingRole).toBool()
         || index.data(BubbleMessageModel::FailedRole).toBool()) {
         return;
     }
@@ -1934,7 +1949,7 @@ void BubbleDelegate::paint(QPainter* painter,
     const QString avatarSeed = index.data(BubbleMessageModel::AvatarSeedRole).toString();
     const bool focused = index.data(BubbleMessageModel::FocusedRole).toBool();
     const bool match = index.data(BubbleMessageModel::MatchRole).toBool();
-    const bool systemMessage = sample_system_message(index);
+    const bool systemMessage = native_service_message(index);
     const bool dateChipMessage = index.data(BubbleMessageModel::DateChipRole).toBool();
     const auto poll_body = index.data(BubbleMessageModel::PollBodyRole).toMap();
     const bool pollMessage = sample_poll_message(index) || !poll_body.isEmpty();
@@ -1945,7 +1960,7 @@ void BubbleDelegate::paint(QPainter* painter,
     const QSize bubbleSize = layout.bubbleSize;
 
     if (systemMessage || dateChipMessage) {
-        const QString serviceText = strip_message_markers(text,true);
+        const QString serviceText = index.data(BubbleMessageModel::PinServiceRole).toBool() ? text : strip_message_markers(text,true);
         QFont serviceFont = base_font(13,true);
         painter->setFont(serviceFont);
         const int chipW=layout.bubbleSize.width();
@@ -1956,7 +1971,20 @@ void BubbleDelegate::paint(QPainter* painter,
         painter->setBrush(serviceBg);
         painter->drawRoundedRect(chip, 12, 12);
         painter->setPen(Qt::white);
-        painter->drawText(chip.adjusted(12,3,-12,-4),Qt::AlignCenter|Qt::TextWordWrap,serviceText);
+        if (index.data(BubbleMessageModel::PinServiceRole).toBool()) {
+            QTextDocument document;
+            document.setDocumentMargin(0);
+            document.setDefaultFont(serviceFont);
+            document.setDefaultStyleSheet("a { color:white; text-decoration:none; }");
+            document.setHtml("<div align=\"center\" style=\"color:white;\">"
+                + index.data(BubbleMessageModel::PinServiceHtmlRole).toString() + "</div>");
+            const auto body = chip.adjusted(12, 3, -12, -4);
+            document.setTextWidth(body.width());
+            painter->translate(body.topLeft());
+            document.drawContents(painter, QRectF(0, 0, body.width(), body.height()));
+        } else {
+            painter->drawText(chip.adjusted(12,3,-12,-4),Qt::AlignCenter|Qt::TextWordWrap,serviceText);
+        }
         painter->restore();
         return;
     }
@@ -2626,7 +2654,7 @@ static bool selectable_timeline_message(const QModelIndex& index) {
     return index.isValid() && !index.data(BubbleMessageModel::MessageIdRole).toString().isEmpty()
         && !index.data(BubbleMessageModel::DeletedRole).toBool() && !index.data(BubbleMessageModel::DateChipRole).toBool()
         && !index.data(BubbleMessageModel::PendingRole).toBool() && !index.data(BubbleMessageModel::FailedRole).toBool()
-        && !sample_system_message(index);
+        && !native_service_message(index);
 }
 
 bool BubbleListView::selectMessage(const QString& id,bool toggle) {
@@ -2646,6 +2674,8 @@ void BubbleListView::clearMessageSelection(bool animated) { const bool changed=!
 
 void BubbleListView::setStore(const DesktopChatStore* store,const std::string& user) {
     reaction_pressed_id_.clear(); reaction_pressed_token_.clear();
+    pressed_pin_message_.clear();
+    pressed_pin_link_.clear();
     const auto* next=store ? store->selected_conversation() : nullptr;
     const auto next_id=next ? next->conversation_id : std::string();
     const bool same_account=store && current_user_id_==user && wallpaper_account_scope_==store->account_scope();
@@ -3020,6 +3050,10 @@ void BubbleListView::contextMenuEvent(QContextMenuEvent* event) {
 }
 
 void BubbleListView::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (indexAt(event->pos()).data(BubbleMessageModel::PinServiceRole).toBool()) {
+        event->accept();
+        return;
+    }
     if(!selected_ids_.isEmpty() || (selection_click_ms_>0 && QDateTime::currentMSecsSinceEpoch()-selection_click_ms_<QApplication::doubleClickInterval())) { selection_pressed_id_.clear(); selection_press_consumed_=true; event->accept(); return; }
     const auto idx = indexAt(event->pos());
     QStyleOptionViewItem option; initViewItemOption(&option); option.rect=visualRect(idx);
@@ -3046,7 +3080,8 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
         QStyleOptionViewItem option;
         initViewItemOption(&option);
         option.rect = visualRect(idx);
-        overAction = delegate_->conference_link_rect(option, idx).contains(event->pos());
+        overAction = !delegate_->pin_service_link(option, idx, event->pos()).isEmpty();
+        overAction = overAction || delegate_->conference_link_rect(option, idx).contains(event->pos());
         for(const auto& reaction:delegate_->reactionRects(option,idx)) if(reaction.second.contains(event->pos())) overAction=true;
         const auto card = delegate_->attachmentCardRect(option, idx);
         const bool document_action = idx.data(BubbleMessageModel::DocumentDownloadingRole).toBool()
@@ -3066,6 +3101,22 @@ void BubbleListView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mousePressEvent(QMouseEvent* event) {
+    pressed_pin_message_.clear();
+    pressed_pin_link_.clear();
+    if (event->button() == Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
+        const auto index = indexAt(event->pos());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        option.rect = visualRect(index);
+        const auto link = delegate_->pin_service_link(option, index, event->pos());
+        if (!link.isEmpty()) {
+            pressed_pin_message_ = model_->messageIdAt(index.row());
+            pressed_pin_link_ = link;
+            pressed_pin_position_ = event->pos();
+            event->accept();
+            return;
+        }
+    }
     pressed_invitation_id_.clear();
     if (event->button() == Qt::LeftButton && selected_ids_.isEmpty() && !scheduled_mode_) {
         const auto index = indexAt(event->pos());
@@ -3092,6 +3143,31 @@ void BubbleListView::mousePressEvent(QMouseEvent* event) {
 }
 
 void BubbleListView::mouseReleaseEvent(QMouseEvent* event) {
+    const auto pin_message = std::exchange(pressed_pin_message_, {});
+    const auto pin_link = std::exchange(pressed_pin_link_, {});
+    if (event->button() == Qt::LeftButton && !pin_message.isEmpty()) {
+        const auto index = indexAt(event->pos());
+        QStyleOptionViewItem option;
+        initViewItemOption(&option);
+        option.rect = visualRect(index);
+        if (selected_ids_.isEmpty() && !scheduled_mode_ && index.isValid()
+                && model_->messageIdAt(index.row()) == pin_message
+                && (event->pos() - pressed_pin_position_).manhattanLength() < QApplication::startDragDistance()
+                && delegate_->pin_service_link(option, index, event->pos()) == pin_link) {
+            if (pin_link == "actor") {
+                emit pinActorProfileRequested(pin_message);
+            } else if (pin_link == "target") {
+                const auto target = index.data(BubbleMessageModel::ReplyToRole).toString();
+                if (corner_navigation_enabled_) reply_returns_.push_back(pin_message);
+                if (!focusMessage(target)) {
+                    if (corner_navigation_enabled_) reply_returns_.removeLast();
+                    emit replyTargetUnavailable(target);
+                }
+            }
+        }
+        event->accept();
+        return;
+    }
     const auto invitation = std::exchange(pressed_invitation_id_, {});
     if (event->button() == Qt::LeftButton && !invitation.isEmpty() && selected_ids_.isEmpty() && !scheduled_mode_) {
         const auto index = indexAt(event->pos());
@@ -3221,3 +3297,27 @@ void telegram_like::client::app_desktop::BubbleListView::keyPressEvent(QKeyEvent
     }
     QListView::keyPressEvent(event);
 }
+
+namespace telegram_like::client::app_desktop {
+QString BubbleDelegate::pin_service_link(
+        const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const {
+    if (!index.data(BubbleMessageModel::PinServiceRole).toBool()) {
+        return {};
+    }
+    const auto layout = measure(index, option.rect.width());
+    const QRect chip(option.rect.left() + (option.rect.width() - layout.bubbleSize.width()) / 2,
+                     option.rect.top() + 10, layout.bubbleSize.width(), layout.systemHeight);
+    const auto body = chip.adjusted(12, 3, -12, -4);
+    if (!body.contains(point)) {
+        return {};
+    }
+    QTextDocument document;
+    document.setDocumentMargin(0);
+    document.setDefaultFont(base_font(13, true));
+    document.setDefaultStyleSheet("a { color:white; text-decoration:none; }");
+    document.setHtml("<div align=\"center\" style=\"color:white;\">"
+        + index.data(BubbleMessageModel::PinServiceHtmlRole).toString() + "</div>");
+    document.setTextWidth(body.width());
+    return document.documentLayout()->anchorAt(point - body.topLeft());
+}
+} // namespace telegram_like::client::app_desktop

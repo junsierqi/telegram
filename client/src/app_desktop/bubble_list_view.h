@@ -134,6 +134,8 @@ public:
         MediaUnreadRole,
         ContactBodyRole,
         ContactAvatarRole,
+        PinServiceRole,
+        PinServiceHtmlRole,
     };
 
     explicit BubbleMessageModel(QObject* parent = nullptr);
@@ -240,6 +242,7 @@ public:
     // UI metadata supplied by the host; no network fetch or message-text tags.
     void setLinkPreviews(QHash<QString,BubbleLinkPreview> previews);
     QRect linkPreviewRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
+    QString pin_service_link(const QStyleOptionViewItem& option, const QModelIndex& index, QPoint point) const;
     QRect conference_link_rect(const QStyleOptionViewItem& option, const QModelIndex& index) const;
     QRect replyRect(const QStyleOptionViewItem& option,const QModelIndex& index) const;
     QVector<QPair<QString,QRect>> reactionRects(const QStyleOptionViewItem& option,const QModelIndex& index) const;
@@ -348,6 +351,7 @@ signals:
     void readingPositionChanged();
     void messageContextMenuRequested(const QString& message_id, const QPoint& globalPos);
     void messageActivated(const QString& message_id);
+    void pinActorProfileRequested(const QString& message_id);
     void conferenceInvitationRequested(const QString& message_id);
     void messageReactionRequested(const QString& message_id,const QString& token);
     void messageSelectionChanged();
@@ -383,6 +387,8 @@ private:
     void positionCornerNavigation();
     void activateCornerNavigation();
     void pruneReplyReturns();
+    QString pressed_pin_message_, pressed_pin_link_;
+    QPoint pressed_pin_position_;
     QStringList reply_returns_;
     QWidget* jump_down_=nullptr;
     QWidget* compose_stash_=nullptr;

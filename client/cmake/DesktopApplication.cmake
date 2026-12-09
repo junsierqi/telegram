@@ -24,7 +24,28 @@ else()
         app_desktop/typing_indicator.h
     )
 endif()
+add_library(chat_desktop_pin_actions STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/pin_service_text.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/pin_service_text.h"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/actor_policy_cache.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/notifications/actor_policy_cache.h"
+)
+set_target_properties(chat_desktop_pin_actions PROPERTIES AUTOMOC ON)
+target_include_directories(chat_desktop_pin_actions PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(chat_desktop_pin_actions PUBLIC cxx_std_20)
+target_link_libraries(chat_desktop_pin_actions PUBLIC client_core Qt6::Core)
+target_link_libraries(app_desktop PRIVATE chat_desktop_pin_actions)
+add_executable(pin_notification_policy_test
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/pin_notification_policy_test.cpp")
+target_link_libraries(pin_notification_policy_test PRIVATE chat_desktop_pin_actions)
+if(MSVC)
+    target_compile_options(chat_desktop_pin_actions PRIVATE /utf-8 /bigobj)
+    target_compile_options(pin_notification_policy_test PRIVATE /utf-8 /bigobj)
+endif()
+
 target_sources(app_desktop PRIVATE
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/group_pin_smoke.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/group_pin_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/private_pin_smoke.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/private_pin_smoke.h"
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/call_authorization_smoke.cpp"
