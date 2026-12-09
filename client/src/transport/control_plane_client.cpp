@@ -4665,6 +4665,62 @@ parse_notification_rules_event(const std::string& envelope, const std::string& s
     return rules.ok ? std::optional(std::move(rules)) : std::nullopt;
 }
 
+backend::NotificationActorPolicyResult ControlPlaneClient::notification_actor_policy(const std::string& sender_user_id) {
+    backend::NotificationActorPolicyResult result;
+    if (sender_user_id.empty()) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto expected_actor = user_id();
+    const auto expected_session = session_id();
+    const auto response = send_and_wait("notification_actor_policy_request",
+        "{\"sender_user_id\":" + quote(sender_user_id) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_actor.empty() || expected_session.empty()
+            || user_id() != expected_actor || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_actor
+            || string_or_empty(*root.as_object(), "session_id") != expected_session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* value = find_member(envelope, "payload");
+    const auto* fields = value ? value->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        fill_ack_error(result, *fields);
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto* enabled_value = fields ? find_member(*fields, "enabled") : nullptr;
+    const auto* enabled = enabled_value ? std::get_if<bool>(&enabled_value->storage) : nullptr;
+    const auto* revision_value = fields ? find_member(*fields, "revision") : nullptr;
+    const auto* revision = revision_value ? std::get_if<double>(&revision_value->storage) : nullptr;
+    const auto* change_value = fields ? find_member(*fields, "next_change_ms") : nullptr;
+    const auto* change = change_value ? std::get_if<double>(&change_value->storage) : nullptr;
+    if (string_or_empty(envelope, "type") != "notification_actor_policy_response" || !fields || !enabled
+            || string_or_empty(*fields, "sender_user_id") != sender_user_id
+            || !revision || !std::isfinite(*revision) || *revision < 0
+            || *revision > 2'147'483'647 || std::floor(*revision) != *revision
+            || !change || !std::isfinite(*change) || *change < 0
+            || *change > 9'007'199'254'740'991.0 || std::floor(*change) != *change) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.sender_user_id = sender_user_id;
+    result.enabled = *enabled;
+    result.revision = static_cast<int>(*revision);
+    result.next_change_ms = static_cast<long long>(*change);
+    result.ok = true;
+    return result;
+}
+
 backend::NotificationRules
 ControlPlaneClient::notification_rules(const std::optional<backend::NotificationRulesUpdate>& update) {
     std::string payload = "{}";

@@ -18,6 +18,7 @@ from .protocol import (
     MessageMediaReadUpdatePayload,
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
+    NotificationActorPolicyRequestPayload,
     ReactionNotificationSettingsUpdateRequestPayload,
     NotificationToneUploadRequestPayload,
     NotificationToneRequestPayload,
@@ -1810,6 +1811,22 @@ class ServerApplication:
             except ServiceError as exc:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                                             actor_user_id=session.user_id, message=exc)
+
+        if message_type == MessageType.NOTIFICATION_ACTOR_POLICY_REQUEST:
+            try:
+                assert isinstance(payload, NotificationActorPolicyRequestPayload)
+                result = self.notification_rules.actor_policy(
+                    session.user_id, payload.sender_user_id, int(self.clock() * 1000),
+                )
+                return make_response(
+                    MessageType.NOTIFICATION_ACTOR_POLICY_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=result,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
+                )
 
         if message_type in (MessageType.PEER_BUSINESS_HOURS_REQUEST, MessageType.PEER_PROFILE_DETAILS_REQUEST):
             try:

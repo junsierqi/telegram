@@ -1004,6 +1004,13 @@ struct NotificationToneResult : AckResult {
     NotificationToneCatalog catalog;
 };
 
+struct NotificationActorPolicyResult : AckResult {
+    std::string sender_user_id;
+    bool enabled {false};
+    int revision {0};
+    long long next_change_ms {0};
+};
+
 struct NotificationException {
     std::string conversation_id;
     std::string category;

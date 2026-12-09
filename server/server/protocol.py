@@ -516,6 +516,8 @@ class MessageType(StrEnum):
     CHAT_FOLDERS_UPDATE_REQUEST = "chat_folders_update_request"
     CHAT_FOLDERS_RESPONSE = "chat_folders_response"
     ARCHIVE_SETTINGS_GET_REQUEST = "archive_settings_get_request"
+    NOTIFICATION_ACTOR_POLICY_REQUEST = "notification_actor_policy_request"
+    NOTIFICATION_ACTOR_POLICY_RESPONSE = "notification_actor_policy_response"
     NOTIFICATION_RULES_GET_REQUEST = "notification_rules_get_request"
     NOTIFICATION_RULES_UPDATE_REQUEST = "notification_rules_update_request"
     NOTIFICATION_RULES_RESPONSE = "notification_rules_response"
@@ -1401,6 +1403,11 @@ class VoicePrivacySetRequestPayload:
     audience: str
     always: list[str]
     never: list[str]
+
+
+@dataclass(slots=True)
+class NotificationActorPolicyRequestPayload:
+    sender_user_id: str
 
 
 @dataclass(slots=True)
@@ -3233,6 +3240,11 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         return NotificationToneRequestPayload(payload.get("tone_id", ""))
     if message_type == MessageType.NOTIFICATION_TONE_SAVE_REQUEST:
         return NotificationToneSaveRequestPayload(payload.get("conversation_id", ""), payload.get("message_id", ""))
+    if message_type == MessageType.NOTIFICATION_ACTOR_POLICY_REQUEST:
+        if (not isinstance(payload, dict) or set(payload) != {"sender_user_id"}
+                or not isinstance(payload["sender_user_id"], str) or not payload["sender_user_id"]):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return NotificationActorPolicyRequestPayload(payload["sender_user_id"])
     if message_type == MessageType.NOTIFICATION_RULES_GET_REQUEST:
         return {}
     if message_type == MessageType.NOTIFICATION_RULES_UPDATE_REQUEST:

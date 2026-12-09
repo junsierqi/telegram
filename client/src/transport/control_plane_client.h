@@ -404,6 +404,8 @@ public:
     [[nodiscard]] backend::NotificationToneCatalog remove_notification_tone(const std::string& tone_id) override;
     [[nodiscard]] backend::NotificationToneResult save_notification_tone(
         const std::string& conversation_id, const std::string& message_id) override;
+    [[nodiscard]] backend::NotificationActorPolicyResult notification_actor_policy(
+        const std::string& sender_user_id) override;
     [[nodiscard]] backend::NotificationRules notification_rules(
         const std::optional<backend::NotificationRulesUpdate>& update = {}) override;
     [[nodiscard]] backend::BusinessHours business_hours(const std::optional<backend::BusinessHoursUpdate>& update = {}) override;

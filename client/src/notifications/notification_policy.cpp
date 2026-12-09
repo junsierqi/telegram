@@ -56,4 +56,22 @@ PeerMutePolicy peer_mute_policy(
     return result;
 }
 
+std::optional<bool> message_notification_allowed(
+        const PeerMutePolicy& peer, const backend::NotificationActorPolicyResult* actor,
+        const backend::PinMessageAction* pin_action, bool notify_about_pinned) {
+    if (!peer.known) {
+        return std::nullopt;
+    }
+    if (!peer.muted) {
+        return true;
+    }
+    if (!pin_action || !pin_action->notify_members || !notify_about_pinned) {
+        return false;
+    }
+    if (!actor || !actor->ok) {
+        return std::nullopt;
+    }
+    return actor->enabled;
+}
+
 } // namespace telegram_like::client::notifications

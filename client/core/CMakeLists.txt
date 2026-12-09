@@ -114,6 +114,9 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(message_forward_test PRIVATE client_core)
 endif()
 
+add_executable(notification_actor_policy_test "${core_sources}/transport/notification_actor_policy_test.cpp")
+target_link_libraries(notification_actor_policy_test PRIVATE client_core)
+
 add_executable(group_pin_notify_test "${core_sources}/transport/group_pin_notify_test.cpp")
 target_link_libraries(group_pin_notify_test PRIVATE client_core)
 

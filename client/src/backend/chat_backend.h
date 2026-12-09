@@ -515,6 +515,11 @@ public:
         result.error_code = "unsupported_provider";
         return result;
     }
+    virtual NotificationActorPolicyResult notification_actor_policy(const std::string&) {
+        NotificationActorPolicyResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual NotificationRules notification_rules(const std::optional<NotificationRulesUpdate>& = {}) {
         NotificationRules result;
         result.error_code = "unsupported_message_type";

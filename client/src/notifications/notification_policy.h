@@ -2,6 +2,7 @@
 
 #include "backend/backend_models.h"
 
+#include <optional>
 #include <string>
 
 namespace telegram_like::client::notifications {
@@ -21,5 +22,12 @@ struct PeerMutePolicy {
     const std::string& category,
     long long explicit_muted_until_ms,
     long long now_ms);
+
+// A message-level exception never changes the peer's visible mute state.
+// Apply the account master switch separately and bind actor to this sender/account.
+// No value means required peer or sender policy has not been confirmed yet.
+[[nodiscard]] std::optional<bool> message_notification_allowed(
+    const PeerMutePolicy& peer, const backend::NotificationActorPolicyResult* actor,
+    const backend::PinMessageAction* pin_action, bool notify_about_pinned);
 
 } // namespace telegram_like::client::notifications

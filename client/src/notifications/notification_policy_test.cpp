@@ -13,6 +13,34 @@ void require(bool value, const char* message) {
     }
 }
 
+void verify_pinned_mentions() {
+    namespace policy = telegram_like::client::notifications;
+    const policy::PeerMutePolicy unknown, unmuted{true, false, 0, 0}, muted{true, true, -1, 0};
+    backend::NotificationActorPolicyResult actor;
+    backend::PinMessageAction pin{"target", true}, silent{"target", false};
+    require(!policy::message_notification_allowed(unknown, nullptr, &pin, true).has_value(),
+            "Unknown thread guessed a notification permission");
+    require(policy::message_notification_allowed(unmuted, nullptr, &pin, true).value_or(false),
+            "Unmuted thread unnecessarily waited for sender policy");
+    require(!policy::message_notification_allowed(muted, nullptr, nullptr, true).value_or(true),
+            "Ordinary muted message bypassed thread mute");
+    require(!policy::message_notification_allowed(muted, nullptr, &silent, true).value_or(true),
+            "Silent pin acquired a mention override");
+    require(!policy::message_notification_allowed(muted, nullptr, &pin, false).value_or(true),
+            "Disabled local pinned preference acquired a mention override");
+    require(!policy::message_notification_allowed(muted, &actor, &pin, true).has_value(),
+            "Unconfirmed sender policy enabled a muted notification");
+    actor.ok = true;
+    actor.enabled = false;
+    require(!policy::message_notification_allowed(muted, &actor, &pin, true).value_or(true),
+            "Muted sender acquired a pinned mention override");
+    actor.enabled = true;
+    require(policy::message_notification_allowed(muted, &actor, &pin, true).value_or(false),
+            "Confirmed enabled sender lost the pinned mention override");
+    require(muted.muted && muted.muted_until_ms == -1,
+            "Message mention changed visible durable thread mute");
+}
+
 void verify_policy() {
     constexpr long long now = 100000;
     require(!peer_mute_policy(nullptr, "peer", "private", 0, now).known,
@@ -66,6 +94,7 @@ void verify_policy() {
 int main() {
     try {
         verify_policy();
+        verify_pinned_mentions();
         std::cout << "[ok] portable effective peer mute defaults/override/expiry/legacy/unknown policy\n";
         return 0;
     } catch (const std::exception& error) {

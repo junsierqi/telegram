@@ -63,6 +63,35 @@ class NotificationRulesService:
             result["notification_rules"] = rules
         return result
 
+    def actor_policy(self, viewer: str, sender: str, now_ms: int) -> dict[str, str | bool | int]:
+        if not isinstance(sender, str) or not sender:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self._state.account_settings_lock, self._state.persistence_guard():
+            if viewer not in self._state.users or sender not in self._state.users:
+                raise ServiceError(ErrorCode.UNKNOWN_USER)
+            account = self._state.account_settings.get(viewer, {})
+            rules = self._rules(account)
+            if viewer == sender:
+                return {"sender_user_id": sender, "enabled": bool(account.get("notifications_enabled", True)),
+                        "revision": rules["revision"], "next_change_ms": 0}
+            conversation = min((peer for peer in self._state.conversations.copy().values()
+                                if peer.effective_peer_kind == "user"
+                                and set(peer.participant_user_ids) == {viewer, sender}),
+                               key=lambda peer: peer.conversation_id, default=None)
+            if conversation is None:
+                # A policy value, never a newly opened or persisted dialog.
+                conversation = ConversationRecord(
+                    conversation_id="", participant_user_ids=[viewer, sender], peer_kind="user",
+                )
+            enabled, _, _ = self.effective(viewer, conversation, now_ms)
+            entry = rules["exceptions"].get(conversation.conversation_id, {})
+            explicit = self._state.conversation_mutes.get((viewer, conversation.conversation_id))
+            deadlines = [rules["category_mutes"].get("private", 0), entry.get("muted_until_ms"),
+                         explicit.muted_until_ms if explicit else 0]
+            next_change = min((until for until in deadlines if type(until) is int and until > now_ms), default=0)
+            return {"sender_user_id": sender, "enabled": enabled, "revision": rules["revision"],
+                    "next_change_ms": next_change}
+
     def get(self, viewer: str) -> dict:
         with self._state.account_settings_lock:
             account = self._state.account_settings.get(viewer, {})
