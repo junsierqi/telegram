@@ -111,6 +111,7 @@ from .protocol import (
     MessageEditRequestPayload,
     MessageForwardRequestPayload,
     MessagePinRequestPayload,
+    MessagePinNotifyRequestPayload,
     MessageReactionRequestPayload,
     MessageReadRequestPayload,
     MessageSearchRequestPayload,
@@ -2632,6 +2633,34 @@ class ServerApplication:
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     message=exc,
+                )
+
+        if message_type == MessageType.MESSAGE_PIN_NOTIFY_REQUEST:
+            try:
+                assert isinstance(payload, MessagePinNotifyRequestPayload)
+                updated, event = self.chat_service.set_pin_notify(
+                    conversation_id=payload.conversation_id, actor_user_id=session.user_id,
+                    message_id=payload.message_id, notify_members=payload.notify_members,
+                )
+                self._fanout_to_conversation(
+                    conversation_id=payload.conversation_id, origin_session_id=session_id,
+                    actor_user_id=session.user_id, message_type=MessageType.MESSAGE_PIN_UPDATED,
+                    payload=updated, correlation_id=f"push_pin_{payload.message_id}_{session.user_id}",
+                )
+                if event is not None:
+                    self._fanout_to_conversation(
+                        conversation_id=payload.conversation_id, origin_session_id=session_id,
+                        actor_user_id=session.user_id, message_type=MessageType.MESSAGE_DELIVER,
+                        payload=event, correlation_id=f"push_pin_service_{event.message_id}",
+                    )
+                return make_response(
+                    MessageType.MESSAGE_PIN_UPDATED, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=updated,
+                ).to_dict()
+            except ValueError as exc:
+                return self._error_response(
+                    correlation_id=correlation_id, session_id=session_id,
+                    actor_user_id=session.user_id, message=exc,
                 )
 
         if message_type in (MessageType.MESSAGE_PIN, MessageType.MESSAGE_PIN_SCOPED_REQUEST):

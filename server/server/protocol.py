@@ -468,6 +468,7 @@ class MessageType(StrEnum):
     MESSAGE_REACTION_UPDATED = "message_reaction_updated"
     MESSAGE_PIN = "message_pin"
     MESSAGE_PIN_SCOPED_REQUEST = "message_pin_scoped_request"
+    MESSAGE_PIN_NOTIFY_REQUEST = "message_pin_notify_request"
     MESSAGE_PIN_UPDATED = "message_pin_updated"
     # M146: client-driven typing presence pulse. Client sends one with
     # is_typing=true while composing (debounced ~2s) and one with
@@ -1662,6 +1663,12 @@ class CallMessagePayload:
 
 
 @dataclass(slots=True)
+class PinMessageActionPayload:
+    message_id: str
+    notify_members: bool
+
+
+@dataclass(slots=True)
 class MessageDescriptor:
     message_id: str
     sender_user_id: str
@@ -1696,6 +1703,7 @@ class MessageDescriptor:
     call_action: CallMessagePayload | None = None
     schedule_repeat_period: int = 0
     media_unread: bool | None = None
+    pin_action: PinMessageActionPayload | None = None
 
 
 @dataclass(slots=True)
@@ -1723,6 +1731,7 @@ class ConversationChangeDescriptor:
     schedule_repeat_period: int = 0
     attachment_id: str = ""
     media_unread: bool | None = None
+    pin_action: PinMessageActionPayload | None = None
 
 
 @dataclass(slots=True)
@@ -2056,6 +2065,13 @@ class MessagePinRequestPayload:
 
 
 @dataclass(slots=True)
+class MessagePinNotifyRequestPayload:
+    conversation_id: str
+    message_id: str
+    notify_members: bool
+
+
+@dataclass(slots=True)
 class MessagePinUpdatedPayload:
     conversation_id: str
     message_id: str
@@ -2258,6 +2274,7 @@ class MessageDeliverPayload:
     schedule_repeat_period: int = 0
     poll: "PollDescriptor | None" = None
     media_unread: bool | None = None
+    pin_action: PinMessageActionPayload | None = None
 
 
 @dataclass(slots=True)
@@ -3382,6 +3399,16 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             message_id=payload["message_id"],
             pinned=payload.get("pinned", True),
             only_for_me=payload.get("only_for_me", False),
+        )
+    if message_type == MessageType.MESSAGE_PIN_NOTIFY_REQUEST:
+        if (not isinstance(payload, dict)
+                or set(payload) != {"conversation_id", "message_id", "notify_members"}
+                or any(not isinstance(payload.get(key), str) or not payload[key]
+                       for key in ("conversation_id", "message_id"))
+                or type(payload.get("notify_members")) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return MessagePinNotifyRequestPayload(
+            payload["conversation_id"], payload["message_id"], payload["notify_members"],
         )
     if message_type == MessageType.MESSAGE_SEARCH_REQUEST:
         return MessageSearchRequestPayload(

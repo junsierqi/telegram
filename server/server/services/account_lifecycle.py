@@ -26,6 +26,7 @@ from typing import Callable, Optional
 
 from ..crypto import verify_password
 from ..notification_activity import ACTIVITY_KEY
+from ..pin_actions import pin_action_payload
 from ..message_pins import erase_private_pin_owner, is_private_pin_peer, pinned_for_viewer
 from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
@@ -181,7 +182,9 @@ class AccountLifecycleService:
     # ---- export ----
 
     def export(self, user_id: str) -> dict:
-        result = self.archive_metadata(user_id)
+        return self.archive_metadata(user_id, include_authored_messages=True)
+
+    def _authored_messages_locked(self, user_id: str) -> list[dict]:
         authored_messages: list[dict] = []
         for conv in self._state.conversations.copy().values():
             if user_id not in conv.participant_user_ids:
@@ -191,17 +194,20 @@ class AccountLifecycleService:
             for msg in conv.messages:
                 if (msg.get("sender_user_id") == user_id and not msg.get("deleted")
                         and not msg.get("scheduled") and msg.get("message_id") not in hidden):
-                    authored_messages.append({
+                    entry = {
                         "conversation_id": conv.conversation_id,
                         "message_id": msg.get("message_id"),
                         "text": msg.get("text", ""),
                         "created_at_ms": msg.get("created_at_ms"),
                         "attachment_id": msg.get("attachment_id", ""),
-                    })
-        result["authored_messages"] = authored_messages
-        return result
+                    }
+                    action = pin_action_payload(msg.get("pin_action"))
+                    if action is not None:
+                        entry["pin_action"] = asdict(action)
+                    authored_messages.append(entry)
+        return authored_messages
 
-    def archive_metadata(self, user_id: str) -> dict:
+    def archive_metadata(self, user_id: str, *, include_authored_messages: bool = False) -> dict:
         user = self._state.users.get(user_id)
         if user is None:
             raise ServiceError(ErrorCode.UNKNOWN_USER)
@@ -250,6 +256,7 @@ class AccountLifecycleService:
                 if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
                 and call_history_message_visible(self._state, call, user_id, message_index)
             ]
+            authored_messages = self._authored_messages_locked(user_id) if include_authored_messages else []
             private_pins = [
                 {"conversation_id": conversation.conversation_id, "message_id": message["message_id"]}
                 for conversation in self._state.conversations.values()
@@ -307,6 +314,7 @@ class AccountLifecycleService:
             }
         return {
             "exported_at_ms": int(self._clock() * 1000),
+            **({"authored_messages": authored_messages} if include_authored_messages else {}),
             **({"private_message_pins": private_pins} if private_pins else {}),
             **({"notification_tones": notification_tones} if notification_tones else {}),
             **({"reaction_notification_settings": reaction_settings} if reaction_settings else {}),

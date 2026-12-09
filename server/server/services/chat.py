@@ -17,6 +17,7 @@ from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 from ..contact_cards import ContactCardIntent
+from ..pin_actions import pin_action_payload, reject_pin_action_mutation
 from ..message_pins import (
     PIN_OWNER_KEY, apply_pin_update, is_private_pin_peer, pin_update, pinned_for_viewer,
     private_pin_change_visible,
@@ -57,6 +58,7 @@ from ..protocol import (
     MessageDescriptor,
     MessageEditedPayload,
     MessagePinUpdatedPayload,
+    PinMessageActionPayload,
     MessageSearchResultDescriptor,
     ScheduledMessagesResponsePayload,
     SavedMessagesHistoryUpdatedPayload,
@@ -3493,6 +3495,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            reject_pin_action_mutation(message)
             if message.get("contact_card") or call_message_payload(message.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.MESSAGE_EDIT_DENIED)
             if not new_text.strip():
@@ -3782,6 +3785,7 @@ class ChatService:
             source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
             if source.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            reject_pin_action_mutation(source)
             if call_message_payload(source.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be forwarded.")
             if source.get("checklist") and target.effective_peer_kind == "channel":
@@ -3899,6 +3903,7 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, actor_user_id)
             if message.get("deleted"):
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+            reject_pin_action_mutation(message)
             if call_message_payload(message.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Reactions are not available for call messages.")
             emoji = emoji.strip()
@@ -4062,6 +4067,82 @@ class ChatService:
                      for item in activity_records(message) if item.event_id in wanted]
             return {"items": [item for item in items if item is not None], "next_cursor": ""}
 
+    def _require_pin_target(
+        self, conversation_id: str, actor: str, message_id: str,
+    ) -> tuple[ConversationRecord, dict]:
+        # The caller owns membership and delivery locks.
+        conversation = self.require_post_management(conversation_id, actor)
+        if (conversation.effective_peer_kind == "group"
+                and not self._group_policy(conversation).allowed & GroupPermission.PIN
+                and self._role_of(conversation, actor) not in ("owner", "admin")):
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
+        message = self._find_visible_message(conversation, message_id, actor)
+        if message.get("deleted"):
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        if call_message_payload(message.get("call_action")) is not None:
+            raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be pinned.")
+        reject_pin_action_mutation(message)
+        return conversation, message
+
+    def set_pin_notify(
+        self, *, conversation_id: str, actor_user_id: str, message_id: str, notify_members: bool,
+    ) -> tuple[MessagePinUpdatedPayload, MessageDeliverPayload | None]:
+        if type(notify_members) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self.message_mutation():
+            conversation, target = self._require_pin_target(conversation_id, actor_user_id, message_id)
+            if conversation.effective_peer_kind != "group":
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "Pin notifications require a group.")
+            result = MessagePinUpdatedPayload(conversation_id, message_id, actor_user_id, True)
+            update = pin_update(conversation, target, actor_user_id, True, False)
+            if update is None:
+                return result, None
+            now_ms = self._now_ms()
+            action = PinMessageActionPayload(message_id, notify_members)
+            event = {
+                "message_id": self._allocate_message_id(conversation),
+                "sender_user_id": actor_user_id, "text": "Pinned a message",
+                "created_at_ms": now_ms, "reply_to_message_id": message_id,
+                "silent": not notify_members, "pin_action": asdict(action),
+            }
+            if conversation.auto_delete_seconds:
+                event["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
+            previous = dict(target)
+            count, sequence = len(conversation.messages), conversation.change_seq
+            changes = list(conversation.changes)
+            preferences = (self._archive_service.incoming_message(
+                conversation, actor_user_id, first=False, now_ms=now_ms,
+            ) if self._archive_service is not None else nullcontext({}))
+            try:
+                with preferences as preference_changes, self._reveal_history(conversation) as reopened:
+                    apply_pin_update(target, update)
+                    conversation.messages.append(event)
+                    self._record_change(
+                        conversation, kind="message_pin_updated", message_id=message_id,
+                        sender_user_id=actor_user_id, pinned=True,
+                    )
+                    self._record_change(
+                        conversation, kind="message_deliver", message_id=event["message_id"],
+                        sender_user_id=actor_user_id, text=event["text"],
+                        reply_to_message_id=message_id, silent=not notify_members, pin_action=action,
+                    )
+                    self._state.save_runtime_state()
+            except Exception:
+                target.clear()
+                target.update(previous)
+                del conversation.messages[count:]
+                conversation.change_seq, conversation.changes = sequence, changes
+                raise ServiceError(ErrorCode.UNKNOWN, "Could not save the pin notification. Try again.") from None
+            self._queue_expiration(conversation, event)
+        if self._on_preference_change is not None:
+            for user, value in preference_changes.items():
+                self._on_preference_change(user, value)
+        self._publish_history_reopened(conversation, reopened)
+        return result, MessageDeliverPayload(
+            conversation_id, event["message_id"], actor_user_id, event["text"], created_at_ms=now_ms,
+            reply_to_message_id=message_id, silent=not notify_members, pin_action=action,
+        )
+
     def set_pin(
         self,
         *,
@@ -4074,16 +4155,7 @@ class ChatService:
         if type(pinned) is not bool or type(only_for_me) is not bool:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         with self._membership_lock, self._delivery_lock:
-            conversation = self.require_post_management(conversation_id, actor_user_id)
-            if (conversation.effective_peer_kind == "group"
-                    and not self._group_policy(conversation).allowed & GroupPermission.PIN
-                    and self._role_of(conversation, actor_user_id) not in ("owner", "admin")):
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED)
-            message = self._find_visible_message(conversation, message_id, actor_user_id)
-            if message.get("deleted"):
-                raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-            if call_message_payload(message.get("call_action")) is not None:
-                raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be pinned.")
+            conversation, message = self._require_pin_target(conversation_id, actor_user_id, message_id)
             update = pin_update(conversation, message, actor_user_id, pinned, only_for_me)
             if update is not None:
                 with self._save_message_mutation(conversation, message):
@@ -4589,6 +4661,7 @@ class ChatService:
                     document_media=message.get("document_media")
                     if not message.get("deleted")
                     else None,
+                    pin_action=pin_action_payload(message.get("pin_action")) if not message.get("deleted") else None,
                     call_action=call_message_payload(message.get("call_action"))
                     if not message.get("deleted")
                     else None,
@@ -4644,6 +4717,7 @@ class ChatService:
                         conversation, changed_media.get(change.get("message_id"), {}), viewer_user_id,
                     ) if change.get("kind") == "media_read" else None,
                     formatting=change.get("formatting"),
+                    pin_action=pin_action_payload(change.get("pin_action")),
                     poll=self._poll_descriptor(
                         changed_polls.get(change.get("message_id"), {}), viewer_user_id, conversation.conversation_id
                     )
@@ -4847,6 +4921,7 @@ class ChatService:
         scheduled_at_ms: int = 0,
         scheduled: bool = False,
         formatting: dict | None = None,
+        pin_action: PinMessageActionPayload | None = None,
     ) -> None:
         conversation.change_seq += 1
         conversation.changes.append(
@@ -4866,6 +4941,7 @@ class ChatService:
                 "pinned": pinned,
                 **({PIN_OWNER_KEY: pin_owner_user_id} if pin_owner_user_id else {}),
                 "silent": silent,
+                **({"pin_action": asdict(pin_action)} if pin_action is not None else {}),
                 "scheduled_at_ms": scheduled_at_ms,
                 "scheduled": scheduled,
                 **({"formatting": formatting} if formatting is not None else {}),
