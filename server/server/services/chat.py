@@ -17,6 +17,10 @@ from contextlib import contextmanager, nullcontext
 from typing import Callable
 
 from ..contact_cards import ContactCardIntent
+from ..message_pins import (
+    PIN_OWNER_KEY, apply_pin_update, is_private_pin_peer, pin_update, pinned_for_viewer,
+    private_pin_change_visible,
+)
 from ..conference import discard_conference_rooms, stage_conversation_calls_end
 from ..media_read import (
     MEDIA_READ_USERS, initialize_media_read, media_read_recipients, media_unread,
@@ -4065,7 +4069,10 @@ class ChatService:
         actor_user_id: str,
         message_id: str,
         pinned: bool,
+        only_for_me: bool = False,
     ) -> MessagePinUpdatedPayload:
+        if type(pinned) is not bool or type(only_for_me) is not bool:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         with self._membership_lock, self._delivery_lock:
             conversation = self.require_post_management(conversation_id, actor_user_id)
             if (conversation.effective_peer_kind == "group"
@@ -4077,18 +4084,33 @@ class ChatService:
                 raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
             if call_message_payload(message.get("call_action")) is not None:
                 raise ServiceError(ErrorCode.CONVERSATION_PERMISSION_DENIED, "Call messages cannot be pinned.")
-            with self._save_message_mutation(conversation, message):
-                message["pinned"] = bool(pinned)
-                self._record_change(
-                    conversation, kind="message_pin_updated", message_id=message_id,
-                    sender_user_id=actor_user_id, pinned=bool(pinned),
-                )
-        return MessagePinUpdatedPayload(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            actor_user_id=actor_user_id,
-            pinned=bool(pinned),
-        )
+            update = pin_update(conversation, message, actor_user_id, pinned, only_for_me)
+            if update is not None:
+                with self._save_message_mutation(conversation, message):
+                    apply_pin_update(message, update)
+                    self._record_change(
+                        conversation, kind="message_pin_updated", message_id=message_id,
+                        sender_user_id=actor_user_id, pinned=pinned,
+                        pin_owner_user_id=actor_user_id if only_for_me else "",
+                    )
+            return MessagePinUpdatedPayload(
+                conversation_id=conversation_id, message_id=message_id,
+                actor_user_id=actor_user_id, pinned=pinned_for_viewer(conversation, message, actor_user_id),
+            )
+
+    def message_pin_states(
+        self, conversation_id: str, viewer: str, message_ids: Iterable[str],
+    ) -> dict[str, bool]:
+        # Generic metadata updates can be built before a recipient is known.
+        # Personalize from one current authorized snapshot, never owner lists on wire.
+        with self._membership_lock, self._delivery_lock:
+            conversation = self._state.conversations.get(conversation_id)
+            if (conversation is None or viewer not in conversation.participant_user_ids
+                    or not is_private_pin_peer(conversation)):
+                return {}
+            identifiers = set(message_ids)
+            return {message["message_id"]: pinned_for_viewer(conversation, message, viewer)
+                    for message in conversation.messages if message.get("message_id") in identifiers}
 
     def search_messages(
         self,
@@ -4559,7 +4581,7 @@ class ChatService:
                     ),
                     forwarded_from_name=str(message.get("forwarded_from_name", "")),
                     reaction_summary=self._reaction_summary(message),
-                    pinned=bool(message.get("pinned", False)),
+                    pinned=pinned_for_viewer(conversation, message, viewer_user_id),
                     poll=self._poll_descriptor(message, viewer_user_id, conversation.conversation_id),
                     checklist=self._checklist_descriptor(message),
                     contact_card=self._contact_card(message),
@@ -4634,7 +4656,8 @@ class ChatService:
                     else None,
                 )
                 for change in ([] if changes is None else changes)
-                if change.get("message_id") not in hidden
+                if private_pin_change_visible(change, viewer_user_id)
+                and change.get("message_id") not in hidden
                 and change.get("last_read_message_id") not in hidden
                 and (change.get("kind") != "media_read" or viewer_user_id in media_read_recipients(
                     conversation, changed_media.get(change.get("message_id"), {}),
@@ -4819,6 +4842,7 @@ class ChatService:
         forwarded_from_sender_user_id: str = "",
         reaction_summary: str = "",
         pinned: bool = False,
+        pin_owner_user_id: str = "",
         silent: bool = False,
         scheduled_at_ms: int = 0,
         scheduled: bool = False,
@@ -4840,6 +4864,7 @@ class ChatService:
                 "forwarded_from_sender_user_id": forwarded_from_sender_user_id,
                 "reaction_summary": reaction_summary,
                 "pinned": pinned,
+                **({PIN_OWNER_KEY: pin_owner_user_id} if pin_owner_user_id else {}),
                 "silent": silent,
                 "scheduled_at_ms": scheduled_at_ms,
                 "scheduled": scheduled,

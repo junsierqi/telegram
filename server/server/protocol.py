@@ -467,6 +467,7 @@ class MessageType(StrEnum):
     MESSAGE_REACTION = "message_reaction"
     MESSAGE_REACTION_UPDATED = "message_reaction_updated"
     MESSAGE_PIN = "message_pin"
+    MESSAGE_PIN_SCOPED_REQUEST = "message_pin_scoped_request"
     MESSAGE_PIN_UPDATED = "message_pin_updated"
     # M146: client-driven typing presence pulse. Client sends one with
     # is_typing=true while composing (debounced ~2s) and one with
@@ -2051,6 +2052,7 @@ class MessagePinRequestPayload:
     conversation_id: str
     message_id: str
     pinned: bool
+    only_for_me: bool = False
 
 
 @dataclass(slots=True)
@@ -2554,6 +2556,7 @@ class AccountExportResponsePayload:
     sticker_library: dict[str, Any] = field(default_factory=dict)
     notification_tones: list[dict[str, Any]] = field(default_factory=list)
     reaction_notification_settings: dict[str, Any] = field(default_factory=dict)
+    private_message_pins: list[dict[str, str]] = field(default_factory=list)
 
 @dataclass(slots=True)
 class AccountArchiveIndexRequestPayload:
@@ -3362,11 +3365,23 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             message_id=payload["message_id"],
             emoji=payload["emoji"],
         )
-    if message_type == MessageType.MESSAGE_PIN:
+    if message_type in (MessageType.MESSAGE_PIN, MessageType.MESSAGE_PIN_SCOPED_REQUEST):
+        allowed = {"conversation_id", "message_id", "pinned"}
+        required = {"conversation_id", "message_id"}
+        if message_type == MessageType.MESSAGE_PIN_SCOPED_REQUEST:
+            allowed.add("only_for_me")
+            required = set(allowed)
+        if (not isinstance(payload, dict) or set(payload) - allowed or required - set(payload)
+                or any(not isinstance(payload.get(key), str) or not payload[key]
+                       for key in ("conversation_id", "message_id"))
+                or type(payload.get("pinned", True)) is not bool
+                or type(payload.get("only_for_me", False)) is not bool):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
         return MessagePinRequestPayload(
             conversation_id=payload["conversation_id"],
             message_id=payload["message_id"],
-            pinned=bool(payload.get("pinned", True)),
+            pinned=payload.get("pinned", True),
+            only_for_me=payload.get("only_for_me", False),
         )
     if message_type == MessageType.MESSAGE_SEARCH_REQUEST:
         return MessageSearchRequestPayload(

@@ -510,6 +510,19 @@ class ServerApplication:
             descriptor["user_display_names"] = self.chat_service.conversation_user_display_names(
                 descriptor.get("conversation_id", ""), user,
             )
+            try:
+                pins = self.chat_service.message_pin_states(
+                    descriptor.get("conversation_id", ""), user,
+                    (message.get("message_id", "") for message in descriptor.get("messages", [])),
+                )
+            except ServiceError as exc:
+                return self._error_response(
+                    correlation_id=response.get("correlation_id", ""), session_id=response.get("session_id", ""),
+                    actor_user_id=user, message=exc,
+                )
+            for message in descriptor.get("messages", []):
+                if message.get("message_id") in pins:
+                    message["pinned"] = pins[message["message_id"]]
             hidden = self.chat_service.hidden_message_ids(descriptor.get("conversation_id", ""), user)
             if hidden:
                 descriptor["messages"] = [m for m in descriptor.get("messages", []) if m.get("message_id") not in hidden]
@@ -2621,7 +2634,7 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.MESSAGE_PIN:
+        if message_type in (MessageType.MESSAGE_PIN, MessageType.MESSAGE_PIN_SCOPED_REQUEST):
             try:
                 assert isinstance(payload, MessagePinRequestPayload)
                 updated = self.chat_service.set_pin(
@@ -2629,15 +2642,23 @@ class ServerApplication:
                     actor_user_id=session.user_id,
                     message_id=payload.message_id,
                     pinned=payload.pinned,
+                    only_for_me=payload.only_for_me,
                 )
-                self._fanout_to_conversation(
-                    conversation_id=payload.conversation_id,
-                    origin_session_id=session_id,
-                    actor_user_id=session.user_id,
-                    message_type=MessageType.MESSAGE_PIN_UPDATED,
-                    payload=updated,
-                    correlation_id=f"push_pin_{payload.message_id}_{session.user_id}",
-                )
+                if payload.only_for_me:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id=session_id, actor_user_id=session.user_id,
+                        message_type=MessageType.MESSAGE_PIN_UPDATED, payload=updated,
+                        correlation_id=f"push_pin_{payload.message_id}_{session.user_id}",
+                    )
+                else:
+                    self._fanout_to_conversation(
+                        conversation_id=payload.conversation_id,
+                        origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.MESSAGE_PIN_UPDATED,
+                        payload=updated,
+                        correlation_id=f"push_pin_{payload.message_id}_{session.user_id}",
+                    )
                 return make_response(
                     MessageType.MESSAGE_PIN_UPDATED,
                     correlation_id=correlation_id,
@@ -4266,10 +4287,13 @@ class ServerApplication:
                     sticker_library=export["sticker_library"],
                     notification_tones=export.get("notification_tones", []),
                     reaction_notification_settings=export.get("reaction_notification_settings", {}),
+                    private_message_pins=export.get("private_message_pins", []),
                 ),
             ).to_dict()
             if not result["payload"]["notification_tones"]:
                 result["payload"].pop("notification_tones")
+            if not result["payload"]["private_message_pins"]:
+                result["payload"].pop("private_message_pins")
             if not result["payload"]["reaction_notification_settings"]:
                 result["payload"].pop("reaction_notification_settings")
             return result
@@ -5122,6 +5146,14 @@ class ServerApplication:
                 user_payload = replace(payload, media_unread=unread)
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)
+                try:
+                    pins = self.chat_service.message_pin_states(
+                        payload.conversation_id, user_id, (message.message_id for message in payload.messages),
+                    )
+                except ServiceError:
+                    continue
+                user_payload.messages = [replace(message, pinned=pins.get(message.message_id, message.pinned))
+                                         for message in payload.messages]
                 self._apply_conversation_preferences(user_id, user_payload)
             elif isinstance(payload, (PollUpdatedPayload, MessageDeliverPayload)) and payload.poll is not None:
                 try:

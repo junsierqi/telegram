@@ -26,6 +26,7 @@ from typing import Callable, Optional
 
 from ..crypto import verify_password
 from ..notification_activity import ACTIVITY_KEY
+from ..message_pins import erase_private_pin_owner, is_private_pin_peer, pinned_for_viewer
 from ..protocol import AccountInactivityResponsePayload, CallStatePayload, ErrorCode, ServiceError
 from ..state import InMemoryState, TOMBSTONE_USER_ID
 from ..sticker_library import prune_sticker_assets
@@ -249,6 +250,17 @@ class AccountLifecycleService:
                 if user_id in (call.caller_user_id, call.callee_user_id) and user_id not in call.hidden_for_user_ids
                 and call_history_message_visible(self._state, call, user_id, message_index)
             ]
+            private_pins = [
+                {"conversation_id": conversation.conversation_id, "message_id": message["message_id"]}
+                for conversation in self._state.conversations.values()
+                if user_id in conversation.participant_user_ids and is_private_pin_peer(conversation)
+                for message in conversation.messages
+                if not message.get("scheduled")
+                and message.get("message_id") not in getattr(
+                    self._state.history_views.get((user_id, conversation.conversation_id)), "hidden_message_ids", (),
+                )
+                and pinned_for_viewer(conversation, message, user_id)
+            ]
         with self._state.account_settings_lock:
             reaction_settings = deepcopy(self._state.account_settings.get(user_id, {}).get(
                 "reaction_notification_settings", {}))
@@ -295,6 +307,7 @@ class AccountLifecycleService:
             }
         return {
             "exported_at_ms": int(self._clock() * 1000),
+            **({"private_message_pins": private_pins} if private_pins else {}),
             **({"notification_tones": notification_tones} if notification_tones else {}),
             **({"reaction_notification_settings": reaction_settings} if reaction_settings else {}),
             "user_id": user_id,
@@ -459,6 +472,9 @@ class AccountLifecycleService:
                 if isinstance(readers, list) and user_id in readers:
                     msg = {**msg, "media_read_user_ids": [peer for peer in readers if peer != user_id]}
                     changed = True
+                before_pin_cleanup = msg
+                msg = erase_private_pin_owner(conv, msg, user_id)
+                changed = changed or msg is not before_pin_cleanup
                 if msg.get("sender_user_id") != user_id:
                     records = msg.get(ACTIVITY_KEY)
                     if isinstance(records, list):
