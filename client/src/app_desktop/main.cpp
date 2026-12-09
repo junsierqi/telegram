@@ -21072,6 +21072,9 @@ protected:
 
     bool self_profile_bio_link_allowed(desktop_ui::NativeTextLinkKind kind,const QString& token)const {
         if(kind!=desktop_ui::NativeTextLinkKind::Url)return true;
+        if (!desktop_ui::settings_search_link_entry(token).isEmpty()) {
+            return true;
+        }
         if(header_features_owner_.lock()==client_&&header_features_generation_==session_generation_&&header_features_user_==store_.current_user_id()&&header_premium_.value_or(false))return true;
         // Pinned DefaultWhitelistedDomains; custom app-config lists are not mapped.
         static const QStringList domains={"telegram.dog","telegram.me","telegram.org","t.me","telegra.ph","te.legra.ph","graph.org","telesco.pe","fragment.com"};
@@ -21080,6 +21083,9 @@ protected:
     }
 
     void activate_self_profile_link(desktop_ui::NativeTextLinkKind kind,const QString& token,QDialog* page) {
+        if (kind == desktop_ui::NativeTextLinkKind::Url && open_settings_link(token, page)) {
+            return;
+        }
         QString mention;
         if(kind==desktop_ui::NativeTextLinkKind::Mention)mention=token.mid(1);
         const auto encoded=desktop_ui::native_text_link_target(kind,token);const auto url=QUrl::fromUserInput(encoded);
@@ -29250,6 +29256,31 @@ protected:
             "support contact feedback ask", [this](QDialog* page) { show_settings_support_confirmation(page); });
         return entries;
     }
+    bool open_settings_link(const QString& link, QDialog* owner) {
+        const auto id = desktop_ui::settings_search_link_entry(link);
+        if (id.isEmpty() || !owner || !owner->isVisible() || !modal_host_ ||
+            modal_host_->activeDialog() != owner || !client_ || store_.current_user_id().empty() ||
+            client_->user_id() != store_.current_user_id()) {
+            return false;
+        }
+        if (id == "main") {
+            show_settings_hub();
+            return true;
+        }
+        if (id == "search") {
+            show_settings_search_dialog();
+            return true;
+        }
+        const auto entries = settings_search_entries();
+        for (const auto& entry : entries) {
+            if (entry.id == id) {
+                entry.open(owner);
+                return true;
+            }
+        }
+        return false;
+    }
+
     QString settings_search_recent_key() const { return "settings/search_recent/" + account_preference_identity(); }
     void show_settings_search_dialog() {
         auto sheet = native_settings_sheet("Search settings", "settingsSearchModal", 620);
@@ -29257,10 +29288,12 @@ protected:
         const auto provider = client_;
         const auto generation = session_generation_;
         const auto actor = store_.current_user_id(), scope = store_.account_scope();
-        const auto current = [this, page, provider, generation, actor, scope] {
+        const auto session = provider ? provider->session_id() : std::string();
+        const auto current = [this, page, provider, generation, actor, scope, session] {
             return page && page->isVisible() && modal_host_ && modal_host_->activeDialog() == page &&
-                   client_ == provider && session_generation_ == generation && store_.current_user_id() == actor &&
-                   store_.account_scope() == scope;
+                   provider && client_ == provider && session_generation_ == generation &&
+                   store_.current_user_id() == actor && store_.account_scope() == scope &&
+                   provider->user_id() == actor && provider->session_id() == session;
         };
         auto* input = new NativeListSearchInput();
         input->setObjectName("settingsSearchInput");
@@ -29387,21 +29420,35 @@ protected:
                                  return;
                              }
                              const auto id = item->data(Qt::UserRole).toString();
-                             if (!QSettings().value(key).toStringList().contains(id)) {
+                             const auto link = desktop_ui::settings_search_link(id);
+                             const auto in_recent = QSettings().value(key).toStringList().contains(id);
+                             if (link.isEmpty() && !in_recent) {
                                  return;
                              }
                              QMenu menu(this);
                              menu.setObjectName("settingsSearchRecentMenu");
-                             configure_telegram_menu(&menu);
-                             menu.addAction("Remove from Recent", [current, key, id, rebuild] {
-                                 if (!current()) {
-                                     return;
-                                 }
-                                 auto recent = QSettings().value(key).toStringList();
-                                 recent.removeAll(id);
-                                 QSettings().setValue(key, recent);
-                                 rebuild();
-                             });
+                             configure_native_icon_menu(&menu);
+                             if (!link.isEmpty()) {
+                                 add_native_icon_menu_action(&menu, "Copy Link", "link",
+                                     [this, page, current, link] {
+                                         if (current()) {
+                                             QApplication::clipboard()->setText(link);
+                                             show_native_toast("Link copied to clipboard.", page);
+                                         }
+                                     });
+                             }
+                             if (in_recent) {
+                                 add_native_icon_menu_action(&menu, "Remove from Recent", "delete",
+                                     [current, key, id, rebuild] {
+                                         if (!current()) {
+                                             return;
+                                         }
+                                         auto recent = QSettings().value(key).toStringList();
+                                         recent.removeAll(id);
+                                         QSettings().setValue(key, recent);
+                                         rebuild();
+                                     });
+                             }
                              menu.exec(list->viewport()->mapToGlobal(point));
                          });
         rebuild();
@@ -41719,6 +41766,97 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto result=[&](const QString& id)->QListWidgetItem* { for(int i=0;i<list()->count();++i) if(list()->item(i)->data(Qt::UserRole).toString()==id) return list()->item(i); return nullptr; };
         show_settings_hub(); auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal")); require(hub,"Settings root missing"); auto* gift=hub->findChild<NativeSettingsRow*>("settingsHubGiftRow"); require(gift && gift->label()=="Premium Gifting" && !gift->icon().isNull(),"Source-capable gift row/caption/icon missing");
         hub->findChild<QToolButton*>("settingsSearch")->click(); require(search() && !hub->findChild<QLineEdit*>("settingsHubSearch"),"Settings retained root-only filter flow");
+        const auto exercise_link_menu = [&](const QString& id, const QString& action_text,
+                                            const QStringList& expected, bool stale) {
+            auto* item = result(id);
+            require(item, "Settings link menu target missing");
+            list()->scrollToItem(item);
+            settle();
+            const auto point = list()->visualItemRect(item).center();
+            bool opened = false, triggered = false;
+            QStringList actions;
+            QTimer::singleShot(0, this, [&] {
+                auto* menu = qobject_cast<QMenu*>(first_top_level("settingsSearchRecentMenu"));
+                if (!menu) {
+                    return;
+                }
+                opened = true;
+                for (auto* action : menu->actions()) {
+                    actions.push_back(action->text());
+                }
+                if (!args_.smoke_save_dir.empty() && !stale) {
+                    const auto file = expected.size() == 1 ? "settings-search-link-result.png" :
+                                                            "settings-search-link-recent.png";
+                    menu->grab().save(QDir(qstr(args_.smoke_save_dir)).filePath(file));
+                }
+                if (stale) {
+                    ++session_generation_;
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->text() == action_text) {
+                        triggered = true;
+                        action->trigger();
+                        break;
+                    }
+                }
+                menu->close();
+            });
+            QMetaObject::invokeMethod(list(), "customContextMenuRequested", Qt::DirectConnection,
+                                      Q_ARG(QPoint, point));
+            if (stale) {
+                --session_generation_;
+            }
+            require(opened && triggered && actions == expected, "Source settings link menu order/actions wrong");
+        };
+        query("language");
+        const auto before_copy_recent = QSettings().value(key);
+        QApplication::clipboard()->setText("settings-link-marker");
+        exercise_link_menu("language", "Copy Link", {"Copy Link"}, false);
+        require(QApplication::clipboard()->text() == "tg://settings/language" &&
+                    QSettings().value(key) == before_copy_recent && search() && input()->text() == "language",
+                "Nonrecent settings link copy navigated or wrote recents");
+        QSettings().setValue(key, QStringList{"language"});
+        query("");
+        exercise_link_menu("language", "Copy Link", {"Copy Link", "Remove from Recent"}, false);
+        require(QApplication::clipboard()->text() == "tg://settings/language" &&
+                    QSettings().value(key).toStringList() == QStringList{"language"},
+                "Recent settings link copy removed its entry");
+        exercise_link_menu("language", "Remove from Recent", {"Copy Link", "Remove from Recent"}, false);
+        require(QSettings().value(key).toStringList().isEmpty() &&
+                    QApplication::clipboard()->text() == "tg://settings/language",
+                "Recent removal changed clipboard or left its entry");
+        query("language");
+        QApplication::clipboard()->setText("stale-settings-link-marker");
+        exercise_link_menu("language", "Copy Link", {"Copy Link"}, true);
+        require(QApplication::clipboard()->text() == "stale-settings-link-marker" &&
+                    QSettings().value(key).toStringList().isEmpty(),
+                "Old generation settings menu wrote clipboard or recents");
+        require(self_profile_bio_link_allowed(desktop_ui::NativeTextLinkKind::Url, "tg://settings/privacy"),
+                "Supported local settings link was hidden by the external-domain policy");
+        auto* route_owner = search();
+        const auto before_route_recent = QSettings().value(key);
+        const auto selected_before_route = store_.selected_conversation_id();
+        require(!open_settings_link("tg://settings/privacy?highlight=delete", route_owner) &&
+                    modal_host_->activeDialog() == route_owner,
+                "Unrecognized settings URI navigated");
+        activate_self_profile_link(desktop_ui::NativeTextLinkKind::Url, "tg://settings/privacy", route_owner);
+        settle();
+        auto* linked_privacy = qobject_cast<QDialog*>(first_top_level("privacySettingsModal"));
+        require(linked_privacy && modal_host_->activeDialog() == linked_privacy &&
+                    QSettings().value(key) == before_route_recent &&
+                    store_.selected_conversation_id() == selected_before_route,
+                "Actual settings link dispatcher missed its section or changed chat/recents");
+        require(!open_settings_link("tg://settings/language", route_owner) &&
+                    modal_host_->activeDialog() == linked_privacy,
+                "Hidden settings link owner could navigate");
+        linked_privacy->findChild<QToolButton*>("nativeSettingsBack")->click();
+        settle();
+        require(search() == route_owner && input()->text() == "language", "Settings link Back lost search/query");
+        QSettings().remove(key);
+        query("");
+        std::cout << "[ok] actual supported Settings result/recent Copy Link icon menus/order/clipboard/no navigation, "
+                     "remove-only state, stale generation, internal profile dispatcher/Back/hidden owner; "
+                     "canonical section map only, SID fence source-reviewed, OS and ordinary bubble URLs pending\n";
         query("rivacy");
         require(list()->count() == 0, "Settings search matched an interior substring");
         query("privacy bogus");

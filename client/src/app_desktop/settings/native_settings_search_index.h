@@ -19,6 +19,10 @@ struct NativeSettingsSearchResults {
     std::vector<std::size_t> entry_indices;
 };
 
+// Canonical, nonmutating section destinations supported by the desktop router.
+QString settings_search_link(const QString& entry_id);
+QString settings_search_link_entry(const QString& link);
+
 class NativeSettingsSearchIndex {
 public:
     explicit NativeSettingsSearchIndex(const std::vector<NativeSettingsSearchEntry>& entries);

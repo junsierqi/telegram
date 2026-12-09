@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 using telegram_like::client::app_desktop::NativeSettingsSearchIndex;
 
@@ -50,6 +51,38 @@ int main(int argc, char** argv) {
         require(!NativeSettingsSearchIndex({}).search("phone").empty_query &&
                     NativeSettingsSearchIndex({}).search("phone").entry_indices.empty(),
                 "Empty registry returned a false recent query");
+        using telegram_like::client::app_desktop::settings_search_link;
+        using telegram_like::client::app_desktop::settings_search_link_entry;
+        const std::vector<std::pair<QString, QString>> links = {
+            {"main", "tg://settings"}, {"search", "tg://settings/search"},
+            {"account", "tg://settings/my-profile"}, {"notifications", "tg://settings/notifications"},
+            {"privacy", "tg://settings/privacy"}, {"devices", "tg://settings/devices"},
+            {"folders", "tg://settings/folders"}, {"chat", "tg://settings/appearance"},
+            {"power", "tg://settings/power-saving"}, {"language", "tg://settings/language"},
+            {"premium", "tg://settings/premium"}, {"stars", "tg://settings/stars"},
+            {"business", "tg://settings/business"}, {"advanced", "tg://settings/advanced"},
+            {"storage", "tg://settings/data/storage"}, {"connection/proxy", "tg://settings/data/proxy"},
+            {"chat/shortcuts", "tg://settings/appearance/shortcuts"},
+        };
+        for (const auto& [id, link] : links) {
+            require(settings_search_link(id) == link && settings_search_link_entry(link) == id,
+                    "Source canonical settings destination did not round trip");
+        }
+        for (const auto& id : {QString(), QString("privacy/phone"), QString("account/email"),
+                              QString("storage/clear"), QString("main/send-gift"), QString("../privacy")}) {
+            require(settings_search_link(id).isEmpty(), "Unimplemented control emitted a guessed link");
+        }
+        for (const auto& link : {QString(), QString("tg://settings/"), QString("https://settings/privacy"),
+                                QString("tg://settings/privacy?"), QString("tg://settings/privacy#"),
+                                QString("tg://settings:443/privacy"), QString("tg://user@settings/privacy"),
+                                QString("tg://settings.evil/privacy"), QString("tg://settings/pr%69vacy"),
+                                QString("tg://settings/privacy/../devices"), QString("tg://settings//privacy"),
+                                QString("tg://settings/privacy%2Fblocked"), QString("tg://settings/unknown"),
+                                QString("tg://settings/data/storage/clear-cache"),
+                                QString("tg://settings/privacy\n"), QString(10000, 'x')}) {
+            require(settings_search_link_entry(link).isEmpty(), "Untrusted settings URL reached navigation");
+        }
+        std::cout << "[ok] settings canonical section links and unknown/control/URI boundary rejection\n";
         std::cout
             << "[ok] settings prefix, candidate pools, partial/repeated words, rank/depth/title, Unicode and recents\n";
     } catch (const std::exception& error) {

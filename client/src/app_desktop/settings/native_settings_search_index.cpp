@@ -2,10 +2,64 @@
 
 #include "text/search_words.h"
 #include <algorithm>
+#include <array>
 #include <set>
 #include <utility>
 
 namespace telegram_like::client::app_desktop {
+namespace {
+
+// Fixed744 core/deep_links/deep_links_settings.cpp. Do not guess paths for
+// controls that do not yet have a corresponding desktop destination.
+constexpr std::array<std::pair<const char*, const char*>, 17> section_links = {{
+    {"main", ""},
+    {"search", "search"},
+    {"account", "my-profile"},
+    {"notifications", "notifications"},
+    {"privacy", "privacy"},
+    {"devices", "devices"},
+    {"folders", "folders"},
+    {"chat", "appearance"},
+    {"power", "power-saving"},
+    {"language", "language"},
+    {"premium", "premium"},
+    {"stars", "stars"},
+    {"business", "business"},
+    {"advanced", "advanced"},
+    {"storage", "data/storage"},
+    {"connection/proxy", "data/proxy"},
+    {"chat/shortcuts", "appearance/shortcuts"},
+}};
+
+QString section_link(const char* path) {
+    const auto suffix = QString::fromLatin1(path);
+    return suffix.isEmpty() ? QStringLiteral("tg://settings") : QStringLiteral("tg://settings/") + suffix;
+}
+
+} // namespace
+
+QString settings_search_link(const QString& entry_id) {
+    for (const auto& [id, path] : section_links) {
+        if (entry_id == QLatin1String(id)) {
+            return section_link(path);
+        }
+    }
+    return {};
+}
+
+QString settings_search_link_entry(const QString& link) {
+    // Accept only the literal canonical links we emit. This also excludes
+    // credentials, ports, extra query/fragment data and encoded path aliases.
+    if (link.size() > 128 || !link.startsWith(QLatin1String("tg://settings"))) {
+        return {};
+    }
+    for (const auto& [id, path] : section_links) {
+        if (link == section_link(path)) {
+            return QString::fromLatin1(id);
+        }
+    }
+    return {};
+}
 
 NativeSettingsSearchIndex::NativeSettingsSearchIndex(const std::vector<NativeSettingsSearchEntry>& entries) {
     entries_.reserve(entries.size());
