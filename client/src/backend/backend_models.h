@@ -243,6 +243,8 @@ struct MessageReactionResult {
     std::string error_message;
 };
 
+enum class MessagePinScope { Everyone, OnlyMe };
+
 struct MessagePinResult {
     bool ok {false};
     std::string conversation_id;

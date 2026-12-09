@@ -114,6 +114,9 @@ if(NOT CMAKE_CROSSCOMPILING)
     target_link_libraries(message_forward_test PRIVATE client_core)
 endif()
 
+add_executable(message_pin_scope_test "${core_sources}/transport/message_pin_scope_test.cpp")
+target_link_libraries(message_pin_scope_test PRIVATE client_core)
+
 add_executable(session_call_settings_test "${core_sources}/transport/session_call_settings_test.cpp")
 target_link_libraries(session_call_settings_test PRIVATE client_core)
 

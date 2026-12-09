@@ -195,6 +195,9 @@ public:
     [[nodiscard]] MessagePinResult set_message_pin(const std::string& conversation_id,
                                                    const std::string& message_id,
                                                    bool pinned);
+    [[nodiscard]] MessagePinResult set_message_pin_scoped(
+        const std::string& conversation_id, const std::string& message_id,
+        bool pinned, backend::MessagePinScope scope) override;
     [[nodiscard]] MessageResult send_attachment(const std::string& conversation_id,
                                                 const std::string& caption,
                                                 const std::string& filename,

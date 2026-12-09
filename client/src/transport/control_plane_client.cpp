@@ -1418,6 +1418,64 @@ MessagePinResult ControlPlaneClient::set_message_pin(const std::string& conversa
     return result;
 }
 
+MessagePinResult ControlPlaneClient::set_message_pin_scoped(
+    const std::string& conversation_id, const std::string& message_id,
+    bool pinned, backend::MessagePinScope scope) {
+    MessagePinResult result;
+    if (conversation_id.empty() || message_id.empty()
+            || (scope != backend::MessagePinScope::Everyone && scope != backend::MessagePinScope::OnlyMe)) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const auto expected_actor = user_id();
+    const auto expected_session = session_id();
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_id\":" + quote(message_id)
+        + ",\"pinned\":" + (pinned ? "true" : "false")
+        + ",\"only_for_me\":" + (scope == backend::MessagePinScope::OnlyMe ? "true}" : "false}");
+    const auto response = send_and_wait("message_pin_scoped_request", payload);
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || expected_actor.empty() || expected_session.empty()
+            || user_id() != expected_actor || session_id() != expected_session
+            || string_or_empty(*root.as_object(), "actor_user_id") != expected_actor
+            || string_or_empty(*root.as_object(), "session_id") != expected_session) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    const auto* body = find_member(envelope, "payload");
+    const auto* fields = body ? body->as_object() : nullptr;
+    if (fields && string_or_empty(envelope, "type") == "error") {
+        result.error_code = string_or_empty(*fields, "code");
+        result.error_message = string_or_empty(*fields, "message");
+        if (result.error_code.empty()) {
+            result.error_code = "bad_response";
+        }
+        return result;
+    }
+    const auto* value = fields ? find_member(*fields, "pinned") : nullptr;
+    const auto* confirmed = value ? std::get_if<bool>(&value->storage) : nullptr;
+    if (string_or_empty(envelope, "type") != "message_pin_updated" || !confirmed
+            || *confirmed != pinned
+            || string_or_empty(*fields, "conversation_id") != conversation_id
+            || string_or_empty(*fields, "message_id") != message_id
+            || string_or_empty(*fields, "actor_user_id") != expected_actor) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    result.conversation_id = conversation_id;
+    result.message_id = message_id;
+    result.actor_user_id = expected_actor;
+    result.pinned = *confirmed;
+    result.ok = true;
+    return result;
+}
+
 MessageResult ControlPlaneClient::send_attachment(const std::string& conversation_id,
                                                   const std::string& caption,
                                                   const std::string& filename,

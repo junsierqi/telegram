@@ -201,6 +201,12 @@ public:
 
     virtual MessageReactionResult toggle_reaction(const std::string& conversation_id, const std::string& message_id, const std::string& emoji) = 0;
     virtual MessagePinResult set_message_pin(const std::string& conversation_id, const std::string& message_id, bool pinned) = 0;
+    virtual MessagePinResult set_message_pin_scoped(
+        const std::string&, const std::string&, bool, MessagePinScope) {
+        MessagePinResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual MessageResult send_attachment(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content) = 0;
     virtual MessageResult send_attachment_chunked(const std::string& conversation_id, const std::string& caption, const std::string& filename, const std::string& mime_type, const std::string& content, ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024) = 0;
     virtual MessageResult send_configured_attachment(const std::string& conversation_id, const std::string& caption,
