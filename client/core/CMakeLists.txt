@@ -117,6 +117,9 @@ endif()
 add_executable(notification_actor_policy_test "${core_sources}/transport/notification_actor_policy_test.cpp")
 target_link_libraries(notification_actor_policy_test PRIVATE client_core)
 
+add_executable(pin_action_store_test "${core_sources}/chat/pin_action_store_test.cpp")
+target_link_libraries(pin_action_store_test PRIVATE client_core)
+
 add_executable(group_pin_notify_test "${core_sources}/transport/group_pin_notify_test.cpp")
 target_link_libraries(group_pin_notify_test PRIVATE client_core)
 

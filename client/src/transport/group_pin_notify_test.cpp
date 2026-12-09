@@ -1,5 +1,10 @@
 #include "transport/control_plane_client.h"
 #include "transport/pin_action_codec.h"
+#include "chat/chat_store.h"
+
+#include <memory>
+#include <mutex>
+#include <sstream>
 
 #include <iostream>
 #include <stdexcept>
@@ -48,9 +53,49 @@ void units() {
     std::cout << "[ok] optional group notify and strict portable action codec\n";
 }
 
+void verify_store(const backend::SyncResult& source, int path = 0) {
+    telegram_like::client::chat::ChatStore store;
+    store.set_account_scope("actual-group-store");
+    store.set_current_user("u_alice");
+    if (path == 1) {
+        store.apply_history_page(source);
+    } else if (path == 2) {
+        store.apply_incremental_sync(source);
+    } else {
+        store.apply_sync(source);
+    }
+    std::stringstream encoded;
+    require(store.save_to_stream(encoded), "Actual SDK Store cache failed");
+    telegram_like::client::chat::ChatStore restored;
+    restored.set_account_scope("actual-group-store");
+    restored.set_current_user("u_alice");
+    require(restored.load_from_stream(encoded), "Actual SDK Store cache reload failed");
+    for (const auto& peer : source.conversations) {
+        for (const auto& message : peer.messages) {
+            bool found = false;
+            for (const auto& current : restored.conversation_view()) {
+                if (current.conversation_id != peer.conversation_id) {
+                    continue;
+                }
+                for (const auto& item : current.messages) {
+                    found = found || (item.message_id == message.message_id && item.pin_action == message.pin_action
+                        && item.silent == message.silent && item.reply_to_message_id == message.reply_to_message_id);
+                }
+            }
+            require(found, "Actual SDK full/page/delta Store/cache lost typed service data");
+        }
+    }
+}
+
+struct Pushes {
+    std::mutex mutex;
+    std::vector<std::pair<std::string, std::string>> events;
+};
+
 backend::SyncedConversation conversation(transport::ControlPlaneClient& api, const std::string& id) {
     const auto result = api.conversation_sync();
     require(result.ok, "Actual group SDK sync failed");
+    verify_store(result);
     for (const auto& peer : result.conversations) {
         if (peer.conversation_id == id) {
             return peer;
@@ -82,6 +127,14 @@ void service(int argc, char** argv) {
     require(alice.login("alice", "alice_pw", "group-pin-sdk").ok
             && bob.login("bob", "bob_pw", "group-pin-peer").ok
             && mirror.login("alice", "alice_pw", "group-pin-sdk").ok, "Owned group SDK login failed");
+    auto pushes = std::make_shared<Pushes>();
+    auto subscription = bob.subscribe_push([pushes](const std::string& type, const std::string& envelope) {
+        if (type == "message_deliver") {
+            std::lock_guard lock(pushes->mutex);
+            pushes->events.emplace_back(type, envelope);
+        }
+    });
+    require(static_cast<bool>(subscription), "Actual group push subscription missing");
     const auto created = alice.create_conversation({"u_bob"}, "Actual group notify SDK");
     require(created.ok && created.conversation.peer_kind == "group", "Actual SDK group create failed");
     const auto id = created.conversation.conversation_id;
@@ -128,6 +181,7 @@ void service(int argc, char** argv) {
             && page.conversations.front().messages.front().pin_action
             && page.conversations.front().messages.front().pin_action->notify_members,
             "Typed pin action history page failed");
+    verify_store(page, 1);
     const std::vector<backend::SyncCursor> cursors{{id, action.message_id, quiet.version, 0}};
     auto delta = alice.conversation_sync_since(cursors);
     if (mode.starts_with("delta-")) {
@@ -135,6 +189,7 @@ void service(int argc, char** argv) {
         delta = alice.conversation_sync_since(cursors);
     }
     require(delta.ok, "Typed pin action delta failed");
+    verify_store(delta, 2);
     bool found = false;
     for (const auto& peer : delta.conversations) {
         if (peer.conversation_id != id) {
@@ -149,7 +204,31 @@ void service(int argc, char** argv) {
     require(provider.set_message_pin(id, sent.message_id, false).ok
             && provider.set_message_pin_notify(id, sent.message_id, false).ok && alice.profile_get().ok,
             "Final quiet action or authenticated stream damaged");
-    require(action_count(conversation(bob, id)) == 3, "Final durable action count mismatch");
+    const auto final = conversation(bob, id);
+    require(action_count(final) == 3, "Final durable action count mismatch");
+    auto empty = final;
+    empty.messages.clear();
+    backend::SyncResult seed;
+    seed.ok = true;
+    seed.conversations.push_back(empty);
+    telegram_like::client::chat::ChatStore pushed;
+    pushed.set_current_user("u_bob");
+    pushed.apply_sync(seed);
+    {
+        std::lock_guard lock(pushes->mutex);
+        for (const auto& event : pushes->events) {
+            pushed.apply_push(event.first, event.second);
+        }
+    }
+    std::size_t delivered = 0;
+    for (const auto& peer : pushed.conversation_view()) {
+        if (peer.conversation_id == id) {
+            for (const auto& message : peer.messages) {
+                delivered += message.pin_action.has_value();
+            }
+        }
+    }
+    require(delivered == 3, "Actual peer push Store lost typed service actions");
     std::cout << "[ok] actual Qt-free group notify/silent/action/full/page/delta/mirror/retry: " << mode << '\n';
 }
 } // namespace

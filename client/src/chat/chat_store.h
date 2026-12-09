@@ -56,6 +56,7 @@ struct Message {
     }
     int schedule_repeat_period{0};
     std::optional<bool> media_unread;
+    std::optional<backend::PinMessageAction> pin_action;
 };
 
 // A copy of one original text intent; retries never read the current composer.

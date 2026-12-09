@@ -12,6 +12,7 @@
 #include "transport/document_media_codec.h"
 #include "transport/message_media_read.h"
 #include "transport/schedule_codec.h"
+#include "transport/pin_action_codec.h"
 
 #include <algorithm>
 #include <cctype>
@@ -361,6 +362,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
+    message.pin_action = source.pin_action;
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
     message.story_reply_to_id = source.story_reply_to_id;
@@ -396,6 +398,7 @@ Message message_from_result(const std::string& conversation_id,
     message.document_media = media::normalized_document_media(source.document_media);
     message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
+    message.pin_action = source.pin_action;
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
     message.reply_to_message_id = source.reply_to_message_id;
@@ -858,7 +861,7 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         account_data().current_user_id.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
         (message->delivery_state != "pending" && message->delivery_state != "failed") ||
         !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
-        message->contact_card || message->poll || message->checklist || message->call_action ||
+        message->contact_card || message->poll || message->checklist || message->call_action || message->pin_action ||
         !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
         !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms,
                                               message->schedule_repeat_period})) {
@@ -1094,6 +1097,31 @@ bool ChatStore::apply_unread_state(const backend::ConversationUnreadState& state
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    if (type == "message_deliver") {
+        JsonValue root;
+        if (!JsonParser(envelope_json).parse(root) || !root.is_object()) {
+            return;
+        }
+        const auto* value = find_member(*root.as_object(), "payload");
+        const auto* fields = value ? value->as_object() : nullptr;
+        if (!fields || !transport::valid_pin_action_metadata(*value)
+                || !transport::valid_pin_action_message(*fields)) {
+            return;
+        }
+        if (transport::has_pin_action(*fields)) {
+            const auto id = string_or_empty(*fields, "conversation_id");
+            const auto& peers = account_data().conversations;
+            const auto peer = std::find_if(peers.begin(), peers.end(), [&](const auto& item) {
+                return item.conversation_id == id;
+            });
+            // Unknown peers wait for authoritative sync; a service push cannot
+            // invent group identity or publish an unread update by itself.
+            if (peer == peers.end() || (peer->peer_kind != "group"
+                    && peer->peer_kind != "supergroup" && peer->peer_kind != "megagroup")) {
+                return;
+            }
+        }
+    }
     if (type == "conversation_preferences_changed") {
         JsonValue root;
         if (!JsonParser(envelope_json).parse(root) || !root.is_object()
@@ -1260,6 +1288,7 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.document_media = transport::read_document_media(*fields);
         message.media_unread = transport::read_media_unread(*fields);
         message.call_action = transport::read_call_message(*fields);
+        message.pin_action = transport::read_pin_action(*fields);
         message.size_bytes = static_cast<long long>(extract_size(*fields, "size_bytes"));
         message.silent = extract_bool(*fields, "silent");
         message.reply_to_message_id = string_or_empty(*fields, "reply_to_message_id");
@@ -1698,6 +1727,11 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             write_string(out, message.filename);
             out << ",\"mime_type\":";
             write_string(out, message.mime_type);
+            if (message.pin_action && !message.deleted) {
+                out << ",\"pin_action\":{\"message_id\":";
+                write_string(out, message.pin_action->message_id);
+                out << ",\"notify_members\":" << (message.pin_action->notify_members ? "true" : "false") << '}';
+            }
             if (message.call_action && !message.deleted) {
                 const auto encoded = transport::call_message_json(*message.call_action);
                 if (!encoded.empty()) {
@@ -1806,6 +1840,12 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     if (!transport::valid_schedule_repeat_metadata(root)) {
         if (error) {
             *error = "invalid_schedule_repeat_period";
+        }
+        return false;
+    }
+    if (!transport::valid_pin_action_metadata(root)) {
+        if (error) {
+            *error = "invalid_pin_action";
         }
         return false;
     }
@@ -1930,6 +1970,15 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         continue;
                     }
                     const auto& msg_object = *msg_value.as_object();
+                    if (!transport::valid_pin_action_message(msg_object)
+                            || (transport::has_pin_action(msg_object)
+                                && (conversation.peer_kind != "group" && conversation.peer_kind != "supergroup"
+                                    && conversation.peer_kind != "megagroup"))) {
+                        if (error) {
+                            *error = "invalid_pin_action";
+                        }
+                        return false;
+                    }
                     Message message;
                     message.message_id = string_or_empty(msg_object, "message_id");
                     if (message.message_id.empty()) {
@@ -1952,6 +2001,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.document_media = transport::read_document_media(msg_object);
                     message.media_unread = transport::read_media_unread(msg_object);
                     message.call_action = transport::read_call_message(msg_object);
+                    message.pin_action = transport::read_pin_action(msg_object);
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
                     message.preview_text = string_or_empty(msg_object, "preview_text");
                     message.reply_to_message_id = string_or_empty(msg_object, "reply_to_message_id");
@@ -1983,7 +2033,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                               message.message_id.rfind("local_", 0) != 0 ||
                               (message.delivery_state != "pending" && message.delivery_state != "failed") ||
                               !message.attachment_id.empty() || !message.filename.empty() || message.document_media ||
-                              message.contact_card || message.poll || message.checklist || message.call_action ||
+                              message.contact_card || message.poll || message.checklist || message.call_action || message.pin_action ||
                               !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
                               !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
                                                                     message.scheduled_at_ms,
@@ -2061,6 +2111,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
         message.text.clear();
         message.story_reply_to_id.clear();
         message.call_action.reset();
+        message.pin_action.reset();
         message.contact_card.reset();
         message.formatting = {};
         message.poll.reset();
