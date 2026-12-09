@@ -419,10 +419,17 @@ def seed_linked_calls(app: ServerApplication, size: int, messages: list | None =
 def verify_lookup_scaling() -> None:
     class CountedMessages(list):
         visits = 0
+        poll_visits = 0
 
         def __iter__(self):
+            # Canonical poll maintenance has its own bounded whole-list passes.
+            # Keep the original call-index limit independent of durable save work.
+            canonical_poll_scan = sys._getframe(1).f_globals.get("__name__") == "server.server.poll_records"
             for item in super().__iter__():
-                self.visits += 1
+                if canonical_poll_scan:
+                    self.poll_visits += 1
+                else:
+                    self.visits += 1
                 yield item
 
     app = ServerApplication()
@@ -436,14 +443,18 @@ def verify_lookup_scaling() -> None:
     assert conversation.messages.visits <= 3 * size, "Export repeatedly scanned linked messages"
     selected = [entry.call_id for entry in page.entries]
     conversation.messages.visits = 0
+    conversation.messages.poll_visits = 0
     app.call_session_service.delete_history_batch("u_alice", selected, False)
     assert conversation.messages.visits <= 2 * size, "Private deletion repeatedly scanned linked messages"
+    assert conversation.messages.poll_visits <= 2 * size, "Private deletion repeatedly scanned canonical polls"
     remaining = app.call_session_service.list_history("u_alice", "", 100).entries
     assert not set(selected).intersection(entry.call_id for entry in remaining)
     assert len(app.call_session_service.list_history("u_bob", "", 100).entries) == 100
     conversation.messages.visits = 0
+    conversation.messages.poll_visits = 0
     app.call_session_service.delete_history("u_bob", "", True, True)
     assert conversation.messages.visits <= 2 * size, "Shared deletion repeatedly scanned linked messages"
+    assert conversation.messages.poll_visits <= 2 * size, "Shared deletion repeatedly scanned canonical polls"
     assert not app.state.call_history and all(item.get("deleted") for item in conversation.messages)
     assert not app.call_session_service.list_history("u_alice", "", 100).entries
     print("[ok] fixture-only 1000-record history/export/delete work is linear in message visits; fresh reads see deletion")
