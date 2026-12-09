@@ -198,6 +198,8 @@ public:
     [[nodiscard]] MessagePinResult set_message_pin_scoped(
         const std::string& conversation_id, const std::string& message_id,
         bool pinned, backend::MessagePinScope scope) override;
+    [[nodiscard]] MessagePinResult set_message_pin_notify(
+        const std::string& conversation_id, const std::string& message_id, bool notify_members) override;
     [[nodiscard]] MessageResult send_attachment(const std::string& conversation_id,
                                                 const std::string& caption,
                                                 const std::string& filename,
@@ -585,6 +587,9 @@ public:
     [[nodiscard]] const std::string& user_id() const noexcept { return user_id_; }
 
 private:
+    [[nodiscard]] MessagePinResult request_pin_update(
+        const std::string& operation, const std::string& payload,
+        const std::string& conversation_id, const std::string& message_id, bool pinned);
     [[nodiscard]] MessageSearchResult search_messages_impl(const std::string& query,
                                                           const std::string& conversation_id, int limit, int offset,
                                                           bool archived_only);

@@ -6,6 +6,7 @@
 #include "transport/checklist_codec.h"
 #include "transport/contact_card_codec.h"
 #include "transport/call_message_codec.h"
+#include "transport/pin_action_codec.h"
 #include "transport/text_formatting_codec.h"
 #include "transport/document_media_codec.h"
 #include "transport/message_media_read.h"
@@ -203,6 +204,11 @@ std::string text_preview(std::string_view content, std::size_t limit = 80) {
 }
 
 void fill_message_result(MessageResult& result, const JsonObject& payload) {
+    if (!valid_pin_action_message(payload)) {
+        result = {};
+        result.error_code = "bad_response";
+        return;
+    }
     result.contact_card = read_contact_card(payload);
     result.formatting = read_text_formatting(payload);
     result.checklist = read_checklist(payload);
@@ -218,6 +224,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.document_media = read_document_media(payload);
     result.media_unread = read_media_unread(payload);
     result.call_action = read_call_message(payload);
+    result.pin_action = read_pin_action(payload);
     result.size_bytes = extract_number(payload, "size_bytes");
     result.reply_to_message_id = extract_string(payload, "reply_to_message_id");
     result.story_reply_to_id = extract_string(payload, "story_reply_to_id");
@@ -292,7 +299,8 @@ std::string extract_type(const std::string& line) {
 std::optional<JsonObject> parse_payload(const std::string& line) {
     JsonParser parser(line);
     JsonValue root;
-    if (!parser.parse(root) || !root.is_object() || !valid_schedule_repeat_metadata(root)) {
+    if (!parser.parse(root) || !root.is_object() || !valid_schedule_repeat_metadata(root)
+            || !valid_pin_action_metadata(root)) {
         return std::nullopt;
     }
     const auto* payload = find_member(*root.as_object(), "payload");
@@ -362,6 +370,10 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
         for (const auto& m_val : *messages->as_array()) {
             if (!m_val.is_object()) continue;
             const auto* m_obj = m_val.as_object();
+            if (!valid_pin_action_message(*m_obj) || (has_pin_action(*m_obj)
+                    && c.peer_kind != "group" && c.peer_kind != "supergroup" && c.peer_kind != "megagroup")) {
+                return std::nullopt;
+            }
             SyncedMessage m;
             m.message_id = extract_string(*m_obj, "message_id");
             m.sender_user_id = extract_string(*m_obj, "sender_user_id");
@@ -375,6 +387,7 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             m.document_media = read_document_media(*m_obj);
             m.media_unread = read_media_unread(*m_obj);
             m.call_action = m.deleted ? std::nullopt : read_call_message(*m_obj);
+            m.pin_action = read_pin_action(*m_obj);
             m.size_bytes = extract_number(*m_obj, "size_bytes");
             m.reply_to_message_id = extract_string(*m_obj, "reply_to_message_id");
             m.story_reply_to_id = extract_string(*m_obj, "story_reply_to_id");
@@ -410,6 +423,10 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
         for (const auto& change_val : *changes->as_array()) {
             if (!change_val.is_object()) continue;
             const auto* change_obj = change_val.as_object();
+            if (!valid_pin_action_message(*change_obj) || (has_pin_action(*change_obj)
+                    && c.peer_kind != "group" && c.peer_kind != "supergroup" && c.peer_kind != "megagroup")) {
+                return std::nullopt;
+            }
             SyncedChange change;
             change.version = static_cast<int>(extract_number(*change_obj, "version"));
             change.kind = extract_string(*change_obj, "kind");
@@ -420,6 +437,7 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             change.last_read_message_id = extract_string(*change_obj, "last_read_message_id");
             change.attachment_id = extract_string(*change_obj, "attachment_id");
             change.media_unread = read_media_unread(*change_obj);
+            change.pin_action = read_pin_action(*change_obj);
             change.reply_to_message_id = extract_string(*change_obj, "reply_to_message_id");
             change.forwarded_from_conversation_id = extract_string(*change_obj, "forwarded_from_conversation_id");
             change.forwarded_from_message_id = extract_string(*change_obj, "forwarded_from_message_id");
@@ -1421,19 +1439,37 @@ MessagePinResult ControlPlaneClient::set_message_pin(const std::string& conversa
 MessagePinResult ControlPlaneClient::set_message_pin_scoped(
     const std::string& conversation_id, const std::string& message_id,
     bool pinned, backend::MessagePinScope scope) {
+    if (scope != backend::MessagePinScope::Everyone && scope != backend::MessagePinScope::OnlyMe) {
+        MessagePinResult result;
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_id\":" + quote(message_id)
+        + ",\"pinned\":" + (pinned ? "true" : "false")
+        + ",\"only_for_me\":" + (scope == backend::MessagePinScope::OnlyMe ? "true}" : "false}");
+    return request_pin_update("message_pin_scoped_request", payload, conversation_id, message_id, pinned);
+}
+
+MessagePinResult ControlPlaneClient::set_message_pin_notify(
+    const std::string& conversation_id, const std::string& message_id, bool notify_members) {
+    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_id\":" + quote(message_id)
+        + ",\"notify_members\":" + (notify_members ? "true}" : "false}");
+    return request_pin_update("message_pin_notify_request", payload, conversation_id, message_id, true);
+}
+
+MessagePinResult ControlPlaneClient::request_pin_update(
+    const std::string& operation, const std::string& payload,
+    const std::string& conversation_id, const std::string& message_id, bool pinned) {
     MessagePinResult result;
-    if (conversation_id.empty() || message_id.empty()
-            || (scope != backend::MessagePinScope::Everyone && scope != backend::MessagePinScope::OnlyMe)) {
+    if (conversation_id.empty() || message_id.empty()) {
         result.error_code = "invalid_input_payload";
         return result;
     }
     const auto expected_actor = user_id();
     const auto expected_session = session_id();
-    const std::string payload = "{\"conversation_id\":" + quote(conversation_id)
-        + ",\"message_id\":" + quote(message_id)
-        + ",\"pinned\":" + (pinned ? "true" : "false")
-        + ",\"only_for_me\":" + (scope == backend::MessagePinScope::OnlyMe ? "true}" : "false}");
-    const auto response = send_and_wait("message_pin_scoped_request", payload);
+    const auto response = send_and_wait(operation, payload);
     if (!response) {
         result.error_code = "transport_error";
         return result;

@@ -195,6 +195,12 @@ struct ChecklistUpdate {
     std::string new_task;
 };
 
+struct PinMessageAction {
+    std::string message_id;
+    bool notify_members {false};
+    bool operator==(const PinMessageAction&) const = default;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -230,6 +236,7 @@ struct MessageResult {
     int schedule_repeat_period{0};
     std::optional<PollSnapshot> poll;
     std::optional<bool> media_unread;
+    std::optional<PinMessageAction> pin_action;
 };
 
 struct MessageReactionResult {
@@ -330,6 +337,7 @@ struct SyncedMessage {
     std::optional<calls::CallMessage> call_action;
     int schedule_repeat_period{0};
     std::optional<bool> media_unread;
+    std::optional<PinMessageAction> pin_action;
 };
 
 struct ReadMarker {
@@ -361,6 +369,7 @@ struct SyncedChange {
     int schedule_repeat_period{0};
     std::string attachment_id;
     std::optional<bool> media_unread;
+    std::optional<PinMessageAction> pin_action;
 };
 
 struct GroupPolicy {

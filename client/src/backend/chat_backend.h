@@ -140,6 +140,11 @@ public:
         return result;
     }
     virtual UserSearchResult search_users(const std::string& query, int limit = 20) = 0;
+    virtual MessagePinResult set_message_pin_notify(const std::string&, const std::string&, bool) {
+        MessagePinResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
     virtual MessageSearchResult search_messages(const std::string& query, const std::string& conversation_id = {}, int limit = 50, int offset = 0) = 0;
     virtual SavedMessageGroupsResult saved_message_groups(const std::string& = {}, int = 50) {
         SavedMessageGroupsResult result;
