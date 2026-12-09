@@ -2892,6 +2892,39 @@ QSet<QString> BubbleListView::visible_contact_users() const {
     return users;
 }
 
+std::vector<std::string> BubbleListView::visible_message_mentions(
+        const telegram_like::client::chat::Conversation& conversation,
+        const std::string& actor, bool notify_pinned) const {
+    std::vector<std::string> result;
+    if (!isVisible() || window()->isMinimized() || actor.empty()) {
+        return result;
+    }
+    for (int row = 0; row < model_->rowCount() && result.size() < 100; ++row) {
+        const auto index = model_->index(row, 0);
+        if (!visualRect(index).intersects(viewport()->rect())) {
+            continue;
+        }
+        const auto id = index.data(BubbleMessageModel::MessageIdRole).toString().toStdString();
+        const auto message = std::find_if(conversation.messages.begin(), conversation.messages.end(), [&](const auto& item) {
+            return item.message_id == id;
+        });
+        if (message == conversation.messages.end() || message->deleted || message->scheduled
+                || message->sender_user_id == actor || message->delivery_state == "pending"
+                || message->delivery_state == "failed" || message->message_id.starts_with("local_")
+                || !message->mention_status || message->mention_status->user_id != actor
+                || !message->mention_status->unread || !message->mention_status->mentioned
+                || (!notify_pinned && message->mention_status->pinned)
+                || (message->document_media
+                    && (message->document_media->kind == telegram_like::client::media::DocumentMediaKind::Voice
+                        || message->document_media->kind == telegram_like::client::media::DocumentMediaKind::VideoNote))
+                || message->media_unread == std::optional<bool>(true)) {
+            continue;
+        }
+        result.push_back(id);
+    }
+    return result;
+}
+
 void BubbleListView::setVoicePlayback(const QString& id,bool playing,qint64 position,qint64 duration) { model_->setVoicePlayback(id,playing,position,duration); }
 
 void BubbleListView::setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,

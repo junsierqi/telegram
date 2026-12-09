@@ -57,6 +57,7 @@ struct Message {
     int schedule_repeat_period{0};
     std::optional<bool> media_unread;
     std::optional<backend::PinMessageAction> pin_action;
+    std::optional<backend::MessageMentionStatus> mention_status;
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -97,6 +98,7 @@ struct Conversation {
     std::string avatar_attachment_id;
     std::map<std::string, std::string> user_display_names;
     int user_names_version {0};
+    std::optional<backend::ConversationMentionState> mention_state;
 };
 
 struct MessageSearchResult {
@@ -142,6 +144,7 @@ public:
                                    std::vector<std::string> participants);
 
     void apply_sync(const backend::SyncResult& sync);
+    bool apply_message_mentions(const backend::MessageMentionsResult& result);
     void apply_incremental_sync(const backend::SyncResult& sync);
     bool apply_unread_state(const backend::ConversationUnreadState& state);
     bool apply_preferences_state(const backend::ConversationPreferencesState& state);

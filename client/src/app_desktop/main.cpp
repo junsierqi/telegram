@@ -76,6 +76,7 @@
 #include "app_desktop/tests/private_pin_smoke.h"
 #include "app_desktop/history/pin_service_text.h"
 #include "app_desktop/history/pinned_messages_widgets.h"
+#include "app_desktop/history/message_mentions_controller.h"
 #include "app_desktop/notifications/actor_policy_cache.h"
 #include "app_desktop/tests/group_pin_smoke.h"
 #include "app_desktop/tests/pinned_messages_smoke.h"
@@ -4125,6 +4126,7 @@ public:
         const auto muted_ink=color(selected ? Role::UnreadMutedActiveBackground : hovered ? Role::UnreadMutedHoverBackground : Role::UnreadMutedBackground);
         if(muted) desktop_assets::native_icon("dialog_mute",8,muted_ink).paint(p,QRect(badge_left,row.top()+10+(name_metrics.height()-8)/2,8,8));
         const bool unread_mark = index.data(ChatUnreadMarkRole).toBool();
+        const bool mention = index.data(ChatMentionRole).toBool();
         int snippet_right=right;
         if(unread>0 || unread_mark) {
             const QString badge=QString::number(unread);
@@ -4143,7 +4145,14 @@ public:
                 p->drawEllipse(mark);
             }
             snippet_right-=width+5;
-        } else if(pinned) { desktop_assets::native_icon("dialog_pin",20,muted_ink).paint(p,QRect(right-20,row.top()+34,20,20)); snippet_right-=25; }
+        } else if(pinned && !mention) { desktop_assets::native_icon("dialog_pin",20,muted_ink).paint(p,QRect(right-20,row.top()+34,20,20)); snippet_right-=25; }
+        if (mention) {
+            const int top = row.top()+34+text_metrics.ascent()-count_metrics.ascent()-(19-count_metrics.height())/2;
+            desktop_assets::native_icon("dialog_mention", 18,
+                selected ? QColor(Qt::white) : color(Role::UnreadBackground))
+                .paint(p, QRect(snippet_right - 18, top, 18, 18));
+            snippet_right -= 23;
+        }
         p->setFont(text);
         const auto typing=index.data(ChatTypingTextRole).toString();
         if(!typing.isEmpty()) {
@@ -11743,10 +11752,15 @@ private:
             const desktop_ui::DesktopConversation& peer, const desktop_ui::DesktopMessage& message) {
         const auto policy = peer_notification_mute_policy(peer);
         const bool pinned_mentions = QSettings().value("notifications/Pinned messages", true).toBool();
+        const bool personal_mention = message.mention_status
+            && message.mention_status->user_id == store_.current_user_id()
+            && message.mention_status->unread && message.mention_status->mentioned
+            && !message.mention_status->pinned;
         std::optional<backend::NotificationActorPolicyResult> actor_policy;
         const auto* rules = project_notification_rules();
-        if (uses_project_backend() && rules && policy.known && policy.muted && message.pin_action
-                && message.pin_action->notify_members && pinned_mentions) {
+        if (uses_project_backend() && rules && policy.known && policy.muted
+                && (personal_mention || (message.pin_action
+                    && message.pin_action->notify_members && pinned_mentions))) {
             if (!notification_actor_policy_ || !notification_actor_policy_->owns(client_)
                     || notification_actor_policy_generation_ != session_generation_) {
                 delete notification_actor_policy_.data();
@@ -11777,7 +11791,7 @@ private:
         }
         return notification_policy::message_notification_allowed(
             policy, actor_policy ? &*actor_policy : nullptr,
-            message.pin_action ? &*message.pin_action : nullptr, pinned_mentions);
+            message.pin_action ? &*message.pin_action : nullptr, pinned_mentions, personal_mention);
     }
 
     void refresh_native_notifications() {
@@ -16286,6 +16300,13 @@ private:
     }
 
     void apply_frontend_push(const std::string& type,const std::string& envelope,bool update=true) {
+        if (type == "conversation_mentions_updated") {
+            const auto sid = QJsonDocument::fromJson(QByteArray::fromStdString(envelope))
+                .object().value("session_id").toString();
+            if (!client_ || sid != qstr(client_->session_id())) {
+                return;
+            }
+        }
         if (args_.ui_workflow_smoke && property("traceStaleMedia").toBool()) {
             setProperty("staleMediaPush", qstr(type));
         }
@@ -16550,7 +16571,7 @@ private:
             reader->store_.apply_push(type, envelope);
         }
         if (type == "message_pin_updated" || type == "message_edited" || type == "message_deleted"
-                || type == "message_media_read_update"
+                || type == "message_media_read_update" || type == "conversation_mentions_updated"
                 || type == "poll_updated" || type == "checklist_updated" || type == "conversation_updated") {
             const auto payload = QJsonDocument::fromJson(QByteArray::fromStdString(envelope)).object().value("payload").toObject();
             const auto conversation = str(payload.value("conversation_id").toString());
@@ -17568,7 +17589,7 @@ private:
                     owner->refresh_account_unread_badges();
                     static const QSet<QString> durable_events{
                         "message_deliver", "message_edited", "message_deleted", "message_read_update",
-                        "message_media_read_update",
+                        "message_media_read_update", "conversation_mentions_updated",
                         "message_reaction_updated", "message_pin_updated", "conversation_updated",
                         "conversation_access_revoked", "conversation_history_updated",
                         "saved_messages_history_updated", "checklist_updated", "poll_updated",
@@ -18605,6 +18626,10 @@ protected:
             view->messages_->setStore(&view->store_, view->store_.current_user_id());
             view->messages_->refresh();
             view->render_conversation_list();
+            if (view->pinned_view_open_) {
+                view->pinned_render_version_ = -1;
+                view->synchronize_pinned_messages();
+            }
         }
     }
 
@@ -18621,6 +18646,20 @@ protected:
         const bool tail_loaded = !runtime || runtime->session()->inbox_tail_loaded(peer);
         const bool readable = !local_desktop_locked_ && !owner->local_desktop_locked_
             && window_readable && at_bottom && !scheduled_history_active() && tail_loaded;
+        if (!local_desktop_locked_ && !owner->local_desktop_locked_ && logged_in_
+                && isVisible() && !isMinimized() && active_hint.value_or(isActiveWindow())
+                && runtime && runtime->session()->valid() && runtime->mention_reads
+                && store_.account_scope() == runtime->session()->store().account_scope()
+                && store_.current_user_id() == runtime->session()->authentication().user_id
+                && !scheduled_history_active()) {
+            const auto source = inline_media_source();
+            if (source.view && source.conversation && source.current && source.current()) {
+                const auto ids = source.view->visible_message_mentions(
+                    *source.conversation, store_.current_user_id(),
+                    QSettings().value("notifications/Pinned messages", true).toBool());
+                runtime->mention_reads->observe(source.conversation->conversation_id, ids);
+            }
+        }
         // Synthetic local reading in preview tests cannot authorize a network read.
         // The actual ordinary tail must already be laid out in the visible view.
         if (readable && actual_window_readable && logged_in_ && runtime && runtime->session()->valid()
@@ -18680,7 +18719,11 @@ protected:
             const auto policy = peer_notification_mute_policy_for(
                 peer, store.current_user_id(), rules, project, now_ms);
             const bool muted = !policy.known || policy.muted;
-            items.push_back({quint64(peer.unread_count), muted ? -1 : 0, peer.unread_mark});
+            const auto& mentions = peer.mention_state;
+            const bool owned = mentions && mentions->user_id == store.current_user_id();
+            items.push_back({quint64(peer.unread_count), muted ? -1 : 0, peer.unread_mark,
+                             owned ? mentions->unread_count : 0,
+                             owned ? mentions->pinned_unread_count : 0});
         }
         return items;
     }
@@ -18701,7 +18744,13 @@ protected:
         // MakeAccountButton passes hasUnread = !active to ComposedBadge.
         // The active account row has no unread badge, even with unread chats.
         QMap<QString, desktop_assets::UnreadBadgeState> other_accounts;
-        QVector<desktop_assets::UnreadBadgeItem> other_items;
+        const QSettings prefs;
+        const auto with_mentions = [&](const auto& items) {
+            return desktop_assets::unread_with_mentions_badge_state(items,
+                prefs.value("notifications/Include muted chats in unread count", true).toBool(),
+                prefs.value("notifications/Count unread messages", true).toBool(),
+                prefs.value("notifications/Pinned messages", true).toBool(), now_ms);
+        };
         if (account_runtimes_) {
             for (const auto& runtime : account_runtimes_->all()) {
                 const auto session = runtime->session();
@@ -18714,8 +18763,7 @@ protected:
                 }
                 const auto items = account_unread_items(
                     session->store(), session->notification_rules(), true, now_ms);
-                other_accounts.insert(key, configured_unread_state(items, now_ms));
-                other_items += items;
+                other_accounts.insert(key, with_mentions(items));
             }
         }
         for (auto* button : account_drawer_->findChildren<QPushButton*>("drawerAccountRow")) {
@@ -18728,7 +18776,16 @@ protected:
         if (!toggle) {
             return;
         }
-        toggle->set_unread_badge(configured_unread_state(other_items, now_ms));
+        desktop_assets::UnreadBadgeState total;
+        bool all_muted = true;
+        for (const auto& state : other_accounts) {
+            total.count += (std::min)(state.count, (std::numeric_limits<quint64>::max)() - total.count);
+            if (state.count) {
+                all_muted = all_muted && state.muted;
+            }
+        }
+        total.muted = total.count > 0 && all_muted;
+        toggle->set_unread_badge(total);
         if (auto* name = account_drawer_->findChild<QLabel*>("drawerName")) {
             // Profile changes still set the full QLabel text through the existing
             // account update path. Keep that value separate from our elided paint.
@@ -27526,7 +27583,7 @@ protected:
         std::vector<chat_folders::FolderConversationState> states;
         if (client_ && !store_.current_user_id().empty() && client_->user_id() == store_.current_user_id()) {
             for (const auto& peer : store_.conversations()) {
-                if (peer.unread_count > 0 || peer.unread_mark) {
+                if (peer.unread_count > 0 || peer.unread_mark || has_unread_mentions(peer)) {
                     states.push_back(native_folder_conversation_state(peer));
                 }
             }
@@ -27572,10 +27629,17 @@ protected:
         return {}; // Unknown metadata is not an inferred contact or bot type.
     }
 
+    bool has_unread_mentions(const desktop_ui::DesktopConversation& peer) const {
+        const auto& state = peer.mention_state;
+        return state && state->user_id == store_.current_user_id()
+            && state->unread_count > (QSettings().value("notifications/Pinned messages", true).toBool()
+                ? 0 : state->pinned_unread_count);
+    }
+
     chat_folders::FolderConversationState native_folder_conversation_state(
             const desktop_ui::DesktopConversation& peer) const {
         return {peer.conversation_id, str(native_folder_peer_category(peer)), peer.archived,
-            peer.unread_count > 0 || peer.unread_mark,
+            peer.unread_count > 0 || peer.unread_mark || has_unread_mentions(peer),
             peer_notification_mute_policy(peer).muted};
     }
 
@@ -46739,6 +46803,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 return std::nullopt;
             };
             actions.unread_folder_count = [this] { return sidebar_folder_counts().unread; };
+            actions.list_mention = [this](QString peer) -> std::optional<bool> {
+                for (int row = 0; row < conversations_->count(); ++row) {
+                    const auto* item = conversations_->item(row);
+                    if (item->data(Qt::UserRole).toString() == peer) {
+                        return item->data(ChatMentionRole).toBool();
+                    }
+                }
+                return std::nullopt;
+            };
             actions.open_peer = [this](QWidget* target, QString peer) {
                 auto* window = target ? dynamic_cast<DesktopWindow*>(target) : this;
                 if (!window || !window->isActiveWindow() || !window->conversations_->isVisible()) {
@@ -58803,7 +58876,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             item->setData(ChatPinnedRole,conversation.pinned);
             item->setData(ChatMutedRole, peer_notification_mute_policy(conversation).muted);
             // Unread mention/reaction/poll flags require explicit provider metadata.
-            item->setData(ChatMentionRole,false); item->setData(ChatReactionRole,false); item->setData(ChatPollRole,false);
+            item->setData(ChatMentionRole, has_unread_mentions(conversation));
+            item->setData(ChatReactionRole,false); item->setData(ChatPollRole,false);
             item->setData(ChatDeliveryRole,historyLast!=conversation.messages.rend() && historyLast->sender_user_id==store_.current_user_id() ? qstr(store_.delivery_tick(conversation.conversation_id,historyLast->message_id)) : QString());
             item->setData(ChatVerifiedRole,(args_.gui_smoke || args_.ui_preview) && conversation.conversation_id=="ref_service_telegram" && conversation.peer_kind=="service");
             item->setData(Qt::UserRole, qstr(conversation.conversation_id));
@@ -59099,7 +59173,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         case SidebarFolder::All:
             return !conversation.archived;
         case SidebarFolder::Unread:
-            return !conversation.archived && (conversation.unread_count > 0 || conversation.unread_mark);
+            return !conversation.archived && (conversation.unread_count > 0 || conversation.unread_mark
+                                              || has_unread_mentions(conversation));
         case SidebarFolder::Pinned:
             return !conversation.archived && conversation.pinned;
         case SidebarFolder::Archived:
@@ -59123,7 +59198,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 continue;
             }
             ++counts.all;
-            if (conversation.unread_count > 0 || conversation.unread_mark) ++counts.unread;
+            if (conversation.unread_count > 0 || conversation.unread_mark || has_unread_mentions(conversation)) {
+                ++counts.unread;
+            }
             if (conversation.pinned) ++counts.pinned;
         }
         return counts;

@@ -28,6 +28,7 @@ struct PeerMutePolicy {
 // No value means required peer or sender policy has not been confirmed yet.
 [[nodiscard]] std::optional<bool> message_notification_allowed(
     const PeerMutePolicy& peer, const backend::NotificationActorPolicyResult* actor,
-    const backend::PinMessageAction* pin_action, bool notify_about_pinned);
+    const backend::PinMessageAction* pin_action, bool notify_about_pinned,
+    bool unread_personal_mention = false);
 
 } // namespace telegram_like::client::notifications

@@ -11,6 +11,7 @@
 #include "transport/text_formatting_codec.h"
 #include "transport/document_media_codec.h"
 #include "transport/message_media_read.h"
+#include "transport/message_mentions.h"
 #include "transport/schedule_codec.h"
 
 #include "transport/json_value.h"
@@ -224,6 +225,10 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.mime_type = extract_string(payload, "mime_type");
     result.document_media = read_document_media(payload);
     result.media_unread = read_media_unread(payload);
+    if (!read_message_mention_status(payload, result.mention_status)) {
+        result.ok = false;
+        result.error_code = "bad_response";
+    }
     result.call_action = read_call_message(payload);
     result.pin_action = read_pin_action(payload);
     result.size_bytes = extract_number(payload, "size_bytes");
@@ -301,7 +306,7 @@ std::optional<JsonObject> parse_payload(const std::string& line) {
     JsonParser parser(line);
     JsonValue root;
     if (!parser.parse(root) || !root.is_object() || !valid_schedule_repeat_metadata(root)
-            || !valid_pin_action_metadata(root)) {
+            || !valid_pin_action_metadata(root) || !valid_message_mention_metadata(root)) {
         return std::nullopt;
     }
     const auto* payload = find_member(*root.as_object(), "payload");
@@ -314,8 +319,14 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
         return std::nullopt;
     }
     SyncedConversation c;
+    if (!read_conversation_mention_state(object, c.mention_state)) {
+        return std::nullopt;
+    }
     c.preferences_state = parse_conversation_preferences_state(object);
     c.conversation_id = extract_string(object, "conversation_id");
+    if (c.mention_state && c.mention_state->conversation_id != c.conversation_id) {
+        return std::nullopt;
+    }
     if (c.preferences_state && c.preferences_state->conversation_id != c.conversation_id) {
         return std::nullopt;
     }
@@ -387,6 +398,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             m.mime_type = extract_string(*m_obj, "mime_type");
             m.document_media = read_document_media(*m_obj);
             m.media_unread = read_media_unread(*m_obj);
+            if (!read_message_mention_status(*m_obj, m.mention_status)) {
+                return std::nullopt;
+            }
             m.call_action = m.deleted ? std::nullopt : read_call_message(*m_obj);
             m.pin_action = read_pin_action(*m_obj);
             m.size_bytes = extract_number(*m_obj, "size_bytes");
@@ -438,6 +452,9 @@ std::optional<SyncedConversation> parse_conversation_descriptor(const JsonObject
             change.last_read_message_id = extract_string(*change_obj, "last_read_message_id");
             change.attachment_id = extract_string(*change_obj, "attachment_id");
             change.media_unread = read_media_unread(*change_obj);
+            if (!read_message_mention_status(*change_obj, change.mention_status)) {
+                return std::nullopt;
+            }
             change.pin_action = read_pin_action(*change_obj);
             change.reply_to_message_id = extract_string(*change_obj, "reply_to_message_id");
             change.forwarded_from_conversation_id = extract_string(*change_obj, "forwarded_from_conversation_id");
@@ -2103,6 +2120,62 @@ AckResult ControlPlaneClient::mark_read(const std::string& conversation_id,
         }
     }
     return result;
+}
+
+backend::MessageMentionsResult ControlPlaneClient::mark_message_mentions_read(
+        const std::string& conversation_id, const std::vector<std::string>& message_ids) {
+    backend::MessageMentionsResult result;
+    std::set<std::string> expected;
+    if (conversation_id.empty() || conversation_id.size() > 256
+            || message_ids.empty() || message_ids.size() > 100) {
+        result.error_code = "invalid_input_payload";
+        return result;
+    }
+    for (const auto& id : message_ids) {
+        if (id.empty() || id.size() > 256 || !expected.insert(id).second) {
+            result.error_code = "invalid_input_payload";
+            return result;
+        }
+    }
+    const auto owner = user_id();
+    const auto session = session_id();
+    const auto response = send_and_wait("message_mentions_read_request",
+        "{\"conversation_id\":" + quote(conversation_id)
+        + ",\"message_ids\":" + quote_string_array(message_ids) + "}");
+    if (!response) {
+        result.error_code = "transport_error";
+        return result;
+    }
+    JsonValue root;
+    if (!JsonParser(*response).parse(root) || !root.is_object()
+            || owner != user_id() || session != session_id()
+            || string_or_empty(*root.as_object(), "actor_user_id") != owner) {
+        result.error_code = "bad_response";
+        return result;
+    }
+    const auto& envelope = *root.as_object();
+    if (string_or_empty(envelope, "type") == "error"
+            && string_or_empty(envelope, "session_id") == session) {
+        const auto* value = find_member(envelope, "payload");
+        const auto* fields = value ? value->as_object() : nullptr;
+        result.error_code = fields ? string_or_empty(*fields, "code") : "bad_response";
+        result.error_message = fields ? string_or_empty(*fields, "message") : std::string();
+        return result;
+    }
+    const auto parsed = read_message_mentions_update(envelope, session, owner);
+    if (!parsed || parsed->state.conversation_id != conversation_id
+            || parsed->messages.size() != expected.size()
+            || string_or_empty(envelope, "type") != "message_mentions_read_response") {
+        result.error_code = "bad_response";
+        return result;
+    }
+    for (const auto& row : parsed->messages) {
+        if (!expected.contains(row.message_id) || row.status.unread) {
+            result.error_code = "bad_response";
+            return result;
+        }
+    }
+    return *parsed;
 }
 
 backend::MessageMediaReadResult ControlPlaneClient::mark_message_media_read(

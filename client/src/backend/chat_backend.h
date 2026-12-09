@@ -27,6 +27,7 @@ struct BackendCapabilities {
     bool message_batch_delete {false};
     bool unread_mark {false};
     bool message_forward_options {false};
+    bool message_mentions {false};
 };
 
 class ChatBackend {
@@ -282,6 +283,12 @@ public:
     virtual AckResult mark_read(const std::string& conversation_id, const std::string& message_id) = 0;
     virtual MessageMediaReadResult mark_message_media_read(const MessageMediaReadTarget&) {
         MessageMediaReadResult result;
+        result.error_code = "unsupported_provider";
+        return result;
+    }
+    virtual MessageMentionsResult mark_message_mentions_read(
+            const std::string&, const std::vector<std::string>&) {
+        MessageMentionsResult result;
         result.error_code = "unsupported_provider";
         return result;
     }

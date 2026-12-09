@@ -4,6 +4,7 @@
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_local_passcode.h"
+#include "app_desktop/history/message_mentions_controller.h"
 
 #include <QAction>
 #include <QAbstractButton>
@@ -520,6 +521,115 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "mentions") {
+        const std::string group = "runtime_mentions";
+        QSettings().setValue("notifications/Include muted chats in unread count", false);
+        QSettings().setValue("notifications/Count unread messages", true);
+        actions.select_peer(QString::fromStdString(group));
+        actions.set_text("Native group @alice");
+        actions.send();
+        const auto group_state = [&]() -> const chat::Conversation* {
+            return conversation(alice->session()->store(), group);
+        };
+        require(wait_for([&] {
+            const auto* peer = group_state();
+            return peer && peer->mention_state && peer->mention_state->user_id == "u_alice"
+                && peer->mention_state->unread_count == 1 && peer->muted_until_ms == -1;
+        }), "Inactive muted group mention did not reach its owning canonical state");
+        const auto* ordinary = conversation(alice->session()->store(), "conv_alice_bob");
+        require(ordinary && !ordinary->last_message_id.empty(), "Ordinary read baseline missing");
+        const auto ordinary_read = alice_provider->mark_read_with_state(
+            "conv_alice_bob", ordinary->last_message_id);
+        require(alice->session()->settle_read(alice->session()->store().account_scope(),
+                    "conv_alice_bob", ordinary_read), "Real inactive ordinary read did not settle");
+        actions.refresh_unread();
+        require(actions.unread_count() == 0,
+                "Ordinary tray counter did not exclude the actually muted group");
+        // Isolate a mention-only account. The source subtracts aggregate mentions
+        // before muted messages; it is not ordinary badge + mention count.
+        verify_drawer_badges(1, false, "runtime-mentions-drawer");
+        close_badge_drawer();
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.canonical_shared(); }),
+                "Mention recipient account did not activate");
+        actions.select_peer("runtime_private_alice");
+        actions.focus();
+        require(wait_for([&] { return actions.list_mention(QString::fromStdString(group)).value_or(false); }),
+                "Actual sidebar did not show the authoritative mention role");
+        capture("runtime-mentions-unread");
+        actions.open_peer(actions.host, QString::fromStdString(group));
+        require(wait_for([&] {
+            const auto* peer = group_state();
+            return peer && peer->mention_state && peer->mention_state->unread_count == 0
+                && alice->mention_reads->idle();
+        }), "Actual visible text did not send and settle its own mention receipt");
+        capture("runtime-mentions-text-read");
+        const auto wav = QByteArray::fromBase64(config["mention_voice_wav"].toString().toLatin1());
+        require(!wav.isEmpty(), "Owned playable voice fixture missing");
+        media::DocumentMedia attributes;
+        attributes.kind = media::DocumentMediaKind::Voice;
+        attributes.duration_ms = 200;
+        const auto voice = bob_provider->send_attachment_with_document_media(
+            group, "Voice @alice", "mention.wav", "audio/wav",
+            std::string(wav.constData(), static_cast<std::size_t>(wav.size())), attributes);
+        require(voice.ok, "Actual other-account SDK voice mention delivery failed");
+        const auto voice_row = [&]() -> const chat::Message* {
+            const auto* peer = group_state();
+            if (!peer) {
+                return nullptr;
+            }
+            const auto found = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& row) {
+                return row.message_id == voice.message_id;
+            });
+            return found == peer->messages.end() ? nullptr : &*found;
+        };
+        require(wait_for([&] {
+            const auto* row = voice_row();
+            return row && row->mention_status && row->mention_status->unread
+                && row->media_unread == std::optional<bool>(true);
+        }), "Incoming voice mention did not preserve unheard state");
+        QElapsedTimer visible;
+        visible.start();
+        require(wait_for([&] { return visible.elapsed() >= 400; }, 1000), "Voice visibility interval missing");
+        require(voice_row() && voice_row()->mention_status->unread
+                    && voice_row()->media_unread == std::optional<bool>(true),
+                "Visibility incorrectly consumed an unheard voice mention");
+        capture("runtime-mentions-voice-unheard");
+        QSaveFile intent(folder.filePath("runtime-mention-voice.json"));
+        const auto payload = QJsonDocument(QJsonObject{
+            {"conversation_id", QString::fromStdString(group)},
+            {"message_id", QString::fromStdString(voice.message_id)},
+            {"attachment_id", QString::fromStdString(voice.attachment_id)},
+        }).toJson();
+        require(intent.open(QIODevice::WriteOnly) && intent.write(payload) == payload.size() && intent.commit(),
+                "Remote-device media receipt coordination failed");
+        require(wait_for([&] {
+            const auto* row = voice_row();
+            return QFile::exists(folder.filePath("runtime-mention-media-read-done"))
+                && row && row->mention_status && !row->mention_status->unread
+                && row->media_unread == std::optional<bool>(false)
+                && group_state()->mention_state->unread_count == 0;
+        }), "Actual other-session media receipt did not clear the owning voice mention");
+        const auto own_voice = bob_provider->send_attachment_with_document_media(
+            group, "Own voice @alice", "own-mention.wav", "audio/wav",
+            std::string(wav.constData(), static_cast<std::size_t>(wav.size())), attributes);
+        require(own_voice.ok && wait_for([&] {
+            const auto* peer = group_state();
+            return peer && peer->mention_state && peer->mention_state->unread_count == 1;
+        }), "Current-session media receipt baseline did not reach its owning view");
+        capture("runtime-mentions-own-unheard");
+        const auto own_receipt = alice_provider->mark_message_media_read(
+            {group, own_voice.message_id, own_voice.attachment_id});
+        require(own_receipt.ok && alice->session()->store().apply_media_read(own_receipt),
+                "Current-session SDK media receipt did not confirm the actual body");
+        require(wait_for([&] {
+            const auto* peer = group_state();
+            return peer && peer->mention_state && peer->mention_state->unread_count == 0;
+        }), "The actual media-reader SID did not receive its own private mention count");
+        capture("runtime-after-mentions");
+        std::cout << "[ok] real muted-group inactive badge/sidebar/text visibility and current/other-SID media mentions\n";
+        return;
+    }
     if (scenario == "badge-policy") {
         require(wait_for([&] {
             const auto* rules = alice->session()->notification_rules();

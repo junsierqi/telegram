@@ -58,14 +58,14 @@ PeerMutePolicy peer_mute_policy(
 
 std::optional<bool> message_notification_allowed(
         const PeerMutePolicy& peer, const backend::NotificationActorPolicyResult* actor,
-        const backend::PinMessageAction* pin_action, bool notify_about_pinned) {
+        const backend::PinMessageAction* pin_action, bool notify_about_pinned, bool unread_personal_mention) {
     if (!peer.known) {
         return std::nullopt;
     }
     if (!peer.muted) {
         return true;
     }
-    if (!pin_action || !pin_action->notify_members || !notify_about_pinned) {
+    if (!unread_personal_mention && (!pin_action || !pin_action->notify_members || !notify_about_pinned)) {
         return false;
     }
     if (!actor || !actor->ok) {

@@ -99,6 +99,7 @@ public:
             .message_batch_delete = true,
             .unread_mark = true,
             .message_forward_options = true,
+            .message_mentions = true,
         };
     }
 
@@ -245,6 +246,8 @@ public:
                                       const std::string& message_id);
     [[nodiscard]] backend::MessageMediaReadResult mark_message_media_read(
         const backend::MessageMediaReadTarget& target) override;
+    [[nodiscard]] backend::MessageMentionsResult mark_message_mentions_read(
+        const std::string& conversation_id, const std::vector<std::string>& message_ids) override;
     [[nodiscard]] backend::ConversationReadResult mark_read_with_state(
         const std::string& conversation_id, const std::string& message_id) override;
     // M147: client-side typing pulse. Returns AckResult so callers can

@@ -13,6 +13,8 @@
 #include "transport/message_media_read.h"
 #include "transport/schedule_codec.h"
 #include "transport/pin_action_codec.h"
+#include "transport/message_mentions.h"
+#include "chat/message_mentions.h"
 
 #include <algorithm>
 #include <cctype>
@@ -325,6 +327,54 @@ void preserve_media_read(Message& incoming, const Message& previous) {
 
 using MediaReadIndex = std::unordered_map<std::string, const Message*>;
 
+bool valid_sync_mentions(const backend::SyncResult& sync,
+        const std::vector<Conversation>& previous, const std::string& owner) {
+    for (const auto& source : sync.conversations) {
+        const auto old = std::find_if(previous.begin(), previous.end(), [&](const auto& peer) {
+            return peer.conversation_id == source.conversation_id;
+        });
+        if (source.mention_state) {
+            if (!valid_mention_state(*source.mention_state, owner, source.conversation_id)
+                    || (old != previous.end() && old->mention_state
+                        && old->mention_state->version == source.mention_state->version
+                        && *old->mention_state != *source.mention_state)) {
+                return false;
+            }
+        }
+        std::unordered_map<std::string, backend::MessageMentionStatus> accepted;
+        const auto accept = [&](const std::string& id, const auto& status) {
+            if (!status) {
+                return true;
+            }
+            if (id.empty() || !valid_mention_status(*status, owner)) {
+                return false;
+            }
+            if (old != previous.end()) {
+                const auto row = std::find_if(old->messages.begin(), old->messages.end(), [&](const auto& message) {
+                    return message.message_id == id;
+                });
+                if (row != old->messages.end() && row->mention_status
+                        && row->mention_status->version == status->version && *row->mention_status != *status) {
+                    return false;
+                }
+            }
+            const auto [entry, inserted] = accepted.emplace(id, *status);
+            return inserted || entry->second == *status;
+        };
+        for (const auto& message : source.messages) {
+            if (!accept(message.message_id, message.mention_status)) {
+                return false;
+            }
+        }
+        for (const auto& change : source.changes) {
+            if (!accept(change.message_id, change.mention_status)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 MediaReadIndex media_read_index(const std::vector<Message>& messages) {
     MediaReadIndex result;
     for (const auto& message : messages) {
@@ -363,6 +413,7 @@ Message message_from_synced(const std::string& conversation_id,
     message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
+    message.mention_status = source.mention_status;
     message.size_bytes = source.size_bytes;
     message.reply_to_message_id = source.reply_to_message_id;
     message.story_reply_to_id = source.story_reply_to_id;
@@ -399,6 +450,7 @@ Message message_from_result(const std::string& conversation_id,
     message.media_unread = source.media_unread;
     message.call_action = calls::normalized_call_message(source.call_action);
     message.pin_action = source.pin_action;
+    message.mention_status = source.mention_status;
     message.size_bytes = source.size_bytes;
     message.preview_text = source.preview_text;
     message.reply_to_message_id = source.reply_to_message_id;
@@ -496,7 +548,57 @@ void ChatStore::ensure_local_conversation(
     if (!participants.empty()) conversation.participant_user_ids = std::move(participants);
 }
 
+bool ChatStore::apply_message_mentions(const backend::MessageMentionsResult& result) {
+    const auto& state = result.state;
+    if (!result.ok || !valid_mention_state(state, current_user_id(), state.conversation_id)) {
+        return false;
+    }
+    auto& peers = account_data().conversations;
+    const auto peer = std::find_if(peers.begin(), peers.end(), [&](const auto& item) {
+        return item.conversation_id == state.conversation_id;
+    });
+    if (peer == peers.end()) {
+        return false;
+    }
+    if (peer->mention_state && state.version == peer->mention_state->version
+            && state != *peer->mention_state) {
+        return false;
+    }
+    std::unordered_set<std::string> identifiers;
+    for (const auto& row : result.messages) {
+        if (row.message_id.empty() || !identifiers.insert(row.message_id).second
+                || row.status.version > state.version
+                || !valid_mention_status(row.status, current_user_id())) {
+            return false;
+        }
+        const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+            return item.message_id == row.message_id;
+        });
+        if (message != peer->messages.end() && message->mention_status
+                && row.status.version == message->mention_status->version
+                && row.status != *message->mention_status) {
+            return false;
+        }
+    }
+    if (!peer->mention_state || state.version > peer->mention_state->version) {
+        peer->mention_state = state;
+    }
+    for (const auto& row : result.messages) {
+        const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& item) {
+            return item.message_id == row.message_id;
+        });
+        if (message != peer->messages.end() && (!message->mention_status
+                || row.status.version > message->mention_status->version)) {
+            message->mention_status = row.status;
+        }
+    }
+    return true;
+}
+
 void ChatStore::apply_sync(const backend::SyncResult& sync) {
+    if (!valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
+        return;
+    }
     std::unordered_map<std::string, std::vector<Message>> local_pending;
     for (const auto& conversation : account_data().conversations) {
         auto pending = owned_local_pending(conversation, account_data().current_user_id);
@@ -532,8 +634,29 @@ void ChatStore::apply_sync(const backend::SyncResult& sync) {
             [&](const auto& item) { return item.conversation_id == source.conversation_id; });
         const auto previous_media = previous == previous_conversations.end()
             ? MediaReadIndex{} : media_read_index(previous->messages);
+        if (previous != previous_conversations.end()) {
+            conversation.mention_state = previous->mention_state;
+        }
+        if (source.mention_state && valid_mention_state(*source.mention_state,
+                current_user_id(), source.conversation_id)
+                && (!conversation.mention_state
+                    || source.mention_state->version > conversation.mention_state->version)) {
+            conversation.mention_state = source.mention_state;
+        }
         for (const auto& message : source.messages) {
             auto incoming = message_from_synced(source.conversation_id, message);
+            if (incoming.mention_status && !valid_mention_status(*incoming.mention_status, current_user_id())) {
+                incoming.mention_status.reset();
+            }
+            if (previous != previous_conversations.end()) {
+                const auto old = std::find_if(previous->messages.begin(), previous->messages.end(), [&](const auto& row) {
+                    return row.message_id == incoming.message_id;
+                });
+                if (old != previous->messages.end() && old->mention_status
+                        && (!incoming.mention_status || incoming.mention_status->version <= old->mention_status->version)) {
+                    incoming.mention_status = old->mention_status;
+                }
+            }
             preserve_media_read(incoming, previous_media);
             preserve_message_deletion(incoming);
             conversation.messages.push_back(std::move(incoming));
@@ -599,6 +722,9 @@ bool ChatStore::apply_media_read(const backend::MessageMediaReadResult& result) 
 }
 
 void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
+    if (!valid_sync_mentions(sync, account_data().conversations, current_user_id())) {
+        return;
+    }
     if (sync.full_snapshot) {
         apply_sync(sync);
         return;
@@ -611,6 +737,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
         auto& conversation = ensure_conversation(source.conversation_id);
         const auto previous_unread = capture_unread_state(conversation);
         const auto previous_preferences = capture_preferences_state(conversation);
+        const auto previous_mentions = conversation.mention_state;
         const auto pending = source.full_snapshot
             ? owned_local_pending(conversation, account_data().current_user_id) : std::vector<Message>{};
         auto previous_messages = source.full_snapshot
@@ -624,6 +751,7 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
             conversation.user_display_names = std::move(previous_names);
             conversation.user_names_version = previous_names_version;
             merge_preference_state(conversation, previous_preferences);
+            conversation.mention_state = previous_mentions;
         }
         conversation.title = source.title;
         conversation.peer_kind = source.peer_kind;
@@ -648,9 +776,33 @@ void ChatStore::apply_incremental_sync(const backend::SyncResult& sync) {
             conversation.history_has_more = source.has_more;
         }
         merge_preferences(conversation, source, false);
+        if (source.mention_state) {
+            backend::MessageMentionsResult mention_update;
+            mention_update.ok = true;
+            mention_update.state = *source.mention_state;
+            for (const auto& change : source.changes) {
+                if (change.mention_status) {
+                    const auto found = std::find_if(mention_update.messages.begin(), mention_update.messages.end(),
+                        [&](const auto& row) { return row.message_id == change.message_id; });
+                    if (found == mention_update.messages.end()) {
+                        mention_update.messages.push_back({change.message_id, *change.mention_status});
+                    }
+                }
+            }
+            apply_message_mentions(mention_update);
+        }
         for (const auto& message : source.messages) {
             auto incoming = message_from_synced(source.conversation_id, message);
             preserve_media_read(incoming, previous_media);
+            if (source.full_snapshot) {
+                const auto old = std::find_if(previous_messages.begin(), previous_messages.end(), [&](const auto& row) {
+                    return row.message_id == incoming.message_id;
+                });
+                if (old != previous_messages.end() && old->mention_status
+                        && (!incoming.mention_status || incoming.mention_status->version <= old->mention_status->version)) {
+                    incoming.mention_status = old->mention_status;
+                }
+            }
             upsert_message(std::move(incoming), false);
         }
         if (source.unread_count) {
@@ -1097,6 +1249,16 @@ bool ChatStore::apply_unread_state(const backend::ConversationUnreadState& state
 }
 
 void ChatStore::apply_push(const std::string& type, const std::string& envelope_json) {
+    if (type == "conversation_mentions_updated") {
+        JsonValue root;
+        if (JsonParser(envelope_json).parse(root) && root.is_object()) {
+            if (const auto update = transport::read_message_mentions_update(*root.as_object(),
+                    transport::string_or_empty(*root.as_object(), "session_id"), current_user_id())) {
+                apply_message_mentions(*update);
+            }
+        }
+        return;
+    }
     if (type == "message_deliver") {
         JsonValue root;
         if (!JsonParser(envelope_json).parse(root) || !root.is_object()) {
@@ -1289,6 +1451,10 @@ void ChatStore::apply_push_payload(const std::string& type, const std::string& e
         message.media_unread = transport::read_media_unread(*fields);
         message.call_action = transport::read_call_message(*fields);
         message.pin_action = transport::read_pin_action(*fields);
+        if (!transport::read_message_mention_status(*fields, message.mention_status)
+                || (message.mention_status && !valid_mention_status(*message.mention_status, current_user_id()))) {
+            return;
+        }
         message.size_bytes = static_cast<long long>(extract_size(*fields, "size_bytes"));
         message.silent = extract_bool(*fields, "silent");
         message.reply_to_message_id = string_or_empty(*fields, "reply_to_message_id");
@@ -1654,6 +1820,16 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         write_string(out, conversation.title);
         out << ",\"unread_count\":" << conversation.unread_count;
         out << ",\"unread_state_version\":" << conversation.unread_state_version;
+        if (conversation.mention_state) {
+            const auto& state = *conversation.mention_state;
+            out << ",\"mention_state\":{\"conversation_id\":";
+            write_string(out, state.conversation_id);
+            out << ",\"user_id\":";
+            write_string(out, state.user_id);
+            out << ",\"unread_count\":" << state.unread_count
+                << ",\"pinned_unread_count\":" << state.pinned_unread_count
+                << ",\"version\":" << state.version << '}';
+        }
         out << ",\"preference_version\":" << conversation.preference_version;
         out << ",\"unread_mark\":" << (conversation.unread_mark ? "true" : "false");
         out << ",\"last_message_id\":";
@@ -1747,6 +1923,15 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
             out << ",\"size_bytes\":" << message.size_bytes;
             if (message.media_unread) {
                 out << ",\"media_unread\":" << (*message.media_unread ? "true" : "false");
+            }
+            if (message.mention_status) {
+                const auto& status = *message.mention_status;
+                out << ",\"mention_status\":{\"user_id\":";
+                write_string(out, status.user_id);
+                out << ",\"mentioned\":" << (status.mentioned ? "true" : "false")
+                    << ",\"unread\":" << (status.unread ? "true" : "false")
+                    << ",\"pinned\":" << (status.pinned ? "true" : "false")
+                    << ",\"version\":" << status.version << '}';
             }
             out << ",\"preview_text\":";
             write_string(out, message.preview_text);
@@ -1843,7 +2028,7 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
         }
         return false;
     }
-    if (!transport::valid_pin_action_metadata(root)) {
+    if (!transport::valid_pin_action_metadata(root) || !transport::valid_message_mention_metadata(root)) {
         if (error) {
             *error = "invalid_pin_action";
         }
@@ -1874,6 +2059,14 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
             const auto& conv_object = *conv_value.as_object();
             Conversation conversation;
             conversation.conversation_id = string_or_empty(conv_object, "conversation_id");
+            if (!transport::read_conversation_mention_state(conv_object, conversation.mention_state)
+                    || (conversation.mention_state && !valid_mention_state(
+                        *conversation.mention_state, saved_user, conversation.conversation_id))) {
+                if (error) {
+                    *error = "invalid_mention_state";
+                }
+                return false;
+            }
             if (conversation.conversation_id.empty()) {
                 continue;
             }
@@ -2000,6 +2193,13 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                     message.mime_type = string_or_empty(msg_object, "mime_type");
                     message.document_media = transport::read_document_media(msg_object);
                     message.media_unread = transport::read_media_unread(msg_object);
+                    if (!transport::read_message_mention_status(msg_object, message.mention_status)
+                            || (message.mention_status && !valid_mention_status(*message.mention_status, saved_user))) {
+                        if (error) {
+                            *error = "invalid_mention_status";
+                        }
+                        return false;
+                    }
                     message.call_action = transport::read_call_message(msg_object);
                     message.pin_action = transport::read_pin_action(msg_object);
                     message.size_bytes = static_cast<long long>(extract_size(msg_object, "size_bytes"));
@@ -2134,6 +2334,10 @@ void ChatStore::upsert_message(Message message, bool count_unread) {
         if(count_unread && !conversation.messages.back().deleted) ++conversation.unread_count;
     } else {
         preserve_media_read(message, *it);
+        if (it->mention_status && (!message.mention_status
+                || message.mention_status->version <= it->mention_status->version)) {
+            message.mention_status = it->mention_status;
+        }
         if (!message.deleted && it->poll) {
             if (!message.poll || message.poll->revision < it->poll->revision) message.poll = it->poll;
             else {

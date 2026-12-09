@@ -53,6 +53,7 @@ struct RetainedAccountsSmokeActions {
     std::function<QDialog*(QWidget*, const QString&)> notification_category;
     std::function<std::optional<bool>(QString)> list_muted;
     std::function<std::optional<bool>(QWidget*, QString)> list_unread_mark;
+    std::function<std::optional<bool>(QString)> list_mention;
     std::function<int()> unread_folder_count;
     std::function<void(QWidget*, QString)> open_peer;
     std::function<void(QWidget*)> read_archive;

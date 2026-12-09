@@ -3,7 +3,7 @@
   "resource_prefix": ":/native/",
   "tdesktop_commit": "690d9209eebef6b2d4efc1778b2a100b9fa6d55f",
   "lib_ui_commit": "2485c73fa0d5bd387a218461467d048ba7203f6a",
-  "asset_count": 794,
+  "asset_count": 795,
   "assets": [
     {
       "path": "fonts/OpenSans-Italic.ttf",
@@ -14954,6 +14954,21 @@
       "handling_decision": "Reuse exact Telegram Desktop 7.4.4 pinned history button artwork.",
       "status": "reused",
       "implementation_target": "client/src/app_desktop/assets/native/icons/pinned_show_all@3x.png"
+    },
+    {
+      "path": "icons/dialogs/dialogs_chatlist_mention.svg",
+      "sha256": "b43a70441742912025c0929bf5dea2407304989447085097c780281a12bc6a9c",
+      "bytes": 1783,
+      "source": "Telegram/Resources/icons/dialogs/dialogs_chatlist_mention.svg",
+      "source_commit": "bf4f714036f21c750d535dab199c811b3f9bfdd4",
+      "id": "A-native-dialog-mention-744",
+      "type": "icon",
+      "required": true,
+      "license": "GPL-3.0-or-later",
+      "source_evidence": "https://raw.githubusercontent.com/telegramdesktop/tdesktop/bf4f714036f21c750d535dab199c811b3f9bfdd4/Telegram/Resources/icons/dialogs/dialogs_chatlist_mention.svg",
+      "handling_decision": "Reuse original vector at18px per dialogs.style, with source palette tint and exact DPR rendering.",
+      "status": "reused",
+      "implementation_target": "client/src/app_desktop/assets/native/icons/dialogs/dialogs_chatlist_mention.svg"
     }
   ],
   "missing_variants": [],

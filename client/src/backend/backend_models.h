@@ -201,6 +201,37 @@ struct PinMessageAction {
     bool operator==(const PinMessageAction&) const = default;
 };
 
+struct MessageMentionStatus {
+    std::string user_id;
+    bool mentioned {false};
+    bool unread {false};
+    bool pinned {false};
+    int version {0};
+    bool operator==(const MessageMentionStatus&) const = default;
+};
+
+struct ConversationMentionState {
+    std::string conversation_id;
+    std::string user_id;
+    long long unread_count {0};
+    long long pinned_unread_count {0};
+    int version {0};
+    bool operator==(const ConversationMentionState&) const = default;
+};
+
+struct MessageMentionUpdate {
+    std::string message_id;
+    MessageMentionStatus status;
+};
+
+struct MessageMentionsResult {
+    bool ok {false};
+    ConversationMentionState state;
+    std::vector<MessageMentionUpdate> messages;
+    std::string error_code;
+    std::string error_message;
+};
+
 struct MessageResult {
     bool ok {false};
     std::string message_id;
@@ -237,6 +268,7 @@ struct MessageResult {
     std::optional<PollSnapshot> poll;
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
+    std::optional<MessageMentionStatus> mention_status;
 };
 
 struct MessageReactionResult {
@@ -338,6 +370,7 @@ struct SyncedMessage {
     int schedule_repeat_period{0};
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
+    std::optional<MessageMentionStatus> mention_status;
 };
 
 struct ReadMarker {
@@ -370,6 +403,7 @@ struct SyncedChange {
     std::string attachment_id;
     std::optional<bool> media_unread;
     std::optional<PinMessageAction> pin_action;
+    std::optional<MessageMentionStatus> mention_status;
 };
 
 struct GroupPolicy {
@@ -434,6 +468,7 @@ struct SyncedConversation {
     std::optional<GroupMemberTagSnapshot> group_member_tags;
     std::optional<std::map<std::string, std::string>> user_display_names;
     std::optional<ConversationPreferencesState> preferences_state;
+    std::optional<ConversationMentionState> mention_state;
 };
 
 struct SyncResult {

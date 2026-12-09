@@ -42,6 +42,10 @@ add_library(client_core STATIC
     "${core_sources}/net/tcp_line_client.cpp"
     "${core_sources}/transport/control_plane_client.cpp"
     "${core_sources}/transport/message_media_read.cpp"
+    "${core_sources}/transport/message_mentions.cpp"
+    "${core_sources}/transport/message_mentions.h"
+    "${core_sources}/chat/message_mentions.cpp"
+    "${core_sources}/chat/message_mentions.h"
     "${core_sources}/transport/message_media_read.h"
     "${core_sources}/transport/document_media_codec.cpp"
     "${core_sources}/transport/document_media_codec.h"
@@ -203,6 +207,11 @@ target_link_libraries(conversation_calls_test PRIVATE client_core)
 
 add_executable(message_media_read_test "${core_sources}/transport/message_media_read_test.cpp")
 target_link_libraries(message_media_read_test PRIVATE client_core)
+
+add_executable(message_mentions_test "${core_sources}/chat/message_mentions_test.cpp")
+target_link_libraries(message_mentions_test PRIVATE client_core)
+add_executable(message_mentions_transport_test "${core_sources}/transport/message_mentions_test.cpp")
+target_link_libraries(message_mentions_transport_test PRIVATE client_core)
 
 add_executable(user_avatar_test "${core_sources}/transport/user_avatar_test.cpp")
 target_link_libraries(user_avatar_test PRIVATE client_core)

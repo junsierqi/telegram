@@ -109,6 +109,10 @@ std::string AccountSession::read_target(const std::string& conversation_id) cons
     return incoming->message_id;
 }
 
+bool AccountSession::settle_mentions(const std::string& scope, const backend::MessageMentionsResult& result) {
+    return valid() && scope == store_.account_scope() && store_.apply_message_mentions(result);
+}
+
 bool AccountSession::settle_read(const std::string& scope, const std::string& conversation_id,
         const backend::ConversationReadResult& result) {
     if (!valid() || store_.account_scope() != scope || conversation_id.empty() || !result.ok

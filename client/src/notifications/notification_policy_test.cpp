@@ -35,6 +35,10 @@ void verify_pinned_mentions() {
     require(!policy::message_notification_allowed(muted, &actor, &pin, true).value_or(true),
             "Muted sender acquired a pinned mention override");
     actor.enabled = true;
+    require(!policy::message_notification_allowed(muted, nullptr, nullptr, false, true).has_value(),
+            "Personal mention skipped sender policy confirmation");
+    require(policy::message_notification_allowed(muted, &actor, nullptr, false, true).value_or(false),
+            "Personal mention incorrectly depended on pinned preference");
     require(policy::message_notification_allowed(muted, &actor, &pin, true).value_or(false),
             "Confirmed enabled sender lost the pinned mention override");
     require(muted.muted && muted.muted_until_ms == -1,

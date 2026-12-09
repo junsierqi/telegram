@@ -476,6 +476,11 @@ class AccountLifecycleService:
                 changed = True
             retained_messages = []
             for msg in conv.messages:
+                for key in ("mention_user_ids", "mention_read_user_ids"):
+                    identifiers = msg.get(key)
+                    if isinstance(identifiers, list) and user_id in identifiers:
+                        msg = {**msg, key: [peer for peer in identifiers if peer != user_id]}
+                        changed = True
                 readers = msg.get("media_read_user_ids")
                 if isinstance(readers, list) and user_id in readers:
                     msg = {**msg, "media_read_user_ids": [peer for peer in readers if peer != user_id]}

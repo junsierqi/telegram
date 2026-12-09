@@ -458,6 +458,9 @@ class MessageType(StrEnum):
     MESSAGE_READ_UPDATE = "message_read_update"
     MESSAGE_MEDIA_READ = "message_media_read"
     MESSAGE_MEDIA_READ_UPDATE = "message_media_read_update"
+    MESSAGE_MENTIONS_READ_REQUEST = "message_mentions_read_request"
+    MESSAGE_MENTIONS_READ_RESPONSE = "message_mentions_read_response"
+    CONVERSATION_MENTIONS_UPDATED = "conversation_mentions_updated"
     MESSAGE_EDIT = "message_edit"
     MESSAGE_EDIT_FORMATTED = "message_edit_formatted"
     MESSAGE_EDITED = "message_edited"
@@ -1717,6 +1720,7 @@ class MessageDescriptor:
     schedule_repeat_period: int = 0
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
+    mention_status: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1745,6 +1749,7 @@ class ConversationChangeDescriptor:
     attachment_id: str = ""
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
+    mention_status: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1816,6 +1821,7 @@ class ConversationDescriptor:
     group_member_tag_revision: int = 0
     user_display_names: dict[str, str] = field(default_factory=dict)
     preferences_state: ConversationPreferencesStatePayload | None = None
+    mention_state: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -1958,6 +1964,12 @@ class MessageMediaReadRequestPayload:
     conversation_id: str
     message_id: str
     attachment_id: str
+
+
+@dataclass(slots=True)
+class MessageMentionsReadRequestPayload:
+    conversation_id: str
+    message_ids: list[str]
 
 
 @dataclass(slots=True)
@@ -2340,6 +2352,7 @@ class MessageDeliverPayload:
     poll: "PollDescriptor | None" = None
     media_unread: bool | None = None
     pin_action: PinMessageActionPayload | None = None
+    mention_status: dict[str, Any] | None = None
 
 
 @dataclass(slots=True)
@@ -3391,6 +3404,24 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
             conversation_id=payload["conversation_id"],
             user_id=payload["user_id"],
         )
+    if message_type == MessageType.MESSAGE_MENTIONS_READ_REQUEST:
+        if set(payload) != {"conversation_id", "message_ids"}:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        conversation_id = payload.get("conversation_id")
+        identifiers = payload.get("message_ids")
+        try:
+            valid = (
+                isinstance(conversation_id, str) and 0 < len(conversation_id.encode("utf-8")) <= 256
+                and isinstance(identifiers, list) and 1 <= len(identifiers) <= 100
+                and all(isinstance(value, str) and 0 < len(value.encode("utf-8")) <= 256
+                        for value in identifiers)
+                and len(identifiers) == len(set(identifiers))
+            )
+        except UnicodeError:
+            valid = False
+        if not valid:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        return MessageMentionsReadRequestPayload(conversation_id, identifiers)
     if message_type == MessageType.MESSAGE_MEDIA_READ:
         values = [payload.get(key) for key in ("conversation_id", "message_id", "attachment_id")]
         try:

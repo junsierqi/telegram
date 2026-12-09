@@ -339,6 +339,9 @@ public:
     void set_contact_images(const std::string& actor, const std::string& scope,
                             const QHash<QString, QImage>& images);
     QSet<QString> visible_contact_users() const;
+    std::vector<std::string> visible_message_mentions(
+        const telegram_like::client::chat::Conversation& conversation,
+        const std::string& actor, bool notify_pinned) const;
     void setThumbnailCache(const QHash<QString, QPixmap>& thumbnails,
                            const QHash<QString,qint64>& videoDurations = {},
                            const QHash<QString,NativeGifPreviewInfo>& gifs = {});  // M148

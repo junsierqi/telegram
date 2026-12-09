@@ -16,6 +16,8 @@ class QTimer;
 
 namespace telegram_like::client::app_desktop {
 
+class MessageMentionsController;
+
 struct AccountRuntimeView {
     std::string selected_peer;
     std::string cache_file;
@@ -41,6 +43,8 @@ public:
     const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
     bool drafts_idle() const noexcept { return !draft_worker_active_ && pending_drafts_.isEmpty(); }
     bool reads_idle() const { return !read_worker_active_ && !reads_.has_pending(); }
+    MessageMentionsController* mention_reads = nullptr;
+    std::function<void()> mention_settled;
 
 private:
     friend class AccountRuntimes;

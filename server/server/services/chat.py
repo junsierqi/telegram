@@ -26,6 +26,9 @@ from ..conference import discard_conference_rooms, stage_conversation_calls_end
 from ..media_read import (
     MEDIA_READ_USERS, initialize_media_read, media_read_recipients, media_unread,
 )
+from ..message_mentions import (
+    MENTION_READ_USERS, conversation_mentions, initialize_mentions, mention_status,
+)
 from ..poll_records import poll_message_references, poll_record_for_message
 from ..protocol import (
     MessageMediaReadUpdatePayload,
@@ -1201,6 +1204,12 @@ class ChatService:
                 )
                 reveal = nullcontext(()) if scheduled else self._reveal_history(conversation)
                 with preferences as changes, reveal as reopened, self._state.persistence_guard():
+                    if not scheduled:
+                        for message in messages:
+                            initialize_mentions(
+                                conversation, message, self._state.users,
+                                self._visible_history(conversation, message["sender_user_id"]),
+                            )
                     if not scheduled and conversation.auto_delete_seconds:
                         for message in messages:
                             message["expires_at_ms"] = (
@@ -1845,10 +1854,15 @@ class ChatService:
         timestamp = due_at if due_at > 0 else now
         next_scheduled = self._next_repeated_message(conversation, message, now)
         try:
-            with preferences as changes, self._reveal_history(conversation) as reopened:
+            with preferences as changes, self._reveal_history(conversation) as reopened, self._state.persistence_guard():
                 previous = dict(message)
                 message.update(scheduled=False, scheduled_at_ms=0, created_at_ms=timestamp)
                 initialize_media_read(message)
+                for delivered in (message, *replies):
+                    initialize_mentions(
+                        conversation, delivered, self._state.users,
+                        self._visible_history(conversation, delivered["sender_user_id"]),
+                    )
                 if "schedule_repeat_period" in message:
                     message["schedule_repeat_period"] = 0
                 if conversation.auto_delete_seconds:
@@ -3513,6 +3527,10 @@ class ChatService:
                     message["formatting"] = formatting
                 if not scheduled:
                     message["edited"] = True
+                    initialize_mentions(
+                        conversation, message, self._state.users,
+                        self._visible_history(conversation, actor_user_id), editing=True,
+                    )
                     self._record_change(
                         conversation, kind="message_edited", message_id=message_id,
                         sender_user_id=actor_user_id, text=new_text,
@@ -4200,6 +4218,7 @@ class ChatService:
                 "created_at_ms": now_ms, "reply_to_message_id": message_id,
                 "silent": not notify_members, "pin_action": asdict(action),
             }
+            initialize_mentions(conversation, event, self._state.users, ())
             if conversation.auto_delete_seconds:
                 event["expires_at_ms"] = now_ms + conversation.auto_delete_seconds * 1000
             previous = dict(target)
@@ -4523,6 +4542,71 @@ class ChatService:
             message = self._find_visible_message(conversation, message_id, viewer)
             return media_unread(conversation, message, viewer)
 
+    def message_mentions_snapshot(
+        self, conversation_id: str, viewer: str, message_ids: Iterable[str] = (),
+    ) -> dict:
+        with self._membership_lock, self._delivery_lock, self._state.persistence_guard():
+            conversation = self._require_participant(conversation_id, viewer)
+            visible = self._visible_history(conversation, viewer)
+            selected = set(message_ids)
+            return {
+                "conversation_id": conversation_id,
+                "mention_state": conversation_mentions(conversation, viewer, visible),
+                "messages": [
+                    {"message_id": row["message_id"], "mention_status": status}
+                    for row in visible if row["message_id"] in selected
+                    if (status := mention_status(conversation, row, viewer)) is not None
+                ],
+            }
+
+    def mark_message_mentions_read(
+        self, *, conversation_id: str, reader_user_id: str, message_ids: list[str], now_ms: int,
+    ) -> tuple[dict, bool]:
+        if (not isinstance(message_ids, list) or not 1 <= len(message_ids) <= 100
+                or any(not isinstance(mid, str) or not mid for mid in message_ids)
+                or len(set(message_ids)) != len(message_ids)):
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+        with self.message_mutation():
+            conversation = self._require_participant(conversation_id, reader_user_id)
+            if conversation.effective_peer_kind != "group":
+                raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
+            selected = [self._find_visible_message(conversation, mid, reader_user_id)
+                        for mid in message_ids]
+            pending = []
+            for row in selected:
+                if (row.get("deleted") or row.get("scheduled")
+                        or (row.get("expires_at_ms") and row["expires_at_ms"] <= now_ms)):
+                    raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
+                status = mention_status(conversation, row, reader_user_id)
+                if status is None:
+                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                       "Mention receipts are unavailable for this historical message.")
+                if status and status["unread"]:
+                    if media_unread(conversation, row, reader_user_id) is True:
+                        raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD,
+                                           "Play the media before marking this mention as read.")
+                    pending.append(row)
+            sequence, changes = conversation.change_seq, list(conversation.changes)
+            previous = [(row, row.get(MENTION_READ_USERS)) for row in pending]
+            try:
+                for row in pending:
+                    row[MENTION_READ_USERS] = [*row.get(MENTION_READ_USERS, []), reader_user_id]
+                    self._record_change(
+                        conversation, kind="mention_read", message_id=row["message_id"],
+                        mention_owner_user_id=reader_user_id,
+                    )
+                if pending:
+                    self._state.save_runtime_state()
+            except Exception:
+                for row, readers in previous:
+                    if readers is None:
+                        row.pop(MENTION_READ_USERS, None)
+                    else:
+                        row[MENTION_READ_USERS] = readers
+                conversation.change_seq, conversation.changes = sequence, changes
+                raise ServiceError(ErrorCode.UNKNOWN, "The mention receipt could not be saved.") from None
+            return self.message_mentions_snapshot(conversation_id, reader_user_id, message_ids), bool(pending)
+
     def mark_message_media_read(
         self, *, conversation_id: str, message_id: str, attachment_id: str,
         reader_user_id: str, now_ms: int,
@@ -4722,6 +4806,7 @@ class ChatService:
         ]
         title = self._viewer_title(conversation, viewer_user_id)
         unread_count = self._unread_count(conversation, viewer_user_id)
+        mention_rows = {row["message_id"]: row for row in conversation.messages}
         return ConversationDescriptor(
             conversation_id=conversation.conversation_id,
             participant_user_ids=list(conversation.participant_user_ids),
@@ -4770,6 +4855,7 @@ class ChatService:
                     else 0,
                     scheduled=bool(message.get("scheduled", False)),
                     media_unread=media_unread(conversation, message, viewer_user_id),
+                    mention_status=mention_status(conversation, message, viewer_user_id),
                 )
                 for message in visible_messages
             ],
@@ -4779,10 +4865,16 @@ class ChatService:
                 user: mid for user, mid in conversation.read_markers.items() if mid not in hidden
             },
             version=conversation.change_seq,
+            mention_state=conversation_mentions(
+                conversation, viewer_user_id, self._visible_history(conversation, viewer_user_id),
+            ) if viewer_user_id else None,
             changes=[
                 ConversationChangeDescriptor(
                     version=int(change.get("version", 0)),
                     kind=str(change.get("kind", "")),
+                    mention_status=mention_status(
+                        conversation, mention_rows.get(change.get("message_id"), {}), viewer_user_id,
+                    ),
                     message_id=str(change.get("message_id", "")),
                     sender_user_id=str(change.get("sender_user_id", "")),
                     text=str(change.get("text", "")),
@@ -4826,6 +4918,8 @@ class ChatService:
                 )
                 for change in ([] if changes is None else changes)
                 if private_pin_change_visible(change, viewer_user_id)
+                and (not change.get("mention_owner_user_id")
+                     or change["mention_owner_user_id"] == viewer_user_id)
                 and change.get("message_id") not in hidden
                 and change.get("last_read_message_id") not in hidden
                 and (change.get("kind") != "media_read" or viewer_user_id in media_read_recipients(
@@ -5012,6 +5106,7 @@ class ChatService:
         reaction_summary: str = "",
         pinned: bool = False,
         pin_owner_user_id: str = "",
+        mention_owner_user_id: str = "",
         silent: bool = False,
         scheduled_at_ms: int = 0,
         scheduled: bool = False,
@@ -5035,6 +5130,7 @@ class ChatService:
                 "reaction_summary": reaction_summary,
                 "pinned": pinned,
                 **({PIN_OWNER_KEY: pin_owner_user_id} if pin_owner_user_id else {}),
+                **({"mention_owner_user_id": mention_owner_user_id} if mention_owner_user_id else {}),
                 "silent": silent,
                 **({"pin_action": asdict(pin_action)} if pin_action is not None else {}),
                 "scheduled_at_ms": scheduled_at_ms,

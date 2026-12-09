@@ -37,14 +37,25 @@ target_include_directories(chat_desktop_pin_actions PUBLIC "${CMAKE_CURRENT_SOUR
 target_compile_features(chat_desktop_pin_actions PUBLIC cxx_std_20)
 target_link_libraries(chat_desktop_pin_actions PUBLIC client_core Qt6::Core)
 target_link_libraries(app_desktop PRIVATE chat_desktop_pin_actions)
+add_library(chat_desktop_mentions STATIC
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/message_mentions_controller.cpp"
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/history/message_mentions_controller.h")
+target_include_directories(chat_desktop_mentions PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(chat_desktop_mentions PUBLIC cxx_std_20)
+target_link_libraries(chat_desktop_mentions PUBLIC client_core Qt6::Core)
+target_link_libraries(app_desktop PRIVATE chat_desktop_mentions)
 add_executable(pin_notification_policy_test
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/pin_notification_policy_test.cpp")
 target_link_libraries(pin_notification_policy_test PRIVATE chat_desktop_pin_actions)
 add_executable(pinned_messages_controller_test
     "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/pinned_messages_controller_test.cpp")
 target_link_libraries(pinned_messages_controller_test PRIVATE chat_desktop_pin_actions)
+add_executable(message_mentions_controller_test
+    "${CMAKE_CURRENT_LIST_DIR}/../src/app_desktop/tests/message_mentions_controller_test.cpp")
+target_link_libraries(message_mentions_controller_test PRIVATE chat_desktop_mentions)
 if(MSVC)
     target_compile_options(chat_desktop_pin_actions PRIVATE /utf-8 /bigobj)
+    target_compile_options(chat_desktop_mentions PRIVATE /utf-8 /bigobj)
     target_compile_options(pin_notification_policy_test PRIVATE /utf-8 /bigobj)
     target_compile_options(pinned_messages_controller_test PRIVATE /utf-8 /bigobj)
 endif()

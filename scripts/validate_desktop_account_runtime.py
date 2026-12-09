@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
+import io
 import json
 import os
 import re
@@ -11,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
@@ -37,7 +40,7 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "remote-read", "read-race",
+    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
@@ -63,6 +66,21 @@ def main() -> int:
         roles={"u_alice": "owner"},
         messages=[],
     )
+    if args.case == "mentions":
+        app.state.conversations["runtime_mentions"] = ConversationRecord(
+            conversation_id="runtime_mentions", participant_user_ids=["u_alice", "u_bob"],
+            title="Muted mention group", peer_kind="group", roles={"u_alice": "owner"},
+        )
+        key = ("u_alice", "runtime_mentions")
+        app.state.conversation_mutes[key] = ConversationMuteEntry(*key, -1)
+        app.state.conversation_preference_versions[key] = 1
+    voice_bytes = io.BytesIO()
+    with wave.open(voice_bytes, "wb") as voice:
+        voice.setnchannels(1)
+        voice.setsampwidth(2)
+        voice.setframerate(8000)
+        voice.writeframes(b"\0\0" * 1600)
+    mention_voice_wav = base64.b64encode(voice_bytes.getvalue()).decode("ascii")
     if args.case == "badge-policy":
         app.notification_rules.update("u_alice", 0, "private", False, [], int(time.time() * 1000))
     if args.case == "mute-legacy":
@@ -97,6 +115,7 @@ def main() -> int:
     app.state.save_runtime_state()
     dispatch = app.dispatch
     counts: dict[str, Counter] = {}
+    mention_read_requests: list[dict] = []
     phase = "prepare"
     event_lock = threading.Lock()
     desktop_credentials: dict[str, str] = {}
@@ -445,6 +464,12 @@ def main() -> int:
                     raise TimeoutError("Native foreground handoff did not release real saved resume")
         with event_lock:
             counts.setdefault(phase, Counter())[message.get("type", "")] += 1
+            if message.get("type") == "message_mentions_read_request":
+                mention_read_requests.append({
+                    "actor": message.get("actor_user_id", ""),
+                    "conversation_id": message.get("payload", {}).get("conversation_id", ""),
+                    "message_ids": list(message.get("payload", {}).get("message_ids", [])),
+                })
             if message.get("type") == "session_info_request":
                 actor = message.get("actor_user_id", "")
                 counts[phase]["session_info_request:" + actor] += 1
@@ -484,6 +509,26 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case == "mentions":
+                try:
+                    deadline = time.monotonic() + 90
+                    target = root / "runtime-mention-voice.json"
+                    while not target.exists():
+                        if stopped.wait(0.01):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native unheard voice receipt marker missing")
+                    with Peer(server.server_address) as controller:
+                        controller.login("alice")
+                        body = json.loads(target.read_text(encoding="utf-8"))
+                        response = controller.request(MessageType.MESSAGE_MEDIA_READ, body)
+                        assert response["type"] == "message_media_read_update", response
+                        ended = controller.request(MessageType.SESSION_END_REQUEST, {})
+                        assert ended["type"] == "session_end_response", ended
+                    (root / "runtime-mention-media-read-done").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                return
             if args.case in ("folder-race", "folder-old-ack"):
                 try:
                     deadline = time.monotonic() + 90
@@ -634,6 +679,7 @@ def main() -> int:
                           or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
+                                "mention_voice_wav": mention_voice_wav if args.case == "mentions" else "",
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
                                 "mute_state": {
                                     "muted_until_ms": app.block_mute_service.get_mute("u_alice", "runtime_private_alice"),
@@ -690,7 +736,7 @@ def main() -> int:
                     expected_logins = 3 if (args.case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
                     ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race",
-                        "folder-race", "folder-old-ack", "folder-conflict", "badge-policy")) else 2
+                        "folder-race", "folder-old-ack", "folder-conflict", "badge-policy", "mentions")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
@@ -721,6 +767,9 @@ def main() -> int:
             (root / "operation-counts.json").write_text(
                 json.dumps(counts, indent=2) + "\n", encoding="utf-8"
             )
+            (root / "mention-read-operations.json").write_text(
+                json.dumps(mention_read_requests, indent=2) + "\n", encoding="utf-8"
+            )
     durable = ServerApplication(db_file=str(database))
     alice_credential = desktop_credentials["u_alice"]
     bob_credential = desktop_credentials["u_bob"]
@@ -736,6 +785,23 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "mentions":
+        peer = durable.state.conversations["runtime_mentions"]
+        text, = [row for row in peer.messages if row.get("text") == "Native group @alice"]
+        voice, = [row for row in peer.messages if row.get("text") == "Voice @alice"]
+        own_voice, = [row for row in peer.messages if row.get("text") == "Own voice @alice"]
+        assert text["mention_user_ids"] == voice["mention_user_ids"] == ["u_alice"]
+        assert text["mention_read_user_ids"] == ["u_alice"]
+        assert voice["mention_read_user_ids"] == [] and voice["media_read_user_ids"] == ["u_alice"]
+        assert own_voice["mention_read_user_ids"] == [] and own_voice["media_read_user_ids"] == ["u_alice"]
+        assert durable.block_mute_service.get_mute("u_alice", peer.conversation_id) == -1
+        assert durable.chat_service.message_mentions_snapshot(peer.conversation_id, "u_alice")["mention_state"]["unread_count"] == 0
+        assert counts["prepare"]["message_mentions_read_request"] >= 1
+        assert counts["prepare"]["message_media_read"] == 2
+        assert mention_read_requests
+        assert all(item["actor"] == "u_alice" and item["conversation_id"] == peer.conversation_id
+                   and item["message_ids"] == [text["message_id"]] for item in mention_read_requests)
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
     if args.case.startswith("mute-"):
         native = json.loads((root / "runtime-mute-native.json").read_text(encoding="utf-8"))
         key = ("u_alice", "runtime_private_alice")
@@ -966,6 +1032,10 @@ def main() -> int:
         captures += ("runtime-after-local-reset",)
     elif args.case not in ("old-send", "old-send-newer-draft", "archive-old-send"):
         captures += ("runtime-after-" + args.case,)
+    if args.case == "mentions":
+        captures = ("runtime-mentions-drawer-collapsed", "runtime-mentions-drawer-expanded",
+                    "runtime-mentions-unread", "runtime-mentions-text-read",
+                    "runtime-mentions-voice-unheard", "runtime-mentions-own-unheard", "runtime-after-mentions")
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,

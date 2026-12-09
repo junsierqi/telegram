@@ -270,5 +270,6 @@
   "viewer_title_restore_shadow": "mediaview/title_viewer_shadow_restore",
   "viewer_shadow_top": "mediaview/shadow_top",
   "viewer_shadow_bottom": "mediaview/shadow_bottom",
-  "new_window": "menu/new_window"
+  "new_window": "menu/new_window",
+  "dialog_mention": "dialogs/dialogs_chatlist_mention.svg"
 }

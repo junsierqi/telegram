@@ -1973,3 +1973,8 @@ The real overall regression exposed a missing profile consumer of UserAvatarImag
 
 
 TASK-240 bounded verification: actual Qt6113 full worktree build/four units and independent candidate Root/components compiled. Serial JSON/SQLite user-avatar metadata and photo-privacy service regressions passed; initial concurrent login/register socket timeouts are retained, with cause still unestablished. The original native overall main-window sequence now completed every assertion, including the previously failed public peer photo, explicit cache invalidation/refetch ordering and real privacy withdrawal. Actual pending/restored full-window frames were inspected. Overall process exit still failed the original300s bound in captured Qt WASAPI probe shutdown. Parent post-process/130-scenario checks remain unaccepted, not a130/130 pass. No audio/deadline/assertion bypass, cache fallback/authority change or preview overwrite. Remaining menus, mentions, full desktop/service, mobile3 and Wallet4 continue.
+
+
+### TASK-241：群组提及纵向接入
+
+已接入服务端稳定收件人、独立文字回执、共享 Core/缓存、账号菜单与侧栏提及、实际可见文字回执和媒体回执衍生状态。JSON/SQLite、独立 Core/SDK/Qt 控制器、明暗主题真实窗口均有对应校验入口；窗口场景同时覆盖当前会话与其他会话的媒体回执，并核对文字请求不含语音。提及导航、输入选择器与账号菜单的全部已读操作分别跟踪；本节点不表示全部桌面或 Python 服务端阶段完成，移动端为第三阶段、Wallet 为第四阶段。详见 `docs/development/message-mentions.md`。

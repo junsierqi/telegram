@@ -1,6 +1,7 @@
 #include "app_desktop/accounts/account_runtime.h"
 
 #include "transport/json_value.h"
+#include "app_desktop/history/message_mentions_controller.h"
 
 #include <QPointer>
 #include <QTimer>
@@ -31,6 +32,11 @@ AccountRuntime::AccountRuntime(std::shared_ptr<accounts::AccountSession> session
     read_retry_timer_ = new QTimer(this);
     read_retry_timer_->setSingleShot(true);
     read_retry_timer_->setObjectName("accountReadRetry");
+    mention_reads = new MessageMentionsController(this, session_, [this] {
+        if (mention_settled) {
+            mention_settled();
+        }
+    });
 }
 
 AccountRuntime::~AccountRuntime() {
@@ -117,6 +123,13 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
     accounts_.insert(key, runtime);
     const QPointer<AccountRuntimes> owner(this);
     const std::weak_ptr<AccountRuntime> weak(runtime);
+    runtime->mention_settled = [owner, weak] {
+        if (const auto entry = weak.lock(); owner && entry
+                && owner->find(QString::fromStdString(entry->session()->key())) == entry
+                && owner->read_settled) {
+            owner->read_settled(entry);
+        }
+    };
     QObject::connect(runtime->read_retry_timer_, &QTimer::timeout, this, [owner, weak] {
         if (const auto entry = weak.lock(); owner && entry
                 && owner->find(QString::fromStdString(entry->session()->key())) == entry) {

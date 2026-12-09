@@ -15,6 +15,7 @@ from .message_sends import validate_send_request_id
 from .poll_records import poll_message_references
 from .protocol import (
     MessageMediaReadRequestPayload,
+    MessageMentionsReadRequestPayload,
     MessageMediaReadUpdatePayload,
     AccountFeaturesResponsePayload,
     NotificationRulesUpdateRequestPayload,
@@ -2976,6 +2977,28 @@ class ServerApplication:
                 return self._error_response(correlation_id=correlation_id, session_id=session_id,
                     actor_user_id=session.user_id, message=exc)
 
+        if message_type == MessageType.MESSAGE_MENTIONS_READ_REQUEST:
+            try:
+                assert isinstance(payload, MessageMentionsReadRequestPayload)
+                update, changed = self.chat_service.mark_message_mentions_read(
+                    conversation_id=payload.conversation_id, reader_user_id=session.user_id,
+                    message_ids=payload.message_ids, now_ms=int(self.clock() * 1000),
+                )
+                if changed:
+                    self._fanout_to_users(
+                        user_ids=[session.user_id], origin_session_id=session_id,
+                        actor_user_id=session.user_id,
+                        message_type=MessageType.CONVERSATION_MENTIONS_UPDATED, payload=update,
+                        correlation_id=f"push_mentions_{time.time_ns()}",
+                    )
+                return make_response(
+                    MessageType.MESSAGE_MENTIONS_READ_RESPONSE, correlation_id=correlation_id,
+                    session_id=session_id, actor_user_id=session.user_id, payload=update,
+                ).to_dict()
+            except ServiceError as exc:
+                return self._error_response(correlation_id=correlation_id, session_id=session_id,
+                                            actor_user_id=session.user_id, message=exc)
+
         if message_type == MessageType.MESSAGE_MEDIA_READ:
             try:
                 assert isinstance(payload, MessageMediaReadRequestPayload)
@@ -5183,6 +5206,13 @@ class ServerApplication:
                 payload={"user_id": user_id}, correlation_id=f"push_story_feed_{time.time_ns()}",
             )
 
+    def _push_conversation_mentions(self, session_id: str, user_id: str, update: dict) -> None:
+        self.connection_registry.push(session_id, make_response(
+            MessageType.CONVERSATION_MENTIONS_UPDATED,
+            correlation_id=f"push_mentions_{time.time_ns()}",
+            session_id=session_id, actor_user_id=user_id, sequence=0, payload=update,
+        ).to_dict())
+
     def _fanout_to_users(
         self,
         *,
@@ -5198,8 +5228,9 @@ class ServerApplication:
     ) -> list[str]:
         """Push an envelope to every session of the given users except origin.
 
-        Skips sessions tied to origin_session_id (the requester already got the
-        synchronous response). Returns session_ids that actually received the
+        Skips ordinary pushes to origin_session_id, whose requester gets the
+        synchronous response. Media readers also receive their private mention
+        projection. Returns session_ids that actually received the
         push — missing sessions (logged-out users) are silently dropped.
         """
         delivered_to: list[str] = []
@@ -5214,6 +5245,21 @@ class ServerApplication:
             if hidden_event and not (include_hidden_deletions and message_type == MessageType.MESSAGE_DELETED):
                 continue
             user_payload = payload
+            mention_update = None
+            mention_conversation = self.state.conversations.get(conversation_id)
+            if mention_conversation and mention_conversation.effective_peer_kind == "group" and message_type in (
+                MessageType.MESSAGE_DELIVER, MessageType.MESSAGE_EDITED, MessageType.MESSAGE_DELETED,
+                MessageType.MESSAGE_MEDIA_READ_UPDATE,
+            ):
+                try:
+                    mention_update = self.chat_service.message_mentions_snapshot(
+                        conversation_id, user_id, [getattr(payload, "message_id", "")],
+                    )
+                except ServiceError:
+                    pass
+                if isinstance(payload, MessageDeliverPayload) and mention_update is not None:
+                    rows = mention_update["messages"]
+                    user_payload = replace(payload, mention_status=rows[0]["mention_status"] if rows else None)
             if (isinstance(payload, MessageMediaReadUpdatePayload)
                     or (isinstance(payload, MessageDeliverPayload)
                         and isinstance(payload.document_media, dict)
@@ -5224,17 +5270,28 @@ class ServerApplication:
                     continue
                 if isinstance(payload, MessageMediaReadUpdatePayload) and unread is None:
                     continue
-                user_payload = replace(payload, media_unread=unread)
+                user_payload = replace(user_payload, media_unread=unread)
             if isinstance(payload, ConversationDescriptor):
                 user_payload = replace(payload)
                 try:
                     pins = self.chat_service.message_pin_states(
                         payload.conversation_id, user_id, (message.message_id for message in payload.messages),
                     )
+                    mentions = self.chat_service.message_mentions_snapshot(
+                        payload.conversation_id, user_id,
+                        [row.message_id for row in [*payload.messages, *payload.changes]],
+                    )
                 except ServiceError:
                     continue
-                user_payload.messages = [replace(message, pinned=pins.get(message.message_id, message.pinned))
-                                         for message in payload.messages]
+                statuses = {row["message_id"]: row["mention_status"] for row in mentions["messages"]}
+                user_payload.mention_state = mentions["mention_state"]
+                user_payload.messages = [replace(
+                    message, pinned=pins.get(message.message_id, message.pinned),
+                    mention_status=statuses.get(message.message_id),
+                ) for message in payload.messages]
+                user_payload.changes = [replace(change, mention_status=statuses.get(change.message_id))
+                    for change in payload.changes if change.kind != "mention_read"
+                    or (change.mention_status and change.mention_status.get("user_id") == user_id)]
                 self._apply_conversation_preferences(user_id, user_payload)
             elif isinstance(payload, (PollUpdatedPayload, MessageDeliverPayload)) and payload.poll is not None:
                 try:
@@ -5252,6 +5309,10 @@ class ServerApplication:
             unread_state_loaded = False
             for session in self.state.sessions_for_user(user_id):
                 if session.session_id == origin_session_id:
+                    # The synchronous media ACK contains body playback state,
+                    # while its account-private mention count still needs delivery.
+                    if message_type == MessageType.MESSAGE_MEDIA_READ_UPDATE and mention_update is not None:
+                        self._push_conversation_mentions(session.session_id, user_id, mention_update)
                     continue
                 if device and session.device_id != device:
                     continue
@@ -5307,6 +5368,8 @@ class ServerApplication:
                 ).to_dict()
                 if self.connection_registry.push(session.session_id, envelope):
                     delivered_to.append(session.session_id)
+                if mention_update is not None:
+                    self._push_conversation_mentions(session.session_id, user_id, mention_update)
         return delivered_to
 
     def _rate_check(

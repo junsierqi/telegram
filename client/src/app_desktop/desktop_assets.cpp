@@ -3,6 +3,7 @@
 // Copyright (c) 2014-2026 The Desktop App Toolkit Authors, GPL-3.0-or-later.
 // Pinned sources, license texts and adaptation details: assets/native/NOTICE.md.
 #include "desktop_assets.h"
+#include "chat/message_mentions.h"
 #include "app_desktop/desktop_icon_mask.h"
 
 #include <QCache>
@@ -935,7 +936,7 @@ QIcon native_icon(const QString& key, int side, const QColor& color) {
     // AddPremiumStar uses settingsButtonNoIcon's boxTextStyle (14px),
     // rather than the13px default settings font.
     star_font.setPixelSize(14);
-    const int svg_side = key==QLatin1String("peer_qr_fee_star") ? 11 : key.startsWith(QLatin1String("peer_qr_")) ? 24 : key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("story_album_reorder") || key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
+    const int svg_side = key==QLatin1String("dialog_mention") ? 18 : key==QLatin1String("peer_qr_fee_star") ? 11 : key.startsWith(QLatin1String("peer_qr_")) ? 24 : key==QLatin1String("poll_outline_poll_attach") ? 26 : key==QLatin1String("story_album_reorder") || key==QLatin1String("photo_undo") || key==QLatin1String("photo_redo") || key.startsWith(QLatin1String("send_file_")) || key.startsWith(QLatin1String("poll_")) || key.startsWith(QLatin1String("header_")) ? 24 : settings_star ? QFontMetrics(star_font).ascent() : key==QLatin1String("contact_birthday") || key.startsWith(QLatin1String("photo_text_")) ? 22 : 23;
     QIcon result;
     for (int scale = 1; scale <= 3; ++scale) {
         const auto suffix = scale == 1 ? QString() : QStringLiteral("@%1x").arg(scale);
@@ -1154,6 +1155,19 @@ UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool i
     }
     result.muted=result.count>0 && !hasUnmuted; return result;
 }
+UnreadBadgeState unread_with_mentions_badge_state(const QVector<UnreadBadgeItem>& items,
+        bool include_muted, bool count_messages, bool notify_pinned, qint64 now_ms) {
+    std::vector<telegram_like::client::chat::MentionBadgeItem> input;
+    input.reserve(items.size());
+    for (const auto& item : items) {
+        input.push_back({item.unread, item.mutedUntilMs < 0 || item.mutedUntilMs > now_ms,
+                         item.marked, item.mentions, item.pinned_mentions});
+    }
+    const auto result = telegram_like::client::chat::mention_badge_state(
+        input, count_messages, include_muted, notify_pinned);
+    return {result.count, result.count > 0 && result.muted};
+}
+
 QString short_unread_count(quint64 count) {
     quint64 divider = 1;
     QChar suffix;

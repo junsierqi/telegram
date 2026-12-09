@@ -30,6 +30,7 @@ public:
     std::string read_target(const std::string& conversation_id) const;
     bool settle_read(const std::string& scope, const std::string& conversation_id,
                      const backend::ConversationReadResult& result);
+    bool settle_mentions(const std::string& scope, const backend::MessageMentionsResult& result);
     bool settle_preferences(const std::string& scope, const std::string& conversation_id,
                             const backend::AckResult& result);
     bool settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,

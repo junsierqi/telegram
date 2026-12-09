@@ -106,9 +106,17 @@ void paint_native_wallpaper(QPainter& painter, const QRect& full_viewport,
                             const QRect& dirty_rect, bool dark, const QColor& base_bg, int phase=0);
 
 // Service-neutral input for the desktop badge; marked-only chats contribute one.
-struct UnreadBadgeItem { quint64 unread=0; qint64 mutedUntilMs=0; bool marked=false; };
+struct UnreadBadgeItem {
+    quint64 unread=0;
+    qint64 mutedUntilMs=0;
+    bool marked=false;
+    long long mentions=0;
+    long long pinned_mentions=0;
+};
 struct UnreadBadgeState { quint64 count=0; bool muted=false; };
 UnreadBadgeState unread_badge_state(const QVector<UnreadBadgeItem>& items,bool includeMuted,bool countMessages,qint64 nowMs);
+UnreadBadgeState unread_with_mentions_badge_state(const QVector<UnreadBadgeItem>& items,
+    bool include_muted, bool count_messages, bool notify_pinned, qint64 now_ms);
 // Main-menu counters use the pinned source's decimal K/M/B display thresholds.
 QString short_unread_count(quint64 count);
 // Windows native tray behavior: monochrome dot; colored small counter.
