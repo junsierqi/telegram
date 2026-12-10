@@ -18035,6 +18035,13 @@ private:
                     if (!current() || !activation.retained_session || !activation.retained_session->valid()) {
                         return;
                     }
+                    if (!owner->account_runtime_admission_available(activation)) {
+                        owner->saved_account_selection_.clear();
+                        owner->setProperty("accountRecoveryWorking", false);
+                        owner->setProperty("accountRecoveryError", "account_capacity_busy");
+                        owner->show_native_toast("Accounts are busy. Wait for a logout to finish, then try again.");
+                        return;
+                    }
                     owner->saved_account_selection_.clear();
                     owner->prepare_account_view_switch();
                     owner->apply_account_connection_fields(activation);
@@ -19313,16 +19320,20 @@ protected:
                 page->setProperty("secondarySignInError", "account_already_active");
                 return;
             }
-            owner->activate_secondary_account(std::move(prepared));
+            if (!owner->activate_secondary_account(std::move(prepared))) {
+                if (status) {
+                    status->setText("Accounts are busy. Wait for a logout to finish, then try again.");
+                }
+                page->setProperty("secondarySignInError", "account_capacity_busy");
+            }
         };
         secondary_sign_in_->sign_in(std::move(request), std::move(ui));
     }
 
-    void activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
+    bool activate_secondary_account(std::unique_ptr<desktop_ui::PreparedAccountSession> prepared) {
         if (account_sign_out_pending() || !prepared || !prepared->can_activate() || local_desktop_locked_) {
-            return;
+            return false;
         }
-        retire_archive_window();
         desktop_ui::AccountActivation activation;
         activation.provider = prepared->provider();
         activation.authentication = prepared->authentication();
@@ -19330,6 +19341,10 @@ protected:
         activation.drafts = prepared->drafts();
         activation.connection = prepared->connection();
         activation.identifier = prepared->identifier();
+        if (!account_runtime_admission_available(activation)) {
+            return false;
+        }
+        retire_archive_window();
         if (login_dialog_) {
             login_dialog_->setProperty("secondaryAccountActivated", true);
         }
@@ -19339,7 +19354,7 @@ protected:
         apply_account_connection_fields(activation);
         activate_authenticated_account(std::move(activation));
         if (!active_prepared_session_) {
-            return;
+            return true;
         }
         const auto owner = QPointer<DesktopWindow>(this);
         const auto generation = session_generation_;
@@ -19352,6 +19367,7 @@ protected:
                 }
                 owner->apply_frontend_push(type, envelope);
             });
+        return true;
     }
 
     void show_login_dialog() { show_login_dialog(false); }
@@ -46996,6 +47012,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 add->click();
             };
             actions.open_settings = [this] { show_settings_dialog(); };
+            actions.saturate_runtime_fixture = [this] {
+                return desktop_ui::install_runtime_admission_fixture(account_runtimes(), client_);
+            };
+            actions.connection = [this] {
+                if (!active_account_connection_) {
+                    throw std::runtime_error("The native admission fixture has no active account connection");
+                }
+                return *active_account_connection_;
+            };
+            actions.activate_account_fixture = [this](desktop_ui::AccountActivation activation) {
+                activate_authenticated_account(std::move(activation));
+            };
+            actions.sign_in_cleanup_idle = [this] {
+                return (!secondary_sign_in_ || (!secondary_sign_in_->pending() && !secondary_sign_in_->cleanup_errors()))
+                    && !property("accountAdmissionCleanupPending").toUInt()
+                    && !property("accountAdmissionCleanupErrors").toUInt();
+            };
             actions.login = [this]() -> QDialog* { return login_dialog_.data(); };
             actions.active_dialog = [this] { return modal_host_ ? modal_host_->activeDialog() : nullptr; };
             actions.client = [this] { return client_; };
@@ -59771,7 +59804,81 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return "desktop-" + key.toStdString();
     }
 
+    static QString account_runtime_key(const desktop_ui::AccountActivation& activation) {
+        const desktop_ui::SavedAccount identity{activation.connection, activation.authentication.user_id,
+                                                {}, {}, activation.identifier, {}};
+        return desktop_ui::saved_account_key(identity);
+    }
+
+    bool account_runtime_admission_available(const desktop_ui::AccountActivation& activation) {
+        if (activation.connection.provider != "project") {
+            return true;
+        }
+        if (!activation.provider) {
+            return false;
+        }
+        return desktop_ui::is_preview_backend(*activation.provider)
+            || account_runtimes().can_adopt(account_runtime_key(activation));
+    }
+
+    void discard_rejected_account_activation(const desktop_ui::AccountActivation& activation) {
+        const auto api = activation.provider;
+        if (!api || api == client_ || (account_runtimes_ && account_runtimes_->find(api))) {
+            return;
+        }
+        if (active_prepared_session_ && active_prepared_session_->provider() == api) {
+            active_prepared_session_.reset();
+            return;
+        }
+        const auto actor = activation.authentication.user_id;
+        const auto credential = activation.authentication.session_id;
+        if (!activation.authentication.ok || actor.empty() || credential.empty()
+                || api->user_id() != actor || api->session_id() != credential) {
+            return;
+        }
+        // This raw primary-login candidate has not been handed to any runtime.
+        // Reuse the bounded end controller without touching a registered owner.
+        const QPointer<DesktopWindow> owner(this);
+        auto* cleanup = new desktop_ui::AccountSignOutController(this);
+        setProperty("accountAdmissionCleanupPending", property("accountAdmissionCleanupPending").toUInt() + 1);
+        desktop_ui::AccountSignOutUi ui;
+        ui.current = [owner, api, actor, credential] {
+            return owner && api->user_id() == actor && api->session_id() == credential
+                && owner->client_ != api && (!owner->account_runtimes_ || !owner->account_runtimes_->find(api));
+        };
+        ui.settled = [owner, cleanup] {
+            cleanup->deleteLater();
+            if (owner) {
+                const auto pending = owner->property("accountAdmissionCleanupPending").toUInt();
+                owner->setProperty("accountAdmissionCleanupPending", pending ? pending - 1 : 0);
+            }
+        };
+        ui.changed = [owner](const desktop_ui::AccountSignOutProgress& progress) {
+            if (owner && !progress.working && !progress.ended) {
+                owner->setProperty("accountAdmissionCleanupErrors",
+                    owner->property("accountAdmissionCleanupErrors").toUInt() + 1);
+                owner->show_native_toast("Could not confirm cleanup of the rejected sign-in.");
+            }
+        };
+        ui.ended = [api] {
+            api->set_push_handler({});
+            api->disconnect();
+        };
+        cleanup->sign_out(api, activation.connection, std::move(ui));
+    }
+
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        if (!account_runtime_admission_available(activation)) {
+            discard_rejected_account_activation(activation);
+            setProperty("accountAdmissionError", "account_capacity_busy");
+            if (connecting_) {
+                post_error("Accounts are busy. Wait for a logout to finish, then try again.", session_generation_);
+            } else {
+                show_native_toast("Accounts are busy. Wait for a logout to finish, then try again.");
+            }
+            return;
+        }
+        setProperty("accountAdmissionError", QString());
         bool initial_snapshot_applied = false;
         if (archive_window_ && (client_ != activation.provider ||
                                 store_.current_user_id() != activation.authentication.user_id)) {
@@ -59906,9 +60013,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         request_header_account_features();
         setProperty("accountRecoveryWorking", false);
         if (activation.connection.provider == "project" && !desktop_ui::is_preview_backend(*client_)) {
-            const desktop_ui::SavedAccount identity{activation.connection, activation.authentication.user_id,
-                                                    {}, {}, activation.identifier, {}};
-            const auto key = desktop_ui::saved_account_key(identity);
+            const auto key = account_runtime_key(activation);
             const auto runtime = account_runtimes().adopt(key, activation, store_.fork_view(), active_prepared_session_);
             if (runtime && client_ == activation.provider && generation == session_generation_) {
                 runtime->view = {store_.selected_conversation_id(), active_cache_file_, active_cache_owner_key_,

@@ -77,11 +77,63 @@ See `artifacts/inactive-logout-final-review-v3.json` and its referenced manifest
 The v1 assertion failure remains separate from final v2 evidence; no separately
 linked candidate application or manual full-page pixel acceptance is claimed.
 
-Capacity eviction of a pending runtime and abrupt restart while locked before
-the encrypted catalogue forget flush are not covered by these scenarios. They
-remain in the full account-lifecycle acceptance queue; normal unlock followed by
-cold recovery must not be described as covering abrupt pre-unlock restart.
+The original TASK-244 scenarios did not cover pending-runtime capacity eviction
+or abrupt locked restart before the encrypted catalogue forget flush. The
+bounded admission checks below add explicit coverage for the former; abrupt
+pre-unlock restart remains open. Normal unlock followed by cold recovery must
+not be described as covering that restart boundary.
 
 Independent windows remain subsequent account-menu work.
 Full-page visual, whole desktop and Python service acceptance remain open; native
 Android/iOS are stage three and Wallet is stage four.
+
+## TASK-246/247: Preserve logout ownership during account admission
+
+A pending logout owner cannot be refreshed, replaced or chosen as a capacity
+victim. The existing16-runtime retention bound remains unchanged; it is separate
+from the remaining source account-count policy audit. Ordinary LRU eviction and
+same-key replacement continue to work. When all eligible slots are protected,
+admission refuses before taking ownership of the incoming provider.
+
+The registry shares one selection function between capacity/pending eligibility
+and authoritative adoption. Eligibility does not validate authentication binding
+or guarantee against a later transport loss. Secondary and retained activation
+check it before clearing the old view or retiring its archive. Refused secondary
+sign-in keeps the form available for Retry and lets the existing prepared-session
+cleanup end only a newly created candidate. The defensive primary entry protects
+the current and every registered provider; an exact unregistered fresh candidate
+uses the existing bounded signout controller. This relies on the inspected
+private producers and is not a general ownership rule for arbitrary callers.
+
+The original registry reproduced pending-owner eviction before repair. Six
+persistent registry cases pass in both the actual and separately linked isolated
+candidate programs. The first fixture initialization error and the incomplete
+first candidate snapshot remain separate from the genuine product reproduction.
+TASK-246 was explicitly replanned when source review found Root ignoring late
+admission refusal after view mutation; it was not accepted from component tests
+alone. TASK-247's initial optional-connection compile error was corrected, then
+the full working-tree Qt6.11.3 application and isolated Root/native objects passed.
+
+Four new light/dark admission scenarios passed: actual secondary sign-in and an
+explicit direct-primary-entry fixture, both with genuine service authentication,
+rejected-SID termination, encrypted-catalogue preservation, current draft/provider
+and archive preservation, and successful actual Add Account retry. Capacity slots
+use declared synthetic identities around real Alice/Bob; these are not17 real
+service accounts. A repeated audit added only output/cache assertions through
+main-thread tracing of the unchanged driver: native output and three client caches
+contained none of the owned credentials/passwords. Existing settings/catalogue
+checks also passed; no secret values were retained in audit reports.
+
+The final23 existing commands, including Store26/26, passcode, ten logout theme
+scenes, seven account/recovery/read scenes and four current-logout cases, passed.
+The original overall130/130 exited normally with native audio and its original
+300s limit. Actual light/dark refusal, preserved archive and primary draft/toast
+frames were inspected. This is bounded acceptance, not full-page pixel or complete
+desktop/service acceptance. No separately linked candidate application is claimed.
+See `artifacts/account-admission-integration-final-review-v2.json`.
+
+Abrupt locked restart, actual17-account stress, independent account windows and
+the full D/S/C/P/X queue remain open. A manually constructed authentication.ok=false
+fast refresh and general late transport/adoption failure handling remain separate
+source-audit candidates; the current capacity preflight does not establish
+transactional rollback for those paths. Native mobile is stage three, Wallet four.

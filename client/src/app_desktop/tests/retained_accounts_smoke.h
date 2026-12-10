@@ -31,6 +31,10 @@ struct RetainedAccountsSmokeActions {
     std::function<void()> restore;
     std::function<void()> open_add_account;
     std::function<void()> open_settings;
+    std::function<std::function<void()>()> saturate_runtime_fixture;
+    std::function<AccountConnection()> connection;
+    std::function<void(AccountActivation)> activate_account_fixture;
+    std::function<bool()> sign_in_cleanup_idle;
     std::function<void()> lock_fixture;
     std::function<void()> unlock_fixture;
     std::function<void()> focus;
@@ -71,5 +75,7 @@ struct RetainedAccountsSmokeActions {
     std::function<BubbleListView*()> timeline;
     std::function<std::optional<chat::ChatStore>(const std::string&)> cached;
 };
+std::function<void()> install_runtime_admission_fixture(AccountRuntimes& registry,
+    const std::shared_ptr<backend::ChatBackend>& active);
 void verify_retained_accounts(const RetainedAccountsSmokeActions& actions);
 } // namespace telegram_like::client::app_desktop

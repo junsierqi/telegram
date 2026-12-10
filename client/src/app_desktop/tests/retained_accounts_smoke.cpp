@@ -5,6 +5,7 @@
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_local_passcode.h"
 #include "app_desktop/history/message_mentions_controller.h"
+#include "transport/control_plane_client.h"
 
 #include <QAction>
 #include <QAbstractButton>
@@ -46,6 +47,24 @@
 
 namespace telegram_like::client::app_desktop {
 namespace {
+class CapacityIdentityFixture final : public transport::ControlPlaneClient {
+public:
+    explicit CapacityIdentityFixture(int index)
+        : actor_("capacity-fixture-actor-" + std::to_string(index)),
+          credential_("capacity-fixture-session-" + std::to_string(index)) {}
+
+    const std::string& user_id() const noexcept override { return actor_; }
+    const std::string& session_id() const noexcept override { return credential_; }
+    bool is_connected() const noexcept override { return connected_; }
+    void disconnect() override { connected_ = false; }
+    void set_push_handler(PushHandler) override {}
+
+private:
+    std::string actor_;
+    std::string credential_;
+    bool connected_ = true;
+};
+
 void require(bool value, const char* message) {
     if (!value) {
         throw std::runtime_error(message);
@@ -161,7 +180,7 @@ QStringList choose_account_context_action(const RetainedAccountsSmokeActions& ac
     return names;
 }
 
-void add_bob(const RetainedAccountsSmokeActions& actions) {
+void add_account(const RetainedAccountsSmokeActions& actions, const QString& email, const QString& secret) {
     actions.open_add_account();
     require(wait_for([&] { return actions.login() != nullptr; }), "Actual Add Account did not open sign-in");
     auto* login = actions.login();
@@ -173,9 +192,13 @@ void add_bob(const RetainedAccountsSmokeActions& actions) {
     start->click();
     require(wait_for([&] { return identifier->isVisible() && next->isVisible(); }),
             "Actual secondary account form did not become visible");
-    identifier->setText("runtime-bob@example.test");
-    password->setText("bob_pw");
+    identifier->setText(email);
+    password->setText(secret);
     next->click();
+}
+
+void add_bob(const RetainedAccountsSmokeActions& actions) {
+    add_account(actions, "runtime-bob@example.test", "bob_pw");
 }
 
 const chat::Conversation* conversation(const chat::ChatStore& store, const std::string& id) {
@@ -198,6 +221,51 @@ std::string read_marker(const std::shared_ptr<AccountRuntime>& runtime, const st
     return {};
 }
 } // namespace
+
+std::function<void()> install_runtime_admission_fixture(AccountRuntimes& registry,
+        const std::shared_ptr<backend::ChatBackend>& active) {
+    std::vector<std::pair<std::shared_ptr<AccountRuntime>, bool>> original;
+    std::vector<QString> added;
+    for (const auto& runtime : registry.all()) {
+        if (runtime->session()->provider() != active) {
+            original.emplace_back(runtime, runtime->property("logoutPending").toBool());
+            runtime->setProperty("logoutPending", true);
+        }
+    }
+    // Only capacity slots are synthetic; real authentication/end replies below
+    // still come from the owned TCP/SQLite service.
+    for (int index = 0; registry.all().size() < 16; ++index) {
+        auto api = std::make_shared<CapacityIdentityFixture>(index);
+        AccountActivation activation;
+        activation.provider = api;
+        activation.authentication.ok = true;
+        activation.authentication.user_id = api->user_id();
+        activation.authentication.session_id = api->session_id();
+        chat::ChatStore snapshot;
+        snapshot.set_account_scope("capacity-identity-fixture");
+        snapshot.set_current_user(api->user_id());
+        const auto key = QStringLiteral("capacity-fixture-%1").arg(index);
+        std::unique_ptr<PreparedAccountSession> prepared;
+        const auto runtime = registry.adopt(key, activation, std::move(snapshot), prepared);
+        require(bool(runtime), "Capacity fixture could not populate its declared identity slot");
+        runtime->setProperty("logoutPending", true);
+        added.push_back(key);
+    }
+    const QPointer<AccountRuntimes> owner(&registry);
+    return [owner, original = std::move(original), added = std::move(added)] {
+        if (!owner) {
+            return;
+        }
+        for (const auto& key : added) {
+            owner->erase(key, AccountRetirement::CapacityEviction);
+        }
+        for (const auto& [runtime, pending] : original) {
+            if (owner->find(QString::fromStdString(runtime->session()->key())) == runtime) {
+                runtime->setProperty("logoutPending", pending);
+            }
+        }
+    };
+}
 
 void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
@@ -600,6 +668,107 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "admission-secondary" || scenario == "admission-primary") {
+        const auto preserved_draft = QStringLiteral("Bob draft before refused account admission");
+        actions.set_text(preserved_draft);
+        require(wait_for([&] {
+            const auto draft = bob->desired_drafts().constFind("conv_alice_bob");
+            return draft != bob->desired_drafts().cend() && draft->text == preserved_draft.toStdString()
+                && bob->drafts_idle();
+        }), "Admission fixture draft was not acknowledged before refusal");
+        const QPointer<QWidget> archive = actions.open_archive_peer("conv_alice_bob");
+        require(archive && archive->isVisible(), "Admission fixture archive did not open");
+        const auto catalogue = [&] {
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            QString error;
+            auto saved = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+            clear_local_passcode_key(key);
+            require(saved.has_value(), "Admission fixture encrypted catalogue could not be read");
+            return *saved;
+        };
+        const auto before_catalogue = catalogue();
+        require(before_catalogue.accounts.size() == 2, "Admission baseline did not contain two real accounts");
+        const auto release_capacity = actions.saturate_runtime_fixture();
+        AccountActivation registered;
+        registered.provider = alice_provider;
+        registered.authentication = alice->session()->authentication();
+        registered.connection = actions.connection();
+        registered.retained_session = alice->session();
+        actions.activate_account_fixture(std::move(registered));
+        require(actions.host->property("accountAdmissionError").toString() == "account_capacity_busy"
+                    && alice->session()->valid() && alice_provider->profile_get().ok,
+                "Defensive rejection ended or refreshed an already registered pending owner");
+        std::shared_ptr<transport::ControlPlaneClient> raw_candidate;
+        if (scenario == "admission-primary") {
+            // Explicit direct-entry fixture; authentication/sync/end are genuine SDK calls.
+            const auto connection = actions.connection();
+            raw_candidate = std::make_shared<transport::ControlPlaneClient>();
+            require(raw_candidate->connect(connection.host, connection.port), "Raw candidate connection failed");
+            AccountActivation candidate;
+            candidate.provider = raw_candidate;
+            candidate.authentication = raw_candidate->login_with_two_factor(
+                "runtime-capacity@example.test", "capacity_pw", "owned-capacity-primary", {});
+            candidate.synchronization = raw_candidate->conversation_sync();
+            candidate.connection = connection;
+            candidate.identifier = "runtime-capacity@example.test";
+            require(candidate.authentication.ok && candidate.synchronization.ok,
+                    "Actual raw candidate authentication/synchronization failed");
+            actions.activate_account_fixture(std::move(candidate));
+        } else {
+            add_account(actions, "runtime-capacity@example.test", "capacity_pw");
+            require(wait_for([&] {
+                return actions.login() && actions.login()->property("secondarySignInError").toString()
+                    == "account_capacity_busy";
+            }), "Actual secondary sign-in did not report admission refusal");
+            auto* status = actions.login()->findChild<QLabel*>("loginStatus");
+            require(status && status->text().contains("Wait for a logout"),
+                    "Admission refusal did not retain its actual inline retry message");
+        }
+        require(wait_for([&] {
+            return QFile::exists(folder.filePath("runtime-capacity-candidate-ended"))
+                && actions.sign_in_cleanup_idle();
+        }), "Rejected new credential cleanup was not authoritatively confirmed");
+        require(!raw_candidate || !raw_candidate->is_connected(), "Rejected raw candidate remained connected");
+        require(actions.logged_in() && actions.user() == "u_bob" && actions.client() == bob_provider
+                    && bob_provider->session_id() == bob_session && actions.canonical_shared()
+                    && actions.text() == preserved_draft && archive && archive->isVisible()
+                    && actions.runtime("u_alice") == alice && alice->session()->valid()
+                    && alice_provider->profile_get().ok,
+                "Admission refusal changed the old provider, draft, archive or another registered owner");
+        const auto after_catalogue = catalogue();
+        require(after_catalogue.active == before_catalogue.active && after_catalogue.accounts.size() == 2,
+                "Refused admission persisted a new account or changed the active saved identity");
+        for (const auto& original : before_catalogue.accounts) {
+            require(std::any_of(after_catalogue.accounts.begin(), after_catalogue.accounts.end(), [&](const auto& saved) {
+                return saved_account_key(saved) == saved_account_key(original) && saved.session_id == original.session_id;
+            }), "Refused admission changed a saved credential");
+        }
+        capture("runtime-capacity-refused");
+        require(archive->grab().save(folder.filePath("runtime-capacity-archive-preserved.png")),
+                "Preserved archive capture failed");
+        release_capacity();
+        if (scenario == "admission-primary") {
+            add_account(actions, "runtime-capacity@example.test", "capacity_pw");
+        } else {
+            auto* next = actions.login()->findChild<QPushButton*>("loginAccountNext");
+            require(next && next->isEnabled(), "Refused sign-in disabled its actual Retry control");
+            next->click();
+        }
+        require(wait_for([&] {
+            return actions.logged_in() && actions.user() == "u_capacity" && actions.runtime("u_capacity")
+                && actions.canonical_shared();
+        }), "Actual sign-in retry did not activate after capacity was released");
+        require(alice->session()->valid() && bob->session()->valid() && bob_provider->session_id() == bob_session,
+                "Successful retry retired another registered account");
+        const auto drafts = bob_provider->list_drafts();
+        require(drafts.ok && std::any_of(drafts.drafts.begin(), drafts.drafts.end(), [&](const auto& draft) {
+            return draft.conversation_id == "conv_alice_bob" && draft.text == preserved_draft.toStdString();
+        }), "Successful admission retry lost the previous account's durable draft");
+        require(catalogue().accounts.size() == 3, "Successful retry did not persist the accepted third account");
+        capture("runtime-capacity-retry");
+        mark("runtime-capacity-complete");
+        return;
+    }
     if (scenario.startsWith("account-logout")) {
         const auto alice_key = QString::fromStdString(alice->session()->key());
         const auto alice_cache = QString::fromStdString(alice->view.cache_file);

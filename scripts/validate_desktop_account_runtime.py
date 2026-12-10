@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT))
 from scripts.validate_connection_resume import Peer
 from server.server.app import ServerApplication
 from server.server.control_plane import ThreadedControlPlaneServer
+from server.server.crypto import hash_password
 from server.server.protocol import (
     ChatFoldersResponsePayload,
     ErrorCode,
@@ -32,7 +33,7 @@ from server.server.protocol import (
     ServiceError,
     make_envelope,
 )
-from server.server.state import ConversationMuteEntry, ConversationRecord
+from server.server.state import ConversationMuteEntry, ConversationRecord, UserRecord
 
 
 def main() -> int:
@@ -42,6 +43,7 @@ def main() -> int:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions",
+                        "admission-secondary", "admission-primary",
                         "read-all", "account-menu",
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
                         "account-logout-lock", "account-logout-reconnect",
@@ -130,6 +132,12 @@ def main() -> int:
         }])
         assert changed and seeded.revision == 1
     app.state.users["u_bob"].email = "runtime-bob@example.test"
+    if args.case.startswith("admission-"):
+        # Owned identity fixture; login, end and retry use the production service.
+        app.state.users["u_capacity"] = UserRecord(
+            user_id="u_capacity", username="runtime_capacity", password_hash=hash_password("capacity_pw"),
+            display_name="Capacity User", email="runtime-capacity@example.test",
+        )
     if args.case == "account-menu":
         app.state.users["u_alice"].email = "runtime-alice@example.test"
     app.state.save_runtime_state()
@@ -151,6 +159,8 @@ def main() -> int:
     phase = "prepare"
     event_lock = threading.Lock()
     desktop_credentials: dict[str, str] = {}
+    capacity_credentials: list[str] = []
+    capacity_operations: list[dict] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
     stopped = threading.Event()
@@ -331,6 +341,10 @@ def main() -> int:
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
         nonlocal folder_conflicted_once
+        capacity_end = (args.case.startswith("admission-")
+                        and message.get("type") == "session_end_request"
+                        and message.get("session_id") in capacity_credentials)
+        capacity_present = message.get("session_id") in app.state.sessions if capacity_end else False
         blocked = [name for name in ("hidden", "scroll", "minimized", "locked", "scheduled")
                    if (root / f"runtime-auto-{name}-arm").exists()
                    and not (root / f"runtime-auto-{name}-release").exists()]
@@ -594,6 +608,9 @@ def main() -> int:
                 if args.case == "duplicate-inactive" and identity["user_id"] in desktop_credentials:
                     rejected_duplicate_credential = identity["session_id"]
                 desktop_credentials.setdefault(identity["user_id"], identity["session_id"])
+                if args.case.startswith("admission-") and identity["user_id"] == "u_capacity":
+                    capacity_credentials.append(identity["session_id"])
+                    desktop_credentials["u_capacity"] = identity["session_id"]
                 if identity["user_id"] == "u_alice":
                     desktop_alice_device = identity["device_id"]
             if (args.case == "duplicate-inactive" and rejected_duplicate_credential
@@ -601,6 +618,18 @@ def main() -> int:
                     and message.get("session_id") == rejected_duplicate_credential
                     and response.get("type") == "session_end_response"):
                 (root / "runtime-duplicate-cleaned").write_text("ready", encoding="utf-8")
+            if capacity_end:
+                present_after = message["session_id"] in app.state.sessions
+                capacity_operations.append({
+                    "actor": message.get("actor_user_id", ""),
+                    "present_before": capacity_present, "present_after": present_after,
+                    "response_type": response.get("type", ""),
+                })
+                (root / "runtime-capacity-operations.json").write_text(
+                    json.dumps(capacity_operations, indent=2), encoding="utf-8",
+                )
+                if capacity_present and not present_after and response.get("type") == "session_end_response":
+                    (root / "runtime-capacity-candidate-ended").write_text("ready", encoding="utf-8")
         return response
 
     app.dispatch = observed
@@ -846,13 +875,15 @@ def main() -> int:
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
                 if phase == "prepare":
-                    expected_logins = 3 if (args.case in (
+                    expected_logins = 4 if args.case.startswith("admission-") else 3 if (args.case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
                     ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race",
                         "folder-race", "folder-old-ack", "folder-conflict", "badge-policy", "mentions")) else 2
                     assert counts[phase]["login_request"] == expected_logins, counts
                     assert not remote_failures, remote_failures
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
+                    if args.case.startswith("admission-"):
+                        secrets += ("capacity_pw", *capacity_credentials)
                     if rejected_duplicate_credential:
                         secrets += (rejected_duplicate_credential,)
                     if (root / "accounts.dat").exists():
@@ -898,6 +929,16 @@ def main() -> int:
         assert alice_credential not in durable.state.sessions and bob_credential in durable.state.sessions
     else:
         assert alice_credential in durable.state.sessions and bob_credential in durable.state.sessions
+    if args.case.startswith("admission-"):
+        assert len(capacity_credentials) == 2 and capacity_credentials[0] != capacity_credentials[1]
+        assert capacity_credentials[0] not in durable.state.sessions
+        assert capacity_credentials[1] in durable.state.sessions
+        assert counts["prepare"]["session_end_request"] == 1
+        assert capacity_operations == [{
+            "actor": "u_capacity", "present_before": True, "present_after": False,
+            "response_type": "session_end_response",
+        }]
+        assert (root / "runtime-capacity-complete").exists()
     if args.case == "duplicate-inactive":
         assert rejected_duplicate_credential and rejected_duplicate_credential not in durable.state.sessions
         assert set(durable.state.sessions) == set(desktop_credentials.values())
@@ -1232,6 +1273,9 @@ def main() -> int:
                          "runtime-inactive-logout-failed")
         if args.case == "account-logout-lock":
             captures += ("runtime-inactive-logout-locked",)
+    if args.case.startswith("admission-"):
+        captures = ("runtime-alice-draft", "runtime-capacity-refused",
+                    "runtime-capacity-archive-preserved", "runtime-capacity-retry")
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
@@ -1240,6 +1284,9 @@ def main() -> int:
         "owned_preference_controller_ended": args.case.startswith("preferences"),
         "owned_manual_mark_controller_ended": args.case in ("unread-mark", "unread-mark-race"),
         "owned_folder_controller_ended": args.case in ("folder-race", "folder-old-ack", "folder-conflict"),
+        "synthetic_capacity_slots": args.case.startswith("admission-"),
+        "direct_primary_entry_fixture": args.case == "admission-primary",
+        "real_candidate_cleanup_and_retry": args.case.startswith("admission-"),
         "restart_boundary": (
             "Only remaining Bob resumes after native inactive logout; the captured Alice SID ends "
             "while her other authorization survives."

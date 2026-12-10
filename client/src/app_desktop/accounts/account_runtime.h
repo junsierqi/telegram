@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QTimer;
@@ -83,6 +84,8 @@ public:
 
     std::shared_ptr<AccountRuntime> adopt(const QString& key, const AccountActivation& activation,
         chat::ChatStore canonical_view, std::unique_ptr<PreparedAccountSession>& prepared);
+    // Capacity/pending eligibility only; adopt still validates the incoming binding.
+    bool can_adopt(const QString& key) const;
     std::shared_ptr<AccountRuntime> find(const QString& key) const;
     std::shared_ptr<AccountRuntime> find(const std::shared_ptr<backend::ChatBackend>& provider) const;
     std::vector<std::shared_ptr<AccountRuntime>> all() const;
@@ -100,6 +103,7 @@ public:
     bool activating() const noexcept { return activating_; }
 
 private:
+    std::optional<QString> admission_eviction(const QString& key) const;
     void receive(const std::shared_ptr<AccountRuntime>& runtime,
                  const std::string& type, const std::string& envelope);
     void drain_drafts(const std::shared_ptr<AccountRuntime>& runtime);

@@ -9,7 +9,12 @@ add_library(chat_desktop_account_sessions STATIC
 target_include_directories(chat_desktop_account_sessions PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_features(chat_desktop_account_sessions PUBLIC cxx_std_20)
 target_link_libraries(chat_desktop_account_sessions PUBLIC client_core chat_desktop_account_storage Qt6::Core)
+target_link_libraries(chat_desktop_account_sessions PRIVATE chat_desktop_mentions)
+
+add_executable(account_runtime_test app_desktop/tests/account_runtime_test.cpp)
+target_link_libraries(account_runtime_test PRIVATE chat_desktop_account_sessions)
 if(MSVC)
     target_compile_options(chat_desktop_account_sessions PRIVATE /utf-8)
+    target_compile_options(account_runtime_test PRIVATE /utf-8)
 endif()
 target_link_libraries(app_desktop PRIVATE chat_desktop_account_sessions)

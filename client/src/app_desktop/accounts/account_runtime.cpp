@@ -79,11 +79,47 @@ std::vector<std::shared_ptr<AccountRuntime>> AccountRuntimes::all() const {
     return result;
 }
 
+std::optional<QString> AccountRuntimes::admission_eviction(const QString& key) const {
+    if (key.isEmpty()) {
+        return std::nullopt;
+    }
+    const auto existing = find(key);
+    if (existing && existing->property("logoutPending").toBool()) {
+        return std::nullopt;
+    }
+    constexpr qsizetype maximum_live_accounts = 16;
+    if (existing || accounts_.size() < maximum_live_accounts) {
+        return QString();
+    }
+    QString eviction_key;
+    std::uint64_t oldest_used = 0;
+    for (auto current = accounts_.cbegin(); current != accounts_.cend(); ++current) {
+        if (current.key() != active_ && !current.value()->property("logoutPending").toBool()
+                && (eviction_key.isEmpty() || current.value()->last_used_ < oldest_used)) {
+            eviction_key = current.key();
+            oldest_used = current.value()->last_used_;
+        }
+    }
+    if (eviction_key.isEmpty()) {
+        return std::nullopt;
+    }
+    return eviction_key;
+}
+
+bool AccountRuntimes::can_adopt(const QString& key) const {
+    return admission_eviction(key).has_value();
+}
+
 std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
         const AccountActivation& activation, chat::ChatStore canonical_view,
         std::unique_ptr<PreparedAccountSession>& prepared) {
-    if (const auto existing = find(key);
-            existing && existing->session()->provider() == activation.provider
+    const auto eviction_key = admission_eviction(key);
+    if (!eviction_key) {
+        // Refuse before an owning AccountSession could retire the incoming provider.
+        return {};
+    }
+    const auto existing = find(key);
+    if (existing && existing->session()->provider() == activation.provider
             && existing->session()->authentication().session_id == activation.authentication.session_id
             && activation.provider->session_id() == activation.authentication.session_id
             && activation.provider->user_id() == activation.authentication.user_id
@@ -94,8 +130,8 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
         existing->session()->store() = std::move(canonical_view);
         return existing;
     }
-    if (const auto existing = find(activation.provider);
-            existing && QString::fromStdString(existing->session()->key()) != key) {
+    if (const auto bound = find(activation.provider);
+            bound && QString::fromStdString(bound->session()->key()) != key) {
         return {};
     }
     auto session = accounts::AccountSession::adopt(key.toStdString(), activation.provider,
@@ -104,18 +140,8 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
         return {};
     }
     erase(key, AccountRetirement::TransportReplacement);
-    constexpr qsizetype maximum_live_accounts = 16;
-    if (accounts_.size() >= maximum_live_accounts) {
-        auto oldest = accounts_.end();
-        for (auto current = accounts_.begin(); current != accounts_.end(); ++current) {
-            if (current.key() != active_ && (oldest == accounts_.end()
-                    || current.value()->last_used_ < oldest.value()->last_used_)) {
-                oldest = current;
-            }
-        }
-        if (oldest != accounts_.end()) {
-            erase(oldest.key(), AccountRetirement::CapacityEviction);
-        }
+    if (!eviction_key->isEmpty()) {
+        erase(*eviction_key, AccountRetirement::CapacityEviction);
     }
     auto runtime = std::shared_ptr<AccountRuntime>(new AccountRuntime(std::move(session),
         activation.connection, activation.identifier));
