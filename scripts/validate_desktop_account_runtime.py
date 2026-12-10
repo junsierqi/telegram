@@ -30,6 +30,7 @@ from server.server.protocol import (
     ErrorCode,
     MessageType,
     ServiceError,
+    make_envelope,
 )
 from server.server.state import ConversationMuteEntry, ConversationRecord
 
@@ -40,7 +41,11 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "read-all", "account-menu", "remote-read", "read-race",
+    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions",
+                        "read-all", "account-menu",
+                        "account-logout", "account-logout-failure", "account-logout-uncertain",
+                        "account-logout-lock", "account-logout-reconnect",
+                        "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
@@ -128,6 +133,18 @@ def main() -> int:
     if args.case == "account-menu":
         app.state.users["u_alice"].email = "runtime-alice@example.test"
     app.state.save_runtime_state()
+    other_alice_credential = ""
+    if args.case.startswith("account-logout"):
+        # Fixture setup uses the production login dispatcher before transport observation.
+        other = app.dispatch({
+            **make_envelope(MessageType.LOGIN_REQUEST,
+                            correlation_id="owned-other-alice", sequence=1),
+            "payload": {
+                "username": "alice", "password": "alice_pw", "device_id": "owned-other-alice",
+            },
+        })
+        assert other["type"] == "login_response"
+        other_alice_credential = other["payload"]["session_id"]
     dispatch = app.dispatch
     counts: dict[str, Counter] = {}
     mention_read_requests: list[dict] = []
@@ -157,7 +174,8 @@ def main() -> int:
     app.notification_rules.get = controlled_rules_get
     original_read_target = ""
     release_read_reply = threading.Event()
-    fixture_credentials: set[str] = set()
+    fixture_credentials: set[str] = {other_alice_credential} if other_alice_credential else set()
+    logout_operations: list[dict] = []
     read_operations: list[dict] = []
     failure_proof: dict = {}
     flag_ack_released = threading.Event()
@@ -334,7 +352,59 @@ def main() -> int:
                 and (root / "runtime-mute-reply-held").exists()
                 and not (root / "runtime-mute-closed-accepted.png").exists()):
             (root / "runtime-mute-unexpected-refetch").write_text("observed", encoding="utf-8")
-        response = dispatch(message, **options)
+        target_logout = (args.case.startswith("account-logout") and phase == "prepare"
+                         and message.get("type") == "session_end_request"
+                         and message.get("session_id") == desktop_credentials.get("u_alice"))
+        target_present_before = (message.get("session_id") in app.state.sessions
+                                 if target_logout else False)
+        refused_logout = (target_logout and args.case == "account-logout-failure"
+                          and (root / "runtime-inactive-logout-reject-arm").exists()
+                          and not (root / "runtime-inactive-logout-allow").exists())
+        if refused_logout:
+            response = app._error_response(
+                correlation_id=message.get("correlation_id", ""),
+                session_id=message["session_id"], actor_user_id="u_alice",
+                message=ServiceError(ErrorCode.UNKNOWN, "Owned inactive logout refusal"),
+            )
+        else:
+            response = dispatch(message, **options)
+        if (target_logout and args.case == "account-logout-uncertain"
+                and response.get("type") == "session_end_response"
+                and not (root / "runtime-inactive-logout-uncertain-replied").exists()):
+            # A real end committed. Only its reply is made uncertain; the retry
+            # must observe the actual authoritative invalid_session response.
+            response["type"] = "error"
+            response["payload"] = {"code": "unknown", "message": "Owned uncertain logout reply"}
+            (root / "runtime-inactive-logout-uncertain-replied").write_text(
+                "ready", encoding="utf-8"
+            )
+        hold_logout = (target_logout and (
+            (args.case in ("account-logout", "account-logout-lock")
+             and response.get("type") == "session_end_response")
+            or (refused_logout and sum(row["refusal_fixture"] for row in logout_operations) == 2)
+        ))
+        if (hold_logout
+                and not (root / "runtime-inactive-logout-held").exists()):
+            (root / "runtime-inactive-logout-held").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-inactive-logout-release").exists():
+                if stopped.wait(.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError(
+                        "Native did not release the owned logout reply after observing pending UI"
+                    )
+            assert (root / "runtime-inactive-logout-release").exists()
+        if target_logout:
+            with event_lock:
+                logout_operations.append({
+                    "after_cancel": (root / "runtime-inactive-logout-cancelled").exists(),
+                    "actor": message.get("actor_user_id"), "refusal_fixture": refused_logout,
+                    "present_before": target_present_before,
+                    "present_after": message["session_id"] in app.state.sessions,
+                    "response_type": response.get("type"),
+                    "response_code": response.get("payload", {}).get("code", ""),
+                })
         if (args.case == "account-menu" and phase == "prepare"
                 and message.get("type") == "profile_get_request"
                 and message.get("session_id") == desktop_credentials.get("u_alice")):
@@ -718,6 +788,7 @@ def main() -> int:
         remote.start()
         try:
             for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
+                          or args.case.startswith("account-logout")
                           or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
@@ -792,7 +863,8 @@ def main() -> int:
                     assert counts[phase]["session_info_request"] == 0, counts
                 else:
                     assert counts[phase]["login_request"] == 0, counts
-                    expected_alice = 2 if args.case == "startup-adopt-disconnect" else 1
+                    expected_alice = (0 if args.case.startswith("account-logout") else
+                                      2 if args.case == "startup-adopt-disconnect" else 1)
                     assert counts[phase]["session_info_request"] == 1 + expected_alice, counts
                     assert counts[phase]["session_info_request:u_bob"] == 1, counts
                     assert counts[phase]["session_info_request:u_alice"] == expected_alice, counts
@@ -812,12 +884,17 @@ def main() -> int:
             (root / "mention-read-operations.json").write_text(
                 json.dumps(mention_read_requests, indent=2) + "\n", encoding="utf-8"
             )
+            if args.case.startswith("account-logout"):
+                (root / "logout-operations.json").write_text(
+                    json.dumps(logout_operations, indent=2) + "\n", encoding="utf-8"
+                )
     durable = ServerApplication(db_file=str(database))
     alice_credential = desktop_credentials["u_alice"]
     bob_credential = desktop_credentials["u_bob"]
     if args.case == "logout":
         assert alice_credential in durable.state.sessions and bob_credential not in durable.state.sessions
-    elif args.case in ("inactive-revoke", "inactive-delete", "locked-revoke"):
+    elif (args.case in ("inactive-revoke", "inactive-delete", "locked-revoke")
+          or args.case.startswith("account-logout")):
         assert alice_credential not in durable.state.sessions and bob_credential in durable.state.sessions
     else:
         assert alice_credential in durable.state.sessions and bob_credential in durable.state.sessions
@@ -827,6 +904,33 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case.startswith("account-logout"):
+        assert other_alice_credential in durable.state.sessions
+        inspected = durable.dispatch({
+            **make_envelope(MessageType.SESSION_INFO_REQUEST, correlation_id="inspect-other-alice",
+                            sequence=2, session_id=other_alice_credential, actor_user_id="u_alice"),
+            "payload": {},
+        })
+        assert inspected["type"] == "session_info_response"
+        assert (root / "runtime-inactive-logout-complete").exists()
+        assert logout_operations and all(row["after_cancel"] and row["actor"] == "u_alice"
+                                         for row in logout_operations)
+        expected_ends = (4 if args.case == "account-logout-failure" else
+                         2 if args.case == "account-logout-uncertain" else 1)
+        assert len(logout_operations) == counts["prepare"]["session_end_request"] == expected_ends
+        if args.case == "account-logout-failure":
+            assert all(row["refusal_fixture"] and row["present_before"] and row["present_after"]
+                       for row in logout_operations[:3])
+            assert (root / "runtime-inactive-logout-allow").exists()
+        if args.case == "account-logout-uncertain":
+            assert not logout_operations[0]["present_after"]
+            assert logout_operations[1]["response_code"] == "invalid_session"
+        if args.case in ("account-logout", "account-logout-failure", "account-logout-lock"):
+            assert (root / "runtime-inactive-logout-held").exists()
+            assert (root / "runtime-inactive-logout-release").exists()
+        assert counts["restart"]["session_info_request:u_alice"] == 0
+        assert counts["prepare"]["message_mentions_read_request"] == 0
+        assert counts["prepare"]["message_media_read"] == 0
     if args.case == "account-menu":
         assert (root / "runtime-account-copy-invalid-replied").exists()
         assert (root / "runtime-account-copy-empty-replied").exists()
@@ -1117,6 +1221,17 @@ def main() -> int:
         captures = ("runtime-alice-draft", "runtime-inactive-account-menu", "runtime-account-copy-locked",
                     "runtime-account-context-activated", "runtime-current-account-empty-menu",
                     "runtime-account-context-complete")
+    if args.case.startswith("account-logout"):
+        captures = ("runtime-alice-draft", "runtime-inactive-logout-cancel-menu",
+                    "runtime-inactive-logout-cancel",
+                    "runtime-inactive-logout-confirm-menu", "runtime-inactive-logout-confirm",
+                    "runtime-inactive-logout-complete", "runtime-inactive-logout-restarted")
+        if args.case == "account-logout-failure":
+            captures += ("runtime-inactive-logout-refused-confirm-menu",
+                         "runtime-inactive-logout-refused-confirm",
+                         "runtime-inactive-logout-failed")
+        if args.case == "account-logout-lock":
+            captures += ("runtime-inactive-logout-locked",)
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
@@ -1126,6 +1241,9 @@ def main() -> int:
         "owned_manual_mark_controller_ended": args.case in ("unread-mark", "unread-mark-race"),
         "owned_folder_controller_ended": args.case in ("folder-race", "folder-old-ack", "folder-conflict"),
         "restart_boundary": (
+            "Only remaining Bob resumes after native inactive logout; the captured Alice SID ends "
+            "while her other authorization survives."
+            if args.case.startswith("account-logout") else
             "Real adoption socket loss retains the saved credential; explicit retry uses the same SID and a new provider."
             if args.case == "startup-adopt-disconnect" else
             "Both saved accounts recover before visiting; inactive Alice receives real Bob push/unread while Bob stays selected."

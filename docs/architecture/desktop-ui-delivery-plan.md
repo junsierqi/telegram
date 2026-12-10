@@ -4,7 +4,7 @@
 
 ## 当前证据基线与阅读顺序
 
-当前已验证节点为 TASK-238：权威置顶查询/历史/搜索/条件清空、纯Core和实际PinBar/旧目标/未加载导航已贯通；原整体130及原生音频、Calls全量通过。部分专项退出因已确认Qt/WASAPI外部等待未验收，保留操作/独立回读与完整场景边界。下一节点补核非当前账号未读展示，然后继续菜单功能与整页布局；完整桌面/服务仍未完成，移动端第三阶段、Wallet第四阶段。
+最近已验证的有界节点为 TASK-244：非当前账号真实退出、失败保留/重试、提交后不确定回执、锁定与断线重连、剩余账号冷恢复及打开中账号行状态已通过对应真实场景；TASK-241 至 TASK-243 的提及、全部已读、身份复制/切换证据见文末。当前仍在桌面与 Python 服务第一、第二阶段，完整功能、交互、整页布局及服务验收均未完成；本轮原整体130/130和原生音频通过不能替代全量门槛。历史专项退出、并行认证及未覆盖的容量/锁定后直接重启边界继续保留。下一节点先核实并修复已记录的验证总入口参数映射前置项，再继续账号独立窗口及 D/S/C/P/X 剩余队列；移动端第三阶段、Wallet第四阶段不变。
 
 `f0826b4` 的私有保存来源基础之后，继续同一 D-07 分组特性。本节点已加入
 当前账号自己的 Saved 分组列表与分页历史读取接口，分组由可见、未删除、
@@ -1997,3 +1997,23 @@ read-all/archive/cold switch and profile/email service regressions passed. The
 original overall exited normally130/130 with native audio and unchanged300s app
 bound; see `docs/development/account-context-menu.md`. Independent windows,
 inactive logout and whole desktop/service/full-page acceptance remain open.
+
+### TASK-244 inactive-account durable logout
+
+The inactive account's attention Log Out action now captures its own connection,
+UID/SID/scope and registry identity, uses the existing confirmation/session-end
+controller, and settles only authoritative termination. Pending activation/recovery
+is fenced; lock cannot discard a committed end, and existing pending catalogue
+forgets flush on unlock. No new backend endpoint or credential store is introduced.
+Independent review found a live-row defect and the v1 real native run reproduced
+it. Canonical live-row refresh repaired it; independent re-review and final v2
+actual/candidate builds, ten light/dark logout cases, candidate-service scene and
+seven existing native account/menu/archive cases passed normally. Store26/26,
+passcode, TCP JSON/SQLite/Qt-free session-end and four current-signout regressions
+passed. Original overall130/130 exited normally with native audio and unchanged300s
+application bound. Original failure and capacity/pre-unlock abrupt-restart gaps
+remain explicit. We remain in stages one and two: complete desktop and Python
+service acceptance are unfinished. A passing existing130-scenario regression does
+not establish complete source-function, interaction or full-page parity. See
+`docs/development/account-context-menu.md`; independent windows and remaining
+desktop/service work continue before native mobile stage3 and Wallet stage4.

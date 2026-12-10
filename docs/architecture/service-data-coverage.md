@@ -1104,3 +1104,23 @@ read-all/archive/cold switch and profile/email service regressions passed. The
 original overall exited normally130/130 with native audio and unchanged300s app
 bound; see `docs/development/account-context-menu.md`. Independent windows,
 inactive logout and whole desktop/service/full-page acceptance remain open.
+
+### TASK-244 inactive-account durable logout
+
+The inactive account's attention Log Out action now captures its own connection,
+UID/SID/scope and registry identity, uses the existing confirmation/session-end
+controller, and settles only authoritative termination. Pending activation/recovery
+is fenced; lock cannot discard a committed end, and existing pending catalogue
+forgets flush on unlock. No new backend endpoint or credential store is introduced.
+Independent review found a live-row defect and the v1 real native run reproduced
+it. Canonical live-row refresh repaired it; independent re-review and final v2
+actual/candidate builds, ten light/dark logout cases, candidate-service scene and
+seven existing native account/menu/archive cases passed normally. Store26/26,
+passcode, TCP JSON/SQLite/Qt-free session-end and four current-signout regressions
+passed. Original overall130/130 exited normally with native audio and unchanged300s
+application bound. Original failure and capacity/pre-unlock abrupt-restart gaps
+remain explicit. We remain in stages one and two: complete desktop and Python
+service acceptance are unfinished. A passing existing130-scenario regression does
+not establish complete source-function, interaction or full-page parity. See
+`docs/development/account-context-menu.md`; independent windows and remaining
+desktop/service work continue before native mobile stage3 and Wallet stage4.

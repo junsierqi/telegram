@@ -17906,6 +17906,10 @@ private:
                     return false;
                 }
                 const auto key = desktop_ui::saved_account_key(candidate);
+                const auto runtime = owner->account_runtimes_->find(key);
+                if (runtime && runtime->property("logoutPending").toBool()) {
+                    return false;
+                }
                 return !owner->pending_account_forgets_.contains(key)
                     && std::any_of(owner->saved_accounts_.accounts.begin(), owner->saved_accounts_.accounts.end(),
                         [&](const auto& account) {
@@ -17980,6 +17984,9 @@ private:
         if (account_owner_ || shutting_down_ || local_desktop_locked_ || !logged_in_ || !load_saved_accounts()) return;
         for (const auto& account : saved_accounts_.accounts) {
             const auto runtime = account_runtimes().find(desktop_ui::saved_account_key(account));
+            if (runtime && runtime->property("logoutPending").toBool()) {
+                continue;
+            }
             if (!runtime || !runtime->session()->valid()) queue_saved_account(account, false);
         }
     }
@@ -17987,6 +17994,13 @@ private:
     void restore_saved_account(const QString& key) {
         if (account_sign_out_pending() || local_desktop_locked_) {
             return;
+        }
+        if (account_runtimes_) {
+            const auto runtime = account_runtimes_->find(key);
+            if (runtime && runtime->property("logoutPending").toBool()) {
+                show_native_toast("This account is logging out. Please wait.");
+                return;
+            }
         }
         saved_account_selection_ = key;
         if (account_runtimes_) {
@@ -18169,6 +18183,11 @@ private:
         };
         auto* current_account_row = add_account_row(drawer_display, "online", true);
         const auto bind_account_context_menu = [this](QPushButton* row, const QString& key) {
+            if (account_runtimes_) {
+                if (const auto runtime = account_runtimes_->find(key)) {
+                    row->setEnabled(!runtime->property("logoutPending").toBool());
+                }
+            }
             row->setContextMenuPolicy(Qt::CustomContextMenu);
             QObject::connect(row, &QWidget::customContextMenuRequested, row, [this, row, key](const QPoint& point) {
                 show_account_context_menu(row, key, point);
@@ -18778,8 +18797,20 @@ protected:
             }
         }
         for (auto* button : account_drawer_->findChildren<QPushButton*>("drawerAccountRow")) {
+            const auto key = button->property("savedAccountKey").toString();
+            const auto runtime = account_runtimes_ ? account_runtimes_->find(key) : nullptr;
+            const bool saved = saved_accounts_loaded_
+                && std::any_of(saved_accounts_.accounts.begin(), saved_accounts_.accounts.end(),
+                    [&](const auto& account) { return desktop_ui::saved_account_key(account) == key; });
+            if (!key.isEmpty() && !runtime && (pending_account_forgets_.contains(key)
+                    || (saved_accounts_loaded_ && !saved))) {
+                button->hide();
+                button->deleteLater();
+                continue;
+            }
+            button->setEnabled(!runtime || !runtime->property("logoutPending").toBool());
             if (auto* row = dynamic_cast<NativeDrawerRow*>(button)) {
-                row->set_unread_badge(other_accounts.value(row->property("savedAccountKey").toString()));
+                row->set_unread_badge(other_accounts.value(key));
             }
         }
         auto* toggle = dynamic_cast<NativeAccountToggle*>(
@@ -25080,7 +25111,7 @@ protected:
 
     void copy_account_email(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
         if (shutting_down_ || local_desktop_locked_ || !runtime || !runtime->session()->valid()
-                || runtime->property("emailCopyPending").toBool()) {
+                || runtime->property("emailCopyPending").toBool() || runtime->property("logoutPending").toBool()) {
             return;
         }
         const auto session = runtime->session();
@@ -25111,7 +25142,7 @@ protected:
                 }
                 window->setProperty("accountEmailCopyFinished", window->property("accountEmailCopyFinished").toInt() + 1);
                 if (window->local_desktop_locked_ || window->local_lock_generation_ != lock_generation
-                        || !retained || retained->session() != session
+                        || !retained || retained->session() != session || retained->property("logoutPending").toBool()
                         || !session->valid() || session->store().account_scope() != scope
                         || provider->user_id() != actor || provider->session_id() != sid) {
                     return;
@@ -25132,9 +25163,11 @@ protected:
         }
         auto& runtimes = account_runtimes();
         const auto runtime = runtimes.find(key);
-        if (!runtime || !runtime->session()->valid()) {
+        if (!runtime || !runtime->session()->owns_identity()) {
             return;
         }
+        const bool connected = runtime->session()->valid();
+        const bool logout_pending = runtime->property("logoutPending").toBool();
         const auto plan = chat::plan_mark_all_read(runtime->session()->store(), read_all_options(false, *runtime));
         QMenu menu(this);
         menu.setObjectName("accountReadContextMenu");
@@ -25147,15 +25180,17 @@ protected:
             return action;
         };
         auto* copy = add_action("Copy email address", "copy", "accountCopyEmail");
-        copy->setEnabled(!runtime->property("emailCopyPending").toBool());
+        copy->setEnabled(connected && !logout_pending && !runtime->property("emailCopyPending").toBool());
         QObject::connect(copy, &QAction::triggered, this, [this, runtime] {
             copy_account_email(runtime);
         });
         if (runtime->session()->provider() != client_) {
             auto* activate = add_action("Activate", "profile", "accountActivate");
+            activate->setEnabled(!logout_pending);
             const QPointer<QPushButton> account_row(qobject_cast<QPushButton*>(row));
             QObject::connect(activate, &QAction::triggered, this, [this, runtime, account_row] {
-                if (!shutting_down_ && !local_desktop_locked_ && runtime->session()->valid()
+                if (!shutting_down_ && !local_desktop_locked_ && runtime->session()->owns_identity()
+                        && !runtime->property("logoutPending").toBool()
                         && runtime->session()->provider() != client_ && account_row) {
                     account_row->click();
                 }
@@ -25163,12 +25198,128 @@ protected:
         }
         if (!plan.conversation_ids.empty()) {
             auto* read = add_action("Mark all as read", "read", "accountMarkAllRead");
-            read->setEnabled(!runtime->property("allReadPending").toBool());
+            read->setEnabled(connected && !logout_pending && !runtime->property("allReadPending").toBool());
             QObject::connect(read, &QAction::triggered, this, [this, runtime] {
                 run_mark_all_read(runtime, false);
             });
         }
+        if (runtime->session()->provider() != client_) {
+            auto* logout = add_action("Log Out", "leave", "accountLogOut");
+            logout->setProperty("nativeMenuAttention", true);
+            logout->setEnabled(!logout_pending);
+            QObject::connect(logout, &QAction::triggered, this, [this, runtime] {
+                show_account_logout_confirmation(runtime);
+            });
+        }
         menu.exec(row->mapToGlobal(point));
+    }
+
+    void show_account_logout_confirmation(std::shared_ptr<desktop_ui::AccountRuntime> runtime) {
+        if (shutting_down_ || local_desktop_locked_ || !runtime || !runtime->session()->owns_identity()
+                || runtime->property("logoutPending").toBool()) {
+            return;
+        }
+        const auto session = runtime->session();
+        const auto provider = session->provider();
+        const auto key = qstr(session->key());
+        const auto actor = session->authentication().user_id;
+        const auto sid = session->authentication().session_id;
+        const auto scope = session->store().account_scope();
+        const auto lock_generation = local_lock_generation_;
+        const auto& authentication = session->authentication();
+        const auto name = qstr(authentication.display_name.empty()
+            ? runtime->identifier() : authentication.display_name);
+        const QPointer<DesktopWindow> owner(this);
+        const auto owns_target = [owner, runtime, session, key, actor, sid, scope] {
+            return owner && !owner->shutting_down_ && owner->account_runtimes_
+                && owner->account_runtimes_->find(key) == runtime && session->owns_identity()
+                && session->authentication().user_id == actor && session->authentication().session_id == sid
+                && session->store().account_scope() == scope;
+        };
+        if (!owns_target()) {
+            return;
+        }
+        if (account_drawer_layer_) {
+            static_cast<AccountDrawerLayer*>(account_drawer_layer_.data())->animateTo(false);
+        }
+        if (ask_confirmation(this, {}, QString("Are you sure you want to log out of %1?").arg(name),
+                "Log Out", true) != QMessageBox::Yes || !owns_target() || local_desktop_locked_
+                || local_lock_generation_ != lock_generation || runtime->property("logoutPending").toBool()) {
+            return;
+        }
+        runtime->setProperty("logoutPending", true);
+        refresh_drawer_unread_badges();
+        if (saved_account_selection_ == key) {
+            saved_account_selection_.clear();
+            account_runtimes_->cancel_activation();
+            setProperty("accountRecoveryWorking", false);
+        }
+        const QPointer<desktop_ui::AccountSignOutController> controller(
+            new desktop_ui::AccountSignOutController(this));
+        const auto working_message = QString("Logging out %1...").arg(name);
+        desktop_ui::AccountSignOutUi ui;
+        ui.current = owns_target;
+        ui.changed = [owner, working_message](const desktop_ui::AccountSignOutProgress& progress) {
+            if (!owner || owner->shutting_down_) {
+                return;
+            }
+            owner->setProperty("retainedLogoutError", qstr(progress.error_code));
+            if (progress.working) {
+                owner->statusBar()->showMessage(working_message);
+            } else if (!progress.ended) {
+                owner->show_native_toast(progress.error, nullptr, 3200);
+            }
+        };
+        ui.settled = [owner, runtime, controller, working_message] {
+            runtime->setProperty("logoutPending", false);
+            if (controller) {
+                controller->deleteLater();
+            }
+            if (owner && !owner->shutting_down_) {
+                owner->refresh_drawer_unread_badges();
+                owner->setProperty("retainedLogoutFinished",
+                    owner->property("retainedLogoutFinished").toInt() + 1);
+                if (owner->statusBar()->currentMessage() == working_message) {
+                    owner->statusBar()->clearMessage();
+                }
+                QTimer::singleShot(0, owner, [owner] {
+                    if (owner && !owner->shutting_down_) {
+                        owner->warm_saved_accounts();
+                    }
+                });
+            }
+        };
+        ui.ended = [owner, runtime, provider, key, actor, scope, owns_target] {
+            if (!owns_target()) {
+                return;
+            }
+            if (owner->client_ == provider && owner->store_.account_scope() == scope) {
+                owner->finish_local_sign_out();
+                return;
+            }
+            owner->save_inactive_account_cache(runtime);
+            const auto download_owner = QString::fromUtf8(QJsonDocument(QJsonArray{
+                qstr(scope), qstr(actor)
+            }).toJson(QJsonDocument::Compact));
+            if (!owner->download_storage_.retire(download_owner, owner->temporary_download_parent())) {
+                owner->statusBar()->showMessage("Some temporary downloads could not be removed.", 5000);
+            }
+            if (!owner->local_download_index().forget_account(download_owner)) {
+                owner->statusBar()->showMessage("Local download history could not be cleared.", 5000);
+            }
+            owner->forget_saved_account(key);
+            owner->account_runtimes_->erase(key);
+            owner->refresh_account_unread_badges();
+            owner->show_native_toast("Account logged out.");
+            if (!owner->logged_in_ && !owner->local_desktop_locked_) {
+                owner->start_saved_account_or_login();
+            }
+        };
+        controller->sign_out(provider, runtime->connection(), std::move(ui));
+        if (!controller->progress().working) {
+            runtime->setProperty("logoutPending", false);
+            controller->deleteLater();
+        }
     }
 
     void mark_archive_read() {
@@ -25180,7 +25331,7 @@ protected:
 
     void run_mark_all_read(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime, bool archive_only) {
         if (shutting_down_ || local_desktop_locked_ || !runtime || !runtime->session()->valid()
-                || runtime->property("allReadPending").toBool()) {
+                || runtime->property("allReadPending").toBool() || runtime->property("logoutPending").toBool()) {
             return;
         }
         const auto session = runtime->session();
@@ -25197,7 +25348,8 @@ protected:
             return;
         }
         if (shutting_down_ || local_desktop_locked_ || !session->valid()
-                || scope != session->store().account_scope() || runtime->property("allReadPending").toBool()) {
+                || scope != session->store().account_scope() || runtime->property("allReadPending").toBool()
+                || runtime->property("logoutPending").toBool()) {
             return;
         }
         runtime->setProperty("allReadPending", true);

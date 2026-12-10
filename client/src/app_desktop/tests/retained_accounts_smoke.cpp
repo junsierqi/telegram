@@ -12,6 +12,7 @@
 #include <QClipboard>
 #include <QMenu>
 #include <QMimeData>
+#include <QMessageBox>
 #include <QTimer>
 #include <QToolButton>
 #include <QDialog>
@@ -36,6 +37,7 @@
 #include <QScrollBar>
 #include <QStatusBar>
 #include <QThread>
+#include <QTextBrowser>
 #include <QWidget>
 #include <algorithm>
 #include <iostream>
@@ -96,6 +98,67 @@ void click_saved_account(const RetainedAccountsSmokeActions& actions, const QStr
         return false;
     }), "Actual retained account row is not visible");
     target->click();
+}
+
+QStringList choose_account_context_action(const RetainedAccountsSmokeActions& actions,
+        const std::shared_ptr<AccountRuntime>& runtime, const QString& object_name,
+        const QString& frame = {}, const std::function<void()>& before_trigger = {}) {
+    const QDir folder(actions.evidence);
+    auto* drawer = actions.open_drawer();
+    require(drawer && wait_for([&] { return drawer->x() == 0; }), "Actual account context drawer missing");
+    QPushButton* row = nullptr;
+    if (runtime->session()->provider() == actions.client()) {
+        row = drawer->findChild<QPushButton*>("drawerAccountCurrent");
+    } else {
+        for (auto* candidate : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+            if (candidate->property("savedAccountKey").toString()
+                    == QString::fromStdString(runtime->session()->key())) {
+                row = candidate;
+            }
+        }
+    }
+    require(row && row->isVisible(), "Actual target account row missing");
+    bool selected = false;
+    QStringList names;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    QObject::connect(&timeout, &QTimer::timeout, actions.host, [&actions] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            menu->close();
+        } else if (auto* dialog = actions.active_dialog()) {
+            dialog->reject();
+        }
+    });
+    QTimer::singleShot(0, actions.host, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu || menu->objectName() != "accountReadContextMenu") {
+            return;
+        }
+        for (auto* action : menu->actions()) {
+            names.push_back(action->objectName());
+        }
+        if (!frame.isEmpty()) {
+            require(menu->grab().save(folder.filePath(frame + ".png")), "Actual account menu capture failed");
+        }
+        for (auto* action : menu->actions()) {
+            if (action->objectName() == object_name && action->isEnabled()) {
+                selected = true;
+                menu->close();
+                if (before_trigger) {
+                    before_trigger();
+                }
+                action->trigger();
+                return;
+            }
+        }
+        menu->close();
+    });
+    timeout.start(1500);
+    QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(20, 20), row->mapToGlobal(QPoint(20, 20)));
+    QApplication::sendEvent(row, &event);
+    timeout.stop();
+    require(selected, "Actual account context action could not be selected");
+    return names;
 }
 
 void add_bob(const RetainedAccountsSmokeActions& actions) {
@@ -256,7 +319,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         if (scenario == "startup-adopt-disconnect") {
             disconnect_fixture = std::make_unique<AdoptionDisconnectFixture>();
         }
-        if (scenario == "folder-locked" && actions.locked()) {
+        if ((scenario == "folder-locked" || scenario.startsWith("account-logout")) && actions.locked()) {
             actions.unlock_fixture();
         } else {
             actions.restore();
@@ -265,6 +328,19 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Restart did not recover the last accepted account");
         require(actions.canonical_shared() && actions.runtime("u_bob"),
                 "Recovered active account did not own the canonical model");
+        if (scenario.startsWith("account-logout")) {
+            require(!actions.runtime("u_alice"), "Cold restart restored a logged-out account");
+            auto* drawer = actions.open_drawer();
+            require(drawer && wait_for([&] { return drawer->x() == 0; }), "Cold logout drawer missing");
+            require(drawer->findChildren<QPushButton*>("drawerAccountRow").empty(),
+                    "Cold logout retained another saved account row");
+            drawer->parentWidget()->close();
+            actions.select_peer("conv_alice_bob");
+            require(actions.text() == "Bob current draft before inactive logout",
+                    "Cold inactive logout lost the remaining account's durable draft");
+            capture("runtime-inactive-logout-restarted");
+            return;
+        }
         if (disconnect_fixture) {
             const auto bob = actions.client();
             require(wait_for([&] { return QFile::exists(folder.filePath("runtime-adoption-drafts-held")); }),
@@ -524,6 +600,150 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario.startsWith("account-logout")) {
+        const auto alice_key = QString::fromStdString(alice->session()->key());
+        const auto alice_cache = QString::fromStdString(alice->view.cache_file);
+        QPointer<QWidget> live_drawer;
+        QPointer<QPushButton> live_row;
+        const auto observe_pending_drawer = [&] {
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-inactive-logout-held")); }),
+                    "Real inactive logout did not reach the owned reply barrier");
+            live_drawer = actions.open_drawer();
+            require(live_drawer && wait_for([&] { return live_drawer->x() == 0; }),
+                    "Pending logout drawer missing");
+            for (auto* candidate : live_drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+                if (candidate->property("savedAccountKey").toString() == alice_key) {
+                    live_row = candidate;
+                }
+            }
+            require(live_row && !live_row->isEnabled() && alice->property("logoutPending").toBool(),
+                    "Pending target remained available for transport replacement");
+            live_row->click();
+            require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                    "Pending target activation changed the current account");
+        };
+        const auto choose_logout = [&](bool confirm, const QString& frame) {
+            bool answered = false;
+            bool valid = false;
+            const auto names = choose_account_context_action(actions, alice, "accountLogOut",
+                frame + "-menu", [&] {
+                    QTimer::singleShot(0, actions.host, [&] {
+                        auto* dialog = actions.active_dialog();
+                        auto* text = dialog ? dialog->findChild<QTextBrowser*>("nativeMessageText") : nullptr;
+                        if (!dialog || !text || !text->toPlainText().contains("Alice")) {
+                            if (dialog) {
+                                dialog->reject();
+                            }
+                            return;
+                        }
+                        valid = dialog->grab().save(folder.filePath(frame + ".png"));
+                        for (auto* button : dialog->findChildren<QPushButton*>()) {
+                            const auto expected = confirm ? QMessageBox::Yes : QMessageBox::No;
+                            if (button->property("nativeStandardButton").toInt() == int(expected)) {
+                                valid = valid && (!confirm || button->property("nativeMessageAttention").toBool());
+                                answered = true;
+                                button->click();
+                                return;
+                            }
+                        }
+                        dialog->reject();
+                    });
+                });
+            require(names == QStringList {
+                        "accountCopyEmail", "accountActivate", "accountMarkAllRead", "accountLogOut"
+                    } && answered && valid, "Actual named inactive logout menu/confirmation was not used");
+        };
+        choose_logout(false, "runtime-inactive-logout-cancel");
+        mark("runtime-inactive-logout-cancelled");
+        require(actions.runtime("u_alice") == alice && alice->session()->valid()
+                    && !alice->property("logoutPending").toBool() && actions.user() == "u_bob"
+                    && alice_provider->profile_get().ok,
+                "Cancel retired the target or ended its actual service credential");
+        if (scenario == "account-logout-failure") {
+            mark("runtime-inactive-logout-reject-arm");
+            const auto finished = actions.host->property("retainedLogoutFinished").toInt();
+            choose_logout(true, "runtime-inactive-logout-refused-confirm");
+            observe_pending_drawer();
+            mark("runtime-inactive-logout-release");
+            require(wait_for([&] {
+                return actions.host->property("retainedLogoutFinished").toInt() > finished;
+            }), "Refused inactive logout did not settle");
+            require(!actions.host->property("retainedLogoutError").toString().isEmpty()
+                        && actions.runtime("u_alice") == alice && alice->session()->valid()
+                        && !alice->property("logoutPending").toBool() && alice_provider->profile_get().ok
+                        && actions.user() == "u_bob" && actions.client() == bob_provider,
+                    "Unconfirmed inactive logout removed data or changed the active account");
+            require(live_drawer && live_drawer->isVisible() && live_row && live_row->isEnabled(),
+                    "Failed logout left the same visible account row disabled");
+            capture("runtime-inactive-logout-failed");
+            click_saved_account(actions, alice_key);
+            require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                    "Failed logout left the preserved target unable to activate");
+            actions.select_peer("runtime_private_alice");
+            require(actions.text() == "Alice private retained draft", "Failed logout lost its private draft");
+            click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_bob" && actions.client() == bob_provider; }),
+                    "Failed logout retry did not restore the original current account");
+            mark("runtime-inactive-logout-allow");
+        }
+        actions.select_peer("conv_alice_bob");
+        actions.set_text("Bob current draft before inactive logout");
+        require(wait_for([&] {
+            const auto draft = bob->desired_drafts().find("conv_alice_bob");
+            return draft != bob->desired_drafts().end()
+                && draft->text == "Bob current draft before inactive logout" && bob->drafts_idle();
+        }), "Remaining account draft did not reach its real service acknowledgement");
+        if (scenario == "account-logout-reconnect") {
+            alice_provider->disconnect();
+            require(alice->session()->owns_identity() && !alice->session()->valid(),
+                    "Owned target disconnect changed its retained identity");
+        }
+        live_drawer.clear();
+        live_row.clear();
+        const auto finished = actions.host->property("retainedLogoutFinished").toInt();
+        choose_logout(true, "runtime-inactive-logout-confirm");
+        if (scenario == "account-logout" || scenario == "account-logout-lock") {
+            observe_pending_drawer();
+            if (scenario == "account-logout-lock") {
+                actions.lock_fixture();
+                require(actions.locked(), "Actual inactive logout desktop did not lock");
+            }
+            mark("runtime-inactive-logout-release");
+        }
+        require(wait_for([&] {
+            return actions.host->property("retainedLogoutFinished").toInt() > finished
+                && !actions.runtime("u_alice");
+        }), "Authoritative inactive logout failed to retire its original target");
+        require(actions.host->property("retainedLogoutError").toString().isEmpty()
+                    && !alice_provider->is_connected() && bob->session()->valid()
+                    && actions.runtime("u_bob") == bob && actions.client() == bob_provider
+                    && bob_provider->session_id() == bob_session,
+                "Inactive logout failed or terminated/replaced an unrelated account");
+        if (scenario == "account-logout-lock") {
+            require(actions.locked(), "Completed inactive logout unlocked the desktop");
+            auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+            require(toast && !toast->isVisible(), "Late logout feedback appeared over the locked desktop");
+            capture("runtime-inactive-logout-locked");
+            actions.unlock_fixture();
+            require(wait_for([&] { return !actions.locked() && actions.user() == "u_bob"; }),
+                    "Actual unlock did not flush the confirmed target forget");
+        }
+        require(actions.text() == "Bob current draft before inactive logout" && QFile::exists(alice_cache),
+                "Inactive logout lost current draft or changed the existing encrypted-cache policy");
+        if (scenario == "account-logout") {
+            require(live_drawer && live_drawer->isVisible() && (!live_row || !live_row->isVisible()),
+                    "Successful logout retained its target in the same visible drawer");
+        }
+        auto* drawer = actions.open_drawer();
+        require(drawer && wait_for([&] { return drawer->x() == 0; }), "Completed logout drawer missing");
+        const auto rows = drawer->findChildren<QPushButton*>("drawerAccountRow");
+        require(std::none_of(rows.begin(), rows.end(), [](auto* row) { return row->isVisible(); }),
+                "Confirmed inactive logout retained its saved row");
+        capture("runtime-inactive-logout-complete");
+        mark("runtime-inactive-logout-complete");
+        std::cout << "[ok] actual inactive account logout preserves current owner and durable remaining session\n";
+        return;
+    }
     if (scenario == "account-menu") {
         struct RestoreClipboard {
             std::unique_ptr<QMimeData> mime = std::make_unique<QMimeData>();
@@ -539,56 +759,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Actual owning email fixture missing");
         const auto choose_action = [&](const std::shared_ptr<AccountRuntime>& runtime,
                 const QString& object_name, const QString& frame) {
-            auto* drawer = actions.open_drawer();
-            require(drawer && wait_for([&] { return drawer->x() == 0; }), "Actual account context drawer missing");
-            QPushButton* row = nullptr;
-            if (runtime->session()->provider() == actions.client()) {
-                row = drawer->findChild<QPushButton*>("drawerAccountCurrent");
-            } else {
-                for (auto* candidate : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
-                    if (candidate->property("savedAccountKey").toString()
-                            == QString::fromStdString(runtime->session()->key())) {
-                        row = candidate;
-                    }
-                }
-            }
-            require(row && row->isVisible(), "Actual target account row missing");
-            bool selected = false;
-            QStringList names;
-            QTimer timeout;
-            timeout.setSingleShot(true);
-            QObject::connect(&timeout, &QTimer::timeout, actions.host, [] {
-                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
-                    menu->close();
-                }
-            });
-            QTimer::singleShot(0, actions.host, [&] {
-                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
-                if (!menu || menu->objectName() != "accountReadContextMenu") {
-                    return;
-                }
-                for (auto* action : menu->actions()) {
-                    names.push_back(action->objectName());
-                }
-                if (!frame.isEmpty()) {
-                    require(menu->grab().save(folder.filePath(frame + ".png")), "Actual account menu capture failed");
-                }
-                for (auto* action : menu->actions()) {
-                    if (action->objectName() == object_name && action->isEnabled()) {
-                        selected = true;
-                        menu->close();
-                        action->trigger();
-                        return;
-                    }
-                }
-                menu->close();
-            });
-            timeout.start(1500);
-            QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(20, 20), row->mapToGlobal(QPoint(20, 20)));
-            QApplication::sendEvent(row, &event);
-            timeout.stop();
-            require(selected, "Actual account context action could not be selected");
-            return names;
+            return choose_account_context_action(actions, runtime, object_name, frame);
         };
         const auto copy_finished = [&] { return actions.host->property("accountEmailCopyFinished").toInt(); };
         const QString sentinel = "Owned clipboard must survive a rejected account response";
@@ -596,7 +767,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         mark("runtime-account-copy-invalid-arm");
         auto finished = copy_finished();
         const auto names = choose_action(alice, "accountCopyEmail", "runtime-inactive-account-menu");
-        require(names == QStringList {"accountCopyEmail", "accountActivate", "accountMarkAllRead"},
+        require(names == QStringList {"accountCopyEmail", "accountActivate", "accountMarkAllRead", "accountLogOut"},
                 "Inactive account context action order differs from the reference subset");
         require(wait_for([&] { return copy_finished() > finished; })
                     && QFile::exists(folder.filePath("runtime-account-copy-invalid-replied"))
