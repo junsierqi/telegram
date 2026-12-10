@@ -40,7 +40,7 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "remote-read", "read-race",
+    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "read-all", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
@@ -66,6 +66,19 @@ def main() -> int:
         roles={"u_alice": "owner"},
         messages=[],
     )
+    if args.case == "read-all":
+        for cid in ("runtime_read_all_muted", "runtime_read_all_mention"):
+            app.state.conversations[cid] = ConversationRecord(
+                conversation_id=cid, participant_user_ids=["u_alice", "u_bob"],
+                title="Muted read-all fixture", peer_kind="group", roles={"u_alice": "owner"},
+            )
+            key = ("u_alice", cid)
+            app.state.conversation_mutes[key] = ConversationMuteEntry(*key, -1)
+            app.state.conversation_preference_versions[key] = 1
+        app.state.conversations["runtime_private_bob"] = ConversationRecord(
+            conversation_id="runtime_private_bob", participant_user_ids=["u_bob"],
+            title="Bob empty reminder", peer_kind="group", roles={"u_bob": "owner"},
+        )
     if args.case == "mentions":
         app.state.conversations["runtime_mentions"] = ConversationRecord(
             conversation_id="runtime_mentions", participant_user_ids=["u_alice", "u_bob"],
@@ -358,6 +371,8 @@ def main() -> int:
                     "message_id": message.get("payload", {}).get("message_id", ""),
                     "success": response.get("type") == "message_read_update",
                     "unseen_contexts": blocked,
+                    "after_account_read_all": args.case == "read-all"
+                    and (root / "runtime-account-read-all-complete").exists(),
                     "manual_bulk": phase == "prepare" and (root / "runtime-unread-bulk-arm").exists()
                     and not (root / "runtime-unread-bulk-done").exists(),
                 })
@@ -785,6 +800,27 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "read-all":
+        muted = durable.chat_service.conversation_unread_state("runtime_read_all_muted", "u_alice")
+        mentioned = durable.chat_service.conversation_unread_state("runtime_read_all_mention", "u_alice")
+        assert muted and muted.unread_count == 0
+        assert "runtime_read_all_muted" in durable.state.archived_conversations.get("u_alice", set())
+        assert mentioned and mentioned.unread_count == 0
+        assert durable.chat_service.message_mentions_snapshot(
+            "runtime_read_all_mention", "u_alice",
+        )["mention_state"]["unread_count"] == 1
+        own_reads = [row for row in read_operations if row["actor"] == "u_alice"]
+        muted_reads = [row for row in own_reads if row["conversation_id"] == "runtime_read_all_muted"]
+        assert len(muted_reads) == 1 and muted_reads[0]["after_account_read_all"]
+        own = durable.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+        assert own and own.unread_count == 0
+        assert "conv_alice_bob" in durable.state.archived_conversations.get("u_alice", set())
+        assert "runtime_private_alice" not in durable.state.conversation_unread_marks.get("u_alice", set())
+        assert "runtime_private_bob" not in durable.state.conversation_unread_marks.get("u_bob", set())
+        assert (root / "runtime-account-read-menu.png").is_file()
+        assert (root / "runtime-after-account-read-all.png").is_file()
+        assert counts["prepare"]["message_mentions_read_request"] == 0
+        assert counts["prepare"]["message_media_read"] == 0
     if args.case == "mentions":
         peer = durable.state.conversations["runtime_mentions"]
         text, = [row for row in peer.messages if row.get("text") == "Native group @alice"]
@@ -1036,6 +1072,10 @@ def main() -> int:
         captures = ("runtime-mentions-drawer-collapsed", "runtime-mentions-drawer-expanded",
                     "runtime-mentions-unread", "runtime-mentions-text-read",
                     "runtime-mentions-voice-unheard", "runtime-mentions-own-unheard", "runtime-after-mentions")
+    if args.case == "read-all":
+        captures = ("runtime-alice-draft", "runtime-account-read-menu", "runtime-after-account-read-all",
+                    "runtime-current-account-read-menu", "runtime-after-current-account-read-all",
+                    "runtime-before-archive-read-all", "runtime-after-archive-read-all")
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,

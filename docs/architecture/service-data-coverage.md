@@ -1085,3 +1085,8 @@ TASK-240 bounded verification: actual Qt6113 full worktree build/four units and 
 ### TASK-241：群组提及纵向接入
 
 已接入服务端稳定收件人、独立文字回执、共享 Core/缓存、账号菜单与侧栏提及、实际可见文字回执和媒体回执衍生状态。JSON/SQLite、独立 Core/SDK/Qt 控制器、明暗主题真实窗口均有对应校验入口；窗口场景同时覆盖当前会话与其他会话的媒体回执，并核对文字请求不含语音。提及导航、输入选择器与账号菜单的全部已读操作分别跟踪；本节点不表示全部桌面或 Python 服务端阶段完成，移动端为第三阶段、Wallet 为第四阶段。详见 `docs/development/message-mentions.md`。
+
+
+### TASK-242 account and archive read-all
+
+Account context read-all and Archive now share a Qt-free bounded executor using existing Python history/read/preferences APIs. Actual per-chat ACKs settle in the owning retained AccountSession; no media/mention contents receipt or optimistic unread clearing. Source744 message threshold/mute/archive rules are recorded in `docs/development/mark-all-read.md`. Actual Qt6113 desktop and isolated Core builds, separately compiled candidate desktop components with final source-hash reuse, JSON/SQLite Core integration, light/dark native menus and archive regression passed. The resumed original overall regression exited normally with130/130 and required native audio under the unchanged300s application bound. This bounded feature does not complete remaining account context commands, cross-account windows, full-page pixel acceptance or the whole desktop/service stages.

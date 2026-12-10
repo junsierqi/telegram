@@ -16,6 +16,8 @@ add_library(client_core STATIC
     "${core_sources}/accounts/account_session.cpp"
     "${core_sources}/sync/read_acknowledgement_queue.cpp"
     "${core_sources}/sync/read_acknowledgement_queue.h"
+    "${core_sources}/chat/mark_all_read.cpp"
+    "${core_sources}/chat/mark_all_read.h"
     "${core_sources}/chat/chat_store.cpp"
     "${core_sources}/chat/chat_store.h"
     "${core_sources}/chat/pinned_messages.h"
@@ -221,3 +223,6 @@ target_link_libraries(contact_vcard_test PRIVATE client_core)
 
 add_executable(contact_details_test "${core_sources}/transport/contact_details_test.cpp")
 target_link_libraries(contact_details_test PRIVATE client_core)
+
+add_executable(mark_all_read_test "${core_sources}/chat/mark_all_read_test.cpp")
+target_link_libraries(mark_all_read_test PRIVATE client_core)

@@ -14,6 +14,7 @@
 #include <QToolButton>
 #include <QDialog>
 #include <QComboBox>
+#include <QContextMenuEvent>
 #include <QListWidget>
 #include <QDir>
 #include <QDateTime>
@@ -521,6 +522,120 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "read-all") {
+        // Deliberately opposite settings detect accidental wiring to the folder counter.
+        QSettings().setValue("notifications/Include muted chats in unread count", false);
+        QSettings().setValue("notifications/include_muted_folder_chats", true);
+        require(wait_for([&] { return alice->session()->notification_rules() && bob->session()->notification_rules(); }),
+                "Owning notification rules did not load for read-all");
+        const auto plain = bob_provider->send_message("runtime_read_all_muted", "Read-all excluded muted message");
+        const auto mentioned = bob_provider->send_message("runtime_read_all_mention", "Read-all @alice exception");
+        require(plain.ok && mentioned.ok, "Actual muted read-all setup send failed");
+        require(wait_for([&] {
+            const auto* muted = conversation(alice->session()->store(), "runtime_read_all_muted");
+            const auto* mention = conversation(alice->session()->store(), "runtime_read_all_mention");
+            return muted && muted->unread_count == 1 && mention && mention->unread_count == 1
+                && mention->mention_state && mention->mention_state->unread_count == 1;
+        }), "Actual muted ordinary and mention unread states missing");
+        const auto scope = alice->session()->store().account_scope();
+        const auto archived = alice_provider->set_conversation_archived("conv_alice_bob", true);
+        require(alice->session()->settle_preferences(scope, "conv_alice_bob", archived),
+                "Actual read-all archive setup failed");
+        const auto reminder = alice_provider->set_conversation_unread_mark("runtime_private_alice", true);
+        require(alice->session()->settle_preferences(scope, "runtime_private_alice", reminder),
+                "Actual read-all empty reminder setup failed");
+        auto* drawer = actions.open_drawer();
+        require(drawer && wait_for([&] { return drawer->x() == 0; }), "Read-all drawer missing");
+        QPushButton* row = nullptr;
+        for (auto* candidate : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+            if (candidate->property("savedAccountKey").toString() == QString::fromStdString(alice->session()->key())) {
+                row = candidate;
+            }
+        }
+        require(row, "Inactive read-all account row missing");
+        const auto choose_read_all = [&](QPushButton* row, const QString& capture_name) {
+            require(row && row->isVisible(), "Actual read-all row is not visible");
+            bool selected = false;
+            QTimer timeout;
+            timeout.setSingleShot(true);
+            QObject::connect(&timeout, &QTimer::timeout, actions.host, [] {
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->close();
+                }
+            });
+            QTimer::singleShot(0, actions.host, [&] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu || menu->objectName() != "accountReadContextMenu") {
+                    return;
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->objectName() == "accountMarkAllRead" && action->isEnabled()) {
+                        selected = menu->grab().save(folder.filePath(capture_name + ".png"));
+                        menu->close();
+                        action->trigger();
+                        break;
+                    }
+                }
+            });
+            const auto finished = actions.host->property("accountAllReadFinished").toInt();
+            timeout.start(1500);
+            QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(20, 20), row->mapToGlobal(QPoint(20, 20)));
+            QApplication::sendEvent(row, &event);
+            timeout.stop();
+            require(selected, "Actual inactive-account context action was not selected");
+            require(wait_for([&] { return actions.host->property("accountAllReadFinished").toInt() > finished; }),
+                    "Actual account read-all completion missing");
+            require(actions.host->property("accountAllReadFailures").toInt() == 0,
+                    "Actual account read-all reported failed receipts");
+        };
+        choose_read_all(row, "runtime-account-read-menu");
+        require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                "Inactive account read-all activated or replaced Bob");
+        const auto* archive = conversation(alice->session()->store(), "conv_alice_bob");
+        const auto* empty = conversation(alice->session()->store(), "runtime_private_alice");
+        require(archive && archive->archived && archive->unread_count == 0 && !archive->unread_mark
+                    && empty && empty->messages.empty() && !empty->unread_mark,
+                "Real archive/empty reminder receipts did not settle in inactive owner");
+        const auto* muted = conversation(alice->session()->store(), "runtime_read_all_muted");
+        const auto* mention = conversation(alice->session()->store(), "runtime_read_all_mention");
+        require(muted && muted->unread_count == 1 && mention && mention->unread_count == 0
+                    && mention->mention_state && mention->mention_state->unread_count == 1,
+                "Global counter mute preference or independent mention state was ignored");
+        capture("runtime-after-account-read-all");
+        mark("runtime-account-read-all-complete");
+        const auto bob_scope = bob->session()->store().account_scope();
+        const auto current_reminder = bob_provider->set_conversation_unread_mark("runtime_private_bob", true);
+        require(bob->session()->settle_preferences(bob_scope, "runtime_private_bob", current_reminder),
+                "Actual current account reminder setup failed");
+        choose_read_all(drawer->findChild<QPushButton*>("drawerAccountCurrent"), "runtime-current-account-read-menu");
+        const auto* current_empty = conversation(bob->session()->store(), "runtime_private_bob");
+        require(current_empty && !current_empty->unread_mark && current_empty->messages.empty(),
+                "Current account read-all failed to clear its own empty reminder");
+        require(actions.user() == "u_bob" && actions.client() == bob_provider,
+                "Current account read-all replaced the active provider");
+        capture("runtime-after-current-account-read-all");
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                "Archive read-all owner did not activate");
+        actions.select_peer("runtime_private_alice");
+        const auto archive_muted = alice_provider->set_conversation_archived("runtime_read_all_muted", true);
+        require(alice->session()->settle_preferences(scope, "runtime_read_all_muted", archive_muted),
+                "Actual muted archive setup failed");
+        actions.refresh_unread();
+        capture("runtime-before-archive-read-all");
+        const auto archive_finished = actions.host->property("archiveReadFinished").toInt();
+        actions.read_archive(nullptr);
+        require(wait_for([&] { return actions.host->property("archiveReadFinished").toInt() > archive_finished; }),
+                "Actual archive context read completion missing");
+        require(actions.host->property("accountAllReadFailures").toInt() == 0,
+                "Actual archive read-all reported failed receipts");
+        const auto* archived_muted = conversation(alice->session()->store(), "runtime_read_all_muted");
+        require(archived_muted && archived_muted->archived && archived_muted->unread_count == 0,
+                "Archive action failed to include muted unread chats as in the reference");
+        capture("runtime-after-archive-read-all");
+        std::cout << "[ok] actual inactive-account context read-all includes archive and empty manual mark\n";
+        return;
+    }
     if (scenario == "mentions") {
         const std::string group = "runtime_mentions";
         QSettings().setValue("notifications/Include muted chats in unread count", false);

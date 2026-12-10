@@ -91,6 +91,7 @@ jobs:
             chat_store_core_test \
             chat_folder_membership_test \
             notification_policy_test \
+            mark_all_read_test \
             message_mentions_test \
             message_mentions_transport_test \
             conversation_preferences_test \
@@ -118,6 +119,8 @@ jobs:
           ./build-linux/client/src/chat_store_core_test "$RUNNER_TEMP/telegram-core-cache.json"
           ./build-linux/client/src/core/chat_folder_membership_test
           ./build-linux/client/src/core/notification_policy_test
+          ./build-linux/client/src/core/mark_all_read_test
+          python scripts/validate_mark_all_read.py --core-binary ./build-linux/client/src/core/mark_all_read_test
           ./build-linux/client/src/core/message_mentions_test
           ./build-linux/client/src/core/message_mentions_transport_test
           ./build-linux/client/src/core/conversation_preferences_test
@@ -352,7 +355,7 @@ jobs:
       - name: Build all targets
         shell: cmd
         run: >-
-          cmake --build build --config Release --target client_core chat_folder_membership_test notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
+          cmake --build build --config Release --target client_core mark_all_read_test chat_folder_membership_test notification_policy_test message_mentions_test message_mentions_transport_test conversation_preferences_test read_acknowledgement_queue_test snapshot_read_state_test account_session_test notification_tones_test reaction_notifications_test notification_activity_test session_end_test session_resume_test json_parser_test app_desktop_store_test
           app_chat telegram_like_client remote_session_smoke app_desktop app_mobile
           local_download_index_test file_launch_policy_test download_history_test download_tasks_test
 
@@ -363,6 +366,8 @@ jobs:
           build\client\src\Release\app_desktop_store_test.exe
           build\client\src\core\Release\chat_folder_membership_test.exe || exit /b 1
           build\client\src\core\Release\notification_policy_test.exe || exit /b 1
+          build\client\src\core\Release\mark_all_read_test.exe || exit /b 1
+          python scripts\validate_mark_all_read.py --core-binary build\client\src\core\Release\mark_all_read_test.exe || exit /b 1
           build\client\src\core\Release\message_mentions_test.exe || exit /b 1
           build\client\src\core\Release\message_mentions_transport_test.exe || exit /b 1
           build\client\src\core\Release\conversation_preferences_test.exe || exit /b 1

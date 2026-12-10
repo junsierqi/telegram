@@ -1,3 +1,4 @@
+#include "chat/mark_all_read.h"
 #include "presentation/message_media_summary.h"
 
 #include "contacts/vcard.h"
@@ -370,6 +371,7 @@ using telegram_like::client::transport::ControlPlaneClient;
 namespace transport = telegram_like::client::transport;
 namespace backend = telegram_like::client::backend;
 namespace notification_policy = telegram_like::client::notifications;
+namespace chat = telegram_like::client::chat;
 namespace chat_folders = telegram_like::client::folders;
 namespace privacy = telegram_like::client::privacy;
 using telegram_like::client::app_desktop::ComposerField;
@@ -18166,6 +18168,13 @@ private:
             return row;
         };
         auto* current_account_row = add_account_row(drawer_display, "online", true);
+        const auto bind_account_read_menu = [this](QPushButton* row, const QString& key) {
+            row->setContextMenuPolicy(Qt::CustomContextMenu);
+            QObject::connect(row, &QWidget::customContextMenuRequested, row, [this, row, key](const QPoint& point) {
+                show_account_read_menu(row, key, point);
+            });
+        };
+        bind_account_read_menu(current_account_row, active_saved_account_key_);
         QSet<QString> displayed_accounts{active_saved_account_key_};
         if (load_saved_accounts()) {
             for (const auto& saved : saved_accounts_.accounts) {
@@ -18176,6 +18185,7 @@ private:
                 const auto label = qstr(saved.display_name.empty() ? saved.identifier : saved.display_name);
                 auto* row = add_account_row(label.isEmpty() ? qstr(saved.user_id) : label, {}, false);
                 row->setProperty("savedAccountKey", key);
+                bind_account_read_menu(row, key);
                 displayed_accounts.insert(key);
                 QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
                     close_drawer();
@@ -18192,6 +18202,7 @@ private:
                 const auto label = qstr(auth.display_name.empty() ? runtime->identifier() : auth.display_name);
                 auto* row = add_account_row(label, {}, false);
                 row->setProperty("savedAccountKey", key);
+                bind_account_read_menu(row, key);
                 QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
                     close_drawer();
                     restore_saved_account(key);
@@ -25055,102 +25066,114 @@ protected:
         hint->setObjectName("archiveOpenHint");
         menu.exec(anchor->mapToGlobal(point));
     }
-    void mark_archive_read() {
-        if (!client_) return;
-        const auto provider = client_;
-        const auto generation = session_generation_;
-        const auto actor = store_.current_user_id();
-        const auto scope = store_.account_scope();
-        const QPointer<DesktopWindow> owner = account_owner_ ? account_owner_ : QPointer<DesktopWindow>(this);
-        const bool had_runtime = bool(owner->account_runtimes().find(provider));
-        std::vector<std::pair<std::string, std::string>> targets;
-        std::size_t unread = 0;
-        int unavailable = 0;
-        for (const auto& chat : store_.conversation_view()) {
-            if (!chat.archived || (!chat.unread_count && !chat.unread_mark)) continue;
-            unread = std::min<std::size_t>(1001, unread + std::min<std::size_t>(1001,
-                chat.unread_count ? chat.unread_count : 1));
-            if (!chat.unread_count && chat.unread_mark && provider->capabilities().unread_mark) {
-                targets.emplace_back(chat.conversation_id, std::string());
-            } else {
-                const auto last = store_.last_history_message_id(chat.conversation_id);
-                if (last.empty()) ++unavailable;
-                else targets.emplace_back(chat.conversation_id, last);
-            }
+    chat::MarkAllReadOptions read_all_options(bool archive_only, const desktop_ui::AccountRuntime& runtime) const {
+        chat::MarkAllReadOptions options;
+        options.archive_only = archive_only;
+        options.include_muted = QSettings().value("notifications/Include muted chats in unread count", true).toBool();
+        options.notify_pinned = QSettings().value("notifications/Pinned messages", true).toBool();
+        options.now_ms = QDateTime::currentMSecsSinceEpoch();
+        if (const auto* rules = runtime.session()->notification_rules()) {
+            options.notification_rules = *rules;
         }
-        if (targets.empty()) {
-            if (unavailable) show_native_toast("Unread archived chats are not available yet.");
+        return options;
+    }
+
+    void show_account_read_menu(QWidget* row, const QString& key, const QPoint& point) {
+        if (!row || local_desktop_locked_ || shutting_down_) {
             return;
         }
-        if (unread > 1000 && ask_confirmation(this, {},
-                "Are you sure you want to mark all archived chats as read?", "Mark as read") != QMessageBox::Yes) return;
-        if (provider != client_ || generation != session_generation_ || actor != store_.current_user_id()
-                || scope != store_.account_scope()) return;
-        std::thread([window_guard = QPointer<DesktopWindow>(this), owner, provider, had_runtime,
-                     generation, actor, scope, targets = std::move(targets), unavailable] {
-            std::vector<backend::ConversationReadResult> results;
-            results.reserve(targets.size());
-            for (const auto& target : targets) {
-                backend::ConversationReadResult result;
-                try {
-                    if (target.second.empty()) {
-                        static_cast<backend::AckResult&>(result) = provider->set_conversation_unread_mark(target.first, false);
-                        result.conversation_id = target.first;
-                    } else {
-                        result = provider->mark_read_with_state(target.first, target.second);
-                    }
-                } catch (...) {
-                    result.error_code = "transport_error";
+        auto& runtimes = account_runtimes();
+        const auto runtime = runtimes.find(key);
+        if (!runtime || !runtime->session()->valid()) {
+            return;
+        }
+        const auto plan = chat::plan_mark_all_read(runtime->session()->store(), read_all_options(false, *runtime));
+        if (plan.conversation_ids.empty()) {
+            return;
+        }
+        QMenu menu(this);
+        menu.setObjectName("accountReadContextMenu");
+        configure_telegram_menu(&menu);
+        auto* action = menu.addAction(line_icon("read", 24,
+            native_resolved_color("menuIconColor", native_settings_muted_ink())), "Mark all as read");
+        action->setObjectName("accountMarkAllRead");
+        action->setProperty("nativeMenuIconKey", "read");
+        action->setEnabled(!runtime->property("allReadPending").toBool());
+        QObject::connect(action, &QAction::triggered, this, [this, runtime] {
+            run_mark_all_read(runtime, false);
+        });
+        menu.exec(row->mapToGlobal(point));
+    }
+
+    void mark_archive_read() {
+        const auto runtime = account_runtimes().find(client_);
+        if (runtime) {
+            run_mark_all_read(runtime, true);
+        }
+    }
+
+    void run_mark_all_read(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime, bool archive_only) {
+        if (shutting_down_ || local_desktop_locked_ || !runtime || !runtime->session()->valid()
+                || runtime->property("allReadPending").toBool()) {
+            return;
+        }
+        const auto session = runtime->session();
+        const auto scope = session->store().account_scope();
+        const auto plan = chat::plan_mark_all_read(session->store(), read_all_options(archive_only, *runtime));
+        if (plan.conversation_ids.empty()) {
+            return;
+        }
+        const auto& authentication = session->authentication();
+        const auto name = qstr(authentication.display_name.empty() ? runtime->identifier() : authentication.display_name);
+        if (plan.confirmation_required() && ask_confirmation(this, {}, archive_only
+                ? "Are you sure you want to mark all archived chats as read?"
+                : QString("Mark all chats as read for %1?").arg(name), "Mark as read") != QMessageBox::Yes) {
+            return;
+        }
+        if (shutting_down_ || local_desktop_locked_ || !session->valid()
+                || scope != session->store().account_scope() || runtime->property("allReadPending").toBool()) {
+            return;
+        }
+        runtime->setProperty("allReadPending", true);
+        const QPointer<DesktopWindow> window(this);
+        const QPointer<DesktopWindow> owner = account_owner_ ? account_owner_ : QPointer<DesktopWindow>(this);
+        const QPointer<desktop_ui::AccountRuntime> retained(runtime.get());
+        const auto provider = session->provider();
+        const auto actor = authentication.user_id;
+        const auto sid = authentication.session_id;
+        std::thread([window, owner, retained, provider, actor, sid, scope, plan, archive_only] {
+            auto outcomes = chat::execute_mark_all_read(*provider, plan, actor, sid);
+            QMetaObject::invokeMethod(qApp, [window, owner, retained, provider, scope, archive_only,
+                    outcomes = std::move(outcomes)] {
+                if (retained) {
+                    retained->setProperty("allReadPending", false);
                 }
-                results.push_back(std::move(result));
-            }
-            QMetaObject::invokeMethod(qApp, [window_guard, owner, provider, had_runtime, generation,
-                    actor, scope, targets = std::move(targets), results = std::move(results), unavailable] {
-                const auto finished = qScopeGuard([window_guard] {
-                    if (window_guard && (window_guard->args_.preview_smoke || window_guard->args_.ui_account_runtime_smoke)) {
-                        window_guard->setProperty("archiveReadFinished",
-                            window_guard->property("archiveReadFinished").toInt() + 1);
-                    }
-                });
-                bool settled = false;
-                std::vector<bool> accepted(results.size(), false);
-                if (owner && had_runtime) {
-                    for (std::size_t i = 0; i < results.size(); ++i) {
-                        accepted[i] = owner->settle_retained_read(
-                            provider, scope, targets[i].first, results[i], targets[i].second.empty());
-                        settled = settled || accepted[i];
-                    }
-                    if (settled) owner->refresh_retained_reads(provider, scope);
-                }
-                if (!window_guard || window_guard->shutting_down_ || window_guard->local_desktop_locked_
-                        || provider != window_guard->client_ || generation != window_guard->session_generation_
-                        || actor != window_guard->store_.current_user_id() || scope != window_guard->store_.account_scope()) {
+                if (!owner || owner->shutting_down_ || !retained || !retained->session()->valid()
+                        || retained->session()->store().account_scope() != scope) {
                     return;
                 }
-                int failures = unavailable;
-                int changed = 0;
-                for (std::size_t i = 0; i < targets.size(); ++i) {
-                    if (!results[i].ok || (had_runtime && !accepted[i])) { ++failures; continue; }
-                    const auto& target = targets[i];
-                    if (!had_runtime) {
-                        if (results[i].preferences_state) {
-                            window_guard->store_.apply_preferences_state(*results[i].preferences_state);
-                        }
-                        if (results[i].unread_state) {
-                            window_guard->store_.apply_unread_state(*results[i].unread_state);
-                        } else if (!target.second.empty()
-                                && window_guard->store_.last_history_message_id(target.first) == results[i].last_read_message_id) {
-                            window_guard->store_.mark_conversation_read(target.first, results[i].last_read_message_id);
-                        }
+                int failures = 0;
+                for (const auto& outcome : outcomes) {
+                    if (!outcome.result.ok || (!outcome.unchanged && !owner->settle_retained_read(
+                            provider, scope, outcome.conversation_id, outcome.result, outcome.reminder_only))) {
+                        ++failures;
                     }
-                    const auto* peer = window_guard->loaded_info_conversation(target.first);
-                    if (!peer || !peer->archived || peer->unread_count || peer->unread_mark) ++changed;
                 }
-                window_guard->save_cache();
-                window_guard->render_store();
-                if (failures) window_guard->show_native_toast("Some archived chats could not be marked as read.", nullptr, 3200);
-                else window_guard->statusBar()->showMessage(changed
-                    ? "Archive changed. New or updated chats were kept unread." : "Archived chats marked as read.", 3200);
+                owner->refresh_retained_reads(provider, scope);
+                if (!window || window->shutting_down_) {
+                    return;
+                }
+                const char* completed_property = archive_only ? "archiveReadFinished" : "accountAllReadFinished";
+                window->setProperty(completed_property, window->property(completed_property).toInt() + 1);
+                window->setProperty("accountAllReadFailures", failures);
+                if (!window->local_desktop_locked_) {
+                    if (failures) {
+                        window->show_native_toast("Some chats could not be marked as read.", nullptr, 3200);
+                    } else {
+                        window->statusBar()->showMessage(archive_only
+                            ? "Archived chats marked as read." : "Account chats marked as read.", 3200);
+                    }
+                }
             }, Qt::QueuedConnection);
         }).detach();
     }
