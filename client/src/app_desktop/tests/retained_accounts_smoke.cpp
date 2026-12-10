@@ -9,7 +9,9 @@
 #include <QAction>
 #include <QAbstractButton>
 #include <QApplication>
+#include <QClipboard>
 #include <QMenu>
+#include <QMimeData>
 #include <QTimer>
 #include <QToolButton>
 #include <QDialog>
@@ -522,6 +524,138 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (scenario == "account-menu") {
+        struct RestoreClipboard {
+            std::unique_ptr<QMimeData> mime = std::make_unique<QMimeData>();
+            ~RestoreClipboard() { QApplication::clipboard()->setMimeData(mime.release()); }
+        } restore_clipboard;
+        if (const auto* original = QApplication::clipboard()->mimeData()) {
+            for (const auto& format : original->formats()) {
+                restore_clipboard.mime->setData(format, original->data(format));
+            }
+        }
+        const auto profile = alice_provider->profile_get();
+        require(profile.ok && profile.user_id == "u_alice" && !profile.email.empty(),
+                "Actual owning email fixture missing");
+        const auto choose_action = [&](const std::shared_ptr<AccountRuntime>& runtime,
+                const QString& object_name, const QString& frame) {
+            auto* drawer = actions.open_drawer();
+            require(drawer && wait_for([&] { return drawer->x() == 0; }), "Actual account context drawer missing");
+            QPushButton* row = nullptr;
+            if (runtime->session()->provider() == actions.client()) {
+                row = drawer->findChild<QPushButton*>("drawerAccountCurrent");
+            } else {
+                for (auto* candidate : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+                    if (candidate->property("savedAccountKey").toString()
+                            == QString::fromStdString(runtime->session()->key())) {
+                        row = candidate;
+                    }
+                }
+            }
+            require(row && row->isVisible(), "Actual target account row missing");
+            bool selected = false;
+            QStringList names;
+            QTimer timeout;
+            timeout.setSingleShot(true);
+            QObject::connect(&timeout, &QTimer::timeout, actions.host, [] {
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->close();
+                }
+            });
+            QTimer::singleShot(0, actions.host, [&] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!menu || menu->objectName() != "accountReadContextMenu") {
+                    return;
+                }
+                for (auto* action : menu->actions()) {
+                    names.push_back(action->objectName());
+                }
+                if (!frame.isEmpty()) {
+                    require(menu->grab().save(folder.filePath(frame + ".png")), "Actual account menu capture failed");
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->objectName() == object_name && action->isEnabled()) {
+                        selected = true;
+                        menu->close();
+                        action->trigger();
+                        return;
+                    }
+                }
+                menu->close();
+            });
+            timeout.start(1500);
+            QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(20, 20), row->mapToGlobal(QPoint(20, 20)));
+            QApplication::sendEvent(row, &event);
+            timeout.stop();
+            require(selected, "Actual account context action could not be selected");
+            return names;
+        };
+        const auto copy_finished = [&] { return actions.host->property("accountEmailCopyFinished").toInt(); };
+        const QString sentinel = "Owned clipboard must survive a rejected account response";
+        QApplication::clipboard()->setText(sentinel);
+        mark("runtime-account-copy-invalid-arm");
+        auto finished = copy_finished();
+        const auto names = choose_action(alice, "accountCopyEmail", "runtime-inactive-account-menu");
+        require(names == QStringList {"accountCopyEmail", "accountActivate", "accountMarkAllRead"},
+                "Inactive account context action order differs from the reference subset");
+        require(wait_for([&] { return copy_finished() > finished; })
+                    && QFile::exists(folder.filePath("runtime-account-copy-invalid-replied"))
+                    && QApplication::clipboard()->text() == sentinel,
+                "Foreign owning profile changed the clipboard");
+        mark("runtime-account-copy-empty-arm");
+        finished = copy_finished();
+        choose_action(alice, "accountCopyEmail", {});
+        require(wait_for([&] { return copy_finished() > finished; })
+                    && QFile::exists(folder.filePath("runtime-account-copy-empty-replied"))
+                    && QApplication::clipboard()->text() == sentinel,
+                "Missing email was copied from a stale alias or cleared the clipboard");
+        finished = copy_finished();
+        choose_action(alice, "accountCopyEmail", {});
+        require(wait_for([&] { return copy_finished() > finished; })
+                    && QApplication::clipboard()->text() == QString::fromStdString(profile.email)
+                    && actions.user() == "u_bob" && actions.client() == bob_provider,
+                "Inactive email copy failed its explicit retry or changed the active account");
+        QApplication::clipboard()->setText(sentinel);
+        mark("runtime-account-copy-lock-arm");
+        finished = copy_finished();
+        choose_action(alice, "accountCopyEmail", {});
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-account-copy-held")); }),
+                "Actual email response did not reach the owned lock barrier");
+        actions.lock_fixture();
+        require(actions.locked(), "Actual desktop did not lock before the email reply");
+        mark("runtime-account-copy-release");
+        require(wait_for([&] { return copy_finished() > finished; })
+                    && QApplication::clipboard()->text() == sentinel && actions.locked(),
+                "Locked desktop accepted a late email copy or unlocked itself");
+        capture("runtime-account-copy-locked");
+        actions.unlock_fixture();
+        require(wait_for([&] { return !actions.locked() && actions.user() == "u_bob"; }),
+                "Actual email-copy lock fixture did not restore the owning desktop");
+        choose_action(alice, "accountActivate", {});
+        require(wait_for([&] { return actions.user() == "u_alice" && actions.client() == alice_provider; }),
+                "Inactive account Activate did not reuse its retained provider");
+        actions.select_peer("runtime_private_alice");
+        require(actions.text() == "Alice private retained draft" && actions.canonical_shared()
+                    && bob->session()->valid() && bob_provider->session_id() == bob_session,
+                "Account activation lost its draft or changed the other retained account");
+        capture("runtime-account-context-activated");
+        const auto read_finished = actions.host->property("accountAllReadFinished").toInt();
+        choose_action(alice, "accountMarkAllRead", {});
+        require(wait_for([&] { return actions.host->property("accountAllReadFinished").toInt() > read_finished; })
+                    && actions.host->property("accountAllReadFailures").toInt() == 0,
+                "Actual current account read-all did not establish the zero-unread menu boundary");
+        finished = copy_finished();
+        const auto empty_names = choose_action(alice, "accountCopyEmail", "runtime-current-account-empty-menu");
+        require(empty_names == QStringList {"accountCopyEmail"},
+                "Current zero-unread account hid Copy or retained Activate/read-all");
+        require(wait_for([&] { return copy_finished() > finished; })
+                    && QApplication::clipboard()->text() == QString::fromStdString(profile.email),
+                "Current zero-unread account could not copy its authenticated email");
+        capture("runtime-account-context-complete");
+        mark("runtime-account-context-complete");
+        std::cout << "[ok] actual account context identity/retry/lock/activation/zero-unread paths\n";
+        return;
+    }
     if (scenario == "read-all") {
         // Deliberately opposite settings detect accidental wiring to the folder counter.
         QSettings().setValue("notifications/Include muted chats in unread count", false);

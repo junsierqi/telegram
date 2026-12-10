@@ -18168,13 +18168,13 @@ private:
             return row;
         };
         auto* current_account_row = add_account_row(drawer_display, "online", true);
-        const auto bind_account_read_menu = [this](QPushButton* row, const QString& key) {
+        const auto bind_account_context_menu = [this](QPushButton* row, const QString& key) {
             row->setContextMenuPolicy(Qt::CustomContextMenu);
             QObject::connect(row, &QWidget::customContextMenuRequested, row, [this, row, key](const QPoint& point) {
-                show_account_read_menu(row, key, point);
+                show_account_context_menu(row, key, point);
             });
         };
-        bind_account_read_menu(current_account_row, active_saved_account_key_);
+        bind_account_context_menu(current_account_row, active_saved_account_key_);
         QSet<QString> displayed_accounts{active_saved_account_key_};
         if (load_saved_accounts()) {
             for (const auto& saved : saved_accounts_.accounts) {
@@ -18185,7 +18185,7 @@ private:
                 const auto label = qstr(saved.display_name.empty() ? saved.identifier : saved.display_name);
                 auto* row = add_account_row(label.isEmpty() ? qstr(saved.user_id) : label, {}, false);
                 row->setProperty("savedAccountKey", key);
-                bind_account_read_menu(row, key);
+                bind_account_context_menu(row, key);
                 displayed_accounts.insert(key);
                 QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
                     close_drawer();
@@ -18202,7 +18202,7 @@ private:
                 const auto label = qstr(auth.display_name.empty() ? runtime->identifier() : auth.display_name);
                 auto* row = add_account_row(label, {}, false);
                 row->setProperty("savedAccountKey", key);
-                bind_account_read_menu(row, key);
+                bind_account_context_menu(row, key);
                 QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
                     close_drawer();
                     restore_saved_account(key);
@@ -25078,7 +25078,55 @@ protected:
         return options;
     }
 
-    void show_account_read_menu(QWidget* row, const QString& key, const QPoint& point) {
+    void copy_account_email(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
+        if (shutting_down_ || local_desktop_locked_ || !runtime || !runtime->session()->valid()
+                || runtime->property("emailCopyPending").toBool()) {
+            return;
+        }
+        const auto session = runtime->session();
+        const auto provider = session->provider();
+        const auto actor = session->authentication().user_id;
+        const auto sid = session->authentication().session_id;
+        const auto scope = session->store().account_scope();
+        const auto lock_generation = local_lock_generation_;
+        const QPointer<DesktopWindow> window(this);
+        const QPointer<desktop_ui::AccountRuntime> retained(runtime.get());
+        runtime->setProperty("emailCopyPending", true);
+        std::thread([window, retained, session, provider, actor, sid, scope, lock_generation] {
+            backend::ProfileResult profile;
+            try {
+                if (provider->is_connected() && provider->user_id() == actor && provider->session_id() == sid) {
+                    profile = provider->profile_get();
+                }
+            } catch (...) {
+                profile.error_code = "transport_error";
+            }
+            QMetaObject::invokeMethod(qApp, [window, retained, session, provider, actor, sid, scope, lock_generation,
+                    profile = std::move(profile)] {
+                if (retained) {
+                    retained->setProperty("emailCopyPending", false);
+                }
+                if (!window || window->shutting_down_) {
+                    return;
+                }
+                window->setProperty("accountEmailCopyFinished", window->property("accountEmailCopyFinished").toInt() + 1);
+                if (window->local_desktop_locked_ || window->local_lock_generation_ != lock_generation
+                        || !retained || retained->session() != session
+                        || !session->valid() || session->store().account_scope() != scope
+                        || provider->user_id() != actor || provider->session_id() != sid) {
+                    return;
+                }
+                if (!profile.ok || profile.user_id != actor || profile.email.empty()) {
+                    window->show_native_toast("Could not copy the email address. Try again.", nullptr, 3200);
+                    return;
+                }
+                QApplication::clipboard()->setText(qstr(profile.email));
+                window->show_native_toast("Email address copied.");
+            }, Qt::QueuedConnection);
+        }).detach();
+    }
+
+    void show_account_context_menu(QWidget* row, const QString& key, const QPoint& point) {
         if (!row || local_desktop_locked_ || shutting_down_) {
             return;
         }
@@ -25088,20 +25136,38 @@ protected:
             return;
         }
         const auto plan = chat::plan_mark_all_read(runtime->session()->store(), read_all_options(false, *runtime));
-        if (plan.conversation_ids.empty()) {
-            return;
-        }
         QMenu menu(this);
         menu.setObjectName("accountReadContextMenu");
         configure_telegram_menu(&menu);
-        auto* action = menu.addAction(line_icon("read", 24,
-            native_resolved_color("menuIconColor", native_settings_muted_ink())), "Mark all as read");
-        action->setObjectName("accountMarkAllRead");
-        action->setProperty("nativeMenuIconKey", "read");
-        action->setEnabled(!runtime->property("allReadPending").toBool());
-        QObject::connect(action, &QAction::triggered, this, [this, runtime] {
-            run_mark_all_read(runtime, false);
+        const auto add_action = [&](const QString& text, const QString& icon, const char* object_name) {
+            auto* action = menu.addAction(line_icon(icon, 24,
+                native_resolved_color("menuIconColor", native_settings_muted_ink())), text);
+            action->setObjectName(object_name);
+            action->setProperty("nativeMenuIconKey", icon);
+            return action;
+        };
+        auto* copy = add_action("Copy email address", "copy", "accountCopyEmail");
+        copy->setEnabled(!runtime->property("emailCopyPending").toBool());
+        QObject::connect(copy, &QAction::triggered, this, [this, runtime] {
+            copy_account_email(runtime);
         });
+        if (runtime->session()->provider() != client_) {
+            auto* activate = add_action("Activate", "profile", "accountActivate");
+            const QPointer<QPushButton> account_row(qobject_cast<QPushButton*>(row));
+            QObject::connect(activate, &QAction::triggered, this, [this, runtime, account_row] {
+                if (!shutting_down_ && !local_desktop_locked_ && runtime->session()->valid()
+                        && runtime->session()->provider() != client_ && account_row) {
+                    account_row->click();
+                }
+            });
+        }
+        if (!plan.conversation_ids.empty()) {
+            auto* read = add_action("Mark all as read", "read", "accountMarkAllRead");
+            read->setEnabled(!runtime->property("allReadPending").toBool());
+            QObject::connect(read, &QAction::triggered, this, [this, runtime] {
+                run_mark_all_read(runtime, false);
+            });
+        }
         menu.exec(row->mapToGlobal(point));
     }
 

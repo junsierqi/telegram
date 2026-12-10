@@ -40,7 +40,7 @@ def main() -> int:
     parser.add_argument("--qt-bin", type=Path, required=True)
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
-    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "read-all", "remote-read", "read-race",
+    parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions", "read-all", "account-menu", "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
@@ -125,6 +125,8 @@ def main() -> int:
         }])
         assert changed and seeded.revision == 1
     app.state.users["u_bob"].email = "runtime-bob@example.test"
+    if args.case == "account-menu":
+        app.state.users["u_alice"].email = "runtime-alice@example.test"
     app.state.save_runtime_state()
     dispatch = app.dispatch
     counts: dict[str, Counter] = {}
@@ -333,6 +335,31 @@ def main() -> int:
                 and not (root / "runtime-mute-closed-accepted.png").exists()):
             (root / "runtime-mute-unexpected-refetch").write_text("observed", encoding="utf-8")
         response = dispatch(message, **options)
+        if (args.case == "account-menu" and phase == "prepare"
+                and message.get("type") == "profile_get_request"
+                and message.get("session_id") == desktop_credentials.get("u_alice")):
+            if ((root / "runtime-account-copy-invalid-arm").exists()
+                    and not (root / "runtime-account-copy-invalid-replied").exists()):
+                # Fixture-only malformed identity after the real authenticated read.
+                assert response["type"] == "profile_response"
+                response["payload"]["user_id"] = "u_foreign"
+                (root / "runtime-account-copy-invalid-replied").write_text("ready", encoding="utf-8")
+            elif ((root / "runtime-account-copy-empty-arm").exists()
+                    and not (root / "runtime-account-copy-empty-replied").exists()):
+                assert response["type"] == "profile_response"
+                response["payload"]["email"] = ""
+                (root / "runtime-account-copy-empty-replied").write_text("ready", encoding="utf-8")
+            elif ((root / "runtime-account-copy-lock-arm").exists()
+                    and not (root / "runtime-account-copy-held").exists()):
+                assert response["type"] == "profile_response"
+                (root / "runtime-account-copy-held").write_text("ready", encoding="utf-8")
+                deadline = time.monotonic() + 2.5
+                while not (root / "runtime-account-copy-release").exists():
+                    if stopped.wait(.005):
+                        break
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("Native did not release the email reply after locking")
+                assert (root / "runtime-account-copy-release").exists()
         if (args.case == "mute-archive-closed" and phase == "prepare"
                 and message.get("type") == "notification_rules_update_request"
                 and message.get("session_id") == desktop_credentials.get("u_alice")
@@ -800,6 +827,16 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "account-menu":
+        assert (root / "runtime-account-copy-invalid-replied").exists()
+        assert (root / "runtime-account-copy-empty-replied").exists()
+        assert (root / "runtime-account-copy-held").exists()
+        assert (root / "runtime-account-copy-release").exists()
+        assert (root / "runtime-account-context-complete").exists()
+        own = durable.chat_service.conversation_unread_state("conv_alice_bob", "u_alice")
+        assert own and own.unread_count == 0
+        assert counts["prepare"]["message_mentions_read_request"] == 0
+        assert counts["prepare"]["message_media_read"] == 0
     if args.case == "read-all":
         muted = durable.chat_service.conversation_unread_state("runtime_read_all_muted", "u_alice")
         mentioned = durable.chat_service.conversation_unread_state("runtime_read_all_mention", "u_alice")
@@ -1076,6 +1113,10 @@ def main() -> int:
         captures = ("runtime-alice-draft", "runtime-account-read-menu", "runtime-after-account-read-all",
                     "runtime-current-account-read-menu", "runtime-after-current-account-read-all",
                     "runtime-before-archive-read-all", "runtime-after-archive-read-all")
+    if args.case == "account-menu":
+        captures = ("runtime-alice-draft", "runtime-inactive-account-menu", "runtime-account-copy-locked",
+                    "runtime-account-context-activated", "runtime-current-account-empty-menu",
+                    "runtime-account-context-complete")
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,

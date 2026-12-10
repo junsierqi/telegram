@@ -1983,3 +1983,17 @@ TASK-240 bounded verification: actual Qt6113 full worktree build/four units and 
 ### TASK-242 account and archive read-all
 
 Account context read-all and Archive now share a Qt-free bounded executor using existing Python history/read/preferences APIs. Actual per-chat ACKs settle in the owning retained AccountSession; no media/mention contents receipt or optimistic unread clearing. Source744 message threshold/mute/archive rules are recorded in `docs/development/mark-all-read.md`. Actual Qt6113 desktop and isolated Core builds, separately compiled candidate desktop components with final source-hash reuse, JSON/SQLite Core integration, light/dark native menus and archive regression passed. The resumed original overall regression exited normally with130/130 and required native audio under the unchanged300s application bound. This bounded feature does not complete remaining account context commands, cross-account windows, full-page pixel acceptance or the whole desktop/service stages.
+
+### TASK-243 account identity and activation context
+
+The account menu now offers authenticated own-email copy and inactive Activate
+independently of ordinary unread. Copy uses the original retained provider and
+rejects empty/foreign/failed or locked/retired results; Activate reuses the existing
+row switch and draft ownership. The existing Python private profile API supplies
+the required data, with no duplicate endpoint or identity store. Actual Qt6113
+app/Store/passcode, isolated candidate components and candidate-service native
+scene, light/dark identity/error/lock/activation/zero-unread cases, original
+read-all/archive/cold switch and profile/email service regressions passed. The
+original overall exited normally130/130 with native audio and unchanged300s app
+bound; see `docs/development/account-context-menu.md`. Independent windows,
+inactive logout and whole desktop/service/full-page acceptance remain open.
