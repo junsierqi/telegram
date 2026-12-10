@@ -132,8 +132,38 @@ frames were inspected. This is bounded acceptance, not full-page pixel or comple
 desktop/service acceptance. No separately linked candidate application is claimed.
 See `artifacts/account-admission-integration-final-review-v2.json`.
 
-Abrupt locked restart, actual17-account stress, independent account windows and
+Actual17-account stress, independent account windows and
 the full D/S/C/P/X queue remain open. A manually constructed authentication.ok=false
 fast refresh and general late transport/adoption failure handling remain separate
 source-audit candidates; the current capacity preflight does not establish
 transactional rollback for those paths. Native mobile is stage three, Wallet four.
+
+TASK-248 adds `account-logout-locked-restart` to the real native/service driver.
+The original Alice credential remains in the encrypted catalogue after actual
+server termination while the UI is locked. A hash taken before the held reply is
+released matches the bytes after retirement and immediately before the owned
+client is killed. Its PID, executable, evidence directory, original Bob binding,
+settled draft, hidden feedback and actual locked frame are checked first.
+The prepare phase retains its actual nonzero exit and explicitly records that a
+normal exit was not verified. Missing proof, early exit or failure cleanup cannot
+be promoted to a successful forced termination.
+
+Normal restart uses the actual passcode UI, settles saved-account recovery and
+decrypts a fresh on-disk catalogue containing only Bob with his original SID.
+Exactly the captured expired Alice credential receives a real `invalid_session`;
+restart makes no login or session-end request. Bob's acknowledged draft and a
+different Alice authorization survive, including fresh SQLite object reload.
+Light and dark cases passed. The service remains live between client phases:
+this establishes neither service-process restart nor physical power-loss behavior.
+
+The actual Qt 6.11.3 application and isolated changed native OBJECT compiled;
+unchanged production Root/registry sources were checked by exact hashes against
+the preceding independent build. No independently linked candidate application
+is claimed. Registry 6/6, the 23 existing targeted commands and the original overall
+130/130 with required native audio and unchanged 300s limit passed. Actual locked
+and recovered frames were inspected in both themes. An initial fixture key-decoder
+mistake was corrected before the new scenarios ran; a temporary wrapper's stale
+overall-helper reference failed before launching the overall application and was
+corrected separately. These are preserved as harness findings, not product bugs.
+See `artifacts/locked-abrupt-restart-final-review-v1.json`. Complete desktop/service,
+full-page layout, all CI routes and account-window restoration remain open.

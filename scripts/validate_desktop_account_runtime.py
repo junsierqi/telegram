@@ -36,6 +36,67 @@ from server.server.protocol import (
 from server.server.state import ConversationMuteEntry, ConversationRecord, UserRecord
 
 
+def run_locked_restart_prepare(
+    command: list[str], binary: Path, root: Path, env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Terminate only the spawned client after its atomic locked-state proof."""
+    assert Path(command[0]).resolve() == binary
+    assert Path(command[command.index("--smoke-save-dir") + 1]).resolve() == root
+    protected = ROOT / "artifacts/current-worktree-desktop-build/client/src/Release/app_desktop.exe"
+    assert binary != protected.resolve(), "Use a separate integration executable for forced restart"
+    proof_path = root / "runtime-locked-kill-ready.json"
+    assert not proof_path.exists(), "A fresh owned proof directory is required"
+    log_path = root / "interaction-prepare.log"
+    outcome = {"phase": "prepare", "expected_forced_termination": True,
+               "kill_requested": False, "accepted_forced_exit": False,
+               "normal_exit_verified": False, "application": str(binary), "evidence": str(root)}
+    with log_path.open("w", encoding="utf-8") as output:
+        process = subprocess.Popen(
+            command, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+        )
+        outcome["pid"] = process.pid
+        try:
+            deadline = time.monotonic() + 120
+            while not proof_path.exists():
+                assert process.poll() is None, "Native client exited before locked kill-ready proof"
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Native locked kill-ready proof exceeded original120s limit")
+                time.sleep(0.01)
+            proof = json.loads(proof_path.read_text(encoding="utf-8"))
+            assert proof["phase"] == "prepare" and proof["case"] == "account-logout-locked-restart"
+            assert type(proof["pid"]) is int and proof["pid"] == process.pid
+            assert Path(proof["application_path"]).resolve() == binary
+            assert Path(proof["evidence_directory"]).resolve() == root
+            assert proof["compiled_qt"] == proof["runtime_qt"] == "6.11.3"
+            assert proof["platform"] == "windows" and proof["prelock_saved_count"] == 2
+            assert all(proof[key] is True for key in (
+                "locked", "alice_retired", "bob_original_binding", "bob_canonical_owner", "toast_hidden",
+            ))
+            digest = hashlib.sha256((root / "accounts.dat").read_bytes()).hexdigest()
+            assert digest == proof["catalogue_before"] == proof["catalogue_after"]
+            assert (root / "runtime-inactive-logout-locked.png").stat().st_size > 1000
+            assert process.poll() is None, "Owned client stopped before the requested termination"
+            process.kill()
+            outcome["kill_requested"] = True
+            process.wait(timeout=15)
+            assert process.returncode is not None and process.returncode != 0
+            outcome["accepted_forced_exit"] = True
+        finally:
+            if process.poll() is None:
+                # Failure cleanup is never promoted to an accepted termination.
+                outcome["failure_cleanup_kill"] = True
+                process.kill()
+                process.wait(timeout=15)
+            outcome["return_code"] = process.returncode
+            (root / "runtime-forced-exit.json").write_text(
+                json.dumps(outcome, indent=2) + "\n", encoding="utf-8",
+            )
+    return subprocess.CompletedProcess(
+        command, process.returncode, log_path.read_text(encoding="utf-8", errors="replace"), "",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -46,7 +107,7 @@ def main() -> int:
                         "admission-secondary", "admission-primary",
                         "read-all", "account-menu",
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
-                        "account-logout-lock", "account-logout-reconnect",
+                        "account-logout-lock", "account-logout-locked-restart", "account-logout-reconnect",
                         "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
@@ -161,6 +222,8 @@ def main() -> int:
     desktop_credentials: dict[str, str] = {}
     capacity_credentials: list[str] = []
     capacity_operations: list[dict] = []
+    restart_rejections: list[dict] = []
+    phase_outcomes: list[dict] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
     stopped = threading.Event()
@@ -393,7 +456,7 @@ def main() -> int:
                 "ready", encoding="utf-8"
             )
         hold_logout = (target_logout and (
-            (args.case in ("account-logout", "account-logout-lock")
+            (args.case in ("account-logout", "account-logout-lock", "account-logout-locked-restart")
              and response.get("type") == "session_end_response")
             or (refused_logout and sum(row["refusal_fixture"] for row in logout_operations) == 2)
         ))
@@ -599,6 +662,14 @@ def main() -> int:
             if message.get("type") == "session_info_request":
                 actor = message.get("actor_user_id", "")
                 counts[phase]["session_info_request:" + actor] += 1
+                if (args.case == "account-logout-locked-restart" and phase == "restart"
+                        and message.get("session_id") == desktop_credentials.get("u_alice")):
+                    restart_rejections.append({
+                        "matched_captured_credential": True,
+                        "actor_claim": actor, "response_type": response.get("type", ""),
+                        "response_code": response.get("payload", {}).get("code", ""),
+                        "credential_present": message["session_id"] in app.state.sessions,
+                    })
             if (message.get("type") == "login_request" and response.get("type") == "login_response"
                     and message.get("payload", {}).get("device_id") == "connection-fixture-alice"):
                 fixture_credentials.add(response["payload"]["session_id"])
@@ -844,33 +915,50 @@ def main() -> int:
                                     for user in ("u_alice", "u_bob")
                                 }}), encoding="utf-8"
                 )
-                try:
-                    result = subprocess.run(
-                        [str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
-                         "--port", str(server.server_address[1]), "--user", "alice",
-                         "--password", "alice_pw", "--device", "owned-runtime-validation",
-                         "--cache-file", str(root / "account.cache"), "--smoke-save-dir", str(root)],
-                        cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
-                        errors="replace", timeout=120, check=False,
-                    )
-                except subprocess.TimeoutExpired as error:
-                    output = "".join(
-                        stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
-                        for stream in (error.stdout, error.stderr)
-                    )
-                    (root / f"interaction-{phase}.log").write_text(output, encoding="utf-8")
-                    (root / "runtime-exit-timeout.json").write_text(json.dumps({
-                        "case": args.case, "phase": phase, "timeout_seconds": 120,
-                        "workflow_success_logged": "desktop retained account runtime workflow smoke ok" in output,
-                        "runtime_result_present": (root / "account-runtime-result.json").is_file(),
-                        "normal_exit_verified": False,
-                    }, indent=2) + "\n", encoding="utf-8")
-                    raise
+                command = [
+                    str(binary), "--ui-account-runtime-smoke", "--host", "127.0.0.1",
+                    "--port", str(server.server_address[1]), "--user", "alice",
+                    "--password", "alice_pw", "--device", "owned-runtime-validation",
+                    "--cache-file", str(root / "account.cache"), "--smoke-save-dir", str(root),
+                ]
+                forced_prepare = args.case == "account-logout-locked-restart" and phase == "prepare"
+                if forced_prepare:
+                    result = run_locked_restart_prepare(command, binary, root, env)
+                else:
+                    try:
+                        result = subprocess.run(
+                            command, cwd=ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+                            errors="replace", timeout=120, check=False,
+                        )
+                    except subprocess.TimeoutExpired as error:
+                        output = "".join(
+                            stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else stream or ""
+                            for stream in (error.stdout, error.stderr)
+                        )
+                        (root / f"interaction-{phase}.log").write_text(output, encoding="utf-8")
+                        (root / "runtime-exit-timeout.json").write_text(json.dumps({
+                            "case": args.case, "phase": phase, "timeout_seconds": 120,
+                            "workflow_success_logged": "desktop retained account runtime workflow smoke ok" in output,
+                            "runtime_result_present": (root / "account-runtime-result.json").is_file(),
+                            "normal_exit_verified": False,
+                        }, indent=2) + "\n", encoding="utf-8")
+                        raise
                 (root / f"interaction-{phase}.log").write_text(
                     result.stdout + result.stderr, encoding="utf-8"
                 )
-                assert result.returncode == 0, result.stdout + result.stderr
-                assert "desktop retained account runtime workflow smoke ok" in result.stdout
+                if forced_prepare:
+                    forced = json.loads((root / "runtime-forced-exit.json").read_text(encoding="utf-8"))
+                    assert forced["kill_requested"] and forced["accepted_forced_exit"]
+                    assert not forced["normal_exit_verified"] and result.returncode != 0
+                    assert "desktop retained account runtime workflow smoke ok" not in result.stdout
+                else:
+                    assert result.returncode == 0, result.stdout + result.stderr
+                    assert "desktop retained account runtime workflow smoke ok" in result.stdout
+                phase_outcomes.append({
+                    "phase": phase, "return_code": result.returncode,
+                    "expected_forced_termination": forced_prepare,
+                    "normal_exit_verified": not forced_prepare and result.returncode == 0,
+                })
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
@@ -884,6 +972,9 @@ def main() -> int:
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
                     if args.case.startswith("admission-"):
                         secrets += ("capacity_pw", *capacity_credentials)
+                    if args.case == "account-logout-locked-restart":
+                        secrets += ("Owned-runtime-154",)
+                        assert all(secret not in result.stdout + result.stderr for secret in secrets)
                     if rejected_duplicate_credential:
                         secrets += (rejected_duplicate_credential,)
                     if (root / "accounts.dat").exists():
@@ -894,12 +985,17 @@ def main() -> int:
                     assert counts[phase]["session_info_request"] == 0, counts
                 else:
                     assert counts[phase]["login_request"] == 0, counts
-                    expected_alice = (0 if args.case.startswith("account-logout") else
+                    expected_alice = (1 if args.case == "account-logout-locked-restart" else
+                                     0 if args.case.startswith("account-logout") else
                                       2 if args.case == "startup-adopt-disconnect" else 1)
                     assert counts[phase]["session_info_request"] == 1 + expected_alice, counts
                     assert counts[phase]["session_info_request:u_bob"] == 1, counts
                     assert counts[phase]["session_info_request:u_alice"] == expected_alice, counts
                     assert counts[phase]["session_end_request"] == 0, counts
+                    if args.case == "account-logout-locked-restart":
+                        secrets = ("alice_pw", "bob_pw", "Owned-runtime-154",
+                                   *desktop_credentials.values(), *fixture_credentials)
+                        assert all(secret not in result.stdout + result.stderr for secret in secrets)
         finally:
             stopped.set()
             release_read_reply.set()
@@ -912,6 +1008,13 @@ def main() -> int:
             (root / "operation-counts.json").write_text(
                 json.dumps(counts, indent=2) + "\n", encoding="utf-8"
             )
+            (root / "phase-outcomes.json").write_text(
+                json.dumps(phase_outcomes, indent=2) + "\n", encoding="utf-8",
+            )
+            if args.case == "account-logout-locked-restart":
+                (root / "restart-rejections.json").write_text(
+                    json.dumps(restart_rejections, indent=2) + "\n", encoding="utf-8",
+                )
             (root / "mention-read-operations.json").write_text(
                 json.dumps(mention_read_requests, indent=2) + "\n", encoding="utf-8"
             )
@@ -953,7 +1056,22 @@ def main() -> int:
             "payload": {},
         })
         assert inspected["type"] == "session_info_response"
-        assert (root / "runtime-inactive-logout-complete").exists()
+        if args.case == "account-logout-locked-restart":
+            forced = json.loads((root / "runtime-forced-exit.json").read_text(encoding="utf-8"))
+            assert forced["kill_requested"] and forced["accepted_forced_exit"]
+            assert not forced["normal_exit_verified"] and forced["return_code"] != 0
+            assert phase_outcomes == [
+                {"phase": "prepare", "return_code": forced["return_code"],
+                 "expected_forced_termination": True, "normal_exit_verified": False},
+                {"phase": "restart", "return_code": 0,
+                 "expected_forced_termination": False, "normal_exit_verified": True},
+            ]
+            assert restart_rejections == [{
+                "matched_captured_credential": True, "actor_claim": "u_alice",
+                "response_type": "error", "response_code": "invalid_session", "credential_present": False,
+            }]
+        else:
+            assert (root / "runtime-inactive-logout-complete").exists()
         assert logout_operations and all(row["after_cancel"] and row["actor"] == "u_alice"
                                          for row in logout_operations)
         expected_ends = (4 if args.case == "account-logout-failure" else
@@ -966,10 +1084,13 @@ def main() -> int:
         if args.case == "account-logout-uncertain":
             assert not logout_operations[0]["present_after"]
             assert logout_operations[1]["response_code"] == "invalid_session"
-        if args.case in ("account-logout", "account-logout-failure", "account-logout-lock"):
+        if args.case in ("account-logout", "account-logout-failure", "account-logout-lock",
+                         "account-logout-locked-restart"):
             assert (root / "runtime-inactive-logout-held").exists()
             assert (root / "runtime-inactive-logout-release").exists()
-        assert counts["restart"]["session_info_request:u_alice"] == 0
+        assert counts["restart"]["session_info_request:u_alice"] == int(
+            args.case == "account-logout-locked-restart"
+        )
         assert counts["prepare"]["message_mentions_read_request"] == 0
         assert counts["prepare"]["message_media_read"] == 0
     if args.case == "account-menu":
@@ -1273,6 +1394,11 @@ def main() -> int:
                          "runtime-inactive-logout-failed")
         if args.case == "account-logout-lock":
             captures += ("runtime-inactive-logout-locked",)
+        if args.case == "account-logout-locked-restart":
+            captures = ("runtime-alice-draft", "runtime-inactive-logout-cancel-menu",
+                        "runtime-inactive-logout-cancel", "runtime-inactive-logout-confirm-menu",
+                        "runtime-inactive-logout-confirm", "runtime-inactive-logout-locked",
+                        "runtime-inactive-logout-restarted")
     if args.case.startswith("admission-"):
         captures = ("runtime-alice-draft", "runtime-capacity-refused",
                     "runtime-capacity-archive-preserved", "runtime-capacity-retry")
@@ -1287,7 +1413,12 @@ def main() -> int:
         "synthetic_capacity_slots": args.case.startswith("admission-"),
         "direct_primary_entry_fixture": args.case == "admission-primary",
         "real_candidate_cleanup_and_retry": args.case.startswith("admission-"),
+        "phase_outcomes": phase_outcomes,
         "restart_boundary": (
+            "Owned client physically terminated after locked end with catalogue unchanged; normal unlocked "
+            "restart rejects the captured expired Alice credential and persists onlyBob. Service remained live; "
+            "fresh SQLite object reload is not a service PID restart."
+            if args.case == "account-logout-locked-restart" else
             "Only remaining Bob resumes after native inactive logout; the captured Alice SID ends "
             "while her other authorization survives."
             if args.case.startswith("account-logout") else

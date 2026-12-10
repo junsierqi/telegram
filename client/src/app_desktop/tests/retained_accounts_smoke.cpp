@@ -19,13 +19,16 @@
 #include <QDialog>
 #include <QComboBox>
 #include <QContextMenuEvent>
+#include <QCryptographicHash>
 #include <QListWidget>
 #include <QDir>
 #include <QDateTime>
 #include <QEvent>
+#include <QEventLoop>
 #include <QSettings>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -283,6 +286,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     require(input.open(QIODevice::ReadOnly), "Owned runtime scenario input missing");
     const auto config = QJsonDocument::fromJson(input.readAll()).object();
     const auto scenario = config["case"].toString("switch");
+    const bool abrupt_locked_restart = scenario == "account-logout-locked-restart";
     const bool old_send = scenario == "old-send" || scenario == "old-send-newer-draft"
         || scenario == "archive-old-send";
     const auto mark = [&](const QString& name) {
@@ -397,6 +401,21 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(actions.canonical_shared() && actions.runtime("u_bob"),
                 "Recovered active account did not own the canonical model");
         if (scenario.startsWith("account-logout")) {
+            if (abrupt_locked_restart) {
+                require(wait_for([&] {
+                    return actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+                }), "Abrupt locked restart did not settle expired saved credential recovery");
+                require(!actions.locked(), "Abrupt restart catalogue inspected before actual UI unlock");
+                auto key = unlock_local_passcode(
+                    QSettings().value("security/localCacheKeyRecord").toByteArray(), QStringLiteral("Owned-runtime-154"));
+                require(!key.isEmpty(), "Declared passcode fixture could not open its protected catalogue key");
+                QString error;
+                const auto saved = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+                clear_local_passcode_key(key);
+                require(saved && saved->accounts.size() == 1 && saved->accounts.front().user_id == "u_bob"
+                            && saved->accounts.front().session_id == actions.client()->session_id(),
+                        "Abrupt locked restart did not durably prune only the expired saved credential");
+            }
             require(!actions.runtime("u_alice"), "Cold restart restored a logged-out account");
             auto* drawer = actions.open_drawer();
             require(drawer && wait_for([&] { return drawer->x() == 0; }), "Cold logout drawer missing");
@@ -770,6 +789,30 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         return;
     }
     if (scenario.startsWith("account-logout")) {
+        const bool locked_logout = scenario == "account-logout-lock" || abrupt_locked_restart;
+        QByteArray locked_catalogue_hash;
+        int prelock_saved_count = 0;
+        const auto catalogue_hash = [&] {
+            QFile file(folder.filePath("accounts.dat"));
+            require(file.open(QIODevice::ReadOnly), "Locked catalogue bytes could not be opened");
+            const auto bytes = file.readAll();
+            require(!bytes.isEmpty(), "Locked catalogue unexpectedly empty");
+            return QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
+        };
+        if (abrupt_locked_restart) {
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            QString error;
+            const auto saved = AccountRegistry(folder.filePath("accounts.dat")).load(key, error);
+            clear_local_passcode_key(key);
+            require(saved && saved->accounts.size() == 2, "Pre-lock catalogue did not contain both real accounts");
+            prelock_saved_count = int(saved->accounts.size());
+            for (const auto& runtime : {alice, bob}) {
+                require(std::any_of(saved->accounts.begin(), saved->accounts.end(), [&](const auto& account) {
+                    return account.user_id == runtime->session()->authentication().user_id
+                        && account.session_id == runtime->session()->authentication().session_id;
+                }), "Pre-lock catalogue did not retain an original authenticated credential");
+            }
+        }
         const auto alice_key = QString::fromStdString(alice->session()->key());
         const auto alice_cache = QString::fromStdString(alice->view.cache_file);
         QPointer<QWidget> live_drawer;
@@ -871,11 +914,14 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         live_row.clear();
         const auto finished = actions.host->property("retainedLogoutFinished").toInt();
         choose_logout(true, "runtime-inactive-logout-confirm");
-        if (scenario == "account-logout" || scenario == "account-logout-lock") {
+        if (scenario == "account-logout" || locked_logout) {
             observe_pending_drawer();
-            if (scenario == "account-logout-lock") {
+            if (locked_logout) {
                 actions.lock_fixture();
                 require(actions.locked(), "Actual inactive logout desktop did not lock");
+                if (abrupt_locked_restart) {
+                    locked_catalogue_hash = catalogue_hash();
+                }
             }
             mark("runtime-inactive-logout-release");
         }
@@ -888,11 +934,48 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                     && actions.runtime("u_bob") == bob && actions.client() == bob_provider
                     && bob_provider->session_id() == bob_session,
                 "Inactive logout failed or terminated/replaced an unrelated account");
-        if (scenario == "account-logout-lock") {
+        if (locked_logout) {
             require(actions.locked(), "Completed inactive logout unlocked the desktop");
             auto* toast = actions.host->findChild<QLabel*>("nativeToast");
             require(toast && !toast->isVisible(), "Late logout feedback appeared over the locked desktop");
             capture("runtime-inactive-logout-locked");
+            if (abrupt_locked_restart) {
+                const auto after_hash = catalogue_hash();
+                require(!locked_catalogue_hash.isEmpty() && after_hash == locked_catalogue_hash,
+                        "Locked authoritative logout changed the encrypted catalogue before unlock");
+                const auto draft = bob->desired_drafts().constFind("conv_alice_bob");
+                require(draft != bob->desired_drafts().cend()
+                            && draft->text == "Bob current draft before inactive logout" && bob->drafts_idle(),
+                        "Locked logout lost the remaining acknowledged draft before termination");
+                const QJsonObject proof{
+                    {"phase", "prepare"},
+                    {"case", scenario},
+                    {"pid", QCoreApplication::applicationPid()},
+                    {"application_path", QFileInfo(QCoreApplication::applicationFilePath()).canonicalFilePath()},
+                    {"evidence_directory", QFileInfo(folder.absolutePath()).canonicalFilePath()},
+                    {"compiled_qt", QString::fromLatin1(QT_VERSION_STR)},
+                    {"runtime_qt", QString::fromLatin1(qVersion())},
+                    {"platform", QGuiApplication::platformName()},
+                    {"prelock_saved_count", prelock_saved_count},
+                    {"catalogue_before", QString::fromLatin1(locked_catalogue_hash)},
+                    {"catalogue_after", QString::fromLatin1(after_hash)},
+                    {"locked", actions.locked()},
+                    {"alice_retired", !actions.runtime("u_alice")},
+                    {"bob_original_binding", actions.client() == bob_provider
+                        && bob_provider->session_id() == bob_session && bob->session()->valid()},
+                    {"bob_canonical_owner", actions.canonical_shared()},
+                    {"toast_hidden", !toast->isVisible()},
+                };
+                std::cout << "[fixture] locked authoritative logout ready for owned termination\n" << std::flush;
+                QSaveFile ready(folder.filePath("runtime-locked-kill-ready.json"));
+                const auto encoded = QJsonDocument(proof).toJson();
+                require(ready.open(QIODevice::WriteOnly) && ready.write(encoded) == encoded.size() && ready.commit(),
+                        "Owned locked termination proof could not be committed");
+                QEventLoop hold;
+                QTimer::singleShot(15000, &hold, &QEventLoop::quit);
+                hold.exec();
+                throw std::runtime_error("Owned driver did not terminate the locked client after its proof");
+            }
             actions.unlock_fixture();
             require(wait_for([&] { return !actions.locked() && actions.user() == "u_bob"; }),
                     "Actual unlock did not flush the confirmed target forget");
