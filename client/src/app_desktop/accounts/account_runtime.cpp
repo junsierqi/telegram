@@ -52,6 +52,7 @@ AccountRuntimes::~AccountRuntimes() {
     retired = {};
     draft_error = {};
     read_settled = {};
+    view_pinned = {};
     clear();
 }
 
@@ -95,6 +96,7 @@ std::optional<QString> AccountRuntimes::admission_eviction(const QString& key) c
     std::uint64_t oldest_used = 0;
     for (auto current = accounts_.cbegin(); current != accounts_.cend(); ++current) {
         if (current.key() != active_ && !current.value()->property("logoutPending").toBool()
+                && (!view_pinned || !view_pinned(current.key()))
                 && (eviction_key.isEmpty() || current.value()->last_used_ < oldest_used)) {
             eviction_key = current.key();
             oldest_used = current.value()->last_used_;
@@ -119,7 +121,8 @@ std::shared_ptr<AccountRuntime> AccountRuntimes::adopt(const QString& key,
         return {};
     }
     const auto existing = find(key);
-    if (existing && existing->session()->provider() == activation.provider
+    if (existing && activation.authentication.ok && existing->session()->provider() == activation.provider
+            && existing->session()->authentication().user_id == activation.authentication.user_id
             && existing->session()->authentication().session_id == activation.authentication.session_id
             && activation.provider->session_id() == activation.authentication.session_id
             && activation.provider->user_id() == activation.authentication.user_id

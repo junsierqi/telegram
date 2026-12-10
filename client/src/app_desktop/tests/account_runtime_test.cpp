@@ -1,4 +1,5 @@
 #include "app_desktop/accounts/account_runtime.h"
+#include "app_desktop/accounts/account_window_registry.h"
 #include "transport/control_plane_client.h"
 
 #include <QCoreApplication>
@@ -55,10 +56,10 @@ QString key(int actor) {
 
 std::shared_ptr<desktop::AccountRuntime> admit(desktop::AccountRuntimes& registry, int actor,
         const std::shared_ptr<IdentityBackend>& api, const std::string& scope = "fixture-scope",
-        bool valid = true) {
+        bool valid = true, bool authenticated = true) {
     desktop::AccountActivation activation;
     activation.provider = api;
-    activation.authentication.ok = true;
+    activation.authentication.ok = authenticated;
     activation.authentication.user_id = valid ? api->user_id() : "mismatched-fixture-actor";
     activation.authentication.session_id = api->session_id();
     chat::ChatStore store;
@@ -171,6 +172,10 @@ void ordinary_refresh() {
             "Ordinary same-provider refresh was changed");
     require(!admit(registry, 1, api) && original->session()->valid(),
             "Duplicate provider key was admitted or original provider retired");
+    require(!admit(registry, 0, api, "rejected-refresh-scope", true, false)
+                && registry.find(key(0)) == original && original->session()->valid()
+                && original->session()->store().account_scope() == "new-scope" && api->disconnects == 0,
+            "Unauthenticated same-provider refresh changed the accepted canonical owner");
 }
 
 void replacement_at_protected_capacity() {
@@ -189,6 +194,114 @@ void replacement_at_protected_capacity() {
                 "Same-key replacement evicted an unrelated pending account");
     }
 }
+
+void displayed_accounts_survive_capacity() {
+    desktop::AccountWindowRegistry windows;
+    desktop::AccountRuntimes registry;
+    registry.view_pinned = [&windows](const QString& account) { return windows.find(account) != nullptr; };
+    const auto entries = fill(registry);
+    auto first = std::make_unique<QObject>();
+    QObject second;
+    require(windows.bind(key(0), first.get()) && windows.bind(key(1), &second),
+            "Primary ownership fixture could not bind both accounts");
+    require(bool(admit(registry, 16, provider(16))) && !registry.find(key(2))
+                && registry.find(key(0)) == entries[0] && registry.find(key(1)) == entries[1],
+            "Capacity evicted an account still displayed in another primary");
+    first.reset();
+    require(bool(admit(registry, 17, provider(17))) && !registry.find(key(0))
+                && registry.find(key(1)) == entries[1] && entries[1]->session()->valid(),
+            "Closed primary retained a pin or released another account's protection");
+}
+
+void displayed_capacity_exhaustion() {
+    desktop::AccountWindowRegistry windows;
+    desktop::AccountRuntimes registry;
+    registry.view_pinned = [&windows](const QString& account) { return windows.find(account) != nullptr; };
+    const auto entries = fill(registry);
+    std::vector<std::unique_ptr<QObject>> views;
+    for (int index = 0; index != 15; ++index) {
+        auto view = std::make_unique<QObject>();
+        require(windows.bind(key(index), view.get()), "Primary capacity fixture binding failed");
+        views.push_back(std::move(view));
+    }
+    const auto incoming = provider(16);
+    require(!registry.can_adopt(key(16)) && !admit(registry, 16, incoming)
+                && incoming->disconnects == 0 && registry.all().size() == 16,
+            "All displayed capacity was admitted or took ownership of a rejected provider");
+    entries[0]->setProperty("logoutPending", true);
+    views[0].reset();
+    require(!registry.can_adopt(key(16)), "Closing a primary removed independent pending logout protection");
+    entries[0]->setProperty("logoutPending", false);
+    require(bool(admit(registry, 16, incoming)) && !registry.find(key(0)),
+            "Unpinned settled account could not yield ordinary capacity");
+    registry.erase(key(1));
+    require(!registry.find(key(1)) && !entries[1]->session()->owns_identity(),
+            "A view pin incorrectly blocked authoritative account removal");
+}
+
+void domain_resource_lifetime() {
+    desktop::AccountWindowRegistry windows;
+    desktop::AccountRuntimes registry;
+    registry.view_pinned = [&windows](const QString& account) {
+        return windows.find(account) || windows.resource_pinned(account);
+    };
+    const auto entries = fill(registry);
+    auto first = std::make_unique<QObject>();
+    QObject second;
+    require(windows.bind(key(0), first.get()) && windows.bind(key(1), &second), "Resource fixture binding failed");
+    using Kind = desktop::AccountResourceKind;
+    auto lease = windows.reserve_resource(Kind::Call, first.get(), entries[0]->session());
+    auto worker = lease;
+    require(lease && windows.reserve_resource(Kind::Call, first.get(), entries[0]->session()) == lease
+                && !windows.reserve_resource(Kind::Call, &second, entries[1]->session())
+                && !windows.reserve_resource(Kind::Capture, &second, entries[0]->session()),
+            "Domain resource allowed a competing presenter or mismatched account");
+    auto panel = std::make_unique<QObject>();
+    lease->panel = panel.get();
+    windows.unbind(first.get());
+    require(windows.reserve_resource(Kind::Call, first.get(), entries[0]->session()) == lease,
+            "Closing a primary prevented its existing call from completing through the captured owner");
+    panel.reset();
+    first.reset();
+    lease.reset();
+    require(!worker->presenter && !worker->panel && windows.resource_pinned(key(0))
+                && !windows.reserve_resource(Kind::Call, &second, entries[1]->session()),
+            "Closing the presenter/panel released unfinished captured work");
+    require(bool(admit(registry, 16, provider(16))) && registry.find(key(0)) == entries[0]
+                && registry.find(key(1)) == entries[1] && !registry.find(key(2)),
+            "Resource owner was evicted after its primary closed");
+    worker.reset();
+    require(!windows.resource(Kind::Call) && !windows.resource_pinned(key(0))
+                && bool(windows.reserve_resource(Kind::Call, &second, entries[1]->session())),
+            "Settled resource failed to release its domain pin");
+    require(bool(admit(registry, 17, provider(17))) && !registry.find(key(0)),
+            "Finished closed owner remained protected from normal capacity");
+}
+
+void exact_player_handoff() {
+    desktop::AccountWindowRegistry windows;
+    desktop::AccountRuntimes registry;
+    QObject first;
+    QObject second;
+    const auto alice = admit(registry, 0, provider(0));
+    const auto bob = admit(registry, 1, provider(1));
+    require(windows.bind(key(0), &first) && windows.bind(key(1), &second), "Player fixture binding failed");
+    using Kind = desktop::AccountResourceKind;
+    auto original = windows.reserve_resource(Kind::Playback, &first, alice->session());
+    auto captured_old_work = original;
+    const auto replacement = windows.handoff_resource(Kind::Playback, &second, bob->session(), original);
+    require(replacement && replacement != original && replacement->account == bob->session()
+                && !windows.handoff_resource(Kind::Playback, &first, alice->session(), original),
+            "Stale player handoff replaced a newer account's reservation");
+    original.reset();
+    captured_old_work.reset();
+    require(windows.resource(Kind::Playback) == replacement && !windows.resource_pinned(key(0)),
+            "Old player cleanup erased the replacement or retained the previous pin");
+    const auto call = windows.reserve_resource(Kind::Call, &first, alice->session());
+    require(call && !windows.handoff_resource(Kind::Call, &second, bob->session(), call)
+                && windows.resource(Kind::Call) == call,
+            "Player handoff bypassed an unfinished call reservation");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -201,7 +314,11 @@ int main(int argc, char** argv) {
         invalid_admission_and_explicit_removal();
         ordinary_refresh();
         replacement_at_protected_capacity();
-        std::cout << "[ok] account runtime admission6/6; declared identity fixtures, no service ACK\n";
+        displayed_accounts_survive_capacity();
+        displayed_capacity_exhaustion();
+        domain_resource_lifetime();
+        exact_player_handoff();
+        std::cout << "[ok] account runtime admission/resource10/10; declared identity fixtures, no service ACK\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "[fail] " << error.what() << '\n';

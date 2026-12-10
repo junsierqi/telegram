@@ -2,6 +2,8 @@
 add_library(chat_desktop_account_sessions STATIC
     app_desktop/accounts/account_runtime.h
     app_desktop/accounts/account_runtime.cpp
+    app_desktop/accounts/account_window_registry.h
+    app_desktop/accounts/account_window_registry.cpp
     app_desktop/accounts/saved_account_recovery.h
     app_desktop/accounts/saved_account_recovery.cpp
     app_desktop/accounts/authentication_controller.h
@@ -13,8 +15,11 @@ target_link_libraries(chat_desktop_account_sessions PRIVATE chat_desktop_mention
 
 add_executable(account_runtime_test app_desktop/tests/account_runtime_test.cpp)
 target_link_libraries(account_runtime_test PRIVATE chat_desktop_account_sessions)
+add_executable(account_window_registry_test app_desktop/tests/account_window_registry_test.cpp)
+target_link_libraries(account_window_registry_test PRIVATE chat_desktop_account_sessions)
 if(MSVC)
     target_compile_options(chat_desktop_account_sessions PRIVATE /utf-8)
     target_compile_options(account_runtime_test PRIVATE /utf-8)
+    target_compile_options(account_window_registry_test PRIVATE /utf-8)
 endif()
 target_link_libraries(app_desktop PRIVATE chat_desktop_account_sessions)

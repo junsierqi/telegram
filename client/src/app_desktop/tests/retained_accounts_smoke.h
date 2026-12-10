@@ -4,6 +4,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <cstddef>
 #include <functional>
 #include <optional>
 
@@ -24,10 +25,37 @@ struct FolderMembershipMenuState {
     bool enabled = false;
 };
 
+struct AccountWindowSmokeActions {
+    QWidget* host = nullptr;
+    std::function<std::shared_ptr<backend::ChatBackend>()> client;
+    std::function<std::string()> user;
+    std::function<bool()> registered;
+    std::function<bool()> canonical_shared;
+    std::function<bool()> locked;
+    std::function<bool()> content_visible;
+    std::function<bool()> has_local_key;
+    std::function<bool()> call_confirmed;
+    std::function<void()> close_call;
+    std::function<const chat::ChatStore&()> store;
+    std::function<QWidget*()> open_drawer;
+    std::function<QWidget*(QString)> open_archive_peer;
+    std::function<void(QString)> select_peer;
+    std::function<void(QString)> set_text;
+    std::function<QString()> text;
+    std::function<void()> send;
+    std::function<void()> call;
+    std::function<void()> focus;
+};
+
 struct RetainedAccountsSmokeActions {
     QWidget* host = nullptr;
     QString evidence;
     std::function<void()> primary_sign_in;
+    std::function<QWidget*(const std::string&)> primary_window;
+    std::function<std::size_t()> primary_count;
+    std::function<AccountWindowSmokeActions(QWidget*)> window_actions;
+    std::function<std::function<void()>(QWidget*)> reserve_call_fixture;
+    std::function<bool()> call_idle;
     std::function<void()> restore;
     std::function<void()> open_add_account;
     std::function<void()> open_settings;

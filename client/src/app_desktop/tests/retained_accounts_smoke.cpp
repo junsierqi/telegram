@@ -13,6 +13,7 @@
 #include <QClipboard>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QMessageBox>
 #include <QTimer>
 #include <QToolButton>
@@ -120,6 +121,27 @@ void click_saved_account(const RetainedAccountsSmokeActions& actions, const QStr
         return false;
     }), "Actual retained account row is not visible");
     target->click();
+}
+
+void click_window_account(const AccountWindowSmokeActions& actions, const QString& key,
+        Qt::MouseButton button = Qt::LeftButton, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+    auto* drawer = actions.open_drawer();
+    require(drawer && wait_for([&] { return drawer->x() == 0; }), "Owned primary account drawer missing");
+    QPointer<QPushButton> row;
+    for (auto* candidate : drawer->findChildren<QPushButton*>("drawerAccountRow")) {
+        if (candidate->property("savedAccountKey").toString() == key) {
+            require(!row, "Owned primary contains duplicate rows for one account");
+            row = candidate;
+        }
+    }
+    require(row && row->isVisible() && row->isEnabled(), "Owned primary target account row is unavailable");
+    const auto local = QPointF(row->rect().center());
+    const auto global = QPointF(row->mapToGlobal(local.toPoint()));
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, button, button, modifiers);
+    QApplication::sendEvent(row, &press);
+    require(bool(row), "Owned account row disappeared before release");
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global, button, Qt::NoButton, modifiers);
+    QApplication::sendEvent(row, &release);
 }
 
 QStringList choose_account_context_action(const RetainedAccountsSmokeActions& actions,
@@ -287,6 +309,27 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const auto config = QJsonDocument::fromJson(input.readAll()).object();
     const auto scenario = config["case"].toString("switch");
     const bool abrupt_locked_restart = scenario == "account-logout-locked-restart";
+    const bool account_windows = scenario == "account-windows" || scenario == "account-logout-windows"
+        || scenario == "inactive-revoke-windows" || scenario == "inactive-delete-windows"
+        || scenario == "reset-windows";
+    QPointer<QWidget> separate_account;
+    QPointer<QWidget> separate_archive;
+    const auto capture_window = [&](QWidget* window, const QString& name) {
+        require(window && window->isVisible(), "Owned account window was not visible for its frame");
+        require(window->grab().save(folder.filePath(name + ".png")), "Owned account-window frame failed");
+    };
+    const auto window_report = [&](const QString& phase) {
+        QSaveFile report(folder.filePath("account-windows-" + phase + ".json"));
+        const auto bytes = QJsonDocument(QJsonObject{
+            {"phase", phase}, {"registered_primary_windows", int(actions.primary_count())},
+            {"retained_alice", bool(actions.runtime("u_alice"))},
+            {"retained_bob", bool(actions.runtime("u_bob"))},
+            {"automatic_window_restoration_verified", false},
+            {"call_reservation_fixture", phase == "prepare" && scenario == "account-windows"},
+        }).toJson();
+        require(report.open(QIODevice::WriteOnly) && report.write(bytes) == bytes.size() && report.commit(),
+                "Owned account-window result could not be committed");
+    };
     const bool old_send = scenario == "old-send" || scenario == "old-send-newer-draft"
         || scenario == "archive-old-send";
     const auto mark = [&](const QString& name) {
@@ -391,7 +434,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         if (scenario == "startup-adopt-disconnect") {
             disconnect_fixture = std::make_unique<AdoptionDisconnectFixture>();
         }
-        if ((scenario == "folder-locked" || scenario.startsWith("account-logout")) && actions.locked()) {
+        if ((scenario == "folder-locked" || scenario == "account-windows"
+                || scenario.startsWith("account-logout")) && actions.locked()) {
             actions.unlock_fixture();
         } else {
             actions.restore();
@@ -400,6 +444,33 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Restart did not recover the last accepted account");
         require(actions.canonical_shared() && actions.runtime("u_bob"),
                 "Recovered active account did not own the canonical model");
+        if (scenario == "account-windows") {
+            require(wait_for([&] {
+                const auto alice = actions.runtime("u_alice");
+                return alice && alice->session()->valid()
+                    && actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+            }), "Cold account-window check did not settle both original credentials");
+            require(actions.primary_count() == 1, "Unimplemented automatic window restoration was mistaken for reuse");
+            auto beta = actions.window_actions(actions.host);
+            beta.select_peer("conv_alice_bob");
+            require(beta.text() == "Bob newer window draft", "Cold primary lost its latest durable Bob draft");
+            const auto alice = actions.runtime("u_alice");
+            click_window_account(beta, QString::fromStdString(alice->session()->key()),
+                Qt::LeftButton, Qt::ControlModifier);
+            require(wait_for([&] { return actions.primary_window("u_alice") != nullptr; }),
+                    "Cold retained account could not be manually reopened in its own primary");
+            auto alpha = actions.window_actions(actions.primary_window("u_alice"));
+            alpha.select_peer("runtime_private_alice");
+            require(alpha.user() == "u_alice" && beta.user() == "u_bob"
+                        && alpha.canonical_shared() && beta.canonical_shared()
+                        && alpha.text() == "Alice newest handoff draft" && actions.primary_count() == 2,
+                    "Cold account primaries lost independent ownership, latest draft or canonical bindings");
+            require(!conversation(beta.store(), "runtime_private_alice"), "Cold private Alice history leaked to Bob");
+            capture_window(alpha.host, "runtime-windows-restarted-alice");
+            capture_window(beta.host, "runtime-windows-restarted-bob");
+            window_report("restart");
+            return;
+        }
         if (scenario.startsWith("account-logout")) {
             if (abrupt_locked_restart) {
                 require(wait_for([&] {
@@ -426,6 +497,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             require(actions.text() == "Bob current draft before inactive logout",
                     "Cold inactive logout lost the remaining account's durable draft");
             capture("runtime-inactive-logout-restarted");
+            if (account_windows) {
+                window_report("restart");
+            }
             return;
         }
         if (disconnect_fixture) {
@@ -687,6 +761,234 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     }), "Inactive canonical account did not receive the real push and unread increment");
     require(actions.unread_count() == badge_before + 1,
             "Inactive incoming message did not contribute exactly once to the real account badge");
+    if (account_windows) {
+        auto beta = actions.window_actions(actions.host);
+        const auto alice_key = QString::fromStdString(alice->session()->key());
+        const auto bob_key = QString::fromStdString(bob->session()->key());
+        click_window_account(beta, alice_key, Qt::LeftButton, Qt::ControlModifier);
+        require(wait_for([&] { return actions.primary_window("u_alice") != nullptr; }),
+                "Actual Ctrl account selection did not open a separate primary");
+        separate_account = actions.primary_window("u_alice");
+        auto alpha = actions.window_actions(separate_account);
+        require(actions.primary_count() == 2 && alpha.host != beta.host && beta.registered() && alpha.registered()
+                    && beta.client() == bob_provider && alpha.client() == alice_provider
+                    && beta.user() == "u_bob" && alpha.user() == "u_alice"
+                    && alpha.canonical_shared() && beta.canonical_shared(),
+                "Separate primary duplicated, rebound or replaced an accepted account owner");
+        require(!conversation(beta.store(), "runtime_private_alice")
+                    && !alpha.has_local_key() && beta.has_local_key(),
+                "Separate account inherited foreign private data or a copied protection key");
+        actions.flag_menu(alpha.host, "runtime_private_alice", "Archive chat");
+        require(wait_for([&] {
+            const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+            return peer && peer->archived;
+        }), "Separate primary did not archive its own authorized private peer");
+        separate_archive = alpha.open_archive_peer("runtime_private_alice");
+        auto archive = actions.window_actions(separate_archive);
+        require(archive.user() == "u_alice" && archive.client() == alice_provider && archive.canonical_shared()
+                    && !archive.has_local_key() && !archive.registered() && actions.primary_count() == 2,
+                "Separate primary's archive borrowed another account or became a primary");
+        capture_window(alpha.host, "runtime-windows-alice");
+        capture_window(archive.host, "runtime-windows-alice-archive");
+        capture_window(beta.host, "runtime-windows-bob");
+        beta.focus();
+        if (scenario == "account-windows") {
+            click_window_account(beta, alice_key);
+            require(wait_for([&] { return alpha.host->isActiveWindow(); })
+                        && beta.user() == "u_bob" && beta.client() == bob_provider && actions.primary_count() == 2,
+                    "Ordinary account selection rebound the caller instead of focusing the existing primary");
+            click_window_account(beta, alice_key, Qt::MiddleButton);
+            choose_account_context_action(actions, alice, "accountNewWindow", "runtime-windows-reuse-menu");
+            require(actions.primary_window("u_alice") == separate_account && actions.primary_count() == 2,
+                    "Middle/context opening duplicated an already open primary");
+            beta.select_peer("conv_alice_bob");
+            beta.set_text("Bob window retained draft");
+            alpha.select_peer("runtime_private_alice");
+            alpha.focus();
+            const auto settled = actions.host->property("retainedWindowSendSettled").toUInt();
+            alpha.set_text("Runtime window delayed Alice message");
+            alpha.send();
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-window-send-entered")); }),
+                    "Separate primary send did not reach the real committed reply barrier");
+            alpha.set_text("Alice window newer draft");
+            require(alpha.host->close() && !alpha.host->isVisible() && !alpha.registered()
+                        && actions.primary_count() == 1 && beta.client() == bob_provider,
+                    "Closing a separate presentation destroyed the domain or retained its window pin");
+            mark("runtime-window-send-release");
+            require(wait_for([&] {
+                const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                const auto draft = alice->desired_drafts().constFind("runtime_private_alice");
+                return peer && std::count_if(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                    return message.text == "Runtime window delayed Alice message" && message.sender_user_id == "u_alice";
+                }) == 1 && actions.host->property("retainedWindowSendSettled").toUInt() > settled
+                    && draft != alice->desired_drafts().cend() && draft->text == "Alice window newer draft"
+                    && alice->drafts_idle() && bob->drafts_idle();
+            }), "Closed presentation lost its real send result or replaced the newer durable draft");
+            click_window_account(beta, alice_key, Qt::MiddleButton);
+            require(wait_for([&] { return actions.primary_window("u_alice") == separate_account; })
+                        && alpha.client() == alice_provider && alpha.text() == "Alice window newer draft",
+                    "Reopening a closed primary created a transport or lost its newer input");
+            capture_window(alpha.host, "runtime-windows-reopened-alice");
+            auto release_call = actions.reserve_call_fixture(alpha.host);
+            beta.select_peer("conv_alice_bob");
+            beta.call();
+            require(!beta.call_confirmed() && !actions.call_idle() && beta.client() == bob_provider,
+                    "A foreign pending-call fixture acquired a second account's call panel");
+            release_call();
+            require(actions.call_idle(), "Released pending-call fixture retained the global reservation");
+            alpha.select_peer("conv_alice_bob");
+            alpha.call();
+            require(wait_for([&] {
+                return alpha.call_confirmed() && QFile::exists(folder.filePath("runtime-windows-busy-declined"));
+            }), "Real cross-account call did not retain its caller and receive the owning callee's busy response");
+            alpha.close_call();
+            require(wait_for(actions.call_idle), "Real call control work released neither its panel nor reservation");
+            const auto* before_bob = conversation(bob->session()->store(), "conv_alice_bob");
+            require(before_bob, "Bob background boundary missing");
+            const auto before_unread = before_bob->unread_count;
+            require(beta.host->close() && !beta.host->isVisible() && !beta.registered()
+                        && alpha.registered() && alpha.host->isVisible() && !alpha.host->isMinimized()
+                        && actions.primary_count() == 1,
+                    "Closing the initial primary terminated or hid the other account");
+            capture_window(alpha.host, "runtime-windows-surviving-alice");
+            alpha.focus();
+            alpha.set_text("Runtime windows background Alice message");
+            alpha.send();
+            require(wait_for([&] {
+                const auto* peer = conversation(bob->session()->store(), "conv_alice_bob");
+                return peer && peer->unread_count == before_unread + 1
+                    && std::count_if(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                        return message.text == "Runtime windows background Alice message"
+                            && message.sender_user_id == "u_alice";
+                    }) == 1;
+            }), "Hidden domain host lost its original provider or read an invisible account's incoming push");
+            require(wait_for([&] {
+                const auto cached = actions.cached("u_bob");
+                const auto* peer = cached ? conversation(*cached, "conv_alice_bob") : nullptr;
+                return peer && peer->unread_count == before_unread + 1
+                    && std::count_if(peer->messages.begin(), peer->messages.end(), [](const auto& message) {
+                        return message.text == "Runtime windows background Alice message"
+                            && message.sender_user_id == "u_alice";
+                    }) == 1;
+            }), "Closed initial primary skipped its background push's actual encrypted cache write");
+            click_window_account(alpha, bob_key);
+            require(wait_for([&] { return alpha.user() == "u_bob" && alpha.client() == bob_provider; })
+                        && actions.primary_count() == 1,
+                    "Ordinary selection failed to rebind the requester after the target primary closed");
+            alpha.set_text("Bob newer window draft");
+            click_window_account(alpha, alice_key, Qt::LeftButton, Qt::ControlModifier);
+            require(wait_for([&] { return actions.primary_window("u_alice") == actions.host; }),
+                    "Closed initial presentation was not safely reused for the other account");
+            auto alice_window = actions.window_actions(actions.primary_window("u_alice"));
+            auto bob_window = actions.window_actions(actions.primary_window("u_bob"));
+            alice_window.select_peer("runtime_private_alice");
+            bob_window.select_peer("conv_alice_bob");
+            require(alice_window.client() == alice_provider && bob_window.client() == bob_provider
+                        && alice_provider->session_id() == alice_session && bob_provider->session_id() == bob_session
+                        && alice_window.text() == "Alice window newer draft"
+                        && bob_window.text() == "Bob newer window draft" && actions.primary_count() == 2,
+                    "Pooled primary reuse published an old draft or changed a retained credential");
+            require(alice_window.host->close() && !alice_window.registered() && bob_window.registered(),
+                    "Account draft handoff did not close only its source presenter");
+            click_window_account(bob_window, alice_key);
+            require(wait_for([&] { return bob_window.user() == "u_alice"; })
+                        && bob_window.client() == alice_provider,
+                    "Ordinary selection did not reuse the requesting primary for the hidden account");
+            bob_window.select_peer("runtime_private_alice");
+            bob_window.set_text("Alice newest handoff draft");
+            click_window_account(bob_window, bob_key);
+            require(wait_for([&] { return bob_window.user() == "u_bob"; }),
+                    "Draft handoff could not return its requesting primary to Bob");
+            click_window_account(bob_window, alice_key, Qt::MiddleButton);
+            require(wait_for([&] {
+                return alice_window.registered() && alice_window.host->isVisible()
+                    && alice_window.text() == "Alice newest handoff draft";
+            }) && alice_window.client() == alice_provider && bob_window.client() == bob_provider,
+                    "Reopening a closed presenter resurrected a draft replaced by another primary");
+            capture_window(alice_window.host, "runtime-windows-handoff-alice");
+            const auto final_archive = alice_window.open_archive_peer("runtime_private_alice");
+            auto archive_window = actions.window_actions(final_archive);
+            actions.lock_fixture();
+            require(alice_window.locked() && bob_window.locked() && archive_window.locked()
+                        && !alice_window.content_visible() && !bob_window.content_visible() && !archive_window.content_visible()
+                        && !alice_window.has_local_key() && !bob_window.has_local_key() && !archive_window.has_local_key(),
+                    "Global lock exposed a secondary primary/archive or retained a copied key");
+            capture_window(alice_window.host, "runtime-windows-locked-alice");
+            capture_window(bob_window.host, "runtime-windows-locked-bob");
+            capture_window(archive_window.host, "runtime-windows-locked-archive");
+            actions.unlock_fixture();
+            require(wait_for([&] { return !alice_window.locked() && !bob_window.locked() && !archive_window.locked(); })
+                        && alice_window.has_local_key() && !bob_window.has_local_key() && !archive_window.has_local_key()
+                        && alice_window.canonical_shared() && bob_window.canonical_shared(),
+                    "Global unlock lost account bindings or copied the domain key into a secondary view");
+            bob_window.focus();
+            require(wait_for([&] {
+                const auto draft = bob->desired_drafts().constFind("conv_alice_bob");
+                const auto alice_draft = alice->desired_drafts().constFind("runtime_private_alice");
+                return bob_window.host->isActiveWindow() && bob->drafts_idle() && alice->drafts_idle()
+                    && draft != bob->desired_drafts().cend() && draft->text == "Bob newer window draft"
+                    && alice_draft != alice->desired_drafts().cend()
+                    && alice_draft->text == "Alice newest handoff draft";
+            }), "Final focused Bob account did not preserve its latest acknowledged draft");
+            capture_window(alice_window.host, "runtime-windows-final-alice");
+            capture_window(bob_window.host, "runtime-windows-final-bob");
+            window_report("prepare");
+            return;
+        }
+        if (scenario == "inactive-revoke-windows" || scenario == "inactive-delete-windows") {
+            mark("runtime-remote-ready");
+            require(wait_for([&] {
+                return !actions.runtime("u_alice") && (!separate_account || !separate_account->isVisible())
+                    && (!separate_archive || !separate_archive->isVisible());
+            }), "Authoritative removal left a primary/archive of the retired account visible");
+            require(beta.user() == "u_bob" && beta.client() == bob_provider && beta.canonical_shared()
+                        && bob_provider->session_id() == bob_session && bob_provider->is_connected()
+                        && !alice_provider->is_connected() && actions.primary_count() == 1,
+                    "Authoritative removal changed the surviving account's provider or view");
+            if (scenario == "inactive-delete-windows") {
+                require(!QFile::exists(QString::fromStdString(alice->view.cache_file)),
+                        "Account deletion republished a retired secondary cache");
+            }
+            capture_window(beta.host, "runtime-windows-terminal-bob");
+            window_report("prepare");
+            return;
+        }
+        if (scenario == "reset-windows") {
+            actions.lock_fixture();
+            require(alpha.locked() && beta.locked() && archive.locked()
+                        && !alpha.content_visible() && !beta.content_visible() && !archive.content_visible(),
+                    "Secondary reset started without protecting all account views");
+            capture_window(alpha.host, "runtime-windows-reset-locked-alice");
+            auto* reset = separate_account->findChild<QPushButton*>("resetLocalPasscode");
+            require(reset && reset->isVisible(), "Secondary lock view has no actual local reset control");
+            bool confirmed = false;
+            QTimer::singleShot(0, actions.host, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                if (!dialog) {
+                    return;
+                }
+                for (auto* button : dialog->findChildren<QPushButton*>()) {
+                    if (button->text().remove('&').compare("Reset", Qt::CaseInsensitive) == 0) {
+                        confirmed = true;
+                        button->click();
+                        return;
+                    }
+                }
+                dialog->reject();
+            });
+            reset->click();
+            require(confirmed && wait_for([&] { return !actions.locked() && actions.login() != nullptr; })
+                        && !actions.logged_in() && !actions.runtime("u_alice") && !actions.runtime("u_bob")
+                        && !alice_provider->is_connected() && !bob_provider->is_connected()
+                        && !QFile::exists(folder.filePath("accounts.dat")) && actions.primary_count() == 0,
+                    "Secondary local reset retained private presenters, credentials or a hidden domain login");
+            require(!separate_account || !separate_account->isVisible(),
+                    "Reset unmasked a retired secondary before cleaning its private model");
+            capture_window(actions.host, "runtime-windows-reset");
+            window_report("prepare");
+            return;
+        }
+    }
     if (scenario == "admission-secondary" || scenario == "admission-primary") {
         const auto preserved_draft = QStringLiteral("Bob draft before refused account admission");
         actions.set_text(preserved_draft);
@@ -862,7 +1164,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                     });
                 });
             require(names == QStringList {
-                        "accountCopyEmail", "accountActivate", "accountMarkAllRead", "accountLogOut"
+                        "accountNewWindow", "accountWindowSeparator", "accountCopyEmail",
+                        "accountActivate", "accountMarkAllRead", "accountLogOut"
                     } && answered && valid, "Actual named inactive logout menu/confirmation was not used");
         };
         choose_logout(false, "runtime-inactive-logout-cancel");
@@ -993,6 +1296,15 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Confirmed inactive logout retained its saved row");
         capture("runtime-inactive-logout-complete");
         mark("runtime-inactive-logout-complete");
+        if (account_windows) {
+            require(wait_for([&] {
+                return (!separate_account || !separate_account->isVisible())
+                    && (!separate_archive || !separate_archive->isVisible());
+            }) && actions.primary_count() == 1 && actions.primary_window("u_bob") == actions.host,
+                    "Inactive logout left the target primary/archive alive or unregistered Bob");
+            capture_window(actions.host, "runtime-windows-terminal-bob");
+            window_report("prepare");
+        }
         std::cout << "[ok] actual inactive account logout preserves current owner and durable remaining session\n";
         return;
     }
@@ -1019,7 +1331,8 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         mark("runtime-account-copy-invalid-arm");
         auto finished = copy_finished();
         const auto names = choose_action(alice, "accountCopyEmail", "runtime-inactive-account-menu");
-        require(names == QStringList {"accountCopyEmail", "accountActivate", "accountMarkAllRead", "accountLogOut"},
+        require(names == QStringList {"accountNewWindow", "accountWindowSeparator", "accountCopyEmail",
+                    "accountActivate", "accountMarkAllRead", "accountLogOut"},
                 "Inactive account context action order differs from the reference subset");
         require(wait_for([&] { return copy_finished() > finished; })
                     && QFile::exists(folder.filePath("runtime-account-copy-invalid-replied"))
@@ -2663,7 +2976,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         capture("runtime-after-local-reset");
     }
     QSaveFile result(folder.filePath("account-runtime-result.json"));
-    const auto bytes = QJsonDocument(QJsonObject{{"retained_accounts", 2}, {"background_unread_delta", 1},
+    const int retained_count = int(bool(actions.runtime("u_alice"))) + int(bool(actions.runtime("u_bob")));
+    const auto bytes = QJsonDocument(QJsonObject{{"retained_accounts", retained_count}, {"background_unread_delta", 1},
+        {"provider_preservation_boundary", "Before the scenario's terminal logout/removal/reset"},
         {"provider_identity_preserved", true}, {"draft_clear_preserved", true},
         {"canonical_models_shared", true}, {"private_cache_isolated", true}}).toJson();
     require(result.open(QIODevice::WriteOnly) && result.write(bytes) == bytes.size() && result.commit(),

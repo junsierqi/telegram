@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <cstdint>
 #include <functional>
@@ -39,6 +40,7 @@ public:
     const AccountConnection& connection() const noexcept { return connection_; }
     const std::string& identifier() const noexcept { return identifier_; }
     AccountRuntimeView view;
+    QPointer<QObject> view_owner;
     bool notification_rules_pending = false;
     QElapsedTimer notification_rules_cooldown;
     const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
@@ -81,6 +83,7 @@ public:
     std::function<void(const QString&, AccountRetirement)> retired;
     std::function<void(std::shared_ptr<AccountRuntime>)> draft_error;
     std::function<void(std::shared_ptr<AccountRuntime>)> read_settled;
+    std::function<bool(const QString&)> view_pinned;
 
     std::shared_ptr<AccountRuntime> adopt(const QString& key, const AccountActivation& activation,
         chat::ChatStore canonical_view, std::unique_ptr<PreparedAccountSession>& prepared);

@@ -65,6 +65,7 @@
 #include "app_desktop/accounts/authentication_controller.h"
 #include "app_desktop/accounts/account_registry.h"
 #include "app_desktop/accounts/account_runtime.h"
+#include "app_desktop/accounts/account_window_registry.h"
 #include "app_desktop/accounts/saved_account_recovery.h"
 #include "app_desktop/tests/retained_accounts_smoke.h"
 #include "app_desktop/accounts/account_cache.h"
@@ -7202,6 +7203,8 @@ public:
     std::function<void(int)> drawRequested;
     std::function<void(QPoint)> moreRequested,speedMenuRequested;
     std::function<void(qreal)> playbackSpeedChanged;
+    std::function<bool()> acquire_playback;
+    std::function<void()> release_playback;
     std::function<void()> selectionChanged;
     std::function<void(QString,QImage,qint64)> videoPreviewReady;
     int currentIndex() const { return index_; }
@@ -7271,7 +7274,12 @@ public:
     QImage videoPoster_;
     void setVideo(const QString& id,std::shared_ptr<const desktop_ui::NativeStoryVideoAsset> asset){
         if(!valid()||!streamingMode()||currentItem()->id!=id||!asset)return;
-        resetVideo();videoPoster_=QImage();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
+        resetVideo();
+        if (!currentItem()->gif && acquire_playback && !acquire_playback()) {
+            setError(id, "Finish the current call before playing this video.");
+            return;
+        }
+        videoPoster_=QImage();videoAsset_=std::move(asset);const auto token=videoToken_;const auto cached=videoAsset_;QPointer<NativePhotoViewer> guard(this);
         const auto accept=[guard,token,cached]{return guard&&guard->videoToken_==token&&guard->videoAsset_==cached&&guard->streamingMode()&&guard->valid();};
         desktop_ui::NativeCachedVideoPlayer::Callbacks callbacks;
         callbacks.frame=[guard,accept](QImage frame,qint64 position,qint64){if(!accept())return;guard->videoFramePosition_=std::max<qint64>(0,position);const bool fit=guard->currentImage().size()!=frame.size();guard->items_[guard->index_].image=std::move(frame);guard->loading_=false;guard->error_.clear();guard->refreshVideoWaiting();if(fit)guard->fitImage();guard->updateControls();guard->update();if(guard->videoPoster_.isNull()){guard->videoPoster_=guard->currentImage();guard->publishVideoPreview();}};
@@ -7480,7 +7488,46 @@ protected:
         }
     }
 private:
-    void resetVideo(){videoPoster_=QImage();if(videoStepper_)videoStepper_->cancel();if(videoChapter_)videoChapter_->cancel();if(videoCaption_){videoCaption_->cancelInteraction();videoCaption_->hide();}videoFrameRate_=0.;videoFramePosition_=0;if(videoBoost_)videoBoost_->cancel();lastVideoBodyTap_=false;if(pip_){const auto panel=pip_;pip_=nullptr;panel->retire();}if(videoSettingsMenu_)videoSettingsMenu_->close();videoSpeed_=1.;if(videoControls_)videoControls_->cancelInteraction();++videoToken_;videoPlayer_.reset();videoAsset_.reset();videoWaiting_.reset();videoPosition_=videoDuration_=0;videoPaused_=videoEnded_=videoSeeking_=videoMenuPaused_=videoDecoderWaiting_=false;}
+    void resetVideo() {
+        videoPoster_ = QImage();
+        if (videoStepper_) {
+            videoStepper_->cancel();
+        }
+        if (videoChapter_) {
+            videoChapter_->cancel();
+        }
+        if (videoCaption_) {
+            videoCaption_->cancelInteraction();
+            videoCaption_->hide();
+        }
+        videoFrameRate_ = 0.;
+        videoFramePosition_ = 0;
+        if (videoBoost_) {
+            videoBoost_->cancel();
+        }
+        lastVideoBodyTap_ = false;
+        if (pip_) {
+            const auto panel = pip_;
+            pip_ = nullptr;
+            panel->retire();
+        }
+        if (videoSettingsMenu_) {
+            videoSettingsMenu_->close();
+        }
+        videoSpeed_ = 1.;
+        if (videoControls_) {
+            videoControls_->cancelInteraction();
+        }
+        ++videoToken_;
+        videoPlayer_.reset();
+        videoAsset_.reset();
+        videoWaiting_.reset();
+        videoPosition_ = videoDuration_ = 0;
+        videoPaused_ = videoEnded_ = videoSeeking_ = videoMenuPaused_ = videoDecoderWaiting_ = false;
+        if (release_playback) {
+            release_playback();
+        }
+    }
     void syncVideoPlayback(){if(videoPlayer_)videoPlayer_->setPaused(videoPaused_||videoMenuPaused_||(!isVisible()&&!pip_)||isMinimized());}
     void refreshVideoControls(){if(!videoControls_)return;videoControls_->setCaption(videoMode()&&currentItem()?currentItem()->caption:QString(),videoDuration_);videoControls_->setState({videoPosition_,videoDuration_,videoVolume_,videoPaused_||videoMenuPaused_||!videoPlayer_,videoEnded_,isFullScreen(),(videoPlayer_&&!currentImage().isNull())||(!loading_&&!error_.isEmpty()),!error_.isEmpty(),videoSpeed_});if(videoMode())videoControls_->setGeometry(videoControlsPlacement());refreshVideoCaption();refreshPipState();}
     void refreshVideoCaption(){
@@ -8672,10 +8719,18 @@ class DesktopWindow final : public QMainWindow {
     enum class DetailPeerKind { User, Bot, Service, BasicGroup, MegaGroup, BroadcastChannel };
 
 public:
-    explicit DesktopWindow(const Args& args, QWidget* parent = nullptr, DesktopWindow* account_owner = nullptr)
-        : QMainWindow(parent, Qt::Window), args_(args), account_owner_(account_owner) {
+    explicit DesktopWindow(const Args& args, QWidget* parent = nullptr, DesktopWindow* account_owner = nullptr,
+            DesktopWindow* domain_owner = nullptr)
+        : QMainWindow(parent, Qt::Window), args_(args), account_owner_(account_owner), domain_owner_(domain_owner) {
+        if (domain_owner_) {
+            account_runtimes_ = domain_owner_->account_runtimes_;
+            download_registry_ = domain_owner_->download_registry();
+            std::erase_if(domain_owner_->primary_windows_, [](const auto& window) { return !window; });
+            domain_owner_->primary_windows_.push_back(this);
+        }
         if (account_owner_) {
             client_ = account_owner_->client_;
+            presented_session_ = account_owner_->presented_session_;
             session_generation_ = account_owner_->session_generation_;
             download_registry_ = account_owner_->download_registry();
             logged_in_ = account_owner_->logged_in_;
@@ -10521,7 +10576,7 @@ public:
         });
         QObject::connect(details_toggle_btn_, &QToolButton::clicked,
                          [this] { toggle_details_panel(); });
-        if (!account_owner_) {
+        if (!account_owner_ && !domain_owner_) {
             has_remembered_login_ = has_remembered_login && !args_.gui_smoke;
             connecting_ = has_remembered_login_ && !password_->text().isEmpty();
             initialize_local_passcode();
@@ -10614,7 +10669,7 @@ public:
                 QTimer::singleShot(250, this, [this] { run_gui_interaction_smoke(); });
             }
 
-        } else {
+        } else if (account_owner_) {
             host_->setText(account_owner_->host_->text());
             port_->setValue(account_owner_->port_->value());
             tls_->setChecked(account_owner_->tls_->isChecked());
@@ -10630,6 +10685,11 @@ public:
             contact_cache_loaded_ = account_owner_->contact_cache_loaded_;
             contact_cache_attempted_ = account_owner_->contact_cache_attempted_;
             contact_ids_ = account_owner_->contact_ids_;
+            render_store();
+        } else {
+            local_passcode_enabled_ = account_domain()->local_passcode_enabled_;
+            local_passcode_record_ = account_domain()->local_passcode_record_;
+            local_lock_button_->setVisible(local_passcode_enabled_);
             render_store();
         }
 
@@ -10995,11 +11055,21 @@ public:
 
     ~DesktopWindow() override {
         shutting_down_ = true;
+        if (is_account_domain()) {
+            const auto windows = primary_windows_;
+            for (const auto& window : windows) {
+                if (window) {
+                    delete window.data();
+                }
+            }
+        } else if (!account_owner_) {
+            account_windows().unbind(this);
+        }
         if (download_registry_) {
             download_registry_->observe(this, {});
         }
         if (!account_owner_) retire_archive_window();
-        if (account_owner_) {
+        if (!is_account_domain()) {
             cancel_window_downloads();
         } else if (download_registry_) {
             download_registry_->tasks().cancel_all();
@@ -11020,7 +11090,7 @@ public:
         if(modal_host_) modal_host_->dismissAll();
         if(native_call_window_) delete native_call_window_.data();
         qApp->removeEventFilter(this);
-        if (!account_owner_) {
+        if (is_account_domain()) {
             retire_archive_window();
             if (client_) {
                 client_->disconnect();
@@ -11031,6 +11101,399 @@ public:
     }
 
 private:
+    bool is_account_domain() const {
+        return !account_owner_ && !domain_owner_;
+    }
+
+    DesktopWindow* account_domain() const {
+        if (account_owner_) {
+            return account_owner_->account_domain();
+        }
+        return domain_owner_ ? domain_owner_.data() : const_cast<DesktopWindow*>(this);
+    }
+
+    desktop_ui::AccountWindowRegistry& account_windows() const {
+        auto* domain = account_domain();
+        if (!domain->account_windows_) {
+            domain->account_windows_ = std::make_unique<desktop_ui::AccountWindowRegistry>();
+        }
+        return *domain->account_windows_;
+    }
+
+    DesktopWindow* account_window(const QString& key) const {
+        return dynamic_cast<DesktopWindow*>(account_windows().find(key));
+    }
+
+    DesktopWindow* runtime_presenter(const std::shared_ptr<desktop_ui::AccountRuntime>& runtime,
+            bool call_resource = false) const {
+        if (!runtime) {
+            return nullptr;
+        }
+        const auto session = runtime->session();
+        if (call_resource) {
+            const auto resource = account_windows().resource(desktop_ui::AccountResourceKind::Call);
+            auto* owner = resource ? dynamic_cast<DesktopWindow*>(resource->operation_owner.data()) : nullptr;
+            if (resource && resource->account == session && owner && owner->logged_in_ && !owner->shutting_down_
+                    && owner->client_ == session->provider()
+                    && owner->presented_session_ == session
+                    && owner->store_.current_user_id() == session->authentication().user_id) {
+                return owner;
+            }
+        }
+        auto* window = account_window(qstr(session->key()));
+        if (window && window->logged_in_ && !window->shutting_down_
+                && window->client_ == session->provider()
+                && window->presented_session_ == session
+                && window->store_.current_user_id() == session->authentication().user_id) {
+            return window;
+        }
+        return nullptr;
+    }
+
+    std::vector<DesktopWindow*> account_primary_windows() const {
+        auto* domain = account_domain();
+        std::vector<DesktopWindow*> result{domain};
+        for (const auto& window : domain->primary_windows_) {
+            if (window && !window->shutting_down_) {
+                result.push_back(window.data());
+            }
+        }
+        return result;
+    }
+
+    std::vector<DesktopWindow*> account_views() const {
+        auto result = account_primary_windows();
+        const auto primaries = result;
+        for (auto* primary : primaries) {
+            if (primary->archive_window_) {
+                result.push_back(primary->archive_window_.data());
+            }
+        }
+        return result;
+    }
+
+    void refresh_domain_protection() {
+        auto* domain = account_domain();
+        for (auto* primary : account_primary_windows()) {
+            if (primary != domain) {
+                primary->local_passcode_record_ = domain->local_passcode_record_;
+            }
+            primary->local_passcode_enabled_ = domain->local_passcode_enabled_;
+            primary->local_lock_button_->setVisible(domain->local_passcode_enabled_);
+        }
+    }
+
+    void activate_account_window(DesktopWindow* window) {
+        if (!window || window->shutting_down_) {
+            return;
+        }
+        if (window->logged_in_ && !window->active_saved_account_key_.isEmpty()
+                && !account_windows().bind(window->active_saved_account_key_, window)) {
+            return;
+        }
+        const bool reopening = window->presentation_closed_;
+        if (reopening && window->account_runtimes_) {
+            const auto runtime = window->account_runtimes_->find(window->client_);
+            if (runtime && runtime->session() == window->presented_session_) {
+                if (runtime->view_owner != window) {
+                    window->refresh_reopened_account_drafts();
+                }
+                runtime->view_owner = window;
+            }
+        }
+        window->presentation_closed_ = false;
+        account_windows().note_active(window);
+        window->showNormal();
+        window->raise();
+        window->activateWindow();
+        if (reopening && !window->logged_in_ && !window->connecting_ && !window->local_desktop_locked_) {
+            QTimer::singleShot(0, window, [window = QPointer<DesktopWindow>(window)] {
+                if (window && !window->presentation_closed_ && !window->logged_in_ && !window->connecting_) {
+                    window->start_saved_account_or_login();
+                }
+            });
+        }
+    }
+
+    const QByteArray& account_cache_key() const {
+        return account_domain()->local_cache_key_;
+    }
+
+    DesktopWindow* widget_account_primary(QWidget* widget) const {
+        for (auto* parent = widget; parent; parent = parent->parentWidget()) {
+            if (auto* window = dynamic_cast<DesktopWindow*>(parent)) {
+                return window->account_owner_ ? window->account_owner_.data() : window;
+            }
+        }
+        return nullptr;
+    }
+
+    QWidget* account_widget(const char* object_name, bool visible_only) const {
+        auto* primary = account_owner_ ? account_owner_.data() : const_cast<DesktopWindow*>(this);
+        for (auto* widget : QApplication::allWidgets()) {
+            if (widget && (!visible_only || widget->isVisible())
+                    && widget->objectName() == QString::fromUtf8(object_name)
+                    && widget_account_primary(widget) == primary) {
+                return widget;
+            }
+        }
+        return nullptr;
+    }
+
+    QWidget* first_account_widget(const char* object_name) const {
+        return account_widget(object_name, true);
+    }
+
+    void focus_account_resource(const std::shared_ptr<desktop_ui::AccountWindowResource>& resource) {
+        if (!resource) {
+            return;
+        }
+        if (auto* panel = dynamic_cast<QWidget*>(resource->panel.data())) {
+            auto* window = panel->isWindow() ? panel : panel->window();
+            window->showNormal();
+            window->raise();
+            window->activateWindow();
+        } else if (auto* owner = dynamic_cast<DesktopWindow*>(resource->presenter.data())) {
+            activate_account_window(owner);
+        }
+    }
+
+    bool account_resource_available(desktop_ui::AccountResourceKind kind) {
+        using Kind = desktop_ui::AccountResourceKind;
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        const auto matches = [primary](const std::shared_ptr<desktop_ui::AccountWindowResource>& resource) {
+            return resource && resource->presenter == primary && primary->client_
+                && resource->account->provider() == primary->client_
+                && resource->account->authentication().session_id == primary->client_->session_id();
+        };
+        auto busy = account_windows().resource(kind);
+        if (kind != Kind::Capture && matches(busy)) {
+            busy.reset();
+        }
+        if (kind == Kind::Playback) {
+            busy.reset();
+        }
+        if (!busy && kind == Kind::Capture) {
+            busy = account_windows().resource(Kind::Call);
+        }
+        if (!busy && kind == Kind::Playback) {
+            busy = account_windows().resource(Kind::Call);
+        }
+        if (!busy && kind == Kind::Call) {
+            busy = account_windows().resource(Kind::Capture);
+        }
+        if (!busy) {
+            return true;
+        }
+        trace_account_resources("resource-entry-busy");
+        show_native_toast("Another call or recording is still active. Finish it before starting another.");
+        focus_account_resource(busy);
+        return false;
+    }
+
+    std::shared_ptr<desktop_ui::AccountWindowResource> reserve_account_resource(desktop_ui::AccountResourceKind kind) {
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        const auto runtime = primary->account_runtimes().find(primary->client_);
+        return runtime ? account_windows().reserve_resource(kind, primary, runtime->session()) : nullptr;
+    }
+
+    bool requires_account_resource() const {
+        return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_);
+    }
+
+    bool retained_presentation_valid() const {
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+        return runtime && runtime->session() == presented_session_ && runtime->session()->valid();
+    }
+
+    void trace_account_resources(const char* context) const {
+        if (!args_.ui_workflow_smoke && !args_.ui_account_runtime_smoke) {
+            return;
+        }
+        for (const auto kind : {desktop_ui::AccountResourceKind::Call, desktop_ui::AccountResourceKind::Capture}) {
+            const auto resource = account_windows().resource(kind);
+            auto* panel = resource ? qobject_cast<QWidget*>(resource->panel.data()) : nullptr;
+            std::cerr << "[account-resource] context=" << context << " kind=" << int(kind)
+                << " present=" << bool(resource);
+            if (resource) {
+                std::cerr << " references=" << resource.use_count()
+                    << " same_presenter=" << (resource->presenter == this)
+                    << " same_operation=" << (resource->operation_owner == this)
+                    << " same_account=" << (resource->account == presented_session_)
+                    << " conference_member=" << (resource == conference_resource_)
+                    << " panel=" << (resource->panel ? resource->panel->objectName().toStdString() : "none")
+                    << " visible=" << (panel && panel->isVisible());
+            }
+            std::cerr << '\n';
+        }
+        std::cerr << "[account-resource] pending_join="
+            << (pending_conference_join_ ? pending_conference_join_->count.load() : 0) << '\n';
+    }
+
+    std::shared_ptr<desktop_ui::AccountWindowResource> claim_account_playback(QWidget* panel) {
+        using Kind = desktop_ui::AccountResourceKind;
+        if (!account_resource_available(Kind::Playback)) {
+            return {};
+        }
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        const auto runtime = primary->account_runtimes().find(client_);
+        if (!runtime) {
+            return {};
+        }
+        const auto previous = account_windows().resource(Kind::Playback);
+        if (previous && previous->operation_owner == this && previous->panel == panel
+                && previous->account == runtime->session()) {
+            return previous;
+        }
+        if (previous) {
+            if (auto* owner = dynamic_cast<DesktopWindow*>(previous->operation_owner.data());
+                    owner && owner->voice_playback_resource_ == previous) {
+                owner->stop_voice_playback();
+            } else if (auto* widget = dynamic_cast<QWidget*>(previous->panel.data())) {
+                widget->close();
+            }
+        }
+        auto resource = previous
+            ? account_windows().handoff_resource(Kind::Playback, primary, runtime->session(), previous)
+            : account_windows().reserve_resource(Kind::Playback, primary, runtime->session());
+        if (resource) {
+            resource->operation_owner = this;
+            resource->panel = panel;
+        }
+        return resource;
+    }
+
+    bool bind_account_viewer(QWidget* panel) {
+        using Kind = desktop_ui::AccountResourceKind;
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        const auto runtime = primary->account_runtimes().find(client_);
+        if (!runtime) {
+            return !requires_account_resource();
+        }
+        const auto previous = account_windows().resource(Kind::Viewer);
+        if (previous && previous->panel != panel) {
+            if (auto* widget = dynamic_cast<QWidget*>(previous->panel.data())) {
+                widget->close();
+            }
+        }
+        auto resource = previous
+            ? account_windows().handoff_resource(Kind::Viewer, primary, runtime->session(), previous)
+            : account_windows().reserve_resource(Kind::Viewer, primary, runtime->session());
+        if (!resource) {
+            return false;
+        }
+        resource->operation_owner = this;
+        resource->panel = panel;
+        QObject::connect(panel, &QObject::destroyed, account_domain(), [resource] { static_cast<void>(resource); });
+        if (auto* viewer = dynamic_cast<NativePhotoViewer*>(panel)) {
+            const auto holder = std::make_shared<std::shared_ptr<desktop_ui::AccountWindowResource>>();
+            const QPointer<DesktopWindow> owner(this);
+            const QPointer<NativePhotoViewer> guarded(viewer);
+            const auto provider = client_;
+            const auto generation = session_generation_;
+            viewer->acquire_playback = [owner, guarded, provider, generation, holder] {
+                if (!owner || !guarded || owner->shutting_down_ || owner->presentation_closed_
+                        || owner->local_desktop_locked_ || owner->client_ != provider
+                        || owner->session_generation_ != generation) {
+                    return false;
+                }
+                *holder = owner->claim_account_playback(guarded);
+                return bool(*holder) || !owner->requires_account_resource();
+            };
+            viewer->release_playback = [holder] { holder->reset(); };
+        }
+        return true;
+    }
+
+    bool has_account_resources() const {
+        for (const auto kind : {desktop_ui::AccountResourceKind::Call, desktop_ui::AccountResourceKind::Capture}) {
+            if (const auto resource = account_windows().resource(kind); resource && resource->presenter == this) {
+                return true;
+            }
+        }
+        if (has_active_phone_call() || (voice_capture_ && voice_capture_->active())
+                || first_account_widget("videoNoteRecorderModal")) {
+            return true;
+        }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        if (conference_join_pending() || account_widget("conferenceWindow", false)) {
+            return true;
+        }
+#endif
+        if (auto* page = first_account_widget("mediaPreferencesModal")) {
+            if (page->property("mediaMicrophoneActive").toBool() || page->property("mediaCameraActive").toBool()) {
+                return true;
+            }
+        }
+        if (download_registry_) {
+            for (auto* request : findChildren<QObject*>("attachmentDownloadRequest")) {
+                if (owns_download_request(request) && download_registry_->tasks().mayCommit(
+                        request->property("downloadTaskId").toString(),
+                        request->property("downloadTaskOwner").toString())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    DesktopWindow* closed_account_window(const QString& key) const {
+        if (!account_domain()->account_runtimes_) {
+            return nullptr;
+        }
+        const auto runtime = account_domain()->account_runtimes_->find(key);
+        if (!runtime || !runtime->session()->valid()) {
+            return nullptr;
+        }
+        for (auto* window : account_primary_windows()) {
+            if (window->presentation_closed_ && window->logged_in_ && window->active_saved_account_key_ == key
+                    && window->client_ == runtime->session()->provider()
+                    && window->client_->session_id() == runtime->session()->authentication().session_id) {
+                return window;
+            }
+        }
+        return nullptr;
+    }
+
+    void close_account_widgets(const char* object_name) {
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        QVector<QPointer<QWidget>> snapshot;
+        for (auto* widget : QApplication::allWidgets()) {
+            snapshot.push_back(widget);
+        }
+        for (const auto& widget : snapshot) {
+            if (!widget || !widget->isVisible() || widget->objectName() != QString::fromUtf8(object_name)
+                    || widget_account_primary(widget) != primary) {
+                continue;
+            }
+            auto* parent = widget->parentWidget();
+            if (parent && parent->objectName() == QStringLiteral("accountDrawerLayer")) {
+                parent->close();
+            } else {
+                widget->close();
+            }
+        }
+    }
+
+    void close_account_auxiliary_windows(bool keep_calls) {
+        auto* primary = account_owner_ ? account_owner_.data() : this;
+        QVector<QPointer<QWidget>> snapshot;
+        for (auto* widget : QApplication::topLevelWidgets()) {
+            snapshot.push_back(widget);
+        }
+        for (const auto& widget : snapshot) {
+            if (!widget || dynamic_cast<DesktopWindow*>(widget.data())
+                    || widget_account_primary(widget) != primary) {
+                continue;
+            }
+            if (keep_calls && (widget == primary->native_call_window_
+                    || widget->objectName() == QStringLiteral("conferenceWindow"))) {
+                continue;
+            }
+            widget->close();
+        }
+    }
+
     bool shortcut_preferences_persistent() const { return !args_.preview_smoke && !args_.gui_smoke && !args_.ui_workflow_smoke; }
     bool shortcut_page_active() const {
         return native_shortcut_pane_ && native_shortcut_pane_->isVisible() && modal_host_ && modal_host_->activeDialog()
@@ -11932,7 +12395,10 @@ private:
 
     void show_native_toast(const QString& text, QWidget* context = nullptr, int duration = 1500,
                            int preferred_width = 0) {
-        if(shutting_down_ || local_desktop_locked_ || !native_toast_) return;
+        if (shutting_down_ || local_desktop_locked_ || !native_toast_
+                || (presentation_closed_ && (!context || !context->isVisible()))) {
+            return;
+        }
         auto* feedbackOwner=context?context->window():this;for(auto* widget:feedbackOwner->findChildren<QWidget*>("storyFeedbackToast",Qt::FindDirectChildrenOnly))if(auto* toast=dynamic_cast<desktop_ui::NativeStoryFeedbackToast*>(widget))toast->dismissAnimated();
         if(native_toast_context_) native_toast_context_->removeEventFilter(this);
         QObject::disconnect(native_toast_context_destroyed_); native_toast_context_=context;
@@ -11972,7 +12438,14 @@ private:
 
     void show_video_note_recorder() {
         if (!uses_project_backend() || scheduled_history_active() || selected_peer_read_only()) return;
-        if (voice_capture_->active() || first_top_level("videoNoteRecorderModal")) return;
+        if (voice_capture_->active() || first_account_widget("videoNoteRecorderModal")) return;
+        if (!account_resource_available(desktop_ui::AccountResourceKind::Capture)) {
+            return;
+        }
+        const auto resource = reserve_account_resource(desktop_ui::AccountResourceKind::Capture);
+        if (requires_account_resource() && !resource) {
+            return;
+        }
         const auto conversation = store_.selected_conversation_id();
         if (conversation.empty()) return;
         const auto provider = client_;
@@ -11980,6 +12453,10 @@ private:
         const auto scope = store_.account_scope();
         const auto sheet = native_settings_sheet("Video Message", "videoNoteRecorderModal", 380);
         auto* page = sheet.dialog;
+        const auto resource_owner = std::make_shared<std::shared_ptr<desktop_ui::AccountWindowResource>>(resource);
+        if (resource) {
+            resource->panel = page;
+        }
         const auto current = [this, provider, generation, scope, conversation] {
             return !shutting_down_ && provider == client_ && session_generation_ == generation
                 && store_.account_scope() == scope && store_.selected_conversation_id() == conversation
@@ -12009,12 +12486,42 @@ private:
         actions->addWidget(send);
         sheet.body->addLayout(actions);
         auto* capture = new desktop_ui::VideoNoteCapture(page);
-        connect(page, &QDialog::finished, capture, [capture] { capture->finish(false); });
-        connect(cancel, &QPushButton::clicked, page, &QDialog::reject);
-        connect(send, &QPushButton::clicked, page, [capture, send, time] {
+        const QPointer<desktop_ui::VideoNoteCapture> guarded_capture(capture);
+        connect(page, &QDialog::finished, page, [guarded_capture, resource_owner] {
+            if (guarded_capture) {
+                guarded_capture->finish(false);
+            }
+            // Acceptance may originate in the recorder's own finished signal.
+            // Dispose its native capture state after that signal has returned.
+            QMetaObject::invokeMethod(qApp, [guarded_capture, resource_owner] {
+                if (guarded_capture) {
+                    delete guarded_capture.data();
+                }
+                resource_owner->reset();
+            }, Qt::QueuedConnection);
+        });
+        connect(cancel, &QPushButton::clicked, page,
+                [page = QPointer<QDialog>(page), guarded_capture, resource_owner] {
+            // Cancel is a button signal, so synchronous disposal is safe and
+            // permits another recorder only after the old native state is gone.
+            if (guarded_capture) {
+                guarded_capture->finish(false);
+                if (guarded_capture) {
+                    delete guarded_capture.data();
+                }
+            }
+            resource_owner->reset();
+            if (page) {
+                page->reject();
+            }
+        });
+        connect(send, &QPushButton::clicked, page, [guarded_capture, send, time] {
+            if (!guarded_capture) {
+                return;
+            }
             send->setEnabled(false);
             time->setText("Preparing video…");
-            capture->finish(true);
+            guarded_capture->finish(true);
         });
         connect(capture, &desktop_ui::VideoNoteCapture::frameReady, page,
             [current, page, snapshot, time, send](const QImage& frame, int elapsed, bool canSend) {
@@ -12071,6 +12578,20 @@ private:
         if (!client_ || store_.selected_conversation_id().empty() || selected_peer_read_only()) {
             return;
         }
+        if (!account_resource_available(desktop_ui::AccountResourceKind::Capture)) {
+            return;
+        }
+        const auto resource = reserve_account_resource(desktop_ui::AccountResourceKind::Capture);
+        if (requires_account_resource() && !resource) {
+            return;
+        }
+        if (resource && resource->panel && resource->panel != voice_recording_bar_) {
+            focus_account_resource(resource);
+            return;
+        }
+        if (voice_capture_->active()) {
+            return;
+        }
         voice_target_ = store_.selected_conversation_id();
         voice_client_ = client_;
         voice_capture_generation_ = session_generation_;
@@ -12079,6 +12600,10 @@ private:
         if (!voice_capture_->start(args_.ui_preview)) {
             statusBar()->showMessage(voice_capture_->error(), 5000);
             return;
+        }
+        voice_capture_resource_ = resource;
+        if (resource) {
+            resource->panel = voice_recording_bar_;
         }
         voice_waveform_->clear();
         composer_wrap_->hide();
@@ -12093,6 +12618,7 @@ private:
         }
         const QPointer<DesktopWindow> owner(this);
         const auto wave = voice_capture_->stop(!send);
+        voice_capture_resource_.reset();
         if (!owner) {
             return;
         }
@@ -12219,7 +12745,7 @@ private:
         auto conversation=str(entry.conversation);
         if(conversation.empty()) {
             if (has_project_direct_chat_service()) {
-                const QPointer<QWidget> page(first_top_level("callsModal"));
+                const QPointer<QWidget> page(first_account_widget("callsModal"));
                 request_project_direct_chat(str(entry.peer), [page] { return page && page->isVisible(); },
                     [this, page](const auto& result) {
                         if (select_project_direct_chat(result, page)) modal_host_->dismissAll();
@@ -12291,6 +12817,9 @@ private:
 
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
     void suspend_media_previews() {
+        if (suspend_media_probe_) {
+            suspend_media_probe_();
+        }
         for (auto* page : findChildren<QDialog*>("mediaPreferencesModal")) {
             if (auto* microphone = page->findChild<VoiceCapture*>("mediaMicrophoneMonitor")) {
                 microphone->stop(true);
@@ -12331,6 +12860,18 @@ private:
                     return backend::AckResult{false, "invalid_session", {}};
                 });
             }
+            guard->suspend_media_previews();
+            if (!guard->account_resource_available(desktop_ui::AccountResourceKind::Call)) {
+                return std::function<backend::AckResult()>([] {
+                    return backend::AckResult{false, "call_busy", "Another call or recording is still active."};
+                });
+            }
+            const auto resource = guard->reserve_account_resource(desktop_ui::AccountResourceKind::Call);
+            if (guard->requires_account_resource() && !resource) {
+                return std::function<backend::AckResult()>([] {
+                    return backend::AckResult{false, "stale_account", "The account changed before the call started."};
+                });
+            }
             if (guard->conference_join_pending()) {
                 return std::function<backend::AckResult()>([] {
                     return backend::AckResult{false, "call_transition_pending", "Another call is still starting."};
@@ -12342,15 +12883,18 @@ private:
             pending->generation = guard->session_generation_;
             guard->pending_conference_join_ = pending;
             struct Reservation {
-                explicit Reservation(std::shared_ptr<PendingConferenceJoin> value) : pending(std::move(value)) {
+                Reservation(std::shared_ptr<PendingConferenceJoin> value,
+                        std::shared_ptr<desktop_ui::AccountWindowResource> lease)
+                    : pending(std::move(value)), resource(std::move(lease)) {
                     pending->count.fetch_add(1);
                 }
                 ~Reservation() {
                     pending->count.fetch_sub(1);
                 }
                 std::shared_ptr<PendingConferenceJoin> pending;
+                std::shared_ptr<desktop_ui::AccountWindowResource> resource;
             };
-            const auto reservation = std::make_shared<Reservation>(pending);
+            const auto reservation = std::make_shared<Reservation>(pending, resource);
             if (auto* previous = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
                 const auto leave = previous->prepare_replacement();
                 return std::function<backend::AckResult()>([reservation, leave] {
@@ -12462,7 +13006,7 @@ private:
             window->raise();
             return;
         }
-        if (auto* existing = first_top_level("conferenceJoinBox")) {
+        if (auto* existing = first_account_widget("conferenceJoinBox")) {
             existing->raise();
             return;
         }
@@ -12556,6 +13100,33 @@ private:
     }
 
     void open_native_conference(backend::ConferenceResult result, bool conversation_can_manage = false) {
+        if (!account_resource_available(desktop_ui::AccountResourceKind::Call)) {
+            const auto provider = client_;
+            const auto sid = provider ? provider->session_id() : std::string();
+            if (provider) {
+                std::thread([provider, sid, result] {
+                    if (provider->session_id() == sid) {
+                        static_cast<void>(provider->release_conference_membership(
+                            result.conference_id, result.local_membership_id));
+                    }
+                }).detach();
+            }
+            return;
+        }
+        const auto resource = reserve_account_resource(desktop_ui::AccountResourceKind::Call);
+        if (requires_account_resource() && !resource) {
+            const auto provider = client_;
+            const auto sid = provider ? provider->session_id() : std::string();
+            if (provider) {
+                std::thread([provider, sid, result] {
+                    if (provider->session_id() == sid) {
+                        static_cast<void>(provider->release_conference_membership(
+                            result.conference_id, result.local_membership_id));
+                    }
+                }).detach();
+            }
+            return;
+        }
         if (auto* existing = dynamic_cast<desktop_ui::ConferenceWindow*>(first_top_level("conferenceWindow"))) {
             if (existing->conference_id() == result.conference_id) {
                 existing->update_invitation(result);
@@ -12581,6 +13152,22 @@ private:
         const auto provider = options.provider;
         const QPointer guard(this);
         auto* window = new desktop_ui::ConferenceWindow(std::move(options), this);
+        conference_resource_ = resource;
+        if (resource) {
+            resource->panel = window;
+            QObject::connect(window, &QObject::destroyed, this, [guard, resource](QObject* destroyed) {
+                if (guard) {
+                    guard->trace_account_resources("conference-panel-destroyed");
+                }
+                if (guard && guard->conference_resource_ == resource
+                        && (!resource->panel || resource->panel.data() == destroyed)) {
+                    // QWidget destruction can emit before this QObject-typed
+                    // QPointer clears. Never release a newer panel's binding.
+                    resource->panel.clear();
+                    guard->conference_resource_.reset();
+                }
+            });
+        }
         const QPointer session(window);
         if (result.conversation_id.empty()) {
             window->invite_requested = [guard, session, provider, valid](std::string id, std::string token, long long) {
@@ -12714,7 +13301,7 @@ private:
 #endif
 
     void show_new_call_dialog(QPointer<QDialog> history={}) {
-        if(auto* existing=qobject_cast<QDialog*>(first_top_level("newCallModal"))) { present_dialog(existing); return; }
+        if(auto* existing=qobject_cast<QDialog*>(first_account_widget("newCallModal"))) { present_dialog(existing); return; }
         auto* dialog=new QDialog(this); dialog->setObjectName("newCallModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
         auto* title=new NativeSettingsTitle("New Call"); title->setFixedHeight(48); title->setContentsMargins(24,0,24,0); root->addWidget(title);
@@ -12842,7 +13429,7 @@ private:
     }
 
     void show_calls_dialog() {
-        if(auto* existing=qobject_cast<QDialog*>(first_top_level("callsModal"))) { present_dialog(existing); return; }
+        if(auto* existing=qobject_cast<QDialog*>(first_account_widget("callsModal"))) { present_dialog(existing); return; }
         prepare_preview_call_history();
         auto* dialog=new QDialog(this); dialog->setObjectName("callsModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,594);
         auto* root=new QVBoxLayout(dialog); root->setContentsMargins(0,0,0,0); root->setSpacing(0);
@@ -13179,6 +13766,7 @@ private:
     };
 
     struct CallWindowSession {
+        std::shared_ptr<desktop_ui::AccountWindowResource> resource;
         std::string id;
         std::string request_id;
         std::string actor_session_id;
@@ -13361,7 +13949,11 @@ private:
             if (local_desktop_locked_ || matching) {
                 return;
             }
-            if (has_active_phone_call() || conference_join_pending() || first_top_level("conferenceWindow")) {
+            const bool domain_busy = account_windows().resource(desktop_ui::AccountResourceKind::Call)
+                || account_windows().resource(desktop_ui::AccountResourceKind::Capture);
+            if (has_active_phone_call() || conference_join_pending() || first_top_level("conferenceWindow")
+                    || domain_busy) {
+                trace_account_resources("conference-incoming-busy");
                 const auto provider = client_;
                 std::thread([provider, id = invitation.invitation_id] {
                     static_cast<void>(provider->decline_conference_invitation(id, "busy"));
@@ -13402,12 +13994,13 @@ private:
         const auto* camera = window ? window->findChild<QPushButton*>("callCamera") : nullptr;
         const bool video = camera && camera->isChecked();
         const QPointer owner(this);
-        std::thread([provider, options, joined, call, window, owner, video] {
+        const auto resource = call->resource;
+        std::thread([provider, options, joined, call, window, owner, video, resource] {
             const auto result = provider->accept_conference_invitation(call->id);
-            QMetaObject::invokeMethod(qApp, [provider, options, joined, call, window, owner, video, result] {
+            QMetaObject::invokeMethod(qApp, [provider, options, joined, call, window, owner, video, result, resource] {
                 if (!options.account_valid() || !window || !window->isVisible() || call->closed.load()) {
                     if (result.ok) {
-                        std::thread([provider, result] {
+                        std::thread([provider, result, resource] {
                             static_cast<void>(provider->release_conference_membership(
                                 result.conference_id, result.local_membership_id));
                         }).detach();
@@ -13557,12 +14150,17 @@ private:
         if (event.state == "ringing") {
             const bool active_panel = has_active_phone_call();
             const bool another_call = active_panel && call->id != event.call_id;
+            const auto domain_call = account_windows().resource(desktop_ui::AccountResourceKind::Call);
+            const auto capture = account_windows().resource(desktop_ui::AccountResourceKind::Capture);
+            const bool matching_resource = domain_call && active_panel && call->id == event.call_id
+                && domain_call->presenter == this && domain_call->account == presented_session_;
+            const bool domain_busy = capture || (domain_call && !matching_resource);
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
             const bool conference_active = first_top_level("conferenceWindow") != nullptr || conference_join_pending();
 #else
             const bool conference_active = false;
 #endif
-            if (callee && !local_desktop_locked_ && (another_call || conference_active)) {
+            if (callee && !local_desktop_locked_ && (another_call || conference_active || domain_busy)) {
                 const auto provider = client_;
                 std::thread([provider, id = event.call_id] {
                     static_cast<void>(provider->call_decline_with_reason(id, "busy"));
@@ -13626,6 +14224,24 @@ private:
         if (account_owner_) {
             account_owner_->show_call_window(incoming, incoming_id, explicit_peer, video, conference_id,
                                              context_peer.empty() ? store_.selected_conversation_id() : context_peer);
+            return;
+        }
+#ifdef TELEGRAM_NATIVE_CALL_AUDIO
+        suspend_media_previews();
+#endif
+        if (const auto pending = account_windows().resource(desktop_ui::AccountResourceKind::Call)) {
+            focus_account_resource(pending);
+            if (!has_active_phone_call()) {
+                show_native_toast("Another call is still finishing. Try again after it ends.");
+            }
+            return;
+        }
+        if (!account_resource_available(desktop_ui::AccountResourceKind::Call)) {
+            return;
+        }
+        const auto call_resource = reserve_account_resource(desktop_ui::AccountResourceKind::Call);
+        if (requires_account_resource() && !call_resource) {
+            show_native_toast("The account is no longer available for this call.");
             return;
         }
 #ifdef TELEGRAM_NATIVE_CALL_AUDIO
@@ -13696,6 +14312,10 @@ private:
         QObject::connect(cameraDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(cameraDevice)] { show_call_device_menu(window,anchor,true); });
         QObject::connect(audioDevice,&QPushButton::clicked,window,[this,window=QPointer<QMainWindow>(window),anchor=QPointer<QPushButton>(audioDevice)] { show_call_device_menu(window,anchor,false); });
         auto call = std::make_shared<CallWindowSession>();
+        call->resource = call_resource;
+        if (call_resource) {
+            call_resource->panel = window;
+        }
         call->id = str(incoming_id);
         call->peer = peer;
         call->incoming = incoming;
@@ -13722,7 +14342,7 @@ private:
                 }
 #endif
                 const auto callId=call->id; const auto generation=session_generation_; const QPointer<DesktopWindow> guard(this);
-                std::thread([this,guard,client,callId,call,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
+                std::thread([this,guard,client,callId,call,resource=call->resource,generation,answer=QPointer<QPushButton>(answer),end=QPointer<QPushButton>(end),status] {
                     auto result = client->call_accept_with_options(callId, {.membership_lease = true});
                     if (result.error_code == "unsupported_provider") {
                         result = client->call_accept(callId);
@@ -13731,12 +14351,15 @@ private:
                         call->accepted.store(true);
                         if(call->closed.load() && !call->ended_remotely.load()) { client->call_end(callId); return; }
                     }
-                    QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result,call] {
+                    QMetaObject::invokeMethod(qApp,[this,guard,client,callId,generation,answer,end,status,result,call,resource] {
                         if (!guard || client_ != client || session_generation_ != generation || !status || !answer
                                 || call->closed.load() || native_call_session_ != call
                                 || client->session_id() != call->actor_session_id) {
                             if (result.ok) {
-                                std::thread([client, callId] { static_cast<void>(client->call_end(callId)); }).detach();
+                                std::thread([client, callId, resource] {
+                                    static_cast<void>(resource);
+                                    static_cast<void>(client->call_end(callId));
+                                }).detach();
                             }
                             return;
                         }
@@ -13760,8 +14383,10 @@ private:
         row->addWidget(microphone); row->addStretch(); body->syncGeometry();
         QObject::connect(window,&QObject::destroyed,this,[client,call] {
             call->closed.store(true);
+            const auto resource = std::exchange(call->resource, {});
             const auto callId = call->id;
-            if(client && !callId.empty() && !call->ended_remotely.load()) std::thread([client,callId,call] {
+            if(client && !callId.empty() && !call->ended_remotely.load()) std::thread([client,callId,call,resource] {
+                static_cast<void>(resource);
                 if (!call->conference_id.empty()) {
                     static_cast<void>(client->decline_conference_invitation(callId, "declined"));
                 }
@@ -13770,7 +14395,7 @@ private:
             }).detach();
         });
         window->show();
-        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,call,status=QPointer<QLabel>(status),video,generation=session_generation_] {
+        if(!incoming && client && !group) std::thread([this,guard=QPointer<DesktopWindow>(this),client,peer,call,resource=call_resource,status=QPointer<QLabel>(status),video,generation=session_generation_] {
             auto result = client->call_invite_with_options(
                 str(peer), {}, video ? "video" : "audio",
                 {.membership_lease = true, .request_id = call->request_id});
@@ -13787,11 +14412,14 @@ private:
                 if (!call->ended_remotely.load()) client->call_end(result.call_id);
                 return;
             }
-            QMetaObject::invokeMethod(qApp,[this,guard,client,result,call,status,generation] {
+            QMetaObject::invokeMethod(qApp,[this,guard,client,result,call,status,generation,resource] {
                 if (!guard || client_ != client || session_generation_ != generation || !status
                         || call->closed.load() || native_call_session_ != call
                         || client->session_id() != call->actor_session_id) {
-                    if(result.ok && !call->ended_remotely.load()) std::thread([client,result] { client->call_end(result.call_id); }).detach();
+                    if(result.ok && !call->ended_remotely.load()) std::thread([client,result,resource] {
+                        static_cast<void>(resource);
+                        client->call_end(result.call_id);
+                    }).detach();
                     return;
                 }
                 call->invite_pending = false;
@@ -13994,7 +14622,7 @@ private:
                     auto options = intent.options;
                     options.scheduled_at_ms = time;
                     options.silent = options.silent || silent;
-                    auto* date = dynamic_cast<QDialog*>(first_top_level("scheduleMediaModal"));
+                    auto* date = dynamic_cast<QDialog*>(first_account_widget("scheduleMediaModal"));
                     if (repeat || !telegram_like::client::backend::valid_message_send_options(options) ||
                         (time > 0 && time <= QDateTime::currentMSecsSinceEpoch()) ||
                         (!options.is_default() && !uses_project_backend() &&
@@ -14084,7 +14712,7 @@ private:
         if(motion){settle(20);require(hoverPanel->isHiding(),"anchor leave did not start200ms hide");enterAnchor();settle(240);require(hoverPanel->isVisible()&&!hoverPanel->isHiding(),"button reentry did not reverse fade");}
         hoverPanel->hide();require(!hoverHide->isActive()&&center->hasMouseTracking()==previousTracking,"hover hide did not restore parent tracking/timer");
         std::cout<<"[selector] real button hover/outer10px bridge/0-300ms leave/reentry and tracking cleanup ready\n";
-        const auto beforeRight=composer_->text();bool legacyOpened=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(first_top_level("emojiStickerPanel"))){legacyOpened=true;menu->close();}});
+        const auto beforeRight=composer_->text();bool legacyOpened=false;QTimer::singleShot(0,this,[&]{if(auto* menu=qobject_cast<QMenu*>(first_account_widget("emojiStickerPanel"))){legacyOpened=true;menu->close();}});
         QContextMenuEvent right(QContextMenuEvent::Mouse,emoji_panel_->rect().center(),emoji_panel_->mapToGlobal(emoji_panel_->rect().center()));QApplication::sendEvent(emoji_panel_,&right);settle();require(!legacyOpened&&composer_->text()==beforeRight,"legacy fake emoji/sticker right menu remains reachable");
         show_emoji_sticker_panel();settle(240);auto* panel=native_emoji_popup_.data();require(panel&&panel->isVisible()&&!panel->isDocked(),"hidden selector did not open floating");
         auto* query=panel->findChild<NativeTaggedTextEdit*>("emojiPanelSearch");auto* tabs=panel->findChild<QTabBar*>("emojiPanelTabs");auto* scroll=panel->findChild<QScrollArea*>("emojiPanelScroll");const QPointer<QPushButton> stable=native_emoji_section_cells(panel,1).first();
@@ -14166,7 +14794,7 @@ private:
             if(!result.ok) { show_native_toast("Couldn't enable sharing. Try again."); return; }
             update_message_selection_bar(); show_native_toast(request ? "Request sent." : "Sharing enabled for this chat."); return;
         }
-        if(first_top_level("disableSharingModal")) return;
+        if(first_account_widget("disableSharingModal")) return;
         bool premium=header_premium_.value_or(true);
         if(desktop_ui::is_preview_backend(*owner)) premium=owner->account_features_get().premium;
         if(premiumOverride.has_value()) premium=*premiumOverride;
@@ -14715,7 +15343,7 @@ private:
 
     void show_chat_export_settings() {
         if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
-        if(auto* existing=first_top_level("chatExportModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("chatExportModal")) { existing->raise(); return; }
         const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
         auto* dialog=new QDialog(this); dialog->setObjectName("chatExportModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(364,528);
         const auto valid=[this,page=QPointer<QDialog>(dialog),provider,generation,user,peer] { return page && page->isVisible() && !shutting_down_ && client_==provider && session_generation_==generation && store_.current_user_id()==user && store_.selected_conversation_id()==peer; };
@@ -16296,7 +16924,7 @@ private:
     }
 
     void refresh_open_call_history() {
-        if (auto* page = first_top_level("callsModal")) {
+        if (auto* page = first_account_widget("callsModal")) {
             if (auto* action = page->findChild<QAction*>("callsReloadFromService")) action->trigger();
         }
     }
@@ -16399,7 +17027,7 @@ private:
             return;
         }
         if (type == "message_privacy_changed") {
-            if (auto* page = first_top_level("privacySettingsModal")) {
+            if (auto* page = first_account_widget("privacySettingsModal")) {
                 if (auto* reload = page->findChild<QAction*>("projectMessagePrivacyReload")) reload->trigger();
             }
             return;
@@ -16407,7 +17035,7 @@ private:
         if (type == "presence_privacy_changed" || type == "call_privacy_changed"
             || type == "forward_privacy_changed" || type == "profile_photo_privacy_changed"
             || type == "profile_bio_privacy_changed") {
-            if (auto* page = first_top_level("privacySettingsModal")) {
+            if (auto* page = first_account_widget("privacySettingsModal")) {
                 const auto id = type == "call_privacy_changed" ? "projectCallPrivacyReload"
                     : type == "forward_privacy_changed" ? "projectForwardPrivacyReload"
                     : type == "profile_photo_privacy_changed" ? "projectPhotoPrivacyReload"
@@ -16467,7 +17095,7 @@ private:
         }
         if (type == "chat_folders_response") { apply_project_chat_folders(transport::parse_chat_folders_event(envelope)); return; }
         if (type == "archive_settings_response") {
-            if (auto* page = first_top_level("archiveSettingsModal")) {
+            if (auto* page = first_account_widget("archiveSettingsModal")) {
                 if (auto* reload = page->findChild<QAction*>("projectArchiveReload")) reload->trigger();
             }
             return;
@@ -17501,12 +18129,37 @@ private:
         if (account_owner_) {
             return account_owner_->account_runtimes();
         }
+        if (domain_owner_) {
+            auto& runtimes = domain_owner_->account_runtimes();
+            account_runtimes_ = domain_owner_->account_runtimes_;
+            return runtimes;
+        }
         if (!account_runtimes_) {
-            account_runtimes_ = std::make_unique<desktop_ui::AccountRuntimes>();
+            account_runtimes_ = std::make_shared<desktop_ui::AccountRuntimes>();
             const QPointer<DesktopWindow> owner(this);
+            account_runtimes_->view_pinned = [owner](const QString& key) {
+                if (!owner) {
+                    return false;
+                }
+                if (owner->account_windows().find(key) || owner->account_windows().resource_pinned(key)) {
+                    return true;
+                }
+                const auto runtime = owner->account_runtimes_->find(key);
+                if (!runtime) {
+                    return false;
+                }
+                for (auto* window : owner->account_primary_windows()) {
+                    if (window->client_ == runtime->session()->provider() && window->has_account_resources()) {
+                        return true;
+                    }
+                }
+                return false;
+            };
             account_runtimes_->draft_error = [owner](const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
-                if (owner && !owner->shutting_down_ && owner->client_ == runtime->session()->provider()) {
-                    owner->statusBar()->showMessage("Could not sync draft.", 3500);
+                if (owner && !owner->shutting_down_) {
+                    if (auto* window = owner->runtime_presenter(runtime)) {
+                        window->statusBar()->showMessage("Could not sync draft.", 3500);
+                    }
                 }
             };
             account_runtimes_->read_settled = [owner](const std::shared_ptr<desktop_ui::AccountRuntime>& runtime) {
@@ -17515,9 +18168,9 @@ private:
                     return;
                 }
                 if (!owner->local_desktop_locked_) {
-                    if (owner->client_ == runtime->session()->provider()) {
-                        owner->save_cache();
-                        owner->refresh_read_presentations();
+                    if (auto* window = owner->runtime_presenter(runtime)) {
+                        window->save_cache();
+                        window->refresh_read_presentations();
                     } else {
                         owner->save_inactive_account_cache(runtime);
                     }
@@ -17526,9 +18179,39 @@ private:
             };
             account_runtimes_->retired = [owner](const QString& key, desktop_ui::AccountRetirement reason) {
                 if (owner && reason != desktop_ui::AccountRetirement::TransportReplacement) {
-                    owner->account_text_drafts_.remove(key);
+                    owner->account_drafts().remove(key);
                 }
                 if (owner && !owner->shutting_down_) {
+                    if (reason == desktop_ui::AccountRetirement::AccountRemoval
+                            || reason == desktop_ui::AccountRetirement::CapacityEviction) {
+                        struct RetiringView {
+                            QPointer<DesktopWindow> window;
+                            std::shared_ptr<backend::ChatBackend> provider;
+                            std::shared_ptr<telegram_like::client::accounts::AccountSession> session;
+                            std::uint64_t generation = 0;
+                        };
+                        std::vector<RetiringView> views;
+                        for (auto* window : owner->account_primary_windows()) {
+                            if (window->active_saved_account_key_ == key && window->client_) {
+                                views.push_back({window, window->client_, window->presented_session_,
+                                    window->session_generation_});
+                            }
+                        }
+                        QTimer::singleShot(0, owner, [owner, key, views = std::move(views)] {
+                            if (!owner || owner->shutting_down_) {
+                                return;
+                            }
+                            for (const auto& view : views) {
+                                const auto window = view.window;
+                                if (window && !window->shutting_down_ && window->active_saved_account_key_ == key
+                                        && window->client_ == view.provider
+                                        && window->presented_session_ == view.session
+                                        && window->session_generation_ == view.generation) {
+                                    window->retire_account_presentation();
+                                }
+                            }
+                        });
+                    }
                     QTimer::singleShot(0, owner, [owner] {
                         if (owner && !owner->shutting_down_) {
                             owner->refresh_account_unread_badges();
@@ -17558,7 +18241,9 @@ private:
                     return;
                 }
                 const auto session = runtime->session();
-                const bool current = owner->client_ == session->provider() && owner->logged_in_;
+                auto* presenter = owner->runtime_presenter(runtime,
+                    type == "call_state" || type == "conference_invitation");
+                const bool current = presenter != nullptr;
                 if (type == "session_ended" && !current) {
                     if (const auto reason = transport::parse_session_end_event(envelope,
                             session->authentication().session_id, session->authentication().user_id)) {
@@ -17584,8 +18269,11 @@ private:
                     return;
                 }
                 if (current && (type == "session_ended"
-                        || owner->store_.current_user_id() == session->authentication().user_id)) {
-                    owner->apply_frontend_push(type, envelope);
+                        || presenter->store_.current_user_id() == session->authentication().user_id)) {
+                    presenter->apply_frontend_push(type, envelope);
+                    if (auto* visible = owner->runtime_presenter(runtime); visible && visible != presenter) {
+                        visible->render_store();
+                    }
                 } else {
                     session->apply_background_push(type, envelope);
                     owner->refresh_account_unread_badges();
@@ -17607,7 +18295,7 @@ private:
                             }
                             entry->setProperty("cacheWritePending", false);
                             if (owner->account_runtimes_->find(qstr(entry->session()->key())) == entry
-                                    && owner->client_ != entry->session()->provider()) {
+                                    && !owner->runtime_presenter(entry)) {
                                 owner->save_inactive_account_cache(entry);
                             }
                         });
@@ -17630,8 +18318,8 @@ private:
         if (!desktop_ui::valid_account_cache_scope(identity, qstr(session->store().account_scope()))) {
             return false;
         }
-        if (!local_cache_key_.isEmpty()) {
-            return write_protected_account_snapshot(session->store(), qstr(view.cache_file), local_cache_key_);
+        if (!account_cache_key().isEmpty()) {
+            return write_protected_account_snapshot(session->store(), qstr(view.cache_file), account_cache_key());
         }
         if (desktop_ui::local_passcode_supported()) {
             return false;
@@ -17649,6 +18337,7 @@ private:
         }
         runtime->view = {store_.selected_conversation_id(), active_cache_file_, active_cache_owner_key_,
                          cache_writes_blocked_};
+        runtime->view_owner = this;
         // Rebind to the current canonical graph without clearing shared account data.
         runtime->session()->store() = store_.fork_view();
         AccountTextDraftState text;
@@ -17681,11 +18370,11 @@ private:
             draft.position = draft.anchor = int(draft.text.size());
             text.regular.insert(peer, ComposerDraftState{std::move(draft), {}});
         }
-        account_text_drafts_.insert(qstr(runtime->session()->key()), std::move(text));
+        account_drafts().insert(qstr(runtime->session()->key()), std::move(text));
     }
 
     void restore_account_text_drafts(const QString& key) {
-        composer_drafts_ = account_text_drafts_.value(key).regular;
+        composer_drafts_ = account_drafts().value(key).regular;
         scheduled_drafts_.clear();
         compose_stashes_.clear();
         scheduled_stashes_.clear();
@@ -17699,17 +18388,40 @@ private:
         apply_composer_snapshot({});
     }
 
-    void prepare_account_view_switch() {
+    void refresh_reopened_account_drafts() {
+        // A different primary may have presented this retained account while
+        // this widget was closed. Its regular drafts are now authoritative.
+        const QScopedValueRollback guard(composer_restoring_, true);
+        composer_drafts_ = account_drafts().value(active_saved_account_key_).regular;
+        if (!scheduled_history_active() && composer_reply_mode_ != "Forward") {
+            composer_draft_peer_ = store_.selected_conversation_id();
+            const auto draft = composer_drafts_.value(qstr(composer_draft_peer_));
+            if (draft.current.mode == "Edit" && !composer_target_loaded(draft.current)) {
+                apply_composer_snapshot(draft.before_edit.value_or(ComposerSnapshot{}));
+            } else {
+                apply_composer_snapshot(draft.current);
+                if (composer_reply_mode_ == "Edit") {
+                    composer_before_edit_ = draft.before_edit;
+                }
+            }
+        }
+    }
+
+    void prepare_account_view_switch(bool persist_view = true, bool cancel_activation = true) {
         if (account_drawer_layer_) {
             account_drawer_layer_->close();
         }
         retire_archive_window();
-        flush_server_drafts();
-        capture_active_account_runtime();
-        save_cache();
+        if (persist_view) {
+            flush_server_drafts();
+            capture_active_account_runtime();
+            save_cache();
+        }
         finish_voice_capture(false);
         stop_voice_playback();
-        cancel_current_download_owner();
+        if (persist_view) {
+            cancel_current_download_owner();
+        }
         ++session_generation_;
         logged_in_ = false;
         if (message_anchor_navigator_) {
@@ -17718,17 +18430,41 @@ private:
         if (photo_viewer_) photo_viewer_->close();
         if (native_call_window_) native_call_window_->close();
         if (modal_host_) modal_host_->dismissAll();
-        if (account_runtimes_) account_runtimes_->cancel_activation();
+        close_account_auxiliary_windows(false);
+        if (cancel_activation && account_runtimes_) account_runtimes_->cancel_activation();
         if (client_ && (!account_runtimes_ || !account_runtimes_->find(client_))) {
             client_->disconnect();
         }
         // clear()/set_account_scope() would clear the retained account's shared data.
         store_ = desktop_ui::DesktopChatStore{};
+        presented_session_.reset();
         active_cache_file_.clear();
         active_cache_owner_key_.clear();
         cache_writes_blocked_ = false;
         sender_names_.clear();
         public_name_ids_.clear();
+    }
+
+    void retire_account_presentation() {
+        // Domain retirement has already settled authority/catalogue state.
+        // Do not repeat a key-only forget or publish a retired snapshot here.
+        account_windows().unbind(this);
+        if (secondary_sign_in_) {
+            secondary_sign_in_->cancel();
+        }
+        cancel_window_downloads();
+        prepare_account_view_switch(false, false);
+        client_.reset();
+        active_account_connection_.reset();
+        active_saved_account_key_.clear();
+        active_prepared_session_.reset();
+        connecting_ = false;
+        restore_account_text_drafts({});
+        render_store();
+        hide();
+        if (!is_account_domain()) {
+            deleteLater();
+        }
     }
 
     void apply_account_connection_fields(const desktop_ui::AccountActivation& activation) {
@@ -17746,6 +18482,9 @@ private:
     }
 
     desktop_ui::AccountRegistry account_registry() const {
+        if (!is_account_domain()) {
+            return account_domain()->account_registry();
+        }
         const auto directory = (args_.ui_account_recovery_smoke || args_.ui_text_outbox_smoke || args_.ui_account_runtime_smoke)
             ? qstr(args_.smoke_save_dir)
             : QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
@@ -17753,6 +18492,14 @@ private:
     }
 
     bool load_saved_accounts() {
+        if (domain_owner_) {
+            if (!domain_owner_->load_saved_accounts()) {
+                return false;
+            }
+            saved_accounts_ = domain_owner_->saved_accounts_;
+            saved_accounts_loaded_ = true;
+            return true;
+        }
         if (!saved_accounts_enabled() || local_desktop_locked_) {
             return false;
         }
@@ -17786,6 +18533,9 @@ private:
     }
 
     bool ensure_local_cache_key() {
+        if (domain_owner_) {
+            return domain_owner_->ensure_local_cache_key();
+        }
         if (local_cache_key_.isEmpty()) {
             // Never replace a passcode-protected record with a device-only key.
             if (!local_passcode_record_.isEmpty() || local_passcode_enabled_) {
@@ -17805,6 +18555,14 @@ private:
     }
 
     bool write_saved_accounts(const desktop_ui::SavedAccountCatalogue& catalogue) {
+        if (domain_owner_) {
+            const bool saved = domain_owner_->write_saved_accounts(catalogue);
+            if (saved) {
+                saved_accounts_ = domain_owner_->saved_accounts_;
+                saved_accounts_loaded_ = true;
+            }
+            return saved;
+        }
         if (!load_saved_accounts()) {
             return false;
         }
@@ -17817,6 +18575,11 @@ private:
             return false;
         }
         saved_accounts_ = catalogue;
+        for (const auto& window : primary_windows_) {
+            if (window) {
+                window->saved_accounts_loaded_ = false;
+            }
+        }
         return true;
     }
 
@@ -17851,7 +18614,14 @@ private:
 
     void forget_saved_account(const QString& key) {
         if (key.isEmpty()) return;
-        account_text_drafts_.remove(key);
+        if (domain_owner_) {
+            domain_owner_->forget_saved_account(key);
+            if (active_saved_account_key_ == key) {
+                active_saved_account_key_.clear();
+            }
+            return;
+        }
+        account_drafts().remove(key);
         if (local_desktop_locked_ || !load_saved_accounts()) {
             pending_account_forgets_.insert(key);
             return;
@@ -17897,6 +18667,9 @@ private:
     }
 
     desktop_ui::SavedAccountRecovery& saved_account_recovery() {
+        if (domain_owner_) {
+            return domain_owner_->saved_account_recovery();
+        }
         if (!saved_account_recovery_) {
             saved_account_recovery_ = std::make_unique<desktop_ui::SavedAccountRecovery>(account_runtimes());
             const QPointer<DesktopWindow> owner(this);
@@ -17925,7 +18698,9 @@ private:
             saved_account_recovery_->failed = [owner](const QString& key,
                     const desktop_ui::AccountSignInProgress& progress) {
                 if (!owner || owner->shutting_down_ || owner->local_desktop_locked_) return;
-                owner->handle_saved_account_failure(key, progress, owner->saved_account_selection_ == key);
+                auto* presenter = owner->saved_account_request_owner_ ? owner->saved_account_request_owner_.data()
+                                                                    : owner.data();
+                presenter->handle_saved_account_failure(key, progress, presenter->saved_account_selection_ == key);
             };
             saved_account_recovery_->recovered = [owner](const QString& key,
                     const desktop_ui::AccountActivation& activation) {
@@ -17947,7 +18722,11 @@ private:
                 owner->refresh_account_notification_rules(runtime);
                 owner->refresh_account_unread_badges();
                 if (owner->saved_account_selection_ == key) {
-                    owner->restore_saved_account(key);
+                    auto* presenter = owner->saved_account_request_owner_ ? owner->saved_account_request_owner_.data()
+                                                                        : owner.data();
+                    owner->saved_account_request_owner_.clear();
+                    owner->saved_account_selection_.clear();
+                    presenter->restore_saved_account(key);
                 }
             };
         }
@@ -17968,20 +18747,30 @@ private:
             ? desktop_ui::legacy_account_cache_scope(account.connection, account.identifier) : qstr(account.cache_scope);
         request.cache.legacy_scopes = {request.cache.preferred_scope,
             desktop_ui::legacy_account_cache_scope(account.connection, account.identifier)};
-        request.cache_key = QByteArray(local_cache_key_.constData(), local_cache_key_.size());
+        request.cache_key = QByteArray(account_cache_key().constData(), account_cache_key().size());
         const auto key = desktop_ui::saved_account_key(account);
         if (select) {
             saved_account_selection_ = key;
+            account_domain()->saved_account_selection_ = key;
+            account_domain()->saved_account_request_owner_ = this;
             setProperty("accountRecoveryWorking", true);
             setProperty("accountRecoveryError", QString());
             statusBar()->showMessage("Connecting to saved account...");
         }
         saved_account_recovery().enqueue(std::move(request), select);
-        if (select) saved_account_recovery_->prioritize(key);
+        if (select) saved_account_recovery().prioritize(key);
     }
 
     void warm_saved_accounts() {
-        if (account_owner_ || shutting_down_ || local_desktop_locked_ || !logged_in_ || !load_saved_accounts()) return;
+        if (domain_owner_) {
+            domain_owner_->warm_saved_accounts();
+            return;
+        }
+        const auto primaries = account_primary_windows();
+        const bool signed_in = std::any_of(primaries.begin(), primaries.end(), [](const auto* window) {
+            return window->logged_in_;
+        });
+        if (account_owner_ || shutting_down_ || local_desktop_locked_ || !signed_in || !load_saved_accounts()) return;
         for (const auto& account : saved_accounts_.accounts) {
             const auto runtime = account_runtimes().find(desktop_ui::saved_account_key(account));
             if (runtime && runtime->property("logoutPending").toBool()) {
@@ -18001,6 +18790,10 @@ private:
                 show_native_toast("This account is logging out. Please wait.");
                 return;
             }
+        }
+        if (auto* existing = account_window(key); existing && existing != this) {
+            activate_account_window(existing);
+            return;
         }
         saved_account_selection_ = key;
         if (account_runtimes_) {
@@ -18033,6 +18826,13 @@ private:
                 };
                 ui.ready = [owner, current](desktop_ui::AccountActivation activation) {
                     if (!current() || !activation.retained_session || !activation.retained_session->valid()) {
+                        return;
+                    }
+                    if (auto* existing = owner->account_window(account_runtime_key(activation));
+                            existing && existing != owner.data()) {
+                        owner->saved_account_selection_.clear();
+                        owner->setProperty("accountRecoveryWorking", false);
+                        owner->activate_account_window(existing);
                         return;
                     }
                     if (!owner->account_runtime_admission_available(activation)) {
@@ -18083,6 +18883,94 @@ private:
             show_login_dialog();
         } else {
             show_login_dialog();
+        }
+    }
+
+    void open_account_window(const QString& key) {
+        if (account_owner_) {
+            account_owner_->open_account_window(key);
+            return;
+        }
+        if (shutting_down_ || local_desktop_locked_ || account_sign_out_pending()) {
+            return;
+        }
+        if (account_drawer_layer_) {
+            account_drawer_layer_->close();
+        }
+        const auto runtime = account_runtimes().find(key);
+        if (!runtime || !runtime->session()->valid() || runtime->property("logoutPending").toBool()) {
+            show_native_toast("This account is not connected. Try again when it reconnects.");
+            return;
+        }
+        if (auto* existing = account_window(key)) {
+            activate_account_window(existing);
+            return;
+        }
+        if (auto* retained = closed_account_window(key)) {
+            activate_account_window(retained);
+            return;
+        }
+        const QPointer<DesktopWindow> owner(this);
+        const QPointer<DesktopWindow> domain(account_domain());
+        const auto generation = session_generation_;
+        const auto request = ++domain->account_window_request_;
+        const std::weak_ptr<desktop_ui::AccountRuntime> expected(runtime);
+        const auto current = [owner, domain, generation, request, key, expected] {
+            const auto entry = expected.lock();
+            return owner && domain && entry && !owner->shutting_down_ && !domain->shutting_down_
+                && !domain->local_desktop_locked_ && owner->session_generation_ == generation
+                && domain->account_window_request_ == request && domain->account_runtimes_->find(key) == entry
+                && entry->session()->valid() && !entry->property("logoutPending").toBool();
+        };
+        desktop_ui::RetainedAccountUi ui;
+        ui.current = current;
+        ui.changed = [owner, current](const desktop_ui::AccountSignInProgress& progress) {
+            if (current() && !progress.working && !progress.error.isEmpty()) {
+                owner->show_native_toast(progress.error);
+            }
+        };
+        ui.ready = [owner, domain, current, key](desktop_ui::AccountActivation activation) {
+            if (!current() || !activation.retained_session || !activation.retained_session->valid()) {
+                return;
+            }
+            if (auto* existing = domain->account_window(key)) {
+                domain->activate_account_window(existing);
+                return;
+            }
+            if (!domain->account_runtime_admission_available(activation)) {
+                owner->show_native_toast("This account is busy. Try again after its pending operation finishes.");
+                return;
+            }
+            DesktopWindow* window = nullptr;
+            for (auto* candidate : domain->account_primary_windows()) {
+                if (candidate->presentation_closed_ && !candidate->has_account_resources()) {
+                    window = candidate;
+                    window->prepare_account_view_switch(false, false);
+                    break;
+                }
+            }
+            const bool newly_allocated = !window;
+            if (newly_allocated) {
+                window = new DesktopWindow(owner->args_, nullptr, nullptr, domain);
+            }
+            window->apply_account_connection_fields(activation);
+            window->activate_authenticated_account(std::move(activation));
+            if (window->active_saved_account_key_ != key || !window->logged_in_) {
+                if (newly_allocated) {
+                    window->deleteLater();
+                } else {
+                    window->account_windows().unbind(window);
+                    window->presentation_closed_ = true;
+                    window->hide();
+                }
+                return;
+            }
+            window->resize(owner->size());
+            window->move(owner->pos() + QPoint(30, 30));
+            domain->activate_account_window(window);
+        };
+        if (!account_runtimes_->prepare_activation(key, std::move(ui))) {
+            show_native_toast("The account could not be opened. Try again.");
         }
     }
 
@@ -18190,6 +19078,8 @@ private:
         };
         auto* current_account_row = add_account_row(drawer_display, "online", true);
         const auto bind_account_context_menu = [this](QPushButton* row, const QString& key) {
+            row->setProperty("accountWindowKey", key);
+            row->installEventFilter(this);
             if (account_runtimes_) {
                 if (const auto runtime = account_runtimes_->find(key)) {
                     row->setEnabled(!runtime->property("logoutPending").toBool());
@@ -18213,9 +19103,17 @@ private:
                 row->setProperty("savedAccountKey", key);
                 bind_account_context_menu(row, key);
                 displayed_accounts.insert(key);
-                QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
+                QObject::connect(row, &QPushButton::clicked, drawer, [this, row, key, close_drawer] {
+                    const auto control = row->property("accountWindowControl");
+                    const bool separate = control.isValid() ? control.toBool()
+                        : QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+                    row->setProperty("accountWindowControl", QVariant());
                     close_drawer();
-                    restore_saved_account(key);
+                    if (separate) {
+                        open_account_window(key);
+                    } else {
+                        restore_saved_account(key);
+                    }
                 });
             }
         }
@@ -18229,9 +19127,17 @@ private:
                 auto* row = add_account_row(label, {}, false);
                 row->setProperty("savedAccountKey", key);
                 bind_account_context_menu(row, key);
-                QObject::connect(row, &QPushButton::clicked, drawer, [this, key, close_drawer] {
+                QObject::connect(row, &QPushButton::clicked, drawer, [this, row, key, close_drawer] {
+                    const auto control = row->property("accountWindowControl");
+                    const bool separate = control.isValid() ? control.toBool()
+                        : QApplication::keyboardModifiers().testFlag(Qt::ControlModifier);
+                    row->setProperty("accountWindowControl", QVariant());
                     close_drawer();
-                    restore_saved_account(key);
+                    if (separate) {
+                        open_account_window(key);
+                    } else {
+                        restore_saved_account(key);
+                    }
                 });
             }
         }
@@ -18557,7 +19463,7 @@ private:
 
         if (watched->property("drawerEmojiStatusAction").toBool()
             || target->property("drawerEmojiStatusAction").toBool()) {
-            close_top_levels("accountDrawer");
+            close_account_widgets("accountDrawer");
             update_emoji_status_from_dialog();
             event->accept();
             return true;
@@ -18567,6 +19473,27 @@ private:
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override {
+        if (auto* widget = qobject_cast<QWidget*>(watched)) {
+            const auto primary = widget_account_primary(widget);
+            const auto own_primary = account_owner_ ? account_owner_.data() : this;
+            if (primary && primary != own_primary) {
+                return false;
+            }
+            if (event->type() == QEvent::MouseButtonRelease) {
+                const auto key = widget->property("accountWindowKey").toString();
+                auto* mouse = static_cast<QMouseEvent*>(event);
+                if (!key.isEmpty() && widget->rect().contains(mouse->position().toPoint())) {
+                    if (mouse->button() == Qt::MiddleButton) {
+                        open_account_window(key);
+                        event->accept();
+                        return true;
+                    }
+                    if (mouse->button() == Qt::LeftButton) {
+                        widget->setProperty("accountWindowControl", mouse->modifiers().testFlag(Qt::ControlModifier));
+                    }
+                }
+            }
+        }
         if (conversations_ && (watched == conversations_->viewport() || watched == this)
                 && (event->type() == QEvent::Resize || event->type() == QEvent::Show
                     || event->type() == QEvent::Hide || event->type() == QEvent::WindowStateChange)) {
@@ -18674,7 +19601,8 @@ protected:
         const bool fixture = args_.gui_smoke || args_.preview_smoke || args_.ui_workflow_smoke;
         const bool actual_window_readable = isVisible() && !isMinimized()
             && active_hint.value_or(isActiveWindow()) && messages_ && messages_->isVisible();
-        const bool window_readable = (fixture && !account_owner_) || actual_window_readable;
+        const bool window_readable = (fixture && !account_owner_ && account_primary_windows().size() == 1)
+            || actual_window_readable;
         const bool at_bottom = !messages_
             || messages_->verticalScrollBar()->value() >= messages_->verticalScrollBar()->maximum() - 2;
         auto* owner = account_owner_ ? account_owner_.data() : this;
@@ -18875,13 +19803,19 @@ protected:
             account_owner_->refresh_account_unread_badges();
             return;
         }
+        if (domain_owner_) {
+            domain_owner_->refresh_account_unread_badges();
+            return;
+        }
         update_tray_unread_icon();
-        refresh_drawer_unread_badges();
-        refresh_custom_folder_badges();
-        refresh_native_window_title();
-        if (archive_window_) {
-            archive_window_->refresh_custom_folder_badges();
-            archive_window_->refresh_native_window_title();
+        for (auto* window : account_primary_windows()) {
+            window->refresh_drawer_unread_badges();
+            window->refresh_custom_folder_badges();
+            window->refresh_native_window_title();
+            if (window->archive_window_) {
+                window->archive_window_->refresh_custom_folder_badges();
+                window->archive_window_->refresh_native_window_title();
+            }
         }
     }
     void update_tray_unread_icon(bool force = false) {
@@ -18909,6 +19843,19 @@ protected:
     }
     void changeEvent(QEvent *event) override {
         QMainWindow::changeEvent(event);
+        if (event->type() == QEvent::ActivationChange && isActiveWindow()) {
+            auto* primary = account_owner_ ? account_owner_.data() : this;
+            account_windows().note_active(primary);
+            if (primary->logged_in_ && !primary->local_desktop_locked_ && !primary->account_sign_out_pending()
+                    && !primary->active_saved_account_key_.isEmpty() && primary->account_runtimes_) {
+                primary->account_runtimes_->set_active(primary->active_saved_account_key_);
+                if (primary->load_saved_accounts() && primary->saved_accounts_.active != primary->active_saved_account_key_) {
+                    auto updated = primary->saved_accounts_;
+                    updated.active = primary->active_saved_account_key_;
+                    primary->write_saved_accounts(updated);
+                }
+            }
+        }
         if (event->type() == QEvent::ThemeChange || event->type() == QEvent::PaletteChange ||
             event->type() == QEvent::StyleChange)
             update_tray_unread_icon(true);
@@ -18919,11 +19866,21 @@ protected:
         QSettings prefs;
         const bool tray_available=QSystemTrayIcon::isSystemTrayAvailable();
         const bool show_tray=prefs.value("appearance/show_tray_icon",true).toBool();
-        if(!account_owner_ && tray_available && !tray_icon_) {
+        if(is_account_domain() && tray_available && !tray_icon_) {
             tray_icon_=new QSystemTrayIcon(this); auto* menu=new QMenu(this); configure_telegram_menu(menu);
-            menu->addAction("Open Telegram-like",this,[this] { showNormal(); raise(); activateWindow(); }); menu->addSeparator();
+            menu->addAction("Open Telegram-like", this, [this] {
+                auto* window = dynamic_cast<DesktopWindow*>(account_windows().last_active());
+                activate_account_window(window ? window : this);
+            });
+            menu->addSeparator();
             menu->addAction("Quit",this,[this] { quitting_=true; qApp->quit(); }); tray_icon_->setContextMenu(menu);
-            QObject::connect(tray_icon_,&QSystemTrayIcon::activated,this,[this](QSystemTrayIcon::ActivationReason reason) { if(reason==QSystemTrayIcon::Trigger || reason==QSystemTrayIcon::DoubleClick) { showNormal(); raise(); activateWindow(); } });
+            QObject::connect(tray_icon_, &QSystemTrayIcon::activated, this,
+                [this](QSystemTrayIcon::ActivationReason reason) {
+                    if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+                        auto* window = dynamic_cast<DesktopWindow*>(account_windows().last_active());
+                        activate_account_window(window ? window : this);
+                    }
+                });
         }
         if(tray_icon_) { update_tray_unread_icon(true); tray_icon_->setVisible(show_tray); ensure_tray_badge_timer(); if(show_tray || !native_folder_buttons_.empty()) tray_badge_timer_->start(); else tray_badge_timer_->stop(); }
         const bool usable_tray=tray_icon_ && tray_icon_->isVisible();
@@ -18945,7 +19902,7 @@ protected:
         const int caption=desktop_caption_ && !desktop_caption_->isHidden() ? 24 : 0;
         resize(body_size.width(),body_size.height()+caption); move(old_position);
         if(was_visible) { if(state.testFlag(Qt::WindowMaximized)) showMaximized(); else show(); }
-        if (!account_owner_) {
+        if (is_account_domain()) {
             qApp->setQuitOnLastWindowClosed(!usable_tray);
         }
     }
@@ -18966,6 +19923,29 @@ protected:
         const auto disposition=native_close_disposition(quitting_,tray_icon_ && tray_icon_->isVisible(),QSettings().value("appearance/close_to_taskbar",false).toBool());
         if(disposition==1) { hide(); event->ignore(); return; }
         if(disposition==2) { showMinimized(); event->ignore(); return; }
+        flush_server_drafts();
+        capture_active_account_runtime();
+        save_cache();
+        retire_archive_window();
+        stop_voice_playback();
+        if (photo_viewer_) {
+            photo_viewer_->close();
+        }
+        if (modal_host_) {
+            modal_host_->dismissAll();
+        }
+        close_account_auxiliary_windows(true);
+        if (secondary_sign_in_) {
+            secondary_sign_in_->cancel();
+        }
+        auto* domain = account_domain();
+        if (domain->saved_account_request_owner_ == this) {
+            domain->saved_account_request_owner_.clear();
+            domain->saved_account_selection_.clear();
+        }
+        account_windows().unbind(this);
+        presentation_closed_ = true;
+        store_.set_selected_read_active(false);
         QMainWindow::closeEvent(event);
     }
 
@@ -19343,6 +20323,17 @@ protected:
         activation.identifier = prepared->identifier();
         if (!account_runtime_admission_available(activation)) {
             return false;
+        }
+        if (auto* existing = account_window(account_runtime_key(activation)); existing && existing != this) {
+            const bool activated = existing->activate_secondary_account(std::move(prepared));
+            if (activated) {
+                if (login_dialog_) {
+                    login_dialog_->setProperty("secondaryAccountActivated", true);
+                    login_dialog_->accept();
+                }
+                activate_account_window(existing);
+            }
+            return activated;
         }
         retire_archive_window();
         if (login_dialog_) {
@@ -20037,7 +21028,7 @@ protected:
     }
 
     void present_dialog(QDialog* dialog) {
-        if (local_desktop_locked_) { dialog->deleteLater(); return; }
+        if (local_desktop_locked_ || presentation_closed_) { dialog->deleteLater(); return; }
         activate_smoke_window();
         ensure_modal_host();
         if (auto* popup = QApplication::activePopupWidget()) popup->close();
@@ -21104,9 +22095,17 @@ protected:
     }
 
     std::function<bool()> account_dialog_context(QDialog* page) {
-        const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();auto open=std::make_shared<bool>(true);
-        QObject::connect(page,&QDialog::finished,page,[open]{*open=false;});
-        return [this,page=QPointer<QDialog>(page),owner,generation,actor,scope,open]{return page&&*open&&!shutting_down_&&client_==owner&&session_generation_==generation&&store_.current_user_id()==actor&&store_.account_scope()==scope;};
+        const auto owner = client_;
+        const auto generation = session_generation_;
+        const auto actor = store_.current_user_id();
+        const auto scope = store_.account_scope();
+        const auto open = std::make_shared<bool>(true);
+        QObject::connect(page, &QDialog::finished, page, [open] { *open = false; });
+        return [this, page = QPointer<QDialog>(page), owner, generation, actor, scope, open] {
+            return page && *open && !shutting_down_ && !presentation_closed_ && client_ == owner
+                && session_generation_ == generation && store_.current_user_id() == actor
+                && store_.account_scope() == scope;
+        };
     }
     QImage own_local_photo_image()const {
         const auto& state=own_photo_preview_;return state.owner.lock()==client_&&state.generation==session_generation_&&state.actor==store_.current_user_id()&&state.scope==store_.account_scope()?state.image:QImage();
@@ -21177,6 +22176,10 @@ protected:
         const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id(),scope=store_.account_scope();
         const auto accountValid=[root=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return root&&!root->shutting_down_&&root->client_==provider&&root->session_generation_==generation&&root->store_.current_user_id()==actor&&root->store_.account_scope()==scope;};
         auto* viewer=new NativePhotoViewer(own_photo_gallery_items(metadata),static_cast<int>(current-metadata.photos.begin()),this);
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return;
+        }
         viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);
         auto revision=std::make_shared<unsigned long long>(metadata.revision);
         viewer->contextValid=valid;viewer->setProfileCollection(metadata.full_count,metadata.skipped_before);
@@ -21317,6 +22320,10 @@ protected:
             return;
         }
         auto* viewer = new NativePhotoViewer(project_own_photo_items(photos), 0, this);
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return;
+        }
         viewer->setObjectName("ownProfilePhotoViewer");
         viewer->setProperty("projectOwnPhotoRevision", QVariant::fromValue<qlonglong>(photos.revision));
         const auto guarded = QPointer<NativePhotoViewer>(viewer);
@@ -21513,7 +22520,12 @@ protected:
             if(metadata&&!metadata->photos.empty()){open_own_photo_gallery(*metadata,std::move(valid));return;}
         }
         const auto image=own_photo_image();if(!valid()||image.isNull())return;
-        auto* viewer=new NativePhotoViewer({{"own-profile","","Profile photo",display_name_->text(),"","",image,true,false,"",NativePhotoContext::Profile}},0,this);viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);viewer->contextValid=valid;
+        auto* viewer=new NativePhotoViewer({{"own-profile","","Profile photo",display_name_->text(),"","",image,true,false,"",NativePhotoContext::Profile}},0,this);
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return;
+        }
+        viewer->setObjectName("ownProfilePhotoViewer");QPointer<NativePhotoViewer> guarded(viewer);viewer->contextValid=valid;
         viewer->copyRequested=[guarded,valid](int){if(guarded&&valid())QApplication::clipboard()->setImage(guarded->currentImage());};
         const auto saveProfile=[this,guarded,valid](telegram_like::client::downloads::SaveIntent intent){
             if(!guarded||guarded->closed()||!valid()||guarded->currentImage().isNull())return;const auto image=guarded->currentImage();
@@ -22010,6 +23022,10 @@ protected:
         const auto accountValid=[root=QPointer<DesktopWindow>(this),provider,generation,actor,scope]{return root&&!root->shutting_down_&&root->client_==provider&&root->session_generation_==generation&&root->store_.current_user_id()==actor&&root->store_.account_scope()==scope;};
         const auto valid=[accountValid,page=QPointer<QDialog>(origin)]{return accountValid()&&page&&page->isVisible();};
         auto* viewer=new desktop_ui::NativeStoriesPhotoViewer(std::move(items),initial,avatar_pixmap_for(actor,display_name_->text(),28).toImage(),this);
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return;
+        }
         viewer->setWindowFlags(Qt::Window|Qt::FramelessWindowHint);viewer->setAttribute(Qt::WA_DeleteOnClose);viewer->setObjectName("ownStoryPhotoViewer");viewer->setWindowTitle("My Story");viewer->setProperty("nativeStoryArchive",collection==OwnStoryCollection::Archive);viewer->setProperty("nativeStoryRecent",collection==OwnStoryCollection::Recent);viewer->setProperty("nativeStoryAlbumId",albumId);
         const bool restored=viewer->restoreGeometry(QSettings().value("media_viewer/window_geometry").toByteArray());QPointer<desktop_ui::NativeStoriesPhotoViewer> guarded(viewer);viewer->contextValid=valid;
         viewer->setThumbnailPrepare(desktop_ui::native_media_spoiler_blur);viewer->animationAllowed=[] {return desktop_ui::native_animation_allowed(desktop_ui::NativeAnimationCategory::Interface);};desktop_ui::native_animation_watch(viewer,[guarded]{if(guarded&&!guarded->closed())guarded->poll();});
@@ -22366,7 +23382,7 @@ protected:
         QObject::connect(close,&QToolButton::clicked,dlg,&QDialog::reject);
         QObject::connect(edit,&QToolButton::clicked,dlg,[this,valid,page=QPointer<QDialog>(dlg),name=QPointer<QLabel>(name),provider,generation,actor,scope] {
             if(!valid())return;show_account_information_dialog();
-            if(auto* information=qobject_cast<QDialog*>(first_top_level("accountInformationModal")))QObject::connect(information,&QDialog::finished,page.data(),[this,page,name,provider,generation,actor,scope]{
+            if(auto* information=qobject_cast<QDialog*>(first_account_widget("accountInformationModal")))QObject::connect(information,&QDialog::finished,page.data(),[this,page,name,provider,generation,actor,scope]{
                 if(!page||!name||client_!=provider||session_generation_!=generation||store_.current_user_id()!=actor||store_.account_scope()!=scope)return;
                 name->setText(display_name_->text().isEmpty()?user_->text():display_name_->text());
                 refresh_self_profile_details(page);
@@ -24146,7 +25162,7 @@ protected:
     NativeSettingsHelpDivider* birthday_privacy_help(bool fromBirthdayBox) {
         auto* help=new NativeSettingsHelpDivider(); help->setObjectName("birthdayPrivacyHelp"); auto* label=help->label(); label->setObjectName("birthdayPrivacyLink"); label->setTextFormat(Qt::RichText); label->setOpenExternalLinks(false); label->setTextInteractionFlags(Qt::LinksAccessibleByMouse|Qt::LinksAccessibleByKeyboard);
         const auto refresh=[this,help=QPointer<NativeSettingsHelpDivider>(help),provider=client_,generation=session_generation_] { if(!help || provider!=client_ || generation!=session_generation_) return; const bool preview=provider && desktop_ui::is_preview_backend(*provider); const auto value=preview ? QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object() : QJsonObject(); const bool contacts=preview && value.value("option").toString("contacts")=="contacts" && value.value("always").toArray().isEmpty() && value.value("never").toArray().isEmpty(); const auto color=QString(desktop_ui::design::native_settings_colors().active_text); help->setText(contacts ? QString("Only your contacts can see your birthday. <a style='color:%1' href='privacy'>Change &gt;</a>").arg(color) : QString("Choose who can see your birthday in <a style='color:%1' href='privacy'>Settings</a>.").arg(color)); };
-        refresh(); QObject::connect(label,&QLabel::linkActivated,help,[this,help,fromBirthdayBox,refresh] { show_birthday_privacy_dialog(fromBirthdayBox); if(auto* dialog=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(dialog,&QDialog::finished,help,refresh); }); return help;
+        refresh(); QObject::connect(label,&QLabel::linkActivated,help,[this,help,fromBirthdayBox,refresh] { show_birthday_privacy_dialog(fromBirthdayBox); if(auto* dialog=qobject_cast<QDialog*>(first_account_widget("birthdayPrivacyModal"))) QObject::connect(dialog,&QDialog::finished,help,refresh); }); return help;
     }
 
     QString account_username_key() const { return "preview/account_username/"+qstr(store_.current_user_id()); }
@@ -24769,7 +25785,7 @@ protected:
         }
         auto row=[&](const QString& label,const QString& value,const QString& key,const char* object) { auto* result=native_settings_row(sheet.body,label,value,key); result->setTrailingChevron(false); result->setObjectName(object); return result; };
         auto* nameRow=row("Name",display,"profile","accountInformationNameRow");
-        QObject::connect(nameRow,&QPushButton::clicked,sheet.dialog,[this,name=QPointer<QLabel>(name),nameRow=QPointer<NativeSettingsRow>(nameRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!name || !page || owner!=client_ || generation!=session_generation_) return; show_edit_profile_dialog(name); if(auto* form=qobject_cast<QDialog*>(first_top_level("editProfileModal"))) QObject::connect(form,&QDialog::finished,page,[this,name,nameRow,page,owner,generation] { if(!name || !nameRow || !page || owner!=client_ || generation!=session_generation_) return; nameRow->setValue(name->text()); if(auto* color=page->findChild<desktop_ui::NativePeerColorRow*>("accountInformationColor")) color->setSample(name->text(),account_name_color(),account_profile_color()); }); });
+        QObject::connect(nameRow,&QPushButton::clicked,sheet.dialog,[this,name=QPointer<QLabel>(name),nameRow=QPointer<NativeSettingsRow>(nameRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!name || !page || owner!=client_ || generation!=session_generation_) return; show_edit_profile_dialog(name); if(auto* form=qobject_cast<QDialog*>(first_account_widget("editProfileModal"))) QObject::connect(form,&QDialog::finished,page,[this,name,nameRow,page,owner,generation] { if(!name || !nameRow || !page || owner!=client_ || generation!=session_generation_) return; nameRow->setValue(name->text()); if(auto* color=page->findChild<desktop_ui::NativePeerColorRow*>("accountInformationColor")) color->setSample(name->text(),account_name_color(),account_profile_color()); }); });
         if (owner && !preview && args_.backend_provider == "project") {
             auto* email = row("Email", "Loading...", {}, "accountInformationEmail");
             const auto control = QPointer<NativeSettingsRow>(email);
@@ -24808,7 +25824,7 @@ protected:
             });
         }
         auto* username=row(preview && account_username().isEmpty() ? "t.me/username" : "Username",account_username().isEmpty() ? "Add" : "@"+account_username(),"settings_account_username","accountInformationUsername");
-        QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
+        QObject::connect(username,&QPushButton::clicked,sheet.dialog,[this,username=QPointer<NativeSettingsRow>(username),page=QPointer<QDialog>(sheet.dialog),owner,generation,preview] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_username_dialog(); if(auto* form=qobject_cast<QDialog*>(first_account_widget("accountUsernameModal"))) QObject::connect(form,&QDialog::finished,page,[this,username,owner,generation,preview] { if(!username || owner!=client_ || generation!=session_generation_) return; const auto value=account_username(); username->setText(preview && value.isEmpty() ? "t.me/username" : "Username"); username->setAccessibleName(username->text()); username->setValue(value.isEmpty() ? "Add" : "@"+value); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsHelpDivider(preview ? "Username lets people contact you on Telegram without needing your phone number." : "A public username lets people find you without your email address.")); sheet.body->addSpacing(6);
         const auto channelValue=[this,preview,page=QPointer<QDialog>(sheet.dialog)] {
             const auto value = preview
@@ -24817,15 +25833,15 @@ protected:
             return value.isEmpty() ? (preview || uses_project_backend() ? QString("Add") : QString())
                 : value.value("title").toString();
         };
-        auto* channel=row("Personal channel",channelValue(),"channel","accountInformationChannel"); QObject::connect(channel,&QPushButton::clicked,sheet.dialog,[this,channel=QPointer<NativeSettingsRow>(channel),page=QPointer<QDialog>(sheet.dialog),channelValue,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_personal_channel_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("personalChannelModal"))) QObject::connect(form,&QDialog::finished,page,[this,channel,channelValue,owner,generation] { if(channel && owner==client_ && generation==session_generation_) channel->setValue(channelValue()); }); });
+        auto* channel=row("Personal channel",channelValue(),"channel","accountInformationChannel"); QObject::connect(channel,&QPushButton::clicked,sheet.dialog,[this,channel=QPointer<NativeSettingsRow>(channel),page=QPointer<QDialog>(sheet.dialog),channelValue,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_personal_channel_dialog(); if(auto* form=qobject_cast<QDialog*>(first_account_widget("personalChannelModal"))) QObject::connect(form,&QDialog::finished,page,[this,channel,channelValue,owner,generation] { if(channel && owner==client_ && generation==session_generation_) channel->setValue(channelValue()); }); });
         sheet.body->addSpacing(6); sheet.body->addWidget(new NativeSettingsDivider()); sheet.body->addSpacing(6);
         auto* colorRow=new desktop_ui::NativePeerColorRow(line_icon("settings_account_colors",24,native_settings_body_ink())); colorRow->setProperty("nativeSettingsIcon","settings_account_colors"); colorRow->setSample(display,account_name_color(),account_profile_color()); sheet.body->addWidget(colorRow);
-        QObject::connect(colorRow,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<desktop_ui::NativePeerColorRow>(colorRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_color_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("accountColorModal"))) QObject::connect(form,&QDialog::finished,page,[this,row,owner,generation] { if(row && owner==client_ && generation==session_generation_) row->setSample(display_name_->text(),account_name_color(),account_profile_color()); }); });
+        QObject::connect(colorRow,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<desktop_ui::NativePeerColorRow>(colorRow),page=QPointer<QDialog>(sheet.dialog),owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_account_color_dialog(); if(auto* form=qobject_cast<QDialog*>(first_account_widget("accountColorModal"))) QObject::connect(form,&QDialog::finished,page,[this,row,owner,generation] { if(row && owner==client_ && generation==session_generation_) row->setSample(display_name_->text(),account_name_color(),account_profile_color()); }); });
         auto* birthday=row("Date of Birth",{},"gift","accountInformationBirthday");
         const auto refreshBirthday=[this,birthday=QPointer<NativeSettingsRow>(birthday),preview] {
             if (birthday) birthday->setValue(birthday_display_value(own_birthday_value(), preview || uses_project_backend()));
         };
-        refreshBirthday(); QObject::connect(birthday,&QPushButton::clicked,sheet.dialog,[this,page=QPointer<QDialog>(sheet.dialog),refreshBirthday,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_suggest_birthday_dialog({}, {},true); if(auto* form=qobject_cast<QDialog*>(first_top_level("editBirthdayModal"))) QObject::connect(form,&QDialog::finished,page,refreshBirthday); });
+        refreshBirthday(); QObject::connect(birthday,&QPushButton::clicked,sheet.dialog,[this,page=QPointer<QDialog>(sheet.dialog),refreshBirthday,owner,generation] { if(!page || owner!=client_ || generation!=session_generation_) return; show_suggest_birthday_dialog({}, {},true); if(auto* form=qobject_cast<QDialog*>(first_account_widget("editBirthdayModal"))) QObject::connect(form,&QDialog::finished,page,refreshBirthday); });
         sheet.body->addSpacing(6); auto* birthdayHelp=birthday_privacy_help(false); birthdayHelp->setObjectName("accountInformationBirthdayHelp"); sheet.body->addWidget(birthdayHelp);
         sheet.body->addSpacing(6); auto* addAccount=row("Add Account",{},"add","accountInformationAddAccount"); QObject::connect(addAccount,&QPushButton::clicked,sheet.dialog,[this] { show_login_dialog(); });
         sheet.body->addStretch(); sheet.dialog->setAccessibleDescription("Edit account information, profile photo and contact details."); present_dialog(sheet.dialog);
@@ -24879,7 +25895,7 @@ protected:
             if(project) {
                 if(page->property("projectAutoDeleteBusy").toBool()) return false;
                 page->setProperty("projectAutoDeleteBusy",true);
-                const QPointer<QDialog> confirmation(qobject_cast<QDialog*>(first_top_level("globalTtlEnableModal")));
+                const QPointer<QDialog> confirmation(qobject_cast<QDialog*>(first_account_widget("globalTtlEnableModal")));
                 run_project_invite_task(page,[seconds](auto& backend) { return backend.auto_delete({},seconds); },
                     [this,page,provider,generation,user,custom,confirmation](const auto& result) {
                         page->setProperty("projectAutoDeleteBusy",false);
@@ -24905,7 +25921,7 @@ protected:
         };
         if(current==seconds) return true;
         if(!seconds || current) return commit();
-        if(auto* pending=first_top_level("globalTtlEnableModal")) { pending->raise(); return false; }
+        if(auto* pending=first_account_widget("globalTtlEnableModal")) { pending->raise(); return false; }
         auto* confirmation=new NativeMessageDialog(this,"Auto-Delete Messages",QString("Are you sure you want all messages in your new private chats and in new groups you create to be automatically deleted for everyone %1 after they are sent?").arg(native_history_ttl_label(seconds)),QMessageBox::Yes|QMessageBox::No,QMessageBox::NoButton,"Enable","Cancel");
         confirmation->setObjectName("globalTtlEnableModal"); confirmation->setAttribute(Qt::WA_DeleteOnClose);
         confirmation->setConfirmationHandler([confirmation=QPointer<NativeMessageDialog>(confirmation),commit] { if(!confirmation) return; confirmation->setProperty("globalTtlCommitting",true); if(commit()) confirmation->accept(); else if(confirmation) confirmation->setProperty("globalTtlCommitting",false); });
@@ -24967,7 +25983,7 @@ protected:
             if(!page || provider!=client_ || generation!=session_generation_ || user!=store_.current_user_id()) { if(page) page->reject(); return; }
             page->setProperty("groupDraftAutoDeleteSeconds",project ? page->property("projectDefaultAutoDelete").toInt() : desktop_ui::preview_default_history_ttl(*provider));
             page->setProperty("groupAutoDeleteSupported",project || desktop_ui::is_preview_backend(*provider));
-            show_group_auto_delete_dialog(page,{},[this,page,provider,generation,user](int seconds) { return request_global_history_ttl(page,provider,generation,user,seconds,qobject_cast<QDialog*>(first_top_level("globalTtlCustomModal"))); },"globalTtlCustomModal",false,true);
+            show_group_auto_delete_dialog(page,{},[this,page,provider,generation,user](int seconds) { return request_global_history_ttl(page,provider,generation,user,seconds,qobject_cast<QDialog*>(first_account_widget("globalTtlCustomModal"))); },"globalTtlCustomModal",false,true);
         });
         sheet.body->addSpacing(6);
         auto* help=new NativeSettingsDivider(); help->setObjectName("globalTtlHelp"); auto* helpLayout=new QVBoxLayout(help); helpLayout->setContentsMargins(22,8,22,16); helpLayout->setSpacing(0);
@@ -25195,6 +26211,12 @@ protected:
             action->setProperty("nativeMenuIconKey", icon);
             return action;
         };
+        if (runtime->session()->provider() != client_) {
+            auto* open = add_action("Open in New Window", "new_window", "accountNewWindow");
+            open->setEnabled(connected && !logout_pending);
+            QObject::connect(open, &QAction::triggered, this, [this, key] { open_account_window(key); });
+            menu.addSeparator()->setObjectName("accountWindowSeparator");
+        }
         auto* copy = add_action("Copy email address", "copy", "accountCopyEmail");
         copy->setEnabled(connected && !logout_pending && !runtime->property("emailCopyPending").toBool());
         QObject::connect(copy, &QAction::triggered, this, [this, runtime] {
@@ -25203,12 +26225,14 @@ protected:
         if (runtime->session()->provider() != client_) {
             auto* activate = add_action("Activate", "profile", "accountActivate");
             activate->setEnabled(!logout_pending);
-            const QPointer<QPushButton> account_row(qobject_cast<QPushButton*>(row));
-            QObject::connect(activate, &QAction::triggered, this, [this, runtime, account_row] {
+            QObject::connect(activate, &QAction::triggered, this, [this, runtime, key] {
                 if (!shutting_down_ && !local_desktop_locked_ && runtime->session()->owns_identity()
                         && !runtime->property("logoutPending").toBool()
-                        && runtime->session()->provider() != client_ && account_row) {
-                    account_row->click();
+                        && runtime->session()->provider() != client_) {
+                    if (account_drawer_layer_) {
+                        account_drawer_layer_->close();
+                    }
+                    restore_saved_account(key);
                 }
             });
         }
@@ -26465,7 +27489,7 @@ protected:
         const bool preview=client_ && desktop_ui::is_preview_backend(*client_);
         native_settings_section(sheet.body,"Privacy");
         auto* blocked=native_settings_row(sheet.body,"Blocked Users",preview ? QString::number(desktop_ui::preview_blocked_users(*client_).size()) : QString());
-        QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_top_level("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
+        QObject::connect(blocked,&QPushButton::clicked,sheet.dialog,[this,blocked=QPointer<NativeSettingsRow>(blocked),client=client_] { show_native_blocked_users(); if(auto* page=qobject_cast<QDialog*>(first_account_widget("blockedUsersModal"))) QObject::connect(page,&QDialog::finished,this,[this,blocked,client] { if(blocked && client_==client && client && desktop_ui::is_preview_backend(*client)) blocked->setValue(QString::number(desktop_ui::preview_blocked_users(*client).size())); }); });
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),actor=store_.current_user_id(); const QPointer<QDialog> page(sheet.dialog);
         const auto valid=[this,page,owner,generation,scope,actor] { const bool ok=page && owner==client_ && generation==session_generation_ && scope==store_.account_scope() && actor==store_.current_user_id(); if(!ok && page) page->reject(); return ok; };
         QVector<QPair<QString,QString>> rules={{"phone","Phone Number"},{"last_seen","Last Seen & Online"},{"photo","Profile Photos"},{"forwards","Forwarded Messages"},{"calls","Calls"},{"voices","Voice messages"},{"birthday","Date of Birth"}};
@@ -26481,7 +27505,7 @@ protected:
                 request_project_birthday();
                 continue;
             }
-            if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary,valid] { if(!valid()) return; show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_top_level("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
+            if(title=="Date of Birth") { const auto summary=[this,preview] { const auto option=QJsonDocument::fromJson(QSettings().value(birthday_privacy_key()).toByteArray()).object().value("option").toString("contacts"); return !preview ? QString() : option=="everyone" ? QString("Everybody") : option=="nobody" ? QString("Nobody") : QString("My contacts"); }; auto* row=native_settings_row(sheet.body,title,summary()); QObject::connect(row,&QPushButton::clicked,sheet.dialog,[this,row=QPointer<NativeSettingsRow>(row),page=QPointer<QDialog>(sheet.dialog),summary,valid] { if(!valid()) return; show_birthday_privacy_dialog(); if(auto* form=qobject_cast<QDialog*>(first_account_widget("birthdayPrivacyModal"))) QObject::connect(form,&QDialog::finished,page,[row,summary] { if(row) row->setValue(summary()); }); }); continue; }
             auto* row=native_settings_row(sheet.body,title,privacy_rule_summary(id)); row->setProperty("privacyRuleId",id);
             if ((id == "last_seen" || id == "calls" || id == "forwards" || id == "photo" || id == "bio")
                 && uses_project_backend()) {
@@ -26513,7 +27537,7 @@ protected:
         };
         QObject::connect(ttl,&QPushButton::clicked,sheet.dialog,[this,updateTimerLabel,provider=client_,generation=session_generation_,projectTimer] {
             show_global_history_ttl();
-            if(auto* form=qobject_cast<QDialog*>(first_top_level("globalTtlSettingsModal"))) {
+            if(auto* form=qobject_cast<QDialog*>(first_account_widget("globalTtlSettingsModal"))) {
                 QObject::connect(form,&QDialog::finished,this,[this,form,updateTimerLabel,provider,generation,projectTimer] {
                     if(!provider || client_!=provider || generation!=session_generation_) return;
                     if(projectTimer) {
@@ -26712,7 +27736,7 @@ protected:
     bool save_protected_chat_cache(QByteArrayView key) { return save_protected_chat_cache(store_, key); }
 
     std::optional<bool> load_protected_chat_cache() {
-        if (local_cache_key_.isEmpty()) {
+        if (account_cache_key().isEmpty()) {
             return std::nullopt;
         }
         QFile file(qstr(active_cache_file_));
@@ -26723,7 +27747,7 @@ protected:
         if (bytes.trimmed().startsWith('{')) {
             return std::nullopt;
         }
-        auto plaintext = desktop_ui::open_local_cache(bytes, local_cache_key_);
+        auto plaintext = desktop_ui::open_local_cache(bytes, account_cache_key());
         if (!plaintext) {
             return false;
         }
@@ -26748,7 +27772,7 @@ protected:
     }
 
     void set_local_lock_views_busy(bool busy) {
-        for (auto* view : {this, archive_window_.data()}) {
+        for (auto* view : account_views()) {
             if (view) {
                 if (auto* page = dynamic_cast<desktop_ui::LocalPasscodeView*>(view->local_lock_page_.data())) {
                     page->set_busy(busy);
@@ -26758,7 +27782,7 @@ protected:
     }
 
     void restore_local_lock_views() {
-        for (auto* view : {this, archive_window_.data()}) {
+        for (auto* view : account_views()) {
             if (!view) {
                 continue;
             }
@@ -26780,13 +27804,17 @@ protected:
         restore_local_lock_views();
         if (!pending_account_forgets_.isEmpty()) load_saved_accounts();
         start_local_auto_lock();
-        if (logged_in_) {
-            save_cache();
-            render_store();
-            warm_saved_accounts();
-            if (archive_window_) {
-                archive_window_->render_store();
+        for (auto* primary : account_primary_windows()) {
+            if (primary->logged_in_) {
+                primary->save_cache();
+                primary->render_store();
+                if (primary->archive_window_) {
+                    primary->archive_window_->render_store();
+                }
             }
+        }
+        if (logged_in_) {
+            warm_saved_accounts();
         } else if (connecting_ && !password_->text().isEmpty()) {
             connect_and_sync();
         } else {
@@ -26910,7 +27938,12 @@ protected:
             active_saved_account_key_.clear();
             pending_account_forgets_.clear();
             if (account_runtimes_) account_runtimes_->clear(desktop_ui::AccountRetirement::AccountRemoval);
-            account_text_drafts_.clear();
+            account_drafts().clear();
+            for (auto* primary : account_primary_windows()) {
+                if (primary != this && primary->client_) {
+                    primary->retire_account_presentation();
+                }
+            }
             if (client_) {
                 finish_local_sign_out();
             } else {
@@ -26923,8 +27956,12 @@ protected:
             local_passcode_enabled_ = false;
             local_unlock_pending_ = false;
             ++local_lock_generation_;
-            local_lock_button_->hide();
+            refresh_domain_protection();
+            presentation_closed_ = false;
             restore_local_lock_views();
+            showNormal();
+            raise();
+            activateWindow();
             show_login_dialog();
         };
         page->show();
@@ -26935,15 +27972,17 @@ protected:
     }
 
     void lock_local_desktop() {
-        if (account_owner_) {
-            account_owner_->lock_local_desktop();
+        if (!is_account_domain()) {
+            account_domain()->lock_local_desktop();
             return;
         }
         if (!local_passcode_enabled_ || local_desktop_locked_) {
             return;
         }
         if (!local_cache_key_.isEmpty()) {
-            save_cache();
+            for (auto* primary : account_primary_windows()) {
+                primary->save_cache();
+            }
         }
         local_desktop_locked_ = true;
         saved_account_selection_.clear();
@@ -26954,6 +27993,23 @@ protected:
         desktop_ui::clear_local_passcode_key(local_cache_key_);
         if (secondary_sign_in_) {
             secondary_sign_in_->cancel();
+        }
+        for (auto* primary : account_primary_windows()) {
+            if (primary == this) {
+                continue;
+            }
+            primary->local_desktop_locked_ = true;
+            ++primary->local_lock_generation_;
+            primary->saved_account_selection_.clear();
+            if (primary->secondary_sign_in_) {
+                primary->secondary_sign_in_->cancel();
+            }
+            for (auto& account : primary->saved_accounts_.accounts) {
+                std::fill(account.session_id.begin(), account.session_id.end(), '\0');
+            }
+            primary->saved_accounts_ = {};
+            primary->saved_accounts_loaded_ = false;
+            primary->setProperty("accountRecoveryWorking", false);
         }
         if (account_runtimes_) account_runtimes_->cancel_activation();
         setProperty("accountRecoveryWorking", false);
@@ -26967,15 +28023,11 @@ protected:
         }
         QList<QPointer<QWidget>> owned;
         for (auto* window : QApplication::topLevelWidgets()) {
-            if (window == archive_window_.data()) {
+            if (dynamic_cast<DesktopWindow*>(window)) {
                 continue;
             }
-            for (auto* parent = window->parentWidget(); parent; parent = parent->parentWidget()) {
-                if (parent != this) {
-                    continue;
-                }
+            if (const auto primary = widget_account_primary(window); primary && primary->account_domain() == this) {
                 owned.push_back(window);
-                break;
             }
         }
         for (const auto& window : owned) {
@@ -26983,13 +28035,16 @@ protected:
                 window->close();
             }
         }
-        show_local_lock_view(this);
-        if (archive_window_) {
-            show_local_lock_view(archive_window_);
+        for (auto* view : account_views()) {
+            show_local_lock_view(view);
         }
     }
 
     void set_desktop_passcode(QDialog* owner, const std::function<bool()>& valid, QString password) {
+        if (!is_account_domain()) {
+            account_domain()->set_desktop_passcode(owner, valid, std::move(password));
+            return;
+        }
         const auto page = QPointer<QDialog>(owner);
         const auto submit = QPointer<QPushButton>(owner->findChild<QPushButton*>("securityContinue1"));
         if (!submit || !submit->isEnabled()) return;
@@ -27022,7 +28077,7 @@ protected:
                 guard->local_cache_key_ = std::move(setup->key);
                 guard->local_passcode_record_ = std::move(setup->record);
                 guard->local_passcode_enabled_ = true;
-                guard->local_lock_button_->show();
+                guard->refresh_domain_protection();
                 guard->start_local_auto_lock();
                 page->accept();
             }, Qt::QueuedConnection);
@@ -27065,7 +28120,7 @@ protected:
                         desktop_ui::clear_local_passcode_key(key);
                         return;
                     }
-                    const bool valid = !key.isEmpty() && key == guard->local_cache_key_;
+                    const bool valid = !key.isEmpty() && key == guard->account_cache_key();
                     desktop_ui::clear_local_passcode_key(key);
                     if (!valid) {
                         status->setText("Incorrect passcode");
@@ -27077,16 +28132,17 @@ protected:
                         guard->show_native_security_form("Local Passcode", true);
                         return;
                     }
-                    auto cached_key = desktop_ui::protect_local_cache_key(guard->local_cache_key_);
+                    auto cached_key = desktop_ui::protect_local_cache_key(guard->account_cache_key());
                     if (cached_key.isEmpty() || !guard->write_local_passcode_record(cached_key)) {
                         status->setText("Couldn't turn off the passcode. Try again.");
                         submit->setEnabled(true);
                         return;
                     }
-                    guard->local_passcode_record_ = std::move(cached_key);
-                    guard->local_passcode_enabled_ = false;
-                    guard->local_idle_timer_.stop();
-                    guard->local_lock_button_->hide();
+                    auto* domain = guard->account_domain();
+                    domain->local_passcode_record_ = std::move(cached_key);
+                    domain->local_passcode_enabled_ = false;
+                    domain->local_idle_timer_.stop();
+                    domain->refresh_domain_protection();
                     page->accept();
                     if (settings) settings->accept();
                 }, Qt::QueuedConnection);
@@ -27103,6 +28159,10 @@ protected:
     }
 
     void start_local_auto_lock() {
+        if (!is_account_domain()) {
+            account_domain()->start_local_auto_lock();
+            return;
+        }
         local_unlock_time_.start();
         local_idle_timer_.start(5000);
     }
@@ -27723,7 +28783,7 @@ protected:
         }
         refresh_custom_folder_tabs();
         render_conversation_list();
-        if (auto* folders = first_top_level("nativeFoldersModal")) {
+        if (auto* folders = first_account_widget("nativeFoldersModal")) {
             if (auto* draw = folders->findChild<QAction*>("projectFolderRowsRefresh")) draw->trigger();
         }
         return true;
@@ -27742,7 +28802,7 @@ protected:
                     || owner->store_.account_scope() != scope) return;
                 if (owner->apply_project_chat_folders(result)) return;
                 if (owner->project_chat_folders_loaded()) return;
-                if (auto* page = owner->first_top_level("nativeFoldersModal")) {
+                if (auto* page = owner->first_account_widget("nativeFoldersModal")) {
                     if (auto* label = page->findChild<QLabel*>("projectFolderLoadStatus")) {
                         label->setText(result.error_message.empty() ? QString("Could not load your folders. Reopen this page to retry.")
                                                                    : qstr(result.error_message));
@@ -29779,8 +30839,14 @@ protected:
     }
 
     bool account_sign_out_pending() const {
-        return account_owner_ ? account_owner_->account_sign_out_pending()
-                              : account_sign_out_ && account_sign_out_->progress().working;
+        if (account_owner_) {
+            return account_owner_->account_sign_out_pending();
+        }
+        if (account_sign_out_ && account_sign_out_->progress().working) {
+            return true;
+        }
+        const auto runtime = account_runtimes_ ? account_runtimes_->find(client_) : nullptr;
+        return runtime && runtime->property("logoutPending").toBool();
     }
 
     void begin_account_sign_out() {
@@ -29883,6 +30949,7 @@ protected:
             return;
         }
         retire_archive_window();
+        account_windows().unbind(this);
         forget_saved_account(active_saved_account_key_);
         if (account_sign_out_) account_sign_out_->cancel();
         setProperty("accountSignOutWorking", false);
@@ -29922,6 +30989,7 @@ protected:
         client_.reset();
         active_account_connection_.reset();
         active_prepared_session_.reset();
+        presented_session_.reset();
         logged_in_=false; connecting_=false; has_remembered_login_=false;
         last_connection_error_.clear(); current_device_id_.clear();
         store_.clear();
@@ -29937,9 +31005,17 @@ protected:
         advanced_password_->clear();
         advanced_code_->clear();
         QSettings remembered;
-        remembered.remove(QStringLiteral("auth"));
+        const bool other_primary = !account_windows().windows().empty();
+        if (!other_primary) {
+            remembered.remove(QStringLiteral("auth"));
+        }
         render_store();
         send_->setEnabled(false); attach_->setEnabled(false); voice_->setEnabled(false);
+        if (other_primary) {
+            presentation_closed_ = true;
+            hide();
+            return;
+        }
         // Allow delete-on-close callbacks to retire the previous auth surface.
         QTimer::singleShot(0,this,[this,generation=session_generation_] {
             if (generation==session_generation_ && !logged_in_ && !connecting_) start_saved_account_or_login();
@@ -29947,7 +31023,7 @@ protected:
     }
 
     void show_keys_legend() {
-        if(auto* existing=qobject_cast<QDialog*>(first_top_level("keysLegendModal"));existing && existing->isVisible()){existing->reject();return;}
+        if(auto* existing=qobject_cast<QDialog*>(first_account_widget("keysLegendModal"));existing && existing->isVisible()){existing->reject();return;}
         initialize_native_shortcuts();if(!native_shortcut_bindings_)return;
         auto* dialog=new desktop_ui::NativeKeysLegendDialog(native_shortcut_bindings_,this,
             new NativeSettingsScrollArea(),new NativeTopBarButton("close"));
@@ -30989,7 +32065,7 @@ protected:
         auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
         auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setOverlayTopSkip(56);
         auto* page=new desktop_ui::NativeStarsPage(dialog,scroll,new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog));layout->addWidget(page);
-        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
+        auto* hub=qobject_cast<QDialog*>(first_account_widget("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
         page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
         page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
         const auto owner=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();
@@ -32302,7 +33378,7 @@ protected:
         dialog->setWindowTitle(desktop_ui::nativePromoSourceLabel("lng_business_title"));dialog->resize(392,std::max(260,std::min(700,centralWidget()->height()-30)));
         auto* layout=new QVBoxLayout(dialog);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
         auto* page=new desktop_ui::NativePremiumPage(dialog,new NativeSettingsScrollArea(dialog),new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog),desktop_ui::NativePremiumPage::Mode::Business);layout->addWidget(page);
-        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
+        auto* hub=qobject_cast<QDialog*>(first_account_widget("settingsHubModal"));const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
         page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
         page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
         const auto provider=client_;const auto generation=session_generation_;const auto actor=store_.current_user_id();const auto scope=store_.account_scope();
@@ -32350,7 +33426,7 @@ protected:
         auto* scroll=new NativeSettingsScrollArea(dialog);scroll->setOverlayTopSkip(56);
         auto* page=new desktop_ui::NativePremiumPage(dialog,scroll,new NativeTopBarButton("back",dialog),new NativeTopBarButton("close",dialog));
         layout->addWidget(page);
-        auto* hub=qobject_cast<QDialog*>(first_top_level("settingsHubModal"));
+        auto* hub=qobject_cast<QDialog*>(first_account_widget("settingsHubModal"));
         const QPointer<QDialog> settingsRoot=hub&&hub->isVisible()?hub:nullptr;
         page->backRequested=[guard=QPointer<QDialog>(dialog)]{if(guard)guard->reject();};
         page->closeRequested=[guard=QPointer<QDialog>(dialog),settingsRoot]{if(guard)guard->reject();if(settingsRoot)settingsRoot->reject();};
@@ -32842,6 +33918,8 @@ protected:
         microphone->setObjectName("mediaMicrophoneMonitor");
         struct ProbeState {
             bool closed = false, microphoneFailed = false, cameraFailed = false, devicesChanged = false;
+            bool resource_busy = false;
+            std::shared_ptr<desktop_ui::AccountWindowResource> resource;
             QByteArray microphoneId, cameraId;
             QString microphoneError, cameraError;
         };
@@ -32849,7 +33927,12 @@ protected:
         auto* timer = new QTimer(sheet.dialog);
         timer->setObjectName("mediaProbeTimer");
         timer->setInterval(100);
-        const auto stop = [microphone, camera, meter, page] {
+        const auto stop = [microphone, camera, meter, page, state] {
+            const auto resource = std::exchange(state->resource, {});
+            static_cast<void>(resource);
+            if (!page) {
+                return;
+            }
             microphone->stop(true);
             if (camera) {
                 camera->stop();
@@ -32860,7 +33943,18 @@ protected:
                 page->setProperty("mediaCameraActive", false);
             }
         };
+        suspend_media_probe_ = stop;
+        QObject::connect(page, &QObject::destroyed, this, [state] {
+            state->closed = true;
+            state->resource.reset();
+        });
         const auto errors = [state, status, retry] {
+            if (state->resource_busy) {
+                status->setText("Finish the current call or recording to preview devices.");
+                status->show();
+                retry->hide();
+                return;
+            }
             status->setText((state->microphoneError + "\n" + state->cameraError).trimmed());
             status->setVisible(!status->text().isEmpty());
             retry->setVisible(state->microphoneFailed || state->cameraFailed);
@@ -32893,11 +33987,27 @@ protected:
                 }
                 return;
             }
-            const bool occupied = native_call_window_ || first_top_level("conferenceWindow") ||
-                                  conference_join_pending() || (voice_capture_ && voice_capture_->active());
+            const auto call_resource = account_windows().resource(desktop_ui::AccountResourceKind::Call);
+            const auto capture_resource = account_windows().resource(desktop_ui::AccountResourceKind::Capture);
+            const bool occupied = native_call_window_ || first_top_level("conferenceWindow")
+                || conference_join_pending() || (voice_capture_ && voice_capture_->active())
+                || call_resource || (capture_resource && capture_resource != state->resource);
             if (!page->isVisible() || occupied || !audio) {
                 stop();
+                state->resource_busy = occupied;
+                errors();
                 return;
+            }
+            state->resource_busy = false;
+            if (!state->resource) {
+                state->resource = reserve_account_resource(desktop_ui::AccountResourceKind::Capture);
+                if (requires_account_resource() && !state->resource) {
+                    stop();
+                    return;
+                }
+                if (state->resource) {
+                    state->resource->panel = page;
+                }
             }
             const auto micId = media_device_id("media/capture_device"), camId = media_device_id("media/camera_device");
             if (state->devicesChanged || state->microphoneId != micId) {
@@ -33204,7 +34314,7 @@ protected:
 
     void show_peer_wallpaper_picker() {
         if(!client_ || !store_.selected_conversation() || scheduled_history_active()) return;
-        if(auto* existing=first_top_level("peerWallpaperModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("peerWallpaperModal")) { existing->raise(); return; }
         const auto owner=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),peer=store_.selected_conversation_id();
         auto* dialog=new QDialog(this); dialog->setObjectName("peerWallpaperModal"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->setFixedWidth(364);
         const auto wallpaperKey=peer_wallpaper_key(peer);
@@ -33375,7 +34485,7 @@ protected:
     }
 
     void show_about_dialog() {
-        if(auto* existing=qobject_cast<QDialog*>(first_top_level("aboutModal"))) { present_dialog(existing); return; }
+        if(auto* existing=qobject_cast<QDialog*>(first_account_widget("aboutModal"))) { present_dialog(existing); return; }
         auto* dialog=new NativeAboutDialog(this,client_ && desktop_ui::is_preview_backend(*client_)); present_dialog(dialog);
         if(auto* close=dialog->findChild<QPushButton*>("aboutClose")) close->setFocus();
     }
@@ -34653,6 +35763,10 @@ protected:
             page, provider, actor, std::move(items), item.id,
             avatar_pixmap_for(item.owner_user_id, avatar_name, 28).toImage(), valid, std::move(source));
         const QPointer<desktop_ui::NativeStoriesPhotoViewer> viewer(playback->viewer());
+        if (!bind_account_viewer(page)) {
+            page->deleteLater();
+            return;
+        }
         viewer->set_owner_name(owner_name);
         viewer->setObjectName("projectStoryViewer");
         viewer->set_embedded_layout(true);
@@ -46987,6 +48101,99 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
     }
 
+    desktop_ui::AccountWindowSmokeActions account_window_smoke_actions(QWidget* widget) {
+        const auto window = QPointer<DesktopWindow>(dynamic_cast<DesktopWindow*>(widget));
+        const auto domain = QPointer<DesktopWindow>(account_domain());
+        const auto get = [window, domain] {
+            if (!window || !domain || window->account_domain() != domain.data()) {
+                throw std::runtime_error("Owned account-window scene lost its actual presentation");
+            }
+            return window.data();
+        };
+        desktop_ui::AccountWindowSmokeActions actions;
+        const auto observed_call = std::make_shared<std::shared_ptr<CallWindowSession>>();
+        actions.host = get();
+        actions.client = [get] { return get()->client_; };
+        actions.user = [get] { return get()->store_.current_user_id(); };
+        actions.locked = [get] { return get()->local_desktop_locked_; };
+        actions.content_visible = [get] { return get()->centralWidget()->isVisible(); };
+        actions.has_local_key = [get] { return !get()->local_cache_key_.isEmpty(); };
+        actions.call_confirmed = [get, observed_call] {
+            const auto call = *observed_call ? *observed_call : get()->native_call_session_;
+            return call && !call->id.empty() && get()->client_
+                && call->actor_session_id == get()->client_->session_id();
+        };
+        actions.close_call = [get] {
+            if (get()->native_call_window_) {
+                get()->native_call_window_->close();
+            }
+        };
+        actions.registered = [get] {
+            auto* view = get();
+            return view->account_windows().find(view->active_saved_account_key_) == view;
+        };
+        actions.canonical_shared = [get] {
+            auto* view = get();
+            const auto runtime = view->account_runtimes().find(view->client_);
+            return runtime && view->store_.current_user_id() == runtime->session()->authentication().user_id
+                && view->presented_session_ == runtime->session()
+                && view->store_.account_scope() == runtime->session()->store().account_scope()
+                && &view->store_.conversation_view() == &runtime->session()->store().conversation_view();
+        };
+        actions.store = [get]() -> const chat::ChatStore& { return get()->store_; };
+        actions.open_drawer = [get]() -> QWidget* {
+            auto* view = get();
+            view->drawer_accounts_expanded_ = true;
+            view->show_account_drawer();
+            return view->account_drawer_.data();
+        };
+        actions.open_archive_peer = [get](QString peer) -> QWidget* {
+            auto* view = get();
+            view->open_archive(true);
+            if (!view->archive_window_) {
+                throw std::runtime_error("Owned account primary did not open its real archive");
+            }
+            auto* archive = view->archive_window_.data();
+            archive->store_.set_selected_conversation(str(peer));
+            archive->conversation_->setText(peer);
+            archive->render_store();
+            archive->activate_smoke_window();
+            return archive;
+        };
+        actions.select_peer = [get](QString peer) {
+            auto* view = get();
+            view->store_.set_selected_conversation(str(peer));
+            view->conversation_->setText(peer);
+            view->render_store();
+        };
+        actions.set_text = [get](QString text) { get()->composer_->setText(text); };
+        actions.text = [get] { return get()->composer_->text(); };
+        actions.send = [get] {
+            auto* button = get()->send_;
+            if (!button->isEnabled() || !button->isVisible()) {
+                throw std::runtime_error("Owned primary send control is not available");
+            }
+            button->click();
+        };
+        actions.call = [get, observed_call] {
+            auto* view = get();
+            view->show_call_window();
+            // Keep the actual result state inspectable after a fast remote busy
+            // response closes its panel. Destruction still releases its lease.
+            *observed_call = view->native_call_session_;
+        };
+        actions.focus = [get] {
+            auto* view = get();
+            if (!view->account_owner_) {
+                view->activate_account_window(view);
+            }
+            view->showNormal();
+            view->raise();
+            view->activate_smoke_window();
+        };
+        return actions;
+    }
+
     void run_retained_account_workflow_smoke() {
         try {
             local_download_test_index_ = QDir(qstr(args_.smoke_save_dir)).filePath("runtime-download-index.json");
@@ -46995,6 +48202,31 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             desktop_ui::RetainedAccountsSmokeActions actions;
             actions.host = this;
             actions.evidence = qstr(args_.smoke_save_dir);
+            actions.primary_window = [this](const std::string& actor) -> QWidget* {
+                for (const auto& runtime : account_runtimes().all()) {
+                    if (runtime->session()->authentication().user_id == actor) {
+                        return account_window(qstr(runtime->session()->key()));
+                    }
+                }
+                return nullptr;
+            };
+            actions.primary_count = [this] { return account_windows().windows().size(); };
+            actions.window_actions = [this](QWidget* widget) { return account_window_smoke_actions(widget); };
+            actions.reserve_call_fixture = [this](QWidget* widget) {
+                auto* view = dynamic_cast<DesktopWindow*>(widget);
+                if (!view || view->account_domain() != account_domain()) {
+                    throw std::runtime_error("Pending-call fixture has no owned account primary");
+                }
+                auto lease = view->reserve_account_resource(desktop_ui::AccountResourceKind::Call);
+                if (!lease) {
+                    throw std::runtime_error("Pending-call fixture could not reserve its actual account binding");
+                }
+                auto holder = std::make_shared<std::shared_ptr<desktop_ui::AccountWindowResource>>(std::move(lease));
+                return std::function<void()>([holder] { holder->reset(); });
+            };
+            actions.call_idle = [this] {
+                return !account_windows().resource(desktop_ui::AccountResourceKind::Call);
+            };
             actions.primary_sign_in = [this] { connect_for_direct_workflow_smoke(); };
             actions.restore = [this] { start_saved_account_or_login(); };
             actions.open_drawer = [this]() -> QWidget* {
@@ -58780,6 +60012,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         voice_playback_source_.reset();
         voice_playback_in_subset_ = false;
         voice_playback_->stop();
+        voice_playback_resource_.reset();
         refresh_voice_playback();
     }
 
@@ -58833,6 +60066,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const auto attachment = found->attachment_id;
         stop_voice_playback();
+        voice_playback_resource_ = claim_account_playback(this);
+        if (requires_account_resource() && !voice_playback_resource_) {
+            return;
+        }
         voice_playback_id_ = id;
         voice_playback_source_ = std::move(captured);
         voice_playback_in_subset_ = from_subset;
@@ -59868,6 +61105,12 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void activate_authenticated_account(desktop_ui::AccountActivation activation) {
+        if (!activation.provider || !activation.authentication.ok
+                || activation.provider->user_id() != activation.authentication.user_id
+                || activation.provider->session_id() != activation.authentication.session_id) {
+            show_native_toast("The account connection changed before it could be opened.");
+            return;
+        }
         if (!account_runtime_admission_available(activation)) {
             discard_rejected_account_activation(activation);
             setProperty("accountAdmissionError", "account_capacity_busy");
@@ -59876,6 +61119,22 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             } else {
                 show_native_toast("Accounts are busy. Wait for a logout to finish, then try again.");
             }
+            return;
+        }
+        if (auto* existing = account_window(account_runtime_key(activation)); existing && existing != this) {
+            if (!activation.retained_session) {
+                existing->prepare_account_view_switch();
+                if (active_prepared_session_ && active_prepared_session_->provider() == activation.provider) {
+                    existing->active_prepared_session_ = std::move(active_prepared_session_);
+                }
+                existing->apply_account_connection_fields(activation);
+                existing->activate_authenticated_account(std::move(activation));
+                if (login_dialog_) {
+                    login_dialog_->setProperty("secondaryAccountActivated", true);
+                    login_dialog_->accept();
+                }
+            }
+            activate_account_window(existing);
             return;
         }
         setProperty("accountAdmissionError", QString());
@@ -59938,7 +61197,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const desktop_ui::SavedAccount draft_identity{activation.connection, activation.authentication.user_id,
                                                       {}, {}, activation.identifier, {}};
         const auto draft_key = desktop_ui::saved_account_key(draft_identity);
-        if (activation.retained_session || account_text_drafts_.contains(draft_key)) {
+        if (activation.retained_session || account_drafts().contains(draft_key)) {
             restore_account_text_drafts(draft_key);
         }
         current_device_id_ = activation.authentication.device_id;
@@ -60016,9 +61275,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto key = account_runtime_key(activation);
             const auto runtime = account_runtimes().adopt(key, activation, store_.fork_view(), active_prepared_session_);
             if (runtime && client_ == activation.provider && generation == session_generation_) {
+                presented_session_ = runtime->session();
+                runtime->view_owner = this;
                 runtime->view = {store_.selected_conversation_id(), active_cache_file_, active_cache_owner_key_,
                                  cache_writes_blocked_};
                 account_runtimes_->set_active(key);
+                if (!account_owner_ && !account_windows().bind(key, this)) {
+                    show_native_toast("This account is already open in another window.");
+                }
                 const auto& snapshot = project_notification_state_;
                 if (snapshot.provider.lock() == client_ && snapshot.generation == session_generation_
                     && snapshot.actor == store_.current_user_id()) {
@@ -60033,9 +61297,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 for (const auto& live : account_runtimes_->all()) {
                     retained_keys.insert(qstr(live->session()->key()));
                 }
-                for (auto text = account_text_drafts_.begin(); text != account_text_drafts_.end();) {
+                for (auto text = account_drafts().begin(); text != account_drafts().end();) {
                     if (!retained_keys.contains(text.key())) {
-                        text = account_text_drafts_.erase(text);
+                        text = account_drafts().erase(text);
                     } else {
                         ++text;
                     }
@@ -60370,8 +61634,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void track_forward_comment(const std::shared_ptr<ForwardCommentState>& state) {
-        if (account_owner_) {
-            account_owner_->track_forward_comment(state);
+        if (!is_account_domain()) {
+            account_domain()->track_forward_comment(state);
             return;
         }
         std::erase_if(forward_comment_states_, [](const auto& entry) {
@@ -60385,8 +61649,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void observe_forward_comment(const telegram_like::client::chat::PendingTextSend& intent,
                                  const std::string& scope, const backend::MessageResult& result) {
-        if (account_owner_) {
-            account_owner_->observe_forward_comment(intent, scope, result);
+        if (!is_account_domain()) {
+            account_domain()->observe_forward_comment(intent, scope, result);
             return;
         }
         const auto found = forward_comment_states_.find(intent.request_id);
@@ -60415,6 +61679,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
     struct ComposerDraftState { ComposerSnapshot current; std::optional<ComposerSnapshot> before_edit; };
     struct AccountTextDraftState { QHash<QString, ComposerDraftState> regular; };
+    QHash<QString, AccountTextDraftState>& account_drafts() const {
+        return account_domain()->account_text_drafts_;
+    }
 
     struct ComposeStash { ComposerSnapshot draft; bool sending=false; std::vector<PreparedDesktopFile> files; quint64 request=0; std::shared_ptr<const char> identity=std::make_shared<const char>(0); };
     quint64 compose_stash_request_=0;
@@ -60546,7 +61813,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto pending = intent ? intent->local_message_id : scheduled || service ? std::string()
             : store_.add_pending_message(peer, text, 0, reply, formatting);
         it->sending=true; refresh_compose_stash(); save_cache(); render_store();
-        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         std::thread([this,guard=QPointer<DesktopWindow>(this),retained_owner,owner,generation,user,peer,key,scheduledView,text,reply,rich,formatting,silent,scheduledAt,pending,service,scope,request,intent,completed] {
             const auto result=service ? owner->service_command(peer,str(qstr(text).trimmed()))
                 : intent ? owner->send_text_once(peer, intent->text, intent->request_id, intent->options, intent->formatting)
@@ -60554,11 +61821,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 : reply.empty() ? owner->send_message(peer,text,silent,scheduledAt)
                 : owner->reply_message(peer,reply,text,silent,scheduledAt);
             QMetaObject::invokeMethod(qApp,[this,guard,retained_owner,owner,generation,user,peer,key,scheduledView,pending,result,scope,request,completed,intent] {
-                if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()) {
+                if(!guard || shutting_down_ || owner!=client_ || generation!=session_generation_ || scope!=store_.account_scope() || user!=store_.current_user_id()
+                        || (presentation_closed_ && !retained_presentation_valid())) {
                     if (retained_owner && intent) {
                         retained_owner->settle_retained_text_send(owner, scope, *intent, result);
                     }
                     return;
+                }
+                if (presentation_closed_ && retained_owner && intent) {
+                    retained_owner->settle_retained_text_send(owner, scope, *intent, result);
                 }
                 auto& map=compose_stashes(scheduledView);
                 const auto active_stash = map.constFind(key);
@@ -60916,7 +62187,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void queue_server_draft() {
-        if (!draft_sync_supported_ || draft_sync_generation_ != session_generation_ ||
+        if (presentation_closed_ || !draft_sync_supported_ || draft_sync_generation_ != session_generation_ ||
             composer_restoring_ || scheduled_history_active() || !client_ ||
             composer_draft_peer_.empty() || composer_draft_peer_ != store_.selected_conversation_id()) return;
 
@@ -61125,7 +62396,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_native_boost_dialog() {
         const auto* peer=store_.selected_conversation(); if(!client_ || !peer || scheduled_history_active() || (peer->peer_kind!="channel" && peer->peer_kind!="supergroup")) return;
-        if(auto* existing=first_top_level("peerBoostModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("peerBoostModal")) { existing->raise(); return; }
         if(!desktop_ui::is_preview_backend(*client_)) { show_native_toast("Boost details aren't available for this account yet."); return; }
         desktop_ui::NativeBoostData data; data.name=peer_display_title(*peer); data.group=peer->peer_kind=="supergroup"; data.allowMulti=true;
         // Isolated sample counters/catalog, never remote entitlements or a submitted boost.
@@ -61138,7 +62409,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_native_checklist_dialog() {
         const auto* peer=store_.selected_conversation(); if(!peer || !client_ || selected_peer_read_only() || !header_premium_.value_or(false) || peer->peer_kind=="channel") return;
-        if(auto* existing=first_top_level("createChecklistModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("createChecklistModal")) { existing->raise(); return; }
         const bool scheduledMode=scheduled_history_active(),reminder=is_saved_messages_peer(*peer);
         const auto provider=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope(),id=peer->conversation_id;
         auto* dialog=new NativePollDialog(this,"createChecklistModal","New Checklist");
@@ -61232,7 +62503,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto* peer = captured ? captured_conversation(captured)
                                     : store_.selected_conversation();
         if (!peer || !client_ || scheduled_history_active()) return;
-        if (auto* existing = first_top_level("checklistTasksModal")) { existing->raise(); return; }
+        if (auto* existing = first_account_widget("checklistTasksModal")) { existing->raise(); return; }
         const auto conversation = peer->conversation_id;
         const auto target = str(message_id);
         const auto current_message = [this, conversation, target, captured]() -> const desktop_ui::DesktopMessage* {
@@ -61435,7 +62706,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void show_poll_results(const QString& message_id, std::shared_ptr<MessageSourceSnapshot> captured = {}) {
         const auto* peer = captured ? &captured->conversation : store_.selected_conversation();
         if (!peer || !client_ || scheduled_history_active()) return;
-        if (auto* old = first_top_level("pollResultsModal")) { old->raise(); return; }
+        if (auto* old = first_account_widget("pollResultsModal")) { old->raise(); return; }
         const auto conversation = peer->conversation_id;
         const auto target = str(message_id);
         const auto current_message = [this, conversation, target, captured]() -> const desktop_ui::DesktopMessage* {
@@ -61774,7 +63045,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_native_poll_dialog() {
         const auto* peer=store_.selected_conversation(); if(!peer || !client_ || selected_peer_read_only()) return;
-        if(auto* existing=first_top_level("createPollModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("createPollModal")) { existing->raise(); return; }
         auto* dialog=new NativePollDialog(this); const auto provider=client_; const auto generation=session_generation_; const auto user=store_.current_user_id(),scope=store_.account_scope(),id=peer->conversation_id;
         const auto valid=[guard=QPointer<DesktopWindow>(this),provider,generation,user,scope,id] { return guard && !guard->shutting_down_ && provider==guard->client_ && generation==guard->session_generation_ && user==guard->store_.current_user_id() && scope==guard->store_.account_scope() && id==guard->store_.selected_conversation_id(); }; dialog->contextValid=valid;
         struct Answer { QPointer<QWidget> row; QPointer<NativePollInput> field; QPointer<NativePollMediaButton> attach; QPointer<NativeCheckBox> correct; QPointer<QToolButton> emoji; };
@@ -62044,7 +63315,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(files && (files->preparing() || (files->contextValid && !files->contextValid()))) return;
         const auto name=files ? "sendFilesScheduleModal" : stash ? "scheduleStashModal" : mediaCommit ? "scheduleMediaModal" : "scheduleMessageModal";
         const auto provider=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(); const auto key=qstr(store_.selected_conversation_id()); const bool scheduled=scheduled_history_active();
-        if(auto* existing=first_top_level(name)) { existing->raise(); return; }
+        if(auto* existing=first_account_widget(name)) { existing->raise(); return; }
         request_header_account_features(); const bool reminder=is_saved_messages_peer(*peer),premium=header_premium_.value_or(false);
         qint64 initial=files&&files->scheduleDraft()>QDateTime::currentMSecsSinceEpoch()+10000?files->scheduleDraft():QDateTime::currentMSecsSinceEpoch()+600000;
         std::shared_ptr<const char> stashIdentity;
@@ -62282,8 +63553,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void settle_retained_text_send(const std::shared_ptr<backend::ChatBackend>& provider,
             const std::string& scope, const PendingTextSend& intent, const backend::MessageResult& result,
             const std::optional<ComposerSnapshot>& submitted = {}) {
-        if (account_owner_) {
-            account_owner_->settle_retained_text_send(provider, scope, intent, result, submitted);
+        if (!is_account_domain()) {
+            account_domain()->settle_retained_text_send(provider, scope, intent, result, submitted);
             return;
         }
         observe_forward_comment(intent, scope, result);
@@ -62291,9 +63562,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (shutting_down_ || !runtime || !runtime->session()->settle_text_send(scope, intent, result)) {
             return;
         }
+        if (args_.ui_account_runtime_smoke) {
+            setProperty("retainedWindowSendSettled", property("retainedWindowSendSettled").toUInt() + 1);
+        }
+        auto* presenter = runtime_presenter(runtime);
+        if (presenter) {
+            presenter->capture_active_account_runtime();
+        }
         if (result.ok && submitted && intent.options.scheduled_at_ms == 0) {
             const auto key = qstr(runtime->session()->key());
-            auto& drafts = account_text_drafts_[key].regular;
+            auto& drafts = account_drafts()[key].regular;
             auto draft = drafts.find(qstr(intent.conversation_id));
             const auto same = [&](const ComposerSnapshot& value) {
                 return composer_snapshot_state(value) == composer_snapshot_state(*submitted)
@@ -62307,15 +63585,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 cleared.conversation_id = intent.conversation_id;
                 account_runtimes_->queue_drafts(provider, {{qstr(intent.conversation_id), cleared}});
             }
-            if (logged_in_ && client_ == provider && store_.account_scope() == scope) {
-                finish_scheduled_composer(intent.conversation_id, *submitted, false);
+            if (presenter && presenter->store_.account_scope() == scope) {
+                presenter->finish_scheduled_composer(intent.conversation_id, *submitted, false);
             }
         }
-        if (logged_in_ && client_ == provider && store_.account_scope() == scope
-                && &store_.conversation_view() == &runtime->session()->store().conversation_view()) {
-            save_cache();
-            if (!local_desktop_locked_) {
-                render_store();
+        if (presenter && presenter->store_.account_scope() == scope
+                && &presenter->store_.conversation_view() == &runtime->session()->store().conversation_view()) {
+            presenter->save_cache();
+            if (!presenter->local_desktop_locked_) {
+                presenter->render_store();
             }
         } else {
             save_inactive_account_cache(runtime);
@@ -62342,14 +63620,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto actor = store_.current_user_id();
         const auto scope = store_.account_scope();
         const auto window = QPointer<DesktopWindow>(this);
-        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         std::thread([window, retained_owner, provider, generation, actor, scope, intent = *intent] {
             const auto result = provider->send_text_once(intent.conversation_id, intent.text, intent.request_id,
                                                          intent.options, intent.formatting);
             QMetaObject::invokeMethod(
                 qApp,
                 [window, retained_owner, provider, generation, actor, scope, intent, result] {
-                    if (!window || window->shutting_down_ || window->client_ != provider ||
+                    if (!window || window->shutting_down_ || window->presentation_closed_ || window->client_ != provider ||
                         window->session_generation_ != generation || window->store_.current_user_id() != actor ||
                         window->store_.account_scope() != scope) {
                         if (retained_owner) {
@@ -62465,7 +63743,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto generation = session_generation_;
         const auto user = store_.current_user_id();
         const auto scope = store_.account_scope();
-        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, retained_owner, client, generation,
                      user, scope, intent,
                      conversation, text, local_message_id, silent, scheduled_at_ms, submitted, inScheduledView,
@@ -62486,8 +63764,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                                                       1);
                         window_guard->setProperty("secondarySignInOldSendSucceeded", sent.ok);
                     }
-                    if (!window_guard || client_ != client || generation != session_generation_ ||
-                        user != store_.current_user_id() || scope != store_.account_scope()) {
+                    const bool same_presentation = window_guard && !shutting_down_ && client_ == client
+                        && generation == session_generation_ && user == store_.current_user_id()
+                        && scope == store_.account_scope();
+                    if (same_presentation) {
+                        // A closed presenter may be reused without another activation.
+                        // Its exact completed operation must release the local UI gate.
+                        send_->setEnabled(true);
+                    }
+                    if (!same_presentation || presentation_closed_) {
                         if (retained_owner && intent) {
                             retained_owner->settle_retained_text_send(client, scope, *intent, sent, submitted);
                         }
@@ -62496,7 +63781,6 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     if (shutting_down_) {
                         return;
                     }
-                    send_->setEnabled(true);
                     if (!sent.ok) {
                         if (!local_message_id.empty()) {
                             store_.fail_pending_message(conversation, local_message_id,
@@ -62572,7 +63856,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto client = client_;
         const auto generation = session_generation_;
         const auto actor = store_.current_user_id(), scope = store_.account_scope();
-        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         std::thread([this, guard = QPointer<DesktopWindow>(this), retained_owner, client, generation, actor, scope, intent,
                      conversation, replyTo, text, pending, silent, scheduledAt, completed,
                      formatting = std::move(formatting), submitted] {
@@ -62586,11 +63870,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 [this, guard, retained_owner, client, generation, actor, scope, conversation,
                  pending, sent, completed, intent, submitted] {
                     if (!guard || shutting_down_ || client_ != client || generation != session_generation_ ||
-                        actor != store_.current_user_id() || scope != store_.account_scope()) {
+                        actor != store_.current_user_id() || scope != store_.account_scope()
+                        || (presentation_closed_ && !retained_presentation_valid())) {
                         if (retained_owner && intent) {
                             retained_owner->settle_retained_text_send(client, scope, *intent, sent, submitted);
                         }
                         return;
+                    }
+                    if (presentation_closed_ && retained_owner && intent) {
+                        retained_owner->settle_retained_text_send(client, scope, *intent, sent, submitted);
                     }
                     if (!pending.empty()) {
                         if (sent.ok) {
@@ -62749,7 +64037,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void show_forward_options() {
         if(!client_ || composer_reply_mode_!="Forward" || scheduled_history_active() || forward_inflight_) return;
-        if(auto* existing=first_top_level("forwardOptionsModal")) { existing->raise(); return; }
+        if(auto* existing=first_account_widget("forwardOptionsModal")) { existing->raise(); return; }
         const auto submitted=composer_snapshot(); const auto owner=client_; const auto generation=session_generation_;
         const auto user=store_.current_user_id(),destination=store_.selected_conversation_id();
         const auto valid=[this,owner,generation,user,destination,submitted] {
@@ -62918,7 +64206,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const bool known_comment = comment_intent && comment_state->acknowledged;
         const bool submit_comment = has_comment && !known_comment;
-        const auto retained_owner = QPointer<DesktopWindow>(account_owner_ ? account_owner_.data() : this);
+        const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         forward_generation_ = generation;
         forward_inflight_ = true;
         send_->setEnabled(false);
@@ -62950,11 +64238,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     draft_peer, submitted, targets, has_comment, submit_comment, comment_confirmed, comment,
                     comment_intent, comment_state, raw, stashedCompletion, scope, results = std::move(results)] {
                 if (!guard || shutting_down_ || client_ != owner || session_generation_ != generation
-                        || store_.account_scope() != scope || store_.current_user_id() != user) {
+                        || store_.account_scope() != scope || store_.current_user_id() != user
+                        || (presentation_closed_ && !retained_presentation_valid())) {
                     if (retained_owner && submit_comment && comment_intent) {
                         retained_owner->settle_retained_text_send(owner, scope, *comment_intent, comment);
                     }
                     return;
+                }
+                if (presentation_closed_ && retained_owner && submit_comment && comment_intent) {
+                    retained_owner->settle_retained_text_send(owner, scope, *comment_intent, comment);
                 }
                 forward_inflight_ = false;
                 send_->setEnabled(true);
@@ -64416,7 +65708,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         PreparedDesktopFile file; file.name=originalMime=="image/jpeg"?"image.jpg":"image.png"; file.mime=file.source_mime=originalMime=="image/jpeg"?"image/jpeg":"image/png"; file.content=client_files::PreparedFileContent::fromBytes(std::move(bytes));
         file.as_document=!photos.value_or(!QSettings().value("desktop/send_files/as_documents",false).toBool());
         if(!prepare_desktop_file_media(file)) { show_native_toast("The image could not be prepared for sending."); return true; }
-        if(auto* page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"))) {
+        if(auto* page=dynamic_cast<NativeSendFilesDialog*>(first_account_widget("sendFilesModal"))) {
             if(!page->preparing() && (!page->contextValid || page->contextValid())) page->appendFiles({std::move(file)});
             return true;
         }
@@ -64527,7 +65819,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     void prepare_folder_for_sending(const QString& path,std::optional<ComposerSnapshot> mimeRestore=std::nullopt) { prepare_drop_archive_for_sending(path,{},std::move(mimeRestore)); }
     void prepare_drop_archive_for_sending(const QString& path,const QStringList& paths,std::optional<ComposerSnapshot> mimeRestore=std::nullopt) {
         if(!client_ || !store_.selected_conversation() || scheduled_history_active() || selected_peer_read_only()) return;
-        QPointer<NativeSendFilesDialog> page=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"));
+        QPointer<NativeSendFilesDialog> page=dynamic_cast<NativeSendFilesDialog*>(first_account_widget("sendFilesModal"));
         if(page && (page->preparing() || (page->contextValid && !page->contextValid()))) return;
         if(path.isEmpty() && (paths.isEmpty() || !validate_prepared_paths(paths,desktop_attachment_limit()))) return;
         PreparedDesktopFile packed; QString root;
@@ -64606,7 +65898,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             else prepare_folder_for_sending(paths.front(),std::move(mimeRestore));
             return;
         }
-        if(auto* existing=dynamic_cast<NativeSendFilesDialog*>(first_top_level("sendFilesModal"))) { append_prepared_paths(existing,paths,as_photos); return; }
+        if(auto* existing=dynamic_cast<NativeSendFilesDialog*>(first_account_widget("sendFilesModal"))) { append_prepared_paths(existing,paths,as_photos); return; }
         const auto limit=desktop_attachment_limit(); if(!validate_prepared_paths(paths,limit)) return;
         auto files=prepare_initial_desktop_files(paths,as_photos,limit); if(!files || files->empty() || !valid()) return;
         const auto page=show_prepared_files(std::move(*files),std::move(mimeRestore)); queue_prepared_files(page,paths.mid(10),as_photos);
@@ -65044,6 +66336,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto owner=client_; const auto generation=session_generation_; const auto actor=store_.current_user_id(),scope=store_.account_scope();const auto origin=std::make_shared<std::string>(store_.selected_conversation_id());
         QHash<QString,QString> videoFiles;for(const auto& item:items)if(item.video||item.gif)videoFiles.insert(item.attachment,item.filename);
         auto* viewer=new NativePhotoViewer(std::move(items),selected,this); photo_viewer_=viewer;
+        if (!bind_account_viewer(viewer)) {
+            viewer->deleteLater();
+            return false;
+        }
         viewer->setProperty("sourcePeer",qstr(source));
         QPointer<NativePhotoViewer> page=viewer;
         const auto messageCurrent=[this,page,source,captured,captured_current]{
@@ -65269,22 +66565,37 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return download_registry_;
     }
     telegram_like::client::downloads::DownloadTasks& download_tasks() { return download_registry()->tasks(); }
+    bool owns_download_request(QObject* request) const {
+        for (auto* parent = request ? request->parent() : nullptr; parent; parent = parent->parent()) {
+            if (auto* window = dynamic_cast<DesktopWindow*>(parent)) {
+                return window == this;
+            }
+        }
+        return false;
+    }
+
+    void cancel_owned_download_requests() {
+        for (auto* request : findChildren<QObject*>("attachmentDownloadRequest")) {
+            if (owns_download_request(request)) {
+                download_registry_->tasks().cancel(request->property("downloadTaskId").toString(),
+                                                   request->property("downloadTaskOwner").toString());
+                request->setProperty("ordinaryDownloadKey", QVariant());
+            }
+        }
+    }
+
     void cancel_window_downloads() {
         if (!download_registry_) {
             return;
         }
         download_registry_->observe(this, {});
-        for (auto* request : findChildren<QObject*>("attachmentDownloadRequest")) {
-            download_registry_->tasks().cancel(request->property("downloadTaskId").toString(),
-                                               request->property("downloadTaskOwner").toString());
-            request->setProperty("ordinaryDownloadKey", QVariant());
-        }
+        download_registry_observing_ = false;
+        cancel_owned_download_requests();
         download_registry_->notify();
     }
     void cancel_current_download_owner() {
         if (download_registry_) {
-            download_registry_->tasks().cancel_owner(
-                download_task_owner(client_, session_generation_, store_.current_user_id(), store_.account_scope()));
+            cancel_owned_download_requests();
             download_registry_->notify();
         }
     }
@@ -66325,7 +67636,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void advanced_delete_action() {
         if (!logged_in_ || !uses_project_backend() || account_deleting_backend_.lock() == client_
-            || first_top_level("accountDeleteConfirmation")) return;
+            || first_account_widget("accountDeleteConfirmation")) return;
         if (advanced_password_->text().isEmpty()) {
             append_advanced_log("[error] password required for account delete");
             return;
@@ -66950,15 +68261,15 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         if (!active_cache_owner_key_.isEmpty() &&
             (QFileInfo(qstr(active_cache_file_)).isSymLink() ||
-             (desktop_ui::local_passcode_supported() && local_cache_key_.size() != 32))) {
+             (desktop_ui::local_passcode_supported() && account_cache_key().size() != 32))) {
             return false;
         }
         QScopedValueRollback write_guard(cache_writes_blocked_, false);
         bool cleared = false;
-        if (!local_cache_key_.isEmpty()) {
+        if (!account_cache_key().isEmpty()) {
             telegram_like::client::chat::ChatStore empty;
             empty.set_account_scope(store_.account_scope());
-            cleared = save_protected_chat_cache(empty, local_cache_key_);
+            cleared = save_protected_chat_cache(empty, account_cache_key());
         } else {
             cleared = telegram_like::client::storage::clear_chat_cache(
                 qstr(store_.account_scope()), qstr(active_cache_file_));
@@ -67107,7 +68418,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (request.enabled && (!request.explicit_base || !request.explicit_base->isEmpty())) {
             (void)ensure_local_cache_key();
         }
-        request.key = local_cache_key_;
+        request.key = account_cache_key();
         auto result = desktop_ui::read_account_cache(request);
         set_cache_model_scope(str(result.scope));
         // Initial activation has no unsaved authenticated work. A missing or
@@ -67158,7 +68469,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     return false;
                 }
                 if (!bytes.trimmed().startsWith('{')) {
-                    auto plaintext = desktop_ui::open_local_cache(bytes, local_cache_key_);
+                    auto plaintext = desktop_ui::open_local_cache(bytes, account_cache_key());
                     if (!plaintext) {
                         if (error) {
                             *error = "legacy_cache_protection_failed";
@@ -67212,7 +68523,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         store_.set_selected_conversation(str(conversation_->text()));
-        if (!local_cache_key_.isEmpty()) {
+        if (!account_cache_key().isEmpty()) {
             save_cache();
         }
     }
@@ -67227,8 +68538,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             (!args_.cache_storage_smoke && active_cache_owner_key_.isEmpty())) {
             return false;
         }
-        if (!local_cache_key_.isEmpty()) {
-            const bool saved = save_protected_chat_cache(local_cache_key_);
+        if (!account_cache_key().isEmpty()) {
+            const bool saved = save_protected_chat_cache(account_cache_key());
             if (!saved) {
                 append_line("[cache] could not save the protected chat cache");
             }
@@ -67322,7 +68633,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QSet<QString> pending_account_forgets_;
     bool saved_accounts_loaded_ = false;
     std::unique_ptr<desktop_ui::PreparedAccountSession> active_prepared_session_;
-    std::unique_ptr<desktop_ui::AccountRuntimes> account_runtimes_;
+    std::shared_ptr<desktop_ui::AccountRuntimes> account_runtimes_;
     std::unique_ptr<desktop_ui::SavedAccountRecovery> saved_account_recovery_;
     QString saved_account_selection_;
     QVector<QPointer<QWidget>> desktop_notices_;
@@ -67372,6 +68683,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     QString archive_search_error_shown_;
     QString archive_rendered_query_;
     QPointer<DesktopWindow> account_owner_;
+    std::shared_ptr<telegram_like::client::accounts::AccountSession> presented_session_;
+    QPointer<DesktopWindow> domain_owner_;
+    std::shared_ptr<desktop_ui::AccountWindowResource> conference_resource_;
+    std::shared_ptr<desktop_ui::AccountWindowResource> voice_capture_resource_;
+    std::shared_ptr<desktop_ui::AccountWindowResource> voice_playback_resource_;
+    std::function<void()> suspend_media_probe_;
+    bool presentation_closed_ = false;
+    std::unique_ptr<desktop_ui::AccountWindowRegistry> account_windows_;
+    std::vector<QPointer<DesktopWindow>> primary_windows_;
+    std::uint64_t account_window_request_ = 0;
+    QPointer<DesktopWindow> saved_account_request_owner_;
     QPointer<DesktopWindow> archive_window_;
     bool archive_window_open_ = false;
     bool account_views_refresh_pending_ = false;

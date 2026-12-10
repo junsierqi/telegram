@@ -108,6 +108,8 @@ def main() -> int:
                         "read-all", "account-menu",
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
                         "account-logout-lock", "account-logout-locked-restart", "account-logout-reconnect",
+                        "account-windows", "account-logout-windows", "inactive-revoke-windows",
+                        "inactive-delete-windows", "reset-windows",
                         "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
@@ -118,6 +120,11 @@ def main() -> int:
     parser.add_argument("--initial-rules-failure", action="store_true",
                         help="Refuse the first owned Alice rules load, then use the actual retry path.")
     args = parser.parse_args()
+    window_case = args.case in (
+        "account-windows", "account-logout-windows", "inactive-revoke-windows",
+        "inactive-delete-windows", "reset-windows",
+    )
+    effective_case = args.case.removesuffix("-windows") if window_case else args.case
     if args.initial_rules_failure and args.case != "badge-policy":
         parser.error("--initial-rules-failure requires --case badge-policy")
     root = args.evidence_dir.resolve()
@@ -224,6 +231,9 @@ def main() -> int:
     capacity_operations: list[dict] = []
     restart_rejections: list[dict] = []
     phase_outcomes: list[dict] = []
+    window_calls: list[dict] = []
+    window_call_id = ""
+    window_secret_audits: list[dict] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
     stopped = threading.Event()
@@ -404,6 +414,7 @@ def main() -> int:
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
         nonlocal folder_conflicted_once
+        nonlocal window_call_id
         capacity_end = (args.case.startswith("admission-")
                         and message.get("type") == "session_end_request"
                         and message.get("session_id") in capacity_credentials)
@@ -445,6 +456,26 @@ def main() -> int:
             )
         else:
             response = dispatch(message, **options)
+        if args.case == "account-windows" and phase == "prepare" and message.get("type") in (
+            "call_invite_request", "call_decline_request",
+        ):
+            operation = message["type"]
+            payload = response.get("payload", {})
+            actor = message.get("actor_user_id", "")
+            assert response["type"] == "call_state", response.get("type")
+            assert payload["caller_user_id"] == "u_alice" and payload["callee_user_id"] == "u_bob"
+            assert message.get("session_id") == desktop_credentials[actor]
+            with event_lock:
+                assert not window_call_id or window_call_id == payload["call_id"]
+                window_call_id = payload["call_id"]
+                window_calls.append({
+                    "operation": operation, "actor": actor, "owned_credential": True,
+                    "state": payload["state"], "detail": payload.get("detail", ""),
+                })
+            if operation == "call_decline_request":
+                assert actor == "u_bob" and message["payload"]["reason"] == "busy"
+                assert payload["state"] == "declined" and payload.get("detail") == "busy_by_callee"
+                (root / "runtime-windows-busy-declined").write_text("ready", encoding="utf-8")
         if (target_logout and args.case == "account-logout-uncertain"
                 and response.get("type") == "session_end_response"
                 and not (root / "runtime-inactive-logout-uncertain-replied").exists()):
@@ -627,6 +658,18 @@ def main() -> int:
                     break
                 if time.monotonic() > deadline:
                     raise TimeoutError("Native replacement did not release the persisted old send")
+        if (args.case == "account-windows" and phase == "prepare" and message.get("type") == "message_send"
+                and message.get("payload", {}).get("text") == "Runtime window delayed Alice message"):
+            assert message.get("actor_user_id") == "u_alice"
+            assert message.get("session_id") == desktop_credentials["u_alice"]
+            (root / "runtime-window-send-entered").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-window-send-release").exists():
+                if stopped.wait(0.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Closing the native primary did not release its real committed send")
+            assert (root / "runtime-window-send-release").exists()
         if (args.case == "startup-adopt-disconnect" and phase == "restart"
                 and message.get("type") == "draft_list_request" and message.get("actor_user_id") == "u_alice"
                 and not (root / "runtime-adoption-drafts-held").exists()):
@@ -861,7 +904,7 @@ def main() -> int:
                 finally:
                     release_read_reply.set()
                 return
-            if args.case not in ("inactive-revoke", "inactive-delete", "locked-revoke"):
+            if effective_case not in ("inactive-revoke", "inactive-delete", "locked-revoke"):
                 return
             try:
                 deadline = time.monotonic() + 90
@@ -872,7 +915,7 @@ def main() -> int:
                         raise TimeoutError("Native remote-control readiness marker missing")
                 with Peer(server.server_address) as controller:
                     controller.login("alice")
-                    if args.case == "inactive-delete":
+                    if effective_case == "inactive-delete":
                         response = controller.request(MessageType.ACCOUNT_DELETE_REQUEST,
                                                       {"password": "alice_pw"})
                         assert response["type"] == "account_delete_response"
@@ -887,7 +930,7 @@ def main() -> int:
         remote = threading.Thread(target=remote_control, daemon=True)
         remote.start()
         try:
-            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect")
+            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect", "account-windows")
                           or args.case.startswith("account-logout")
                           or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
@@ -963,7 +1006,7 @@ def main() -> int:
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
                 if phase == "prepare":
-                    expected_logins = 4 if args.case.startswith("admission-") else 3 if (args.case in (
+                    expected_logins = 4 if args.case.startswith("admission-") else 3 if (effective_case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
                     ) or args.case.startswith("preferences") or args.case in ("unread-mark", "unread-mark-race",
                         "folder-race", "folder-old-ack", "folder-conflict", "badge-policy", "mentions")) else 2
@@ -975,6 +1018,8 @@ def main() -> int:
                     if args.case == "account-logout-locked-restart":
                         secrets += ("Owned-runtime-154",)
                         assert all(secret not in result.stdout + result.stderr for secret in secrets)
+                    if window_case:
+                        secrets += ("Owned-runtime-154",)
                     if rejected_duplicate_credential:
                         secrets += (rejected_duplicate_credential,)
                     if (root / "accounts.dat").exists():
@@ -996,6 +1041,19 @@ def main() -> int:
                         secrets = ("alice_pw", "bob_pw", "Owned-runtime-154",
                                    *desktop_credentials.values(), *fixture_credentials)
                         assert all(secret not in result.stdout + result.stderr for secret in secrets)
+                if window_case:
+                    secrets = ("alice_pw", "bob_pw", "Owned-runtime-154",
+                               *desktop_credentials.values(), *fixture_credentials)
+                    assert all(secret not in result.stdout + result.stderr for secret in secrets)
+                    caches = list(root.glob("account.cache*.json"))
+                    assert caches or args.case == "reset-windows", "Actual client cache evidence is missing"
+                    for cache in caches:
+                        assert all(secret.encode() not in cache.read_bytes() for secret in secrets)
+                    for protected in (root / "accounts.dat", preferences / "app_desktop_workflow_test.ini"):
+                        if protected.exists():
+                            assert all(secret.encode() not in protected.read_bytes() for secret in secrets)
+                    window_secret_audits.append({"phase": phase, "cache_files": len(caches),
+                                                 "output_checked": True, "secret_values_logged": False})
         finally:
             stopped.set()
             release_read_reply.set()
@@ -1015,6 +1073,13 @@ def main() -> int:
                 (root / "restart-rejections.json").write_text(
                     json.dumps(restart_rejections, indent=2) + "\n", encoding="utf-8",
                 )
+            if window_case:
+                (root / "window-call-operations.json").write_text(
+                    json.dumps(window_calls, indent=2) + "\n", encoding="utf-8",
+                )
+                (root / "window-secret-audits.json").write_text(
+                    json.dumps(window_secret_audits, indent=2) + "\n", encoding="utf-8",
+                )
             (root / "mention-read-operations.json").write_text(
                 json.dumps(mention_read_requests, indent=2) + "\n", encoding="utf-8"
             )
@@ -1027,7 +1092,7 @@ def main() -> int:
     bob_credential = desktop_credentials["u_bob"]
     if args.case == "logout":
         assert alice_credential in durable.state.sessions and bob_credential not in durable.state.sessions
-    elif (args.case in ("inactive-revoke", "inactive-delete", "locked-revoke")
+    elif (effective_case in ("inactive-revoke", "inactive-delete", "locked-revoke")
           or args.case.startswith("account-logout")):
         assert alice_credential not in durable.state.sessions and bob_credential in durable.state.sessions
     else:
@@ -1048,6 +1113,28 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if window_case:
+        expected_windows = 2 if args.case == "account-windows" else 0 if args.case == "reset-windows" else 1
+        for outcome in phase_outcomes:
+            report = json.loads((root / f"account-windows-{outcome['phase']}.json").read_text(encoding="utf-8"))
+            assert report["registered_primary_windows"] == expected_windows, report
+            assert report["automatic_window_restoration_verified"] is False
+            assert report["retained_alice"] == (args.case == "account-windows")
+            assert report["retained_bob"] == (args.case != "reset-windows")
+        if args.case == "account-windows":
+            for peer_id, text in (
+                ("runtime_private_alice", "Runtime window delayed Alice message"),
+                ("conv_alice_bob", "Runtime windows background Alice message"),
+            ):
+                sent = [row for row in durable.state.conversations[peer_id].messages if row.get("text") == text]
+                assert len(sent) == 1 and sent[0]["sender_user_id"] == "u_alice"
+            assert durable.drafts_service.get("u_alice", "runtime_private_alice").text == "Alice newest handoff draft"
+            assert durable.drafts_service.get("u_bob", "conv_alice_bob").text == "Bob newer window draft"
+            assert sorted((row["operation"], row["actor"]) for row in window_calls) == [
+                ("call_decline_request", "u_bob"), ("call_invite_request", "u_alice"),
+            ]
+        if not args.case.startswith("account-logout"):
+            assert counts["prepare"]["session_end_request"] == 0
     if args.case.startswith("account-logout"):
         assert other_alice_credential in durable.state.sessions
         inspected = durable.dispatch({
@@ -1402,6 +1489,23 @@ def main() -> int:
     if args.case.startswith("admission-"):
         captures = ("runtime-alice-draft", "runtime-capacity-refused",
                     "runtime-capacity-archive-preserved", "runtime-capacity-retry")
+    if window_case:
+        initial_windows = ("runtime-windows-alice", "runtime-windows-alice-archive", "runtime-windows-bob")
+        if args.case == "account-windows":
+            captures = ("runtime-alice-draft", *initial_windows, "runtime-windows-reuse-menu",
+                        "runtime-windows-reopened-alice", "runtime-windows-locked-alice",
+                        "runtime-windows-surviving-alice",
+                        "runtime-windows-handoff-alice",
+                        "runtime-windows-locked-bob", "runtime-windows-locked-archive",
+                        "runtime-windows-final-alice", "runtime-windows-final-bob",
+                        "runtime-windows-restarted-alice", "runtime-windows-restarted-bob")
+        elif args.case == "account-logout-windows":
+            captures += (*initial_windows, "runtime-windows-terminal-bob")
+        elif args.case == "reset-windows":
+            captures = ("runtime-alice-draft", *initial_windows,
+                        "runtime-windows-reset-locked-alice", "runtime-windows-reset")
+        else:
+            captures = ("runtime-alice-draft", *initial_windows, "runtime-windows-terminal-bob")
     assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
     (root / "result.json").write_text(json.dumps({
         "validation_type": "real-product-path", "binary_sha256": binary_hash,
@@ -1414,7 +1518,15 @@ def main() -> int:
         "direct_primary_entry_fixture": args.case == "admission-primary",
         "real_candidate_cleanup_and_retry": args.case.startswith("admission-"),
         "phase_outcomes": phase_outcomes,
+        "account_window_scenario": window_case,
+        "automatic_window_restoration_verified": False,
+        "physical_capture_playback_or_rtp_verified": False,
+        "pending_call_reservation_fixture": args.case == "account-windows",
+        "real_cross_account_busy_decline_verified": args.case == "account-windows",
         "restart_boundary": (
+            "Both saved accounts resume on original credentials; a second primary is manually reopened. "
+            "Automatic multiwindow restoration remains unverified. Service stayed live; fresh SQLite object reload only."
+            if args.case == "account-windows" else
             "Owned client physically terminated after locked end with catalogue unchanged; normal unlocked "
             "restart rejects the captured expired Alice credential and persists onlyBob. Service remained live; "
             "fresh SQLite object reload is not a service PID restart."

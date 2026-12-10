@@ -1,7 +1,8 @@
 # Account context menu
 
-The fixed Telegram Desktop 7.4.4 account menu copies the account's own identity,
-offers Activate for an inactive account, and conditionally offers read-all.
+The fixed Telegram Desktop 7.4.4 account menu offers Open in New Window for an
+inactive account, copies the account's own identity, offers Activate for an
+inactive account, and conditionally offers read-all.
 The project service uses email as its primary identity, so its native action is
 Copy email address. A legacy login alias is not a substitute for an email.
 
@@ -12,8 +13,50 @@ write the clipboard. Lock, retirement, shutdown, foreign profiles and failed
 requests preserve the clipboard; another explicit action may retry. Copy does not
 activate the selected account. Each runtime has one email-copy request in flight.
 
-Activate reuses the existing account-row click and retained activation workflow,
-including drawer dismissal, profile refresh, per-account drafts and data isolation.
+TASK-249 adds the first independent account-primary lifecycle. The application
+domain retains connections and shared queues when an original primary closes;
+visible accounts and resource owners are protected from capacity eviction.
+Exact accepted-session checks fence retirement and late completion. The domain
+owns the protection key, catalogue and global lock across primaries and archives.
+Ordinary drafts follow the latest account presenter when a hidden primary reopens.
+Scheduled, Forward and Stash state takeover is not accepted by this change.
+
+The frozen Qt 6.11.3 v9 application and linked runtime/registry components passed;
+an exact isolated candidate separately compiled application and test objects,
+without an independently linked candidate application. Ten light/dark native
+scenarios passed real TCP/SQLite checks for window open/reuse, original provider
+and canonical identity, private drafts, close/reopen, delayed normal send, global
+lock, target logout/revocation/deletion and local reset. The pending-call slot is
+an explicit fixture; actual cross-account call busy/decline also uses the service.
+Cold recovery manually reopens the second primary. The service remains running;
+fresh SQLite object reload is not a service-process restart or power-loss test.
+
+All 37 affected original regression commands passed a fresh run, followed by the
+original overall 130/130 with required native audio and the unchanged 300-second
+application limit. Runtime10/10, registry3/3, Store26/26 and passcode checks passed.
+Eighteen current native frames were inspected; DPI/geometry varies, so this is
+not normalized reference pixel or full-page acceptance. The earlier missing row
+filter, closed-send gate, conference destroyed-panel ownership and video Cancel
+lease failures remain recorded with their repairs. Initial v9 old-logout validation
+failed during sign-in before logout; identical-binary standalone and full reruns
+passed without changing assertions or deadlines. Its root cause remains open.
+
+Independent source review identified a further unfinished boundary: conference
+close stops media but its membership-release worker does not yet retain the Call
+lease. Complete pending cleanup lifetime and active-call primary close remain
+unaccepted and require the immediate held-release follow-up. Held Reply/Forward/
+Stash completions, conference accept, physical capture/playback/RTP, Viewer/PiP,
+automatic window restoration, offline presentation and actual 17-account stress
+also remain open. Evidence: `artifacts/account-windows-final-review-v9.json` and
+`artifacts/account-windows-source-review-v9.md`. Full desktop/service stages one
+and two remain incomplete; mobile stage three and Wallet stage four follow them.
+
+Activate and an ordinary account-row click focus the account's registered primary
+when one exists; otherwise they rebind the requesting primary through retained
+activation, including drawer dismissal, profile refresh, drafts and data isolation.
+Ctrl-click, middle-click and Open in New Window open or focus one primary for that
+account, sharing its accepted provider, session and canonical data. An archive
+remains a separate presentation of its owning primary's account.
 The current account has no Activate action. Copy stays available with zero ordinary
 unread messages; read-all continues to use the shared executor documented in
 `mark-all-read.md` and consumes no mention or media-contents receipts.
