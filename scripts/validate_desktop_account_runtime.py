@@ -124,10 +124,18 @@ def main() -> int:
     parser.add_argument("--draft-presentation", action="store_true",
                         help="Exercise ordinary draft/Edit reconciliation and declared list failure UI fixture.")
     parser.add_argument("--quit-drafts-variant", default="ordinary", choices=(
-        "ordinary", "offline", "clear", "locked", "cache-failure", "list-failure",
+        "ordinary", "offline", "clear", "locked", "cache-failure", "list-failure", "reply-empty", "reply-blank",
     ))
+    parser.add_argument("--quit-reply-cancel", action="store_true")
+    parser.add_argument("--quit-reply-cloud-only", action="store_true",
+                        help="Archive only owned chat caches before cold restart to prove cloud Reply restoration.")
     parser.add_argument("--quit-entry", default="shortcut", choices=("shortcut", "tray", "qt", "last-window"))
     args = parser.parse_args()
+    reply_variant = args.quit_drafts_variant in ("reply-empty", "reply-blank")
+    if (args.quit_reply_cancel or args.quit_reply_cloud_only) and (args.case != "quit-drafts" or not reply_variant):
+        parser.error("Reply probes require --case quit-drafts and a reply-empty/reply-blank variant")
+    if args.quit_reply_cloud_only and args.quit_drafts_refused:
+        parser.error("Cloud-only restoration requires accepted cloud saves")
     old_send_cases = ("old-send", "old-send-newer-draft", "archive-old-send", "archive-old-send-same-text")
     old_send_text = ("Alice private retained draft" if args.case == "archive-old-send-same-text"
                      else "Runtime pending Alice private message")
@@ -528,11 +536,11 @@ def main() -> int:
             ) and (root / "runtime-quit-drafts-armed").exists()
             and not (root / "runtime-quit-drafts-restored").exists()
         )
-        if (args.quit_drafts_variant == "clear" and args.quit_drafts_refused
+        if (args.quit_drafts_variant in ("clear", "reply-empty", "reply-blank") and args.quit_drafts_refused
                 and message.get("type") in ("draft_save_request", "formatted_draft_save_request")
                 and message.get("actor_user_id") == "u_alice"
                 and message.get("payload", {}).get("conversation_id") == "runtime_private_alice"
-                and message.get("payload", {}).get("text") == ""
+                and not message.get("payload", {}).get("text", "").strip()
                 and (root / "runtime-quit-drafts-armed").exists()
                 and not (root / "runtime-quit-drafts-restored").exists()):
             refused_quit_draft = True
@@ -1133,6 +1141,8 @@ def main() -> int:
                                 "presentation_checks": args.draft_presentation,
                                 "quit_drafts_refused": args.quit_drafts_refused,
                                 "quit_drafts_variant": args.quit_drafts_variant,
+                                "quit_reply_cancel": args.quit_reply_cancel,
+                                "quit_reply_cloud_only": args.quit_reply_cloud_only,
                                 "quit_entry": args.quit_entry,
                                 "mention_voice_wav": mention_voice_wav if args.case == "mentions" else "",
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
@@ -1204,14 +1214,17 @@ def main() -> int:
                 if args.case == "quit-drafts" and phase == "prepare":
                     snapshot = ServerApplication(db_file=str(database))
                     rows = {}
+                    reply_targets = {}
                     for user, peer in (
                         ("u_alice", "runtime_private_alice"), ("u_bob", "conv_alice_bob"),
                     ):
                         draft = snapshot.drafts_service.get(user, peer)
                         rows[user] = draft.text if draft else None
+                        reply_targets[user] = draft.reply_to_message_id if draft else None
                     (root / "quit-drafts-before-cold.json").write_text(json.dumps({
                         "fresh_sqlite_reload": True, "normal_prepare_exit": True,
-                        "drafts": rows, "declared_final_save_refusal": args.quit_drafts_refused,
+                        "drafts": rows, "reply_targets": reply_targets,
+                        "declared_final_save_refusal": args.quit_drafts_refused,
                     }, indent=2) + "\n", encoding="utf-8")
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
@@ -1265,6 +1278,19 @@ def main() -> int:
                             assert all(secret.encode() not in protected.read_bytes() for secret in secrets)
                     window_secret_audits.append({"phase": phase, "cache_files": len(caches),
                                                  "output_checked": True, "secret_values_logged": False})
+                    if phase == "prepare" and args.quit_reply_cloud_only:
+                        archived = []
+                        assert len(caches) == 2, "Cloud-only probe requires both owned protected chat caches"
+                        for cache in caches:
+                            assert cache.resolve().parent == root and cache.is_file() and not cache.is_symlink()
+                            backup = cache.with_suffix(cache.suffix + ".before-cloud-only")
+                            assert not backup.exists()
+                            cache.rename(backup)
+                            archived.append({"cache": cache.name, "backup": backup.name,
+                                             "sha256": hashlib.sha256(backup.read_bytes()).hexdigest()})
+                        (root / "cloud-only-owned-cache-archive.json").write_text(
+                            json.dumps(archived, indent=2) + "\n", encoding="utf-8",
+                        )
         finally:
             stopped.set()
             release_read_reply.set()
@@ -1339,17 +1365,30 @@ def main() -> int:
         assert (root / "runtime-quit-drafts-armed").exists()
         assert set(durable.state.sessions) == set(desktop_credentials.values())
         expected = {
-            "u_alice": ("runtime_private_alice", "" if args.quit_drafts_variant == "clear"
+            "u_alice": ("runtime_private_alice", "" if args.quit_drafts_variant in ("clear", "reply-empty")
+                        else " \n " if args.quit_drafts_variant == "reply-blank"
                         else "Alice immediate application Quit draft"),
             "u_bob": ("conv_alice_bob", "Bob immediate application Quit draft"),
         }
         observed = {}
+        reply_seed = ""
+        if reply_variant:
+            seeds = [message for message in durable.state.conversations["runtime_private_alice"].messages
+                     if message.get("text") == "Runtime empty Reply seed"]
+            assert len(seeds) == 1
+            assert len(durable.state.conversations["runtime_private_alice"].messages) == 1
+            reply_seed = seeds[0]["message_id"]
         for user, (peer, text) in expected.items():
             draft = durable.drafts_service.get(user, peer)
+            target = reply_seed if reply_variant and user == "u_alice" and not args.quit_reply_cancel else ""
+            should_clear = user == "u_alice" and (args.quit_drafts_variant == "clear" or args.quit_reply_cancel)
             observed[user] = {
                 "conversation_id": peer, "expected_text": text,
                 "persisted_text": draft.text if draft else None,
-                "matches": not draft if not text else bool(draft and draft.text == text),
+                "expected_reply_target": target,
+                "persisted_reply_target": draft.reply_to_message_id if draft else None,
+                "matches": not draft if should_clear else bool(
+                    draft and draft.text == text and draft.reply_to_message_id == target),
             }
         proof = {
             "validation_type": "real-product-path",
@@ -1364,6 +1403,19 @@ def main() -> int:
             json.dumps(proof, indent=2) + "\n", encoding="utf-8",
         )
         assert (root / "runtime-quit-drafts-restored").exists()
+        if reply_variant:
+            before = json.loads((root / "quit-drafts-before-cold.json").read_text(encoding="utf-8"))
+            if not args.quit_drafts_refused:
+                assert before["drafts"]["u_alice"] == expected["u_alice"][1]
+                assert before["reply_targets"]["u_alice"] == reply_seed
+            if args.quit_reply_cancel:
+                assert (root / "runtime-empty-reply-cancelled").exists()
+            if args.quit_reply_cloud_only:
+                caches = json.loads((root / "cloud-only-owned-cache-archive.json").read_text())
+                assert len(caches) == 2 and all((root / row["backup"]).is_file() for row in caches)
+            proof["reply_seed"] = reply_seed
+            proof["actual_cancel_reply"] = args.quit_reply_cancel
+            proof["fresh_chat_cache_cloud_restore"] = args.quit_reply_cloud_only
         if args.quit_drafts_refused:
             assert (root / "runtime-quit-draft-save-refused").exists()
             before = json.loads((root / "quit-drafts-before-cold.json").read_text(encoding="utf-8"))

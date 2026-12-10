@@ -340,11 +340,25 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const auto scenario = config["case"].toString("switch");
     const auto quit_variant = config["quit_drafts_variant"].toString("ordinary");
     const auto quit_entry = config["quit_entry"].toString("shortcut");
+    const bool quit_reply = quit_variant == "reply-empty" || quit_variant == "reply-blank";
     if (scenario == "quit-drafts" && quit_entry == "tray") {
         actions.prepare_quit_tray_fixture();
     }
-    const QString quit_alice_text = quit_variant == "clear"
-        ? QString() : QStringLiteral("Alice immediate application Quit draft");
+    const QString quit_alice_text = quit_variant == "clear" || quit_variant == "reply-empty"
+        ? QString() : quit_variant == "reply-blank" ? QStringLiteral(" \n ")
+        : QStringLiteral("Alice immediate application Quit draft");
+    const auto reply_seed_target = [&](const chat::ChatStore& store) {
+        const auto* peer = conversation(store, "runtime_private_alice");
+        if (peer) {
+            for (const auto& message : peer->messages) {
+                if (message.text == "Runtime empty Reply seed"
+                        && message.delivery_state != "pending" && message.delivery_state != "failed") {
+                    return QString::fromStdString(message.message_id);
+                }
+            }
+        }
+        return QString();
+    };
     const auto resolve_quit = [&](QWidget* host) -> std::function<void()> {
         const auto timed = [&](std::function<void()> invoke) {
             const auto elapsed = std::make_shared<QElapsedTimer>();
@@ -562,20 +576,52 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             capture_window(alpha.host, "runtime-quit-restarted-alice");
             require(alpha.text() == quit_alice_text,
                     "Cold Quit recovery lost Alice's latest ordinary draft");
+            if (quit_reply) {
+                const auto target = reply_seed_target(alpha.store());
+                require(!target.isEmpty() && alpha.composer_mode() == "Reply" && alpha.reply_target() == target,
+                        "Cold empty Reply lost its actual message target or mode");
+            }
             for (const auto& [user, peer, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
                     {"u_alice", "runtime_private_alice", quit_alice_text.toStdString()},
                     {"u_bob", "conv_alice_bob", "Bob immediate application Quit draft"}}) {
+                if (config["quit_reply_cloud_only"].toBool()) {
+                    continue;
+                }
                 const auto cached = actions.cached(user);
                 const auto* local = cached ? cached->local_draft(peer) : nullptr;
                 require(local && local->draft.text == text
                             && (!config["quit_drafts_refused"].toBool() || local->dirty)
                             && (quit_variant != "list-failure" || !local->dirty),
                         "Cold restored ordinary input did not match its owned protected cache");
+                if (quit_reply && user == "u_alice") {
+                    require(local->draft.reply_to_message_id == reply_seed_target(alpha.store()).toStdString(),
+                            "Protected empty Reply snapshot lost the real target");
+                }
             }
             if (quit_entry == "last-window") {
                 alpha.host->close();
             }
             mark("runtime-quit-drafts-restored");
+            if (config["quit_reply_cancel"].toBool()) {
+                require(quit_reply, "Cancel probe requires an actual Reply draft");
+                alpha.focus();
+                auto* cancel = alpha.host->findChild<QToolButton*>("composerReplyCancel");
+                require(cancel && cancel->isVisible() && cancel->isEnabled(), "Actual Cancel Reply is unavailable");
+                cancel->click();
+                require(alpha.composer_mode().isEmpty() && alpha.reply_target().isEmpty()
+                            && alpha.text() == quit_alice_text,
+                        "Cancel Reply changed the input or retained its target");
+                require(wait_for([&] {
+                    const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                    return local && !local->dirty && local->draft.reply_to_message_id.empty() && alice->drafts_idle();
+                }), "Actual Cancel Reply did not settle its clear intent");
+                const auto cloud = alpha.client()->list_drafts();
+                require(cloud.ok && std::none_of(cloud.drafts.begin(), cloud.drafts.end(), [](const auto& draft) {
+                    return draft.conversation_id == "runtime_private_alice";
+                }), "Actual Cancel Reply kept a blank server draft");
+                capture_window(alpha.host, "runtime-empty-reply-cancelled");
+                mark("runtime-empty-reply-cancelled");
+            }
             const auto quit = resolve_quit(beta.host);
             actions.host->setProperty("retainedWorkflowOwnsQuit", true);
             quit();
@@ -930,6 +976,18 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         capture_window(beta.host, "runtime-windows-bob");
         beta.focus();
         if (scenario == "quit-drafts") {
+            if (quit_reply) {
+                alpha.focus();
+                alpha.set_text("Runtime empty Reply seed");
+                alpha.send();
+                require(wait_for([&] { return !reply_seed_target(alpha.store()).isEmpty(); }),
+                        "Real empty Reply seed message did not settle");
+                alpha.set_text("Temporary input before empty Reply");
+                alpha.reply(reply_seed_target(alpha.store()));
+                require(alpha.composer_mode() == "Reply"
+                            && alpha.reply_target() == reply_seed_target(alpha.store()),
+                        "Actual message menu did not select the empty Reply target");
+            }
             if (config["presentation_checks"].toBool()) {
                 const QString peer = "runtime_private_alice";
                 alpha.focus();

@@ -347,3 +347,48 @@ Empty/blank Reply targets still require a Python API/list/durable-data repair;
 formatting alone must not preserve a blank ordinary draft. Archive durability,
 complex compose modes, remaining media/account/CI work and the historical first
 login timeout root cause remain open before mobile stage three and Wallet four.
+
+### TASK-253 empty and blank Reply drafts
+
+The existing Python draft service now clears blank text only when it has no Reply
+target. Empty or whitespace-only Reply text and its target survive save/list and
+durable reload, with existing formatting validation, account membership and atomic
+replacement unchanged. Formatting alone still cannot retain a blank ordinary
+draft. Existing typed transport, Qt-free local state and native restore already
+carry this representation; no Main implementation or adapter-header repair was
+needed. Message-send validation and reply-target resolution policy are unchanged.
+
+Before the repair, four real dispatch/fresh JSON/SQLite cases lost empty/blank
+targets. The extended service suite passes 9/9, including exact text/formatting,
+original-session reload, account/membership rejection, clear/save-as-clear rollback
+and ordinary text after Reply cancellation. Its new fault cases do not separately
+prove every Reply-to-Reply replacement combination. Existing formatted replacement
+checks remain in place. Python/Qt whitespace classification across all Unicode
+characters has not been fully accepted by these cases.
+
+Sixteen actual native cases passed: empty/blank text, accepted/refused saves,
+fresh-chat-cache cloud recovery and cancellation, each in light/dark. They use the
+real message-menu Reply on exactly one submitted seed message, actual shortcut
+Quit, original authorizations and cold native mode/target/exact-text assertions.
+Cloud-only cases archive only the two owned encrypted chat cache files after the
+prepare process exits, retaining hashed backups and the account catalogue.
+Refused cases restore protected local intent before allowing real retry. Actual
+Cancel preserves blank input, clears the target and settles server absence, checked
+again by fresh SQLite. Nonempty input after cancellation has API coverage here;
+it is not an additional native scenario. The service remains live across Quit.
+
+The original sixteen Quit cases, nine component/check commands, ten affected
+regression commands including the original protected Outbox four cases, and the
+final original overall 130/130 passed with normal exit, required native audio and
+unchanged 300s bound. Ten frames were inspected, eight from the final matrix and
+two supplemental runs. Outbox separately restarts owned client/service processes.
+Actual Qt 6.11.3 worktree validation and exact isolated candidate checks are
+separate: the changed native scene compiles as an OBJECT, portable Core independently
+links/runs with candidate Python TCP/SQLite SDK checks, and candidate draft 9/9
+passes. Unchanged Root/header hashes match the earlier isolated build; no separately
+linked candidate Qt app is claimed. Final documentation is the only post-QA delta.
+
+See `artifacts/empty-reply-final-review-v1.json`. Archive composer durability,
+complex compose/conflict rules, media/account/full-page/CI work and complete
+desktop/service stages one and two remain open before native mobile three and
+Wallet four.

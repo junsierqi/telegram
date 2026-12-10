@@ -2,7 +2,7 @@
 
 Scenarios:
   1. save round-trips through list (draft text + reply_to + updated_at_ms).
-  2. Empty text auto-clears the draft (cleared=true) — Telegram parity.
+  2. Blank text without a Reply target auto-clears the draft (cleared=true).
   3. clear() removes an existing draft (cleared=true), and is idempotent
      (cleared=false on the second call).
   4. Save against UNKNOWN_CONVERSATION returns the typed error and writes
@@ -221,6 +221,62 @@ def scenario_formatted_draft():
     print("[ok ] formatted private draft restored across devices and protected from a late send")
 
 
+def check_empty_reply_drafts(**storage: str) -> None:
+    app = ServerApplication(**storage)
+    alice = _login(app, "alice", "alice_pw", "empty_reply_desktop", 1)
+    bob = _login(app, "bob", "bob_pw", "empty_reply_other", 2)
+    peer = "conv_alice_bob"
+    original_messages = list(app.state.conversations[peer].messages)
+    formatting = {"spans": [{"offset": 0, "length": 3, "tags": "**"}], "blocks": []}
+    for text, layout in (("", None), (" \n ", None), ("   ", formatting)):
+        response = _save(app, alice, peer, text, 3, reply_to="msg_seed_1", formatting=layout)
+        assert response["type"] == "draft_save_response", response
+        assert not response["payload"]["cleared"]
+        saved = response["payload"]["draft"]
+        assert saved["text"] == text and saved["reply_to_message_id"] == "msg_seed_1"
+        if layout:
+            assert saved["formatting"] == layout
+        assert _list(app, bob, 4)["payload"]["drafts"] == []
+        with patch.object(app.state, "save_runtime_state", side_effect=OSError("owned write fault")):
+            assert _save(app, alice, peer, "", 5)["type"] == "error"
+            assert _clear(app, alice, peer, 6)["type"] == "error"
+        assert _list(app, alice, 7)["payload"]["drafts"] == [saved]
+        conversation = app.state.conversations[peer]
+        with patch.object(conversation, "participant_user_ids", ["u_bob"]):
+            denied = _save(app, alice, peer, "", 8, reply_to="msg_seed_1")
+            assert denied["type"] == "error"
+            assert denied["payload"]["code"] == "conversation_access_denied"
+            assert _list(app, alice, 9)["payload"]["drafts"] == []
+        invalid_session = dict(alice, session_id="owned-invalid-session")
+        assert _save(app, invalid_session, peer, "", 10, reply_to="msg_seed_1")["type"] == "error"
+        app = ServerApplication(**storage)
+        assert _list(app, alice, 11)["payload"]["drafts"] == [saved]
+        assert app.state.conversations[peer].messages == original_messages
+        # Cancelling Reply preserves input verbatim in the UI, but a remaining
+        # blank ordinary draft must still clear, even when it has formatting.
+        cancelled = _save(app, alice, peer, text, 12, formatting=layout)
+        assert cancelled["payload"]["cleared"] and cancelled["payload"]["draft"]["text"] == ""
+        app = ServerApplication(**storage)
+        assert _list(app, alice, 13)["payload"]["drafts"] == []
+        assert app.state.conversations[peer].messages == original_messages
+    _save(app, alice, peer, "", 14, reply_to="msg_seed_1")
+    ordinary = _save(app, alice, peer, "Keep ordinary input", 15)
+    assert not ordinary["payload"]["cleared"]
+    assert ordinary["payload"]["draft"]["reply_to_message_id"] == ""
+    app = ServerApplication(**storage)
+    assert _list(app, alice, 16)["payload"]["drafts"] == [ordinary["payload"]["draft"]]
+    assert _clear(app, alice, peer, 17)["payload"]["cleared"]
+    app = ServerApplication(**storage)
+    assert _list(app, alice, 18)["payload"]["drafts"] == []
+
+
+def scenario_empty_reply_durability() -> None:
+    with TemporaryDirectory() as directory:
+        check_empty_reply_drafts(state_file=str(Path(directory) / "empty-reply.json"))
+        check_empty_reply_drafts(db_file=str(Path(directory) / "empty-reply.sqlite3"))
+    print("[ok ] empty/blank Reply exact data, JSON/SQLite reload, scope, rollback and Cancel clear")
+
+
 def main() -> int:
     scenarios = [
         scenario_save_then_list,
@@ -231,6 +287,7 @@ def main() -> int:
         scenario_message_send_clears_draft,
         scenario_list_per_user_isolation,
         scenario_formatted_draft,
+        scenario_empty_reply_durability,
     ]
     for s in scenarios:
         s()

@@ -139,12 +139,42 @@ void codec_and_rollback() {
     require(decoded.load_from_stream(old) && decoded.local_drafts().empty(),
             "Compatible legacy snapshot retained an unrelated local draft");
 }
+void empty_reply_and_cancel() {
+    for (const auto& text : {std::string(), std::string(" \n ")}) {
+        auto store = fixture();
+        auto view = store.fork_view();
+        backend::ConversationDraft reply{"private", text, "reply-id", 0, {}};
+        const auto reply_revision = store.stage_local_draft(reply);
+        auto decoded = fixture();
+        std::istringstream input(encode(store));
+        require(decoded.load_from_stream(input), "Empty Reply snapshot did not load");
+        const auto* local = decoded.local_draft("private");
+        require(local && local->draft.text == text && local->draft.reply_to_message_id == "reply-id"
+                    && local->revision == reply_revision && local->dirty,
+                "Empty Reply text or target changed in the local codec");
+        reply.reply_to_message_id.clear();
+        const auto cancel_revision = view.stage_local_draft(reply);
+        require(cancel_revision > reply_revision && !store.acknowledge_local_draft("private", reply_revision)
+                    && store.local_draft("private")->dirty
+                    && store.local_draft("private")->draft.reply_to_message_id.empty(),
+                "Old Reply ACK consumed the newer cancellation intent");
+        store.merge_cloud_drafts({{"private", text, "reply-id", 0, {}}});
+        require(store.local_draft("private")->draft.reply_to_message_id.empty(),
+                "Old cloud Reply resurrected a cancelled target");
+        require(store.acknowledge_local_draft("private", cancel_revision), "Cancel revision did not settle");
+        store.merge_cloud_drafts({});
+        require(store.local_draft("private")->draft.text.empty()
+                    && store.local_draft("private")->draft.reply_to_message_id.empty(),
+                "Accepted cloud clear retained blank Reply contents");
+    }
+}
 } // namespace
 
 int main() {
     try {
         versions_and_sharing();
         codec_and_rollback();
+        empty_reply_and_cancel();
         std::cout << "local drafts: versions/shared ownership/tombstones/scope/strict codec passed\n";
         return 0;
     } catch (const std::exception& error) {

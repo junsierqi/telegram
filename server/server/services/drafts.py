@@ -6,7 +6,7 @@ desktop, finish on the phone. Telegram does this. Implementation is a
 simple keyed map; no message persistence in conversation history until
 the actual MESSAGE_SEND fires.
 
-Empty text on save auto-clears the draft (same UX as Telegram). Sending a
+Blank text without a Reply target auto-clears the draft. Sending a
 message in the conversation should also clear the draft — that's wired in
 ChatService.send_message via this service's clear() method.
 """
@@ -41,8 +41,8 @@ class DraftsService:
         reply_to_message_id: str = "",
         formatting: dict | None = None,
     ) -> tuple[DraftRecord, bool]:
-        """Returns (record, cleared). When `text` is empty after stripping,
-        we auto-clear the draft and return `cleared=True`. The returned
+        """Returns (record, cleared). Blank text without a Reply target
+        auto-clears the draft and returns `cleared=True`. The returned
         record reflects the post-state — for cleared drafts it carries the
         empty text but the conversation_id field stays so the client can
         diff against its local cache."""
@@ -61,7 +61,7 @@ class DraftsService:
 
         now_ms = int(self._clock() * 1000)
         key = (user_id, conversation_id)
-        cleared = not text.strip()
+        cleared = not text.strip() and not reply_to_message_id
         record = DraftRecord(user_id, conversation_id, "" if cleared else text,
                              "" if cleared else reply_to_message_id, now_ms, None if cleared else formatting)
         with self._lock:

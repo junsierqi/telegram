@@ -1161,3 +1161,42 @@ permissions, rollback, JSON/SQLite and actual desktop/cold-Quit tests next. Inde
 Archive draft ownership/durability and complex compose/conflict rules also remain
 mandatory. No complete desktop/service or full-page acceptance is claimed; native
 mobile stage three and Wallet four follow completion of stages one and two.
+
+### TASK-253 empty Reply null semantics and durable integration
+
+DraftsService now clears blank text only when reply_to_message_id is empty.
+Empty/blank Reply contents retain their exact text, target and valid formatting
+through the existing save/list wire fields and JSON/SQLite representation. Blank
+ordinary drafts still clear even with formatting. Existing account/membership,
+target resolution, message-send policy and transaction implementation are preserved.
+The four-case before probe confirms actual dispatch/fresh storage reload target loss;
+the repaired service suite passes 9/9 with original credentials, account isolation,
+membership/auth failures, clear/save-as-clear rollback and cancellation. Generic
+formatted replacement rollback remains separately covered; the new fault cases do
+not establish every possible Reply replacement. Full Unicode whitespace parity
+is also outside these bounded cases.
+
+The existing Qt-free model/codec and transport preserve empty Reply data. Portable
+tests now verify exact empty/blank text and target, shared ownership, stale ACK
+against newer cancellation and old-cloud resurrection prevention. Main/header
+required no change. Sixteen real native cases cover both themes, accepted/refused
+save, protected local cold recovery, explicitly fresh-chat-cache cloud recovery,
+actual Reply/Cancel controls and fresh SQLite reconciliation. Exactly one real
+seed message is required; saving empty drafts and cancelling cannot create another
+message. Native cancellation covers empty/blank text; nonempty ordinary text after
+Reply has API coverage. The service stays live across Quit client processes.
+
+Original Quit16, nine component/check commands, ten affected regression commands
+including original protected Outbox4, ten inspected frames and final original
+overall130/130 with native audio/unchanged300s passed. Outbox separately restarts
+owned client/service processes. Actual Qt6113 full application validation and
+isolated candidate verification are distinct: changed native OBJECT compilation,
+unchanged Root/header exact prior hashes, independently linked portable Core with
+candidate Python owned TCP/temporary SQLite SDK and candidate draft9 checks. No
+separately linked candidate Qt application is claimed. Documentation alone changed
+after frozen acceptance; see `artifacts/empty-reply-final-review-v1.json`.
+
+Archive composer durability and window/draft ownership still require source-backed
+design and integration. Complex compose/cloud conflicts, remaining service/media/
+account/full-page/CI acceptance and stages one/two stay mandatory before native
+mobile three and Wallet four.
