@@ -1124,3 +1124,40 @@ service acceptance are unfinished. A passing existing130-scenario regression doe
 not establish complete source-function, interaction or full-page parity. See
 `docs/development/account-context-menu.md`; independent windows and remaining
 desktop/service work continue before native mobile stage3 and Wallet stage4.
+
+### TASK-252 ordinary primary draft Quit integration
+
+No Python endpoint, wire field, permission rule or authoritative data store changes
+in this milestone. Existing draft save/list APIs and SQLite remain authoritative.
+The Qt-free client account store now retains versioned local ordinary draft intent,
+including dirty clear tombstones, inside the existing protected device cache.
+Exact-version ACK clears only that revision; failures retain intent for later retry.
+Successful cloud lists update clean records and absence, while failed lists can
+restore clean or dirty local records. This is device recovery, not cross-device CAS.
+
+Final native Qt 6.11.3 Quit/cold-restart cases check original authorizations, actual
+composer restoration before allowing cloud retry, and independent fresh SQLite
+objects. Sixteen cases passed across both themes, including genuine cold list RPC
+failure, refusal, offline input, clear, lock and cancelled local write failure.
+The service stays live between these Quit phases. Existing protected Outbox cases
+separately restart owned client and service processes and verify durable messages;
+their no-effect field means no message-send/receipt/message effect. A later ordinary
+draft save after releasing the file fault is allowed. Closing the checker's own
+QFile reader corrected an extended Windows denial without weakening original
+message, protected-cache, composer or toast checks.
+
+Actual working-tree acceptance and isolated candidate verification are distinct:
+changed Qt OBJECTs compile separately; candidate portable Core independently links
+and runs against candidate Python over owned TCP/temporary SQLite without Qt DLLs.
+Eight component/check commands, 44 affected regression commands including four
+Outbox cases, fourteen inspected frames and the original overall 130/130 with
+native audio and unchanged 300s bound passed. See
+`artifacts/quit-drafts-final-review-v8.json` for hashes and retained failures.
+
+Unfinished service requirement: empty/blank Reply drafts must retain a valid reply
+target through save/list and durable reload; current blank-text removal drops it.
+Formatting alone must still allow blank ordinary drafts to clear. This needs API,
+permissions, rollback, JSON/SQLite and actual desktop/cold-Quit tests next. Independent
+Archive draft ownership/durability and complex compose/conflict rules also remain
+mandatory. No complete desktop/service or full-page acceptance is claimed; native
+mobile stage three and Wallet four follow completion of stages one and two.

@@ -41,6 +41,8 @@
 #include <QSaveFile>
 #include <QScrollBar>
 #include <QStatusBar>
+#include <QScopeGuard>
+#include <QSystemTrayIcon>
 #include <QThread>
 #include <QTextBrowser>
 #include <QWidget>
@@ -48,6 +50,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 
 namespace telegram_like::client::app_desktop {
 namespace {
@@ -335,10 +338,66 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     require(input.open(QIODevice::ReadOnly), "Owned runtime scenario input missing");
     const auto config = QJsonDocument::fromJson(input.readAll()).object();
     const auto scenario = config["case"].toString("switch");
+    const auto quit_variant = config["quit_drafts_variant"].toString("ordinary");
+    const auto quit_entry = config["quit_entry"].toString("shortcut");
+    if (scenario == "quit-drafts" && quit_entry == "tray") {
+        actions.prepare_quit_tray_fixture();
+    }
+    const QString quit_alice_text = quit_variant == "clear"
+        ? QString() : QStringLiteral("Alice immediate application Quit draft");
+    const auto resolve_quit = [&](QWidget* host) -> std::function<void()> {
+        const auto timed = [&](std::function<void()> invoke) {
+            const auto elapsed = std::make_shared<QElapsedTimer>();
+            QObject::connect(qApp, &QCoreApplication::aboutToQuit, actions.host,
+                [elapsed, folder, phase = config["phase"].toString()] {
+                    QSaveFile file(folder.filePath("quit-timing-" + phase + ".json"));
+                    const auto bytes = QJsonDocument(QJsonObject{
+                        {"coordinator_to_about_to_quit_ms", double(elapsed->elapsed())},
+                    }).toJson();
+                    if (file.open(QIODevice::WriteOnly)) {
+                        (void)file.write(bytes);
+                        (void)file.commit();
+                    }
+                });
+            return [elapsed, invoke = std::move(invoke)] {
+                elapsed->start();
+                invoke();
+            };
+        };
+        if (quit_entry == "qt") {
+            return timed([] { qApp->quit(); });
+        }
+        if (quit_entry == "last-window") {
+            return timed([host] { host->close(); });
+        }
+        QAction* selected = nullptr;
+        if (quit_entry == "tray") {
+            for (auto* tray : actions.host->findChildren<QSystemTrayIcon*>()) {
+                if (auto* menu = tray->contextMenu()) {
+                    for (auto* action : menu->actions()) {
+                        if (action->text().remove('&') == "Quit") {
+                            require(!selected, "Actual tray Quit is ambiguous");
+                            selected = action;
+                        }
+                    }
+                }
+            }
+        } else {
+            for (auto* action : host->findChildren<QAction*>("nativeWindowShortcut")) {
+                if (action->property("shortcutCommands").toStringList().contains("Quit")) {
+                    require(!selected, "Actual Quit shortcut is ambiguous");
+                    selected = action;
+                }
+            }
+        }
+        require(selected && selected->isEnabled(), "Actual Quit entry is unavailable");
+        return timed([selected] { selected->trigger(); });
+    };
     const bool abrupt_locked_restart = scenario == "account-logout-locked-restart";
     const bool account_windows = scenario == "account-windows" || scenario == "account-logout-windows"
         || scenario == "inactive-revoke-windows" || scenario == "inactive-delete-windows"
-        || scenario == "reset-windows" || scenario == "reply-close-windows";
+        || scenario == "reset-windows" || scenario == "reply-close-windows"
+        || scenario == "quit-drafts";
     QPointer<QWidget> separate_account;
     QPointer<QWidget> separate_archive;
     const auto capture_window = [&](QWidget* window, const QString& name) {
@@ -358,7 +417,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Owned account-window result could not be committed");
     };
     const bool old_send = scenario == "old-send" || scenario == "old-send-newer-draft"
-        || scenario == "archive-old-send";
+        || scenario == "archive-old-send" || scenario == "archive-old-send-same-text";
+    const QString old_send_text = scenario == "archive-old-send-same-text"
+        ? QStringLiteral("Alice private retained draft") : QStringLiteral("Runtime pending Alice private message");
     const auto mark = [&](const QString& name) {
         QSaveFile file(folder.filePath(name));
         require(file.open(QIODevice::WriteOnly) && file.write("ready") == 5 && file.commit(),
@@ -461,16 +522,65 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         if (scenario == "startup-adopt-disconnect") {
             disconnect_fixture = std::make_unique<AdoptionDisconnectFixture>();
         }
-        if ((scenario == "folder-locked" || scenario == "account-windows"
+        if ((scenario == "folder-locked" || scenario == "account-windows" || scenario == "quit-drafts"
                 || scenario.startsWith("account-logout")) && actions.locked()) {
             actions.unlock_fixture();
         } else {
             actions.restore();
         }
-        require(wait_for([&] { return actions.logged_in() && actions.user() == "u_bob"; }),
+        require(wait_for([&] {
+            return actions.logged_in() && (scenario == "quit-drafts" || actions.user() == "u_bob");
+        }),
                 "Restart did not recover the last accepted account");
-        require(actions.canonical_shared() && actions.runtime("u_bob"),
+        require(actions.canonical_shared() && actions.runtime(actions.user()),
                 "Recovered active account did not own the canonical model");
+        if (scenario == "quit-drafts") {
+            require(wait_for([&] {
+                const auto alice = actions.runtime("u_alice");
+                const auto bob = actions.runtime("u_bob");
+                return alice && bob && alice->session()->valid() && bob->session()->valid()
+                    && actions.host->property("savedAccountRecoveryPending").toUInt() == 0;
+            }), "Cold Quit draft check did not settle both original accounts");
+            auto beta = actions.window_actions(actions.host);
+            if (beta.user() != "u_bob") {
+                click_window_account(beta, QString::fromStdString(actions.runtime("u_bob")->session()->key()),
+                    Qt::LeftButton, Qt::NoModifier);
+                require(wait_for([&] { return beta.user() == "u_bob"; }),
+                        "Cold Quit draft check could not select its original Bob account");
+            }
+            beta.select_peer("conv_alice_bob");
+            capture_window(beta.host, "runtime-quit-restarted-bob");
+            require(beta.text() == "Bob immediate application Quit draft",
+                    "Cold Quit recovery lost Bob's latest ordinary draft");
+            const auto alice = actions.runtime("u_alice");
+            click_window_account(beta, QString::fromStdString(alice->session()->key()),
+                Qt::LeftButton, Qt::ControlModifier);
+            require(wait_for([&] { return actions.primary_window("u_alice") != nullptr; }),
+                    "Cold Quit draft account could not reopen its own primary");
+            auto alpha = actions.window_actions(actions.primary_window("u_alice"));
+            alpha.select_peer("runtime_private_alice");
+            capture_window(alpha.host, "runtime-quit-restarted-alice");
+            require(alpha.text() == quit_alice_text,
+                    "Cold Quit recovery lost Alice's latest ordinary draft");
+            for (const auto& [user, peer, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
+                    {"u_alice", "runtime_private_alice", quit_alice_text.toStdString()},
+                    {"u_bob", "conv_alice_bob", "Bob immediate application Quit draft"}}) {
+                const auto cached = actions.cached(user);
+                const auto* local = cached ? cached->local_draft(peer) : nullptr;
+                require(local && local->draft.text == text
+                            && (!config["quit_drafts_refused"].toBool() || local->dirty)
+                            && (quit_variant != "list-failure" || !local->dirty),
+                        "Cold restored ordinary input did not match its owned protected cache");
+            }
+            if (quit_entry == "last-window") {
+                alpha.host->close();
+            }
+            mark("runtime-quit-drafts-restored");
+            const auto quit = resolve_quit(beta.host);
+            actions.host->setProperty("retainedWorkflowOwnsQuit", true);
+            quit();
+            return;
+        }
         if (scenario == "account-windows") {
             require(wait_for([&] {
                 const auto alice = actions.runtime("u_alice");
@@ -709,10 +819,10 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     capture("runtime-alice-draft");
     if (old_send) {
         mark("runtime-old-send-arm");
-        if (scenario == "archive-old-send") {
-            actions.send_from_archive("runtime_private_alice", "Runtime pending Alice private message");
+        if (scenario.startsWith("archive-old-send")) {
+            actions.send_from_archive("runtime_private_alice", old_send_text);
         } else {
-            actions.set_text("Runtime pending Alice private message");
+            actions.set_text(old_send_text);
             actions.send();
         }
         require(wait_for([&] { return QFile::exists(folder.filePath("runtime-old-send-entered")); }),
@@ -819,6 +929,170 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         capture_window(archive.host, "runtime-windows-alice-archive");
         capture_window(beta.host, "runtime-windows-bob");
         beta.focus();
+        if (scenario == "quit-drafts") {
+            if (config["presentation_checks"].toBool()) {
+                const QString peer = "runtime_private_alice";
+                alpha.focus();
+                alpha.select_peer(peer);
+                alpha.set_text("Runtime draft presentation seed");
+                alpha.send();
+                QString target;
+                require(wait_for([&] {
+                    const auto* chat = conversation(alpha.store(), peer.toStdString());
+                    if (chat) {
+                        for (const auto& message : chat->messages) {
+                            if (message.text == "Runtime draft presentation seed"
+                                    && message.delivery_state != "pending" && message.delivery_state != "failed") {
+                                target = QString::fromStdString(message.message_id);
+                                return true;
+                            }
+                        }
+                    }
+                    return false;
+                }), "Actual draft presentation seed did not settle");
+                const QString ordinary = "Runtime dirty ordinary presentation draft";
+                alpha.set_text(ordinary);
+                require(wait_for([&] {
+                    return QFile::exists(folder.filePath("runtime-presentation-save-refused"))
+                        && alice->drafts_idle();
+                }), "Declared ordinary draft refusal did not settle before Edit checks");
+                const auto cancel_edit = [&] {
+                    auto* cancel = alpha.host->findChild<QToolButton*>("composerReplyCancel");
+                    require(cancel && cancel->isVisible() && cancel->isEnabled(), "Actual Edit Cancel is unavailable");
+                    cancel->click();
+                    require(alpha.composer_mode().isEmpty() && alpha.text() == ordinary,
+                            "Edit Cancel lost the unconfirmed ordinary draft");
+                };
+                alpha.edit(target);
+                alpha.set_text("Runtime active unsaved edit");
+                alpha.restore_drafts_fixture(alpha.client()->list_drafts());
+                require(alpha.composer_mode() == "Edit" && alpha.text() == "Runtime active unsaved edit",
+                        "Ordinary reconciliation replaced the active unsaved Edit");
+                capture_window(alpha.host, "runtime-drafts-active-edit");
+                cancel_edit();
+                alpha.edit(target);
+                alpha.set_text("Runtime inactive peer unsaved edit");
+                alpha.select_peer("conv_alice_bob");
+                alpha.restore_drafts_fixture(alpha.client()->list_drafts());
+                alpha.select_peer(peer);
+                require(alpha.composer_mode() == "Edit" && alpha.text() == "Runtime inactive peer unsaved edit",
+                        "Ordinary reconciliation replaced the inactive peer Edit");
+                capture_window(alpha.host, "runtime-drafts-inactive-edit");
+                cancel_edit();
+                const auto confirmed = [&](const QString& text) {
+                    alpha.set_text(text);
+                    require(wait_for([&] {
+                        const auto* local = alice->session()->store().local_draft(peer.toStdString());
+                        return local && local->draft.text == text.toStdString() && !local->dirty && alice->drafts_idle();
+                    }), "Actual ordinary draft was not confirmed by the service");
+                };
+                confirmed("Runtime confirmed ordinary before clear");
+                require(alpha.client()->save_draft(peer.toStdString(), "").ok, "Owned remote cloud clear failed");
+                alpha.restore_drafts_fixture(alpha.client()->list_drafts());
+                require(alpha.text().isEmpty() && alpha.composer_mode().isEmpty(),
+                        "Confirmed cloud absence retained an obsolete ordinary composer");
+                capture_window(alpha.host, "runtime-drafts-cloud-clear");
+                confirmed("Runtime confirmed ordinary fallback");
+                // Declared UI failure fixture only. Successful snapshots above
+                // and cloud writes use the original real service/provider.
+                const backend::DraftListResult failed_list{false, {}, "owned_list_failure"};
+                alpha.restore_drafts_fixture(failed_list);
+                require(alpha.text() == "Runtime confirmed ordinary fallback"
+                            && !alice->session()->store().has_dirty_local_drafts(),
+                        "Failed cloud list discarded or re-dirtied the clean local fallback");
+                alpha.select_peer("conv_alice_bob");
+                alpha.restore_drafts_fixture(failed_list);
+                alpha.select_peer(peer);
+                require(alpha.text() == "Runtime confirmed ordinary fallback",
+                        "Failed cloud list discarded the noncurrent peer fallback");
+                require(alpha.client()->save_draft(peer.toStdString(), "Runtime subsequent cloud draft").ok,
+                        "Owned subsequent cloud change failed");
+                alpha.restore_drafts_fixture(alpha.client()->list_drafts());
+                require(alpha.text() == "Runtime subsequent cloud draft"
+                            && !alice->session()->store().has_dirty_local_drafts(),
+                        "Clean local fallback overrode a subsequent accepted cloud snapshot");
+                capture_window(alpha.host, "runtime-drafts-cloud-fallback");
+                mark("runtime-draft-presentation-complete");
+            }
+            alpha.select_peer("runtime_private_alice");
+            beta.select_peer("conv_alice_bob");
+            beta.focus();
+            if (quit_variant == "clear") {
+                alpha.set_text("Alice immediate application Quit draft");
+                require(wait_for([&] {
+                    const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                    return local && !local->dirty && local->draft.text == "Alice immediate application Quit draft"
+                        && alice->drafts_idle();
+                }), "Real cloud draft seed did not settle before the immediate clear");
+            }
+            const auto quit = resolve_quit(beta.host);
+            window_report("prepare");
+            mark("runtime-quit-drafts-armed");
+            if (quit_variant == "offline") {
+                alice_provider->disconnect();
+                bob_provider->disconnect();
+                require(alice->session()->owns_identity() && bob->session()->owns_identity(),
+                        "Offline fixture lost accepted account identity");
+            }
+            actions.host->setProperty("retainedWorkflowOwnsQuit", true);
+            // No event pumping, capture or draft flush between the final input
+            // and the genuine application action. Quit must own persistence.
+            alpha.set_text(quit_alice_text);
+            if (quit_entry == "last-window") {
+                separate_archive->close();
+                alpha.host->close();
+            }
+            beta.set_text("Bob immediate application Quit draft");
+            if (quit_variant == "locked") {
+                actions.lock_fixture();
+                require(actions.locked(), "Real local lock did not precede locked Quit");
+                capture_window(beta.host, "runtime-quit-locked");
+            }
+            if (quit_variant == "cache-failure") {
+                const auto cache = QString::fromStdString(bob->view.cache_file);
+                const auto backup = cache + ".quit-fixture-backup";
+                const auto owned_root = QDir::cleanPath(folder.absolutePath()) + '/';
+                const auto absolute = QDir::cleanPath(QFileInfo(cache).absoluteFilePath());
+                require(absolute.startsWith(owned_root, Qt::CaseInsensitive)
+                            && QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                        "Cache denial target is outside fresh owned evidence or lacks its snapshot");
+                require(QFile::rename(cache, backup), "Owned cache denial backup failed");
+                const auto restore = [&] {
+                    if (QFileInfo(cache).isDir()) {
+                        (void)QDir().rmdir(cache);
+                    }
+                    if (QFileInfo::exists(backup)) {
+                        (void)QFile::rename(backup, cache);
+                    }
+                };
+                const auto restore_guard = qScopeGuard(restore);
+                require(QDir().mkdir(cache), "Owned reversible cache replacement denial failed");
+                bool error_seen = false;
+                mark("runtime-quit-cache-blocked");
+                QTimer::singleShot(250, actions.host, [&] {
+                    for (auto* widget : QApplication::topLevelWidgets()) {
+                        auto* message = qobject_cast<QMessageBox*>(widget);
+                        if (message && message->isVisible() && message->windowTitle() == "Could not save draft") {
+                            error_seen = message->grab().save(folder.filePath("runtime-quit-cache-error.png"));
+                            restore();
+                            mark("runtime-quit-cache-recovered");
+                            if (auto* ok = message->button(QMessageBox::Ok)) {
+                                ok->click();
+                            }
+                            return;
+                        }
+                    }
+                });
+                quit();
+                require(error_seen && beta.host->isVisible()
+                            && beta.text() == "Bob immediate application Quit draft"
+                            && QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                        "Actual local write failure exited, lost input or failed reversible recovery");
+                mark("runtime-quit-cache-cancelled");
+            }
+            quit();
+            return;
+        }
         if (scenario == "reply-close-windows") {
             const QString private_peer = "runtime_private_alice";
             const QString newer_draft = "Alice newer closed Reply handoff draft";
@@ -2946,7 +3220,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(peer, "Returning private conversation was lost");
         std::size_t matching = 0;
         for (const auto& message : peer->messages) {
-            if (message.text == "Runtime pending Alice private message") {
+            if (message.text == old_send_text.toStdString()) {
                 ++matching;
                 require(!message.message_id.starts_with("local_") && message.sender_user_id == "u_alice",
                         "Returning account kept a stale pending local send after authoritative refresh");
@@ -2954,7 +3228,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         }
         const auto expected = scenario == "old-send-newer-draft"
             ? QStringLiteral("Alice newer draft during in-flight send")
-            : scenario == "archive-old-send" ? QStringLiteral("Alice private retained draft") : QString();
+            : scenario.startsWith("archive-old-send") ? QStringLiteral("Alice private retained draft") : QString();
         require(matching == 1 && actions.text() == expected,
                 "Returning account duplicated its old send, restored submitted text or cleared a newer draft");
     } else {

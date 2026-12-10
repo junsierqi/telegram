@@ -506,6 +506,82 @@ void ChatStore::clear() {
     account_data().deleted_message_ids.clear();
     selected_conversation_id_.clear();
     account_data().local_message_counter = 0;
+    account_data().local_drafts.clear();
+    // Keep the clock across clear/recreate so a late ACK cannot match a new intent.
+}
+
+const std::map<std::string, LocalDraftState>& ChatStore::local_drafts() const {
+    return account_data().local_drafts;
+}
+
+const LocalDraftState* ChatStore::local_draft(const std::string& conversation_id) const {
+    const auto found = local_drafts().find(conversation_id);
+    return found == local_drafts().end() ? nullptr : &found->second;
+}
+
+std::uint64_t ChatStore::stage_local_draft(backend::ConversationDraft draft) {
+    if (account_data().current_user_id.empty() || account_data().account_scope.empty()
+            || draft.conversation_id.empty()) {
+        return 0;
+    }
+    const auto* previous = local_draft(draft.conversation_id);
+    const auto formatting_bytes = [](const backend::TextFormatting& formatting) {
+        std::ostringstream output;
+        transport::write_text_formatting(output, formatting, write_string);
+        return output.str();
+    };
+    if (previous && previous->draft.text == draft.text
+            && previous->draft.reply_to_message_id == draft.reply_to_message_id
+            && formatting_bytes(previous->draft.formatting) == formatting_bytes(draft.formatting)) {
+        return previous->revision;
+    }
+    if (account_data().local_draft_revision == (std::numeric_limits<std::uint64_t>::max)()) {
+        return 0;
+    }
+    const auto revision = ++account_data().local_draft_revision;
+    const auto peer = draft.conversation_id;
+    account_data().local_drafts[peer] = {std::move(draft), revision, true};
+    return revision;
+}
+
+bool ChatStore::acknowledge_local_draft(const std::string& conversation_id, std::uint64_t revision) {
+    const auto found = account_data().local_drafts.find(conversation_id);
+    if (found == account_data().local_drafts.end() || revision == 0 || found->second.revision != revision) {
+        return false;
+    }
+    found->second.dirty = false;
+    return true;
+}
+
+bool ChatStore::has_dirty_local_drafts() const {
+    return std::any_of(local_drafts().begin(), local_drafts().end(), [](const auto& item) {
+        return item.second.dirty;
+    });
+}
+
+std::uint64_t ChatStore::local_drafts_revision() const {
+    return account_data().local_draft_revision;
+}
+
+void ChatStore::merge_cloud_drafts(const std::vector<backend::ConversationDraft>& drafts) {
+    std::map<std::string, backend::ConversationDraft> confirmed;
+    for (const auto& draft : drafts) {
+        if (!draft.conversation_id.empty()) {
+            confirmed[draft.conversation_id] = draft;
+        }
+    }
+    for (const auto& [peer, local] : local_drafts()) {
+        if (!local.dirty && !confirmed.contains(peer)) {
+            confirmed[peer] = {peer, "", "", 0, {}};
+        }
+    }
+    for (const auto& [peer, draft] : confirmed) {
+        if (const auto* local = local_draft(peer); local && local->dirty) {
+            continue;
+        }
+        const auto revision = stage_local_draft(draft);
+        (void)acknowledge_local_draft(peer, revision);
+    }
 }
 
 void ChatStore::set_account_scope(std::string scope) {
@@ -1780,6 +1856,27 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
     write_string(out, account_data().current_user_id);
     out << ",\"selected_conversation_id\":";
     write_string(out, selected_conversation_id_);
+    out << ",\"local_drafts\":{\"version\":1,\"revision\":";
+    write_string(out, std::to_string(local_drafts_revision()));
+    out << ",\"entries\":[";
+    bool first_draft = true;
+    for (const auto& [peer, local] : local_drafts()) {
+        if (!std::exchange(first_draft, false)) {
+            out << ',';
+        }
+        out << "{\"conversation_id\":";
+        write_string(out, peer);
+        out << ",\"text\":";
+        write_string(out, local.draft.text);
+        out << ",\"reply_to_message_id\":";
+        write_string(out, local.draft.reply_to_message_id);
+        out << ",\"revision\":";
+        write_string(out, std::to_string(local.revision));
+        out << ",\"dirty\":" << (local.dirty ? "true" : "false") << ",\"formatting\":";
+        transport::write_text_formatting(out, local.draft.formatting, write_string);
+        out << '}';
+    }
+    out << "]}";
     out << ",\"conversations\":[";
     for (std::size_t ci = 0; ci < account_data().conversations.size(); ++ci) {
         const auto& conversation = account_data().conversations[ci];
@@ -2050,6 +2147,80 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     std::vector<Conversation> loaded;
     std::unordered_set<std::string> send_request_ids;
     const auto saved_user = string_or_empty(object, "current_user_id");
+    decoded.account_data().local_draft_revision = account_data().local_draft_revision;
+    if (const auto* value = find_member(object, "local_drafts")) {
+        const auto read_revision = [](const JsonObject& parent, const char* key)
+                -> std::optional<std::uint64_t> {
+            const auto* value = find_member(parent, key);
+            const auto* text = value ? value->as_string() : nullptr;
+            std::uint64_t revision = 0;
+            if (!text || text->empty()) {
+                return {};
+            }
+            const auto result = std::from_chars(text->data(), text->data() + text->size(), revision);
+            if (result.ec != std::errc{} || result.ptr != text->data() + text->size()) {
+                return {};
+            }
+            return revision;
+        };
+        const auto decode_drafts = [&]() {
+            const auto* drafts = value->as_object();
+            if (!drafts) {
+                return false;
+            }
+            const auto* version_value = find_member(*drafts, "version");
+            const auto* version = version_value ? std::get_if<double>(&version_value->storage) : nullptr;
+            const auto clock = read_revision(*drafts, "revision");
+            const auto* entries_value = find_member(*drafts, "entries");
+            const auto* entries = entries_value ? entries_value->as_array() : nullptr;
+            if (!version || *version != 1 || !clock || !entries
+                    || (!entries->empty() && (saved_user.empty() || saved_scope.empty()))) {
+                return false;
+            }
+            for (const auto& entry : *entries) {
+                const auto* fields = entry.as_object();
+                if (!fields) {
+                    return false;
+                }
+                const auto* peer = find_member(*fields, "conversation_id");
+                const auto* text = find_member(*fields, "text");
+                const auto* reply = find_member(*fields, "reply_to_message_id");
+                const auto* dirty_value = find_member(*fields, "dirty");
+                const auto* dirty = dirty_value ? std::get_if<bool>(&dirty_value->storage) : nullptr;
+                const auto revision = read_revision(*fields, "revision");
+                const auto* format_value = find_member(*fields, "formatting");
+                const auto* format = format_value ? format_value->as_object() : nullptr;
+                if (!peer || !peer->is_string() || peer->as_string()->empty()
+                        || !text || !text->is_string() || !reply || !reply->is_string()
+                        || !dirty || !revision || *revision == 0 || *revision > *clock || !format) {
+                    return false;
+                }
+                const auto* spans = find_member(*format, "spans");
+                const auto* blocks = find_member(*format, "blocks");
+                auto formatting = transport::read_text_formatting(*fields);
+                if (!spans || !spans->is_array() || !blocks || !blocks->is_array()
+                        || spans->as_array()->size() != formatting.spans.size()
+                        || blocks->as_array()->size() != formatting.blocks.size()) {
+                    return false;
+                }
+                backend::ConversationDraft draft{*peer->as_string(), *text->as_string(),
+                    *reply->as_string(), 0, std::move(formatting)};
+                if (!decoded.account_data().local_drafts.emplace(draft.conversation_id,
+                        LocalDraftState{draft, *revision, *dirty}).second) {
+                    return false;
+                }
+            }
+            decoded.account_data().local_draft_revision =
+                (std::max)(decoded.account_data().local_draft_revision, *clock);
+            return true;
+        };
+        if (!decode_drafts()) {
+            if (error) {
+                *error = "invalid_local_drafts";
+            }
+            return false;
+        }
+    }
     const auto* conversations = find_member(object, "conversations");
     if (conversations && conversations->is_array()) {
         for (const auto& conv_value : *conversations->as_array()) {

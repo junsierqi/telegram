@@ -161,6 +161,8 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
             QFile after_file(actions.cache_path());
             require(after_file.open(QIODevice::ReadOnly) && after_file.readAll() == before,
                     "Cache write failure replaced existing protected bytes");
+            // The verification reader must not extend the Windows replacement fault.
+            after_file.close();
             write_json(folder, "text-outbox-first.json",
                        {
                            {"request_id", QString::fromStdString(message->send_request_id)},

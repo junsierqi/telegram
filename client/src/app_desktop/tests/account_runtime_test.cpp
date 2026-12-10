@@ -3,10 +3,15 @@
 #include "transport/control_plane_client.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QVariant>
+#include <atomic>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -20,6 +25,16 @@ void require(bool value, const char* message) {
     if (!value) {
         throw std::runtime_error(message);
     }
+}
+
+bool wait_for_runtime(const std::function<bool()>& ready) {
+    QElapsedTimer elapsed;
+    elapsed.start();
+    while (!ready() && elapsed.elapsed() < 6000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return ready();
 }
 
 // Declared identity/transport fixtures only. No service or logout ACK is faked.
@@ -36,6 +51,13 @@ public:
         ++disconnects;
     }
     void set_push_handler(PushHandler handler) override { handler_ = std::move(handler); }
+    backend::AckResult save_draft(const std::string& peer, const std::string& text,
+            const std::string& reply = {}) override {
+        return draft_save_fixture ? draft_save_fixture(peer, text, reply)
+            : transport::ControlPlaneClient::save_draft(peer, text, reply);
+    }
+    std::function<backend::AckResult(const std::string&, const std::string&, const std::string&)>
+        draft_save_fixture;
     int disconnects = 0;
 
 private:
@@ -302,6 +324,139 @@ void exact_player_handoff() {
                 && windows.resource(Kind::Call) == call,
             "Player handoff bypassed an unfinished call reservation");
 }
+void draft_failure_and_exact_ack() {
+    desktop::AccountRuntimes registry;
+    const auto api = provider(0);
+    const auto entry = admit(registry, 0, api);
+    struct Saves {
+        std::atomic<int> count = 0;
+        std::atomic<bool> release = false;
+        std::atomic<bool> accept = false;
+    };
+    const auto saves = std::make_shared<Saves>();
+    api->draft_save_fixture = [saves](const auto&, const auto&, const auto&) {
+        const auto number = ++saves->count;
+        if (number == 1) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!saves->release && std::chrono::steady_clock::now() < deadline) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+        backend::AckResult result;
+        result.ok = number == 1 || saves->accept;
+        return result;
+    };
+    const auto wait = &wait_for_runtime;
+    bool cache_ok = true;
+    int errors = 0;
+    registry.persist_drafts = [&](const auto&) { return cache_ok; };
+    registry.draft_error = [&](const auto&) { ++errors; };
+    require(registry.queue_drafts(api, {{"private", {"private", "old", "", 0, {}}}}),
+            "Fixture draft was not accepted by its exact runtime");
+    require(wait([&] { return saves->count == 1; }), "Fixture old draft did not enter its worker");
+    const auto newer = entry->session()->store().stage_local_draft({"private", "newer", "", 0, {}});
+    saves->release = true;
+    require(wait([&] { return entry->drafts_idle(); }) && entry->session()->store().has_dirty_local_drafts()
+                && entry->session()->store().local_draft("private")->revision == newer,
+            "Old runtime ACK consumed newer canonical intent");
+    require(registry.retry_drafts(api) && wait([&] { return entry->drafts_idle(); })
+                && entry->session()->store().has_dirty_local_drafts() && errors == 1,
+            "Failed cloud save discarded the recoverable local draft");
+    cache_ok = false;
+    require(registry.retry_drafts(api) && saves->count == 2 && errors == 2
+                && entry->session()->store().has_dirty_local_drafts(),
+            "Local persistence refusal dispatched another cloud write or cleared input");
+    cache_ok = true;
+    saves->accept = true;
+    require(registry.retry_drafts(api) && wait([&] { return entry->drafts_idle(); })
+                && !entry->session()->store().has_dirty_local_drafts() && saves->count == 3,
+            "Explicit retry failed to settle the exact latest version");
+}
+
+void draft_persist_owner_deletion() {
+    auto registry = std::make_unique<desktop::AccountRuntimes>();
+    const auto api = provider(0);
+    const auto entry = admit(*registry, 0, api);
+    std::atomic<int> sends = 0;
+    api->draft_save_fixture = [&](const auto&, const auto&, const auto&) {
+        ++sends;
+        backend::AckResult result;
+        result.ok = true;
+        return result;
+    };
+    registry->persist_drafts = [&](const auto&) {
+        registry.reset();
+        return false;
+    };
+    require(registry->queue_drafts(api, {{"private", {"private", "owned", "", 0, {}}}})
+                && !registry && sends == 0 && !entry->session()->owns_identity(),
+            "Persistence hook destruction resumed dispatch or requested a legacy fallback");
+}
+
+void draft_persist_replacement() {
+    desktop::AccountRuntimes registry;
+    const auto api = provider(0);
+    const auto entry = admit(registry, 0, api);
+    const auto replacement_api = provider(0, 1);
+    std::shared_ptr<desktop::AccountRuntime> replacement;
+    std::atomic<int> sends = 0;
+    api->draft_save_fixture = [&](const auto&, const auto&, const auto&) {
+        ++sends;
+        return backend::AckResult{};
+    };
+    registry.persist_drafts = [&](const auto&) {
+        registry.persist_drafts = {};
+        registry.erase(key(0));
+        replacement = admit(registry, 0, replacement_api);
+        return true;
+    };
+    require(registry.queue_drafts(api, {{"private", {"private", "old account", "", 0, {}}}})
+                && replacement && registry.find(key(0)) == replacement && replacement->session()->valid()
+                && !replacement->session()->store().has_dirty_local_drafts()
+                && !entry->session()->owns_identity() && sends == 0,
+            "Persistence hook replacement dispatched an old identity or inherited its draft");
+}
+
+void draft_settled_owner_deletion() {
+    auto registry = std::make_unique<desktop::AccountRuntimes>();
+    const auto api = provider(0);
+    const auto entry = admit(*registry, 0, api);
+    api->draft_save_fixture = [](const auto&, const auto&, const auto&) { return backend::AckResult{}; };
+    int errors = 0;
+    registry->draft_error = [&](const auto&) { ++errors; };
+    registry->drafts_settled = [&](const auto&) { registry.reset(); };
+    require(registry->queue_drafts(api, {{"private", {"private", "failed", "", 0, {}}}})
+                && wait_for_runtime([&] { return !registry; }) && errors == 0
+                && !entry->session()->owns_identity(),
+            "Settlement hook destruction read a dead error hook or retained its identity");
+}
+
+void draft_hook_self_reset() {
+    desktop::AccountRuntimes registry;
+    const auto api = provider(0);
+    const auto entry = admit(registry, 0, api);
+    api->draft_save_fixture = [](const auto&, const auto&, const auto&) {
+        backend::AckResult result;
+        result.ok = true;
+        return result;
+    };
+    bool persisted = false;
+    bool settled = false;
+    registry.persist_drafts = [&](const auto&) {
+        registry.persist_drafts = {};
+        persisted = true;
+        return true;
+    };
+    registry.drafts_settled = [&](const auto&) {
+        registry.drafts_settled = {};
+        settled = true;
+    };
+    require(registry.queue_drafts(api, {{"private", {"private", "latest", "", 0, {}}}})
+                && wait_for_runtime([&] { return settled && entry->drafts_idle(); }) && persisted
+                && !registry.persist_drafts && !registry.drafts_settled
+                && !entry->session()->store().has_dirty_local_drafts(),
+            "Self-reset hooks invalidated their running callback or the exact ACK");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -318,7 +473,12 @@ int main(int argc, char** argv) {
         displayed_capacity_exhaustion();
         domain_resource_lifetime();
         exact_player_handoff();
-        std::cout << "[ok] account runtime admission/resource10/10; declared identity fixtures, no service ACK\n";
+        draft_failure_and_exact_ack();
+        draft_persist_owner_deletion();
+        draft_persist_replacement();
+        draft_settled_owner_deletion();
+        draft_hook_self_reset();
+        std::cout << "[ok] account runtime admission/resource/drafts15/15; declared identity and draft ACK fixtures, no real service claim\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "[fail] " << error.what() << '\n';

@@ -41,6 +41,8 @@ public:
     const std::string& identifier() const noexcept { return identifier_; }
     AccountRuntimeView view;
     QPointer<QObject> view_owner;
+    std::uint64_t locally_saved_draft_revision = 0;
+    bool local_draft_checkpoint = false;
     bool notification_rules_pending = false;
     QElapsedTimer notification_rules_cooldown;
     const QHash<QString, backend::ConversationDraft>& desired_drafts() const noexcept { return desired_drafts_; }
@@ -60,7 +62,7 @@ private:
     async::QtRequestContext events_;
     std::uint64_t last_used_ = 0;
     QHash<QString, backend::ConversationDraft> desired_drafts_;
-    QHash<QString, backend::ConversationDraft> pending_drafts_;
+    QHash<QString, chat::LocalDraftState> pending_drafts_;
     bool draft_worker_active_ = false;
     sync::ReadAcknowledgementQueue reads_;
     bool read_worker_active_ = false;
@@ -82,6 +84,8 @@ public:
     std::function<void(std::shared_ptr<AccountRuntime>, const std::string&, const std::string&)> push;
     std::function<void(const QString&, AccountRetirement)> retired;
     std::function<void(std::shared_ptr<AccountRuntime>)> draft_error;
+    std::function<bool(std::shared_ptr<AccountRuntime>)> persist_drafts;
+    std::function<void(std::shared_ptr<AccountRuntime>)> drafts_settled;
     std::function<void(std::shared_ptr<AccountRuntime>)> read_settled;
     std::function<bool(const QString&)> view_pinned;
 
@@ -99,6 +103,7 @@ public:
     void clear(AccountRetirement reason = AccountRetirement::Shutdown);
     bool queue_drafts(const std::shared_ptr<backend::ChatBackend>& provider,
                       const QHash<QString, backend::ConversationDraft>& drafts);
+    bool retry_drafts(const std::shared_ptr<backend::ChatBackend>& provider);
     bool queue_read(const std::shared_ptr<backend::ChatBackend>& provider,
                     const std::string& conversation_id, const std::string& message_id);
     bool prepare_activation(const QString& key, RetainedAccountUi ui);

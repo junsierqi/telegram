@@ -169,6 +169,9 @@ target_link_libraries(notification_tones_test PRIVATE client_core)
 add_executable(chat_store_view_test "${core_sources}/chat/chat_store_view_test.cpp")
 target_link_libraries(chat_store_view_test PRIVATE client_core)
 
+add_executable(local_drafts_test "${core_sources}/chat/local_drafts_test.cpp")
+target_link_libraries(local_drafts_test PRIVATE client_core)
+
 add_executable(push_subscriptions_test "${core_sources}/transport/push_subscriptions_test.cpp")
 target_link_libraries(push_subscriptions_test PRIVATE client_core)
 

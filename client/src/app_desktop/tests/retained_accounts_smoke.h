@@ -48,6 +48,9 @@ struct AccountWindowSmokeActions {
     std::function<QWidget*()> conference;
     std::function<void()> focus;
     std::function<void(QString)> reply;
+    std::function<void(QString)> edit;
+    std::function<QString()> composer_mode;
+    std::function<void(const backend::DraftListResult&)> restore_drafts_fixture;
     std::function<QString()> reply_target;
     std::function<bool()> reply_actions_enabled;
 };
@@ -56,6 +59,7 @@ struct RetainedAccountsSmokeActions {
     QWidget* host = nullptr;
     QString evidence;
     std::function<void()> primary_sign_in;
+    std::function<void()> prepare_quit_tray_fixture;
     std::function<QWidget*(const std::string&)> primary_window;
     std::function<std::size_t()> primary_count;
     std::function<AccountWindowSmokeActions(QWidget*)> window_actions;

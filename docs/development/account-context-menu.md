@@ -296,3 +296,54 @@ overall-helper reference failed before launching the overall application and was
 corrected separately. These are preserved as harness findings, not product bugs.
 See `artifacts/locked-abrupt-restart-final-review-v1.json`. Complete desktop/service,
 full-page layout, all CI routes and account-window restoration remain open.
+
+### TASK-252 primary ordinary drafts across application Quit
+
+Primary composers now stage ordinary drafts immediately in the shared Qt-free
+account store, including empty clear tombstones, with revision-specific cloud
+acknowledgement. The existing account-scoped encrypted cache retains unsaved
+intent. Failed saves remain dirty for explicit retry; cloud refresh cannot replace
+that intent. Clean drafts reconcile cloud changes and absence, while active Edit
+and Forward presentation remain separate. Local data does not grant permissions
+or replace Python service authority. Cache-disabled operation remains memory-only.
+
+Actual Quit actions, application Quit events and last-window close save all owned
+primary account drafts before a bounded cloud drain. A local write failure cancels
+Quit with actionable feedback and keeps the input. Lock saves before clearing the
+key. Callback ownership and exact provider identity are checked after hooks.
+Independent Archive composers are excluded from primary draft staging: regression
+testing caught archive input polluting the primary draft, including delayed sends.
+Captured sender role and same-text negative cases protect that boundary; durable
+Archive composer recovery remains unfinished mandatory work.
+
+The original online Quit already saved both drafts. The actual product failure
+was a refused save followed by cold restart losing the latest text. Final v8
+validates 16 native cases across light/dark themes: ordinary, refused save,
+offline, clear, locked, local cache failure, real cold list failure and last-window
+close. Shortcut, application and configured native tray actions are covered;
+this does not claim a physical OS tray click. Both original authorizations and
+fresh SQLite reads are checked. These Quit cases keep the service process live.
+
+Actual Qt 6.11.3 builds, eight component/check commands, 44 affected regression
+commands including the original four protected Outbox cases, and the unchanged
+overall 130/130 with required native audio and 300s bound passed. Fourteen final
+frames were inspected. Isolated changed Qt OBJECT compilation is separate from
+the actual full application build; isolated portable Core executables additionally
+link and run with candidate Python over owned TCP/temporary SQLite, without Qt.
+Only documentation changed after frozen runtime validation.
+
+Earlier failures remain recorded. The v3 tray fixture lacked product initialization;
+it now invokes the real owned initializer. The v5 Archive regression required the
+role repair above. The v6/v7 Outbox checker kept its own QFile reader open after
+the intended fault, extending Windows replacement denial. Closing that reader
+preserves all original protected-byte, composer and toast assertions; no product
+feedback-priority repair is claimed. The Outbox suite separately restarts owned
+client and service processes; its no-effect assertion concerns message sends,
+receipts and messages, not later ordinary draft autosave.
+
+Evidence: `artifacts/quit-drafts-final-review-v8.json`. This is bounded ordinary
+primary draft acceptance, not complete Quit, full-page or stages one/two acceptance.
+Empty/blank Reply targets still require a Python API/list/durable-data repair;
+formatting alone must not preserve a blank ordinary draft. Archive durability,
+complex compose modes, remaining media/account/CI work and the historical first
+login timeout root cause remain open before mobile stage three and Wallet four.

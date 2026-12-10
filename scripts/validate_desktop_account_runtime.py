@@ -109,20 +109,41 @@ def main() -> int:
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
                         "account-logout-lock", "account-logout-locked-restart", "account-logout-reconnect",
                         "account-windows", "account-logout-windows", "inactive-revoke-windows",
-                        "inactive-delete-windows", "reset-windows", "reply-close-windows",
+                        "inactive-delete-windows", "reset-windows", "reply-close-windows", "quit-drafts",
                         "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
                         "folder-membership", "folder-failure", "folder-conflict", "folder-race",
                         "folder-old-ack", "folder-archive", "folder-locked", "folder-closed",
                         "mute-controls", "mute-failure", "mute-archive", "mute-archive-closed", "mute-legacy", "mute-inherited", "logout", "inactive-revoke",
-                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
+                        "inactive-delete", "locked-revoke", "reset", "cancel-switch", "cancel-switch-queued", "old-send", "old-send-newer-draft", "archive-old-send", "archive-old-send-same-text", "duplicate-inactive", "startup-adopt-disconnect"), default="switch")
     parser.add_argument("--initial-rules-failure", action="store_true",
                         help="Refuse the first owned Alice rules load, then use the actual retry path.")
+    parser.add_argument("--quit-drafts-refused", action="store_true",
+                        help="Refuse final ordinary Quit draft saves to verify local cold recovery.")
+    parser.add_argument("--draft-presentation", action="store_true",
+                        help="Exercise ordinary draft/Edit reconciliation and declared list failure UI fixture.")
+    parser.add_argument("--quit-drafts-variant", default="ordinary", choices=(
+        "ordinary", "offline", "clear", "locked", "cache-failure", "list-failure",
+    ))
+    parser.add_argument("--quit-entry", default="shortcut", choices=("shortcut", "tray", "qt", "last-window"))
     args = parser.parse_args()
+    old_send_cases = ("old-send", "old-send-newer-draft", "archive-old-send", "archive-old-send-same-text")
+    old_send_text = ("Alice private retained draft" if args.case == "archive-old-send-same-text"
+                     else "Runtime pending Alice private message")
+    if args.quit_drafts_refused and args.case != "quit-drafts":
+        parser.error("--quit-drafts-refused requires --case quit-drafts")
+    if args.draft_presentation and args.case != "quit-drafts":
+        parser.error("--draft-presentation requires --case quit-drafts")
+    if (args.quit_drafts_variant != "ordinary" or args.quit_entry != "shortcut") and args.case != "quit-drafts":
+        parser.error("Quit variants and entries require --case quit-drafts")
+    if args.quit_drafts_variant in ("offline", "clear"):
+        args.quit_drafts_refused = True
+    if args.quit_drafts_variant == "list-failure" and args.quit_drafts_refused:
+        parser.error("Clean cache/list-failure acceptance requires successful prepare saves")
     window_case = args.case in (
         "account-windows", "account-logout-windows", "inactive-revoke-windows",
-        "inactive-delete-windows", "reset-windows", "reply-close-windows",
+        "inactive-delete-windows", "reset-windows", "reply-close-windows", "quit-drafts",
     )
     effective_case = args.case.removesuffix("-windows") if window_case else args.case
     if args.initial_rules_failure and args.case != "badge-policy":
@@ -181,7 +202,7 @@ def main() -> int:
             "folder_id": "runtime-unmuted", "name": "Unmuted",
             "categories": ["groups"], "exclude_muted": True,
         }])
-    if args.case == "archive-old-send":
+    if args.case.startswith("archive-old-send"):
         app.state.archived_conversations.setdefault("u_alice", set()).add("runtime_private_alice")
     scheduled_message_id = ""
     if args.case == "auto-read-archive":
@@ -239,6 +260,7 @@ def main() -> int:
     closed_reply_operations: list[dict] = []
     closed_reply_draft_operations: list[dict] = []
     window_secret_audits: list[dict] = []
+    quit_cache_early_writes: list[str] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
     stopped = threading.Event()
@@ -491,7 +513,55 @@ def main() -> int:
         refused_logout = (target_logout and args.case == "account-logout-failure"
                           and (root / "runtime-inactive-logout-reject-arm").exists()
                           and not (root / "runtime-inactive-logout-allow").exists())
-        if refused_logout:
+        if (args.quit_drafts_variant == "cache-failure"
+                and message.get("type") in ("draft_save_request", "formatted_draft_save_request")
+                and message.get("actor_user_id") == "u_bob"
+                and message.get("payload", {}).get("text") == "Bob immediate application Quit draft"
+                and (root / "runtime-quit-cache-blocked").exists()
+                and not (root / "runtime-quit-cache-recovered").exists()):
+            quit_cache_early_writes.append("bob_final_draft_before_local_recovery")
+        refused_quit_draft = (
+            args.quit_drafts_refused and message.get("type") in (
+                "draft_save_request", "formatted_draft_save_request",
+            ) and message.get("payload", {}).get("text") in (
+                "Alice immediate application Quit draft", "Bob immediate application Quit draft",
+            ) and (root / "runtime-quit-drafts-armed").exists()
+            and not (root / "runtime-quit-drafts-restored").exists()
+        )
+        if (args.quit_drafts_variant == "clear" and args.quit_drafts_refused
+                and message.get("type") in ("draft_save_request", "formatted_draft_save_request")
+                and message.get("actor_user_id") == "u_alice"
+                and message.get("payload", {}).get("conversation_id") == "runtime_private_alice"
+                and message.get("payload", {}).get("text") == ""
+                and (root / "runtime-quit-drafts-armed").exists()
+                and not (root / "runtime-quit-drafts-restored").exists()):
+            refused_quit_draft = True
+        refused_draft_list = (args.quit_drafts_variant == "list-failure" and phase == "restart"
+                              and message.get("type") == "draft_list_request")
+        refused_presentation_draft = (
+            args.draft_presentation and message.get("type") in (
+                "draft_save_request", "formatted_draft_save_request",
+            ) and message.get("payload", {}).get("text") == "Runtime dirty ordinary presentation draft"
+        )
+        if refused_draft_list:
+            assert message.get("session_id") == desktop_credentials[message["actor_user_id"]]
+            response = app._error_response(
+                correlation_id=message.get("correlation_id", ""),
+                session_id=message["session_id"], actor_user_id=message["actor_user_id"],
+                message=ServiceError(ErrorCode.UNKNOWN, "Owned cold draft list refusal"),
+            )
+            (root / "runtime-cold-draft-list-refused").write_text("ready", encoding="utf-8")
+        elif refused_quit_draft or refused_presentation_draft:
+            response = app._error_response(
+                correlation_id=message.get("correlation_id", ""),
+                session_id=message["session_id"],
+                actor_user_id=message.get("actor_user_id", ""),
+                message=ServiceError(ErrorCode.UNKNOWN, "Owned Quit draft save refusal"),
+            )
+            marker = ("runtime-presentation-save-refused" if refused_presentation_draft
+                      else "runtime-quit-draft-save-refused")
+            (root / marker).write_text("ready", encoding="utf-8")
+        elif refused_logout:
             response = app._error_response(
                 correlation_id=message.get("correlation_id", ""),
                 session_id=message["session_id"], actor_user_id="u_alice",
@@ -739,8 +809,8 @@ def main() -> int:
                     break
                 if time.monotonic() > deadline:
                     raise TimeoutError("Native cancellation did not release its real profile response")
-        if (args.case in ("old-send", "old-send-newer-draft", "archive-old-send") and message.get("type") == "message_send"
-                and message.get("payload", {}).get("text") == "Runtime pending Alice private message"):
+        if (args.case in old_send_cases and message.get("type") == "message_send"
+                and message.get("payload", {}).get("text") == old_send_text):
             (root / "runtime-old-send-entered").write_text("ready", encoding="utf-8")
             deadline = time.monotonic() + 2.5
             while not (root / "runtime-old-send-release").exists():
@@ -840,7 +910,8 @@ def main() -> int:
     preferences = root / "Telegram-like"
     preferences.mkdir()
     (preferences / "app_desktop_workflow_test.ini").write_text(
-        "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n",
+        "[appearance]\ntheme_name=" + ("Tinted" if args.theme == "dark" else "Classic") + "\n"
+        + ("show_tray_icon=false\nclose_to_taskbar=false\n" if args.quit_entry == "last-window" else ""),
         encoding="utf-8",
     )
     env = os.environ.copy()
@@ -1053,11 +1124,16 @@ def main() -> int:
         remote = threading.Thread(target=remote_control, daemon=True)
         remote.start()
         try:
-            for phase in (("prepare", "restart") if args.case in ("switch", "startup-adopt-disconnect", "account-windows")
+            for phase in (("prepare", "restart") if args.case in (
+                              "switch", "startup-adopt-disconnect", "account-windows", "quit-drafts")
                           or args.case.startswith("account-logout")
                           or args.case.startswith(("preferences", "unread-mark", "folder-", "mute-", "badge-policy")) else ("prepare",)):
                 (root / "account-runtime-input.json").write_text(
                     json.dumps({"phase": phase, "case": args.case,
+                                "presentation_checks": args.draft_presentation,
+                                "quit_drafts_refused": args.quit_drafts_refused,
+                                "quit_drafts_variant": args.quit_drafts_variant,
+                                "quit_entry": args.quit_entry,
                                 "mention_voice_wav": mention_voice_wav if args.case == "mentions" else "",
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
                                 "mute_state": {
@@ -1125,6 +1201,18 @@ def main() -> int:
                     "expected_forced_termination": forced_prepare,
                     "normal_exit_verified": not forced_prepare and result.returncode == 0,
                 })
+                if args.case == "quit-drafts" and phase == "prepare":
+                    snapshot = ServerApplication(db_file=str(database))
+                    rows = {}
+                    for user, peer in (
+                        ("u_alice", "runtime_private_alice"), ("u_bob", "conv_alice_bob"),
+                    ):
+                        draft = snapshot.drafts_service.get(user, peer)
+                        rows[user] = draft.text if draft else None
+                    (root / "quit-drafts-before-cold.json").write_text(json.dumps({
+                        "fresh_sqlite_reload": True, "normal_prepare_exit": True,
+                        "drafts": rows, "declared_final_save_refusal": args.quit_drafts_refused,
+                    }, indent=2) + "\n", encoding="utf-8")
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
@@ -1247,6 +1335,61 @@ def main() -> int:
     messages = [message for peer in durable.state.conversations.values() for message in peer.messages
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
+    if args.case == "quit-drafts":
+        assert (root / "runtime-quit-drafts-armed").exists()
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        expected = {
+            "u_alice": ("runtime_private_alice", "" if args.quit_drafts_variant == "clear"
+                        else "Alice immediate application Quit draft"),
+            "u_bob": ("conv_alice_bob", "Bob immediate application Quit draft"),
+        }
+        observed = {}
+        for user, (peer, text) in expected.items():
+            draft = durable.drafts_service.get(user, peer)
+            observed[user] = {
+                "conversation_id": peer, "expected_text": text,
+                "persisted_text": draft.text if draft else None,
+                "matches": not draft if not text else bool(draft and draft.text == text),
+            }
+        proof = {
+            "validation_type": "real-product-path",
+            "actual_quit_action": True, "normal_exit_verified": True,
+            "fresh_sqlite_object_reload": True, "original_authorizations": True,
+            "drafts": observed,
+            "cloud_retry_after_local_restore": True,
+            "quit_entry": args.quit_entry, "variant": args.quit_drafts_variant,
+            "boundary": "Genuine immediate Quit, owned protected cache/cold UI restore, then actual Quit retry and SQLite readback.",
+        }
+        (root / "quit-drafts-proof.json").write_text(
+            json.dumps(proof, indent=2) + "\n", encoding="utf-8",
+        )
+        assert (root / "runtime-quit-drafts-restored").exists()
+        if args.quit_drafts_refused:
+            assert (root / "runtime-quit-draft-save-refused").exists()
+            before = json.loads((root / "quit-drafts-before-cold.json").read_text(encoding="utf-8"))
+            assert all(before["drafts"][user] != values[1] for user, values in expected.items())
+        assert all(row["matches"] for row in observed.values()), proof
+        if args.quit_drafts_variant == "list-failure":
+            assert (root / "runtime-cold-draft-list-refused").exists()
+        if args.quit_drafts_variant == "cache-failure":
+            assert (root / "runtime-quit-cache-cancelled").exists()
+            assert (root / "runtime-quit-cache-error.png").stat().st_size > 1000
+            assert not quit_cache_early_writes, quit_cache_early_writes
+        timings = {}
+        for phase in ("prepare", "restart"):
+            timing = json.loads((root / f"quit-timing-{phase}.json").read_text(encoding="utf-8"))
+            timings[phase] = timing["coordinator_to_about_to_quit_ms"]
+            assert 0 <= timings[phase] < 5000, timings
+        if args.quit_drafts_variant == "offline":
+            assert timings["prepare"] >= 1000, timings
+        proof["quit_coordinator_timings_ms"] = timings
+        proof["local_cache_failure_cancelled"] = args.quit_drafts_variant == "cache-failure"
+        (root / "quit-drafts-proof.json").write_text(
+            json.dumps(proof, indent=2) + "\n", encoding="utf-8",
+        )
+        if args.draft_presentation:
+            assert (root / "runtime-draft-presentation-complete").exists()
+        return
     if window_case:
         expected_windows = (2 if args.case in ("account-windows", "reply-close-windows")
                             else 0 if args.case == "reset-windows" else 1)
@@ -1596,9 +1739,9 @@ def main() -> int:
                     if message.get("text") == "Runtime buffered adoption disconnect"]
         assert len(incoming) == 1 and incoming[0]["sender_user_id"] == "u_bob"
         assert set(durable.state.sessions) == set(desktop_credentials.values())
-    if args.case in ("old-send", "old-send-newer-draft", "archive-old-send"):
+    if args.case in old_send_cases:
         pending = [message for peer in durable.state.conversations.values() for message in peer.messages
-                   if message.get("text") == "Runtime pending Alice private message"]
+                   if message.get("text") == old_send_text]
         assert len(pending) == 1 and pending[0]["sender_user_id"] == "u_alice"
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
@@ -1631,7 +1774,7 @@ def main() -> int:
         captures += ("runtime-after-bob-logout",)
     elif args.case == "reset":
         captures += ("runtime-after-local-reset",)
-    elif args.case not in ("old-send", "old-send-newer-draft", "archive-old-send"):
+    elif args.case not in old_send_cases:
         captures += ("runtime-after-" + args.case,)
     if args.case == "mentions":
         captures = ("runtime-mentions-drawer-collapsed", "runtime-mentions-drawer-expanded",

@@ -51,6 +51,8 @@ AccountRuntimes::~AccountRuntimes() {
     push = {};
     retired = {};
     draft_error = {};
+    persist_drafts = {};
+    drafts_settled = {};
     read_settled = {};
     view_pinned = {};
     clear();
@@ -96,6 +98,7 @@ std::optional<QString> AccountRuntimes::admission_eviction(const QString& key) c
     std::uint64_t oldest_used = 0;
     for (auto current = accounts_.cbegin(); current != accounts_.cend(); ++current) {
         if (current.key() != active_ && !current.value()->property("logoutPending").toBool()
+                && !current.value()->session()->store().has_dirty_local_drafts()
                 && (!view_pinned || !view_pinned(current.key()))
                 && (eviction_key.isEmpty() || current.value()->last_used_ < oldest_used)) {
             eviction_key = current.key();
@@ -268,14 +271,41 @@ void AccountRuntimes::cancel_activation() {
 bool AccountRuntimes::queue_drafts(const std::shared_ptr<backend::ChatBackend>& provider,
         const QHash<QString, backend::ConversationDraft>& drafts) {
     const auto runtime = find(provider);
-    if (!runtime || !runtime->session()->valid()) {
+    if (!runtime || !runtime->session()->owns_identity()) {
         return false;
     }
     for (const auto& draft : drafts) {
         if (!draft.conversation_id.empty()) {
             const auto peer = QString::fromStdString(draft.conversation_id);
             runtime->desired_drafts_.insert(peer, draft);
-            runtime->pending_drafts_.insert(peer, draft);
+            (void)runtime->session()->store().stage_local_draft(draft);
+        }
+    }
+    return retry_drafts(provider);
+}
+
+bool AccountRuntimes::retry_drafts(const std::shared_ptr<backend::ChatBackend>& provider) {
+    const auto runtime = find(provider);
+    if (!runtime || !runtime->session()->owns_identity()) {
+        return false;
+    }
+    const QPointer<AccountRuntimes> owner(this);
+    const auto persist = persist_drafts;
+    const bool persisted = !persist || persist(runtime);
+    if (!owner || owner->find(provider) != runtime || !runtime->session()->owns_identity()) {
+        return true;
+    }
+    if (!persisted) {
+        const auto notify = draft_error;
+        if (notify) {
+            notify(runtime);
+        }
+        return true;
+    }
+    for (const auto& [peer, local] : runtime->session()->store().local_drafts()) {
+        if (local.dirty) {
+            runtime->desired_drafts_.insert(QString::fromStdString(peer), local.draft);
+            runtime->pending_drafts_.insert(QString::fromStdString(peer), local);
         }
     }
     drain_drafts(runtime);
@@ -294,22 +324,40 @@ void AccountRuntimes::drain_drafts(const std::shared_ptr<AccountRuntime>& runtim
     const auto weak = std::weak_ptr<AccountRuntime>(runtime);
     runtime->events_.run([owner, weak, token, provider, pending = std::move(pending)] {
         bool failed = false;
+        std::vector<std::pair<std::string, std::uint64_t>> acknowledged;
         try {
-            for (const auto& draft : pending) {
+            for (const auto& local : pending) {
+                const auto& draft = local.draft;
                 const auto result = draft.formatting.empty()
                     ? provider->save_draft(draft.conversation_id, draft.text, draft.reply_to_message_id)
                     : provider->save_formatted_draft(draft);
                 failed |= !result.ok;
+                if (result.ok) {
+                    acknowledged.emplace_back(draft.conversation_id, local.revision);
+                }
             }
         } catch (const std::exception&) {
             failed = true;
         }
-        async::QtRequestContext::post(token, [owner, weak, failed] {
+        async::QtRequestContext::post(token, [owner, weak, provider, failed, acknowledged = std::move(acknowledged)] {
             const auto entry = weak.lock();
             if (!owner || !entry || owner->find(QString::fromStdString(entry->session()->key())) != entry) {
                 return;
             }
             entry->draft_worker_active_ = false;
+            if (!entry->session()->owns_identity()) {
+                return;
+            }
+            for (const auto& [peer, revision] : acknowledged) {
+                (void)entry->session()->store().acknowledge_local_draft(peer, revision);
+            }
+            const auto settled = owner->drafts_settled;
+            if (settled) {
+                settled(entry);
+            }
+            if (!owner || owner->find(provider) != entry || !entry->session()->owns_identity()) {
+                return;
+            }
             const auto notify = owner->draft_error;
             if (failed && notify) {
                 notify(entry);

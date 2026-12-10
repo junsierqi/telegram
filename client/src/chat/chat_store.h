@@ -6,6 +6,7 @@
 #include "media/document_media.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <iosfwd>
 #include <memory>
 #include <map>
@@ -71,6 +72,14 @@ struct PendingTextSend {
     backend::TextFormatting formatting;
 };
 
+// Device-local ordinary composer intent. An empty body is a pending clear.
+// The service still authorizes and owns every cloud draft operation.
+struct LocalDraftState {
+    backend::ConversationDraft draft;
+    std::uint64_t revision = 0;
+    bool dirty = true;
+};
+
 struct Conversation {
     std::string conversation_id;
     std::string title;
@@ -132,6 +141,13 @@ public:
     [[nodiscard]] ChatStore fork_view();
     void apply_group_member_tags(const std::string& conversation_id, const backend::GroupMemberTagSnapshot& tags);
     void clear();
+    [[nodiscard]] std::uint64_t stage_local_draft(backend::ConversationDraft draft);
+    [[nodiscard]] const std::map<std::string, LocalDraftState>& local_drafts() const;
+    [[nodiscard]] const LocalDraftState* local_draft(const std::string& conversation_id) const;
+    [[nodiscard]] bool acknowledge_local_draft(const std::string& conversation_id, std::uint64_t revision);
+    [[nodiscard]] bool has_dirty_local_drafts() const;
+    [[nodiscard]] std::uint64_t local_drafts_revision() const;
+    void merge_cloud_drafts(const std::vector<backend::ConversationDraft>& drafts);
     void set_account_scope(std::string scope);
     [[nodiscard]] const std::string& account_scope() const noexcept { return account_data().account_scope; }
     void set_current_user(std::string user_id);
@@ -251,6 +267,8 @@ private:
         std::string account_scope;
         std::string current_user_id;
         int local_message_counter = 0;
+        std::uint64_t local_draft_revision = 0;
+        std::map<std::string, LocalDraftState> local_drafts;
         std::vector<Conversation> conversations;
         std::unordered_map<std::string, std::unordered_set<std::string>> deleted_message_ids;
     };
