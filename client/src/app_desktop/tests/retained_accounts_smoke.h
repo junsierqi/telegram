@@ -47,6 +47,9 @@ struct AccountWindowSmokeActions {
     std::function<QWidget*()> new_call;
     std::function<QWidget*()> conference;
     std::function<void()> focus;
+    std::function<void(QString)> reply;
+    std::function<QString()> reply_target;
+    std::function<bool()> reply_actions_enabled;
 };
 
 struct RetainedAccountsSmokeActions {
@@ -108,4 +111,5 @@ struct RetainedAccountsSmokeActions {
 std::function<void()> install_runtime_admission_fixture(AccountRuntimes& registry,
     const std::shared_ptr<backend::ChatBackend>& active);
 void verify_retained_accounts(const RetainedAccountsSmokeActions& actions);
+std::function<void()> make_retained_reply_completion_barrier(const QString& evidence);
 } // namespace telegram_like::client::app_desktop

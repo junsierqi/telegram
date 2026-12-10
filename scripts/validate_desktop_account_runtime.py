@@ -109,7 +109,7 @@ def main() -> int:
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
                         "account-logout-lock", "account-logout-locked-restart", "account-logout-reconnect",
                         "account-windows", "account-logout-windows", "inactive-revoke-windows",
-                        "inactive-delete-windows", "reset-windows",
+                        "inactive-delete-windows", "reset-windows", "reply-close-windows",
                         "remote-read", "read-race",
                         "auto-read", "auto-read-retry", "auto-read-switch", "auto-read-archive",
                         "auto-read-visibility", "preferences", "preferences-race", "preferences-archive", "preferences-expiry", "unread-mark", "unread-mark-race", "unread-mark-archive", "unread-mark-empty",
@@ -122,7 +122,7 @@ def main() -> int:
     args = parser.parse_args()
     window_case = args.case in (
         "account-windows", "account-logout-windows", "inactive-revoke-windows",
-        "inactive-delete-windows", "reset-windows",
+        "inactive-delete-windows", "reset-windows", "reply-close-windows",
     )
     effective_case = args.case.removesuffix("-windows") if window_case else args.case
     if args.initial_rules_failure and args.case != "badge-policy":
@@ -236,6 +236,8 @@ def main() -> int:
     window_conferences: list[dict] = []
     conference_release_held = False
     conference_overlap: list[str] = []
+    closed_reply_operations: list[dict] = []
+    closed_reply_draft_operations: list[dict] = []
     window_secret_audits: list[dict] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
@@ -497,6 +499,36 @@ def main() -> int:
             )
         else:
             response = dispatch(message, **options)
+        if (args.case == "reply-close-windows" and message.get("type") in (
+                "draft_save_request", "formatted_draft_save_request",
+            ) and message.get("actor_user_id") == "u_alice"
+                and message.get("payload", {}).get("conversation_id") == "runtime_private_alice"):
+            assert message.get("session_id") == desktop_credentials["u_alice"]
+            assert response["type"] == "draft_save_response", response.get("type")
+            with event_lock:
+                closed_reply_draft_operations.append({
+                    "text": message["payload"].get("text", ""),
+                    "reply_to_message_id": message["payload"].get("reply_to_message_id", ""),
+                    "after_final_close": (root / "runtime-reply-final-close").exists(),
+                    "owned_credential": True, "response_type": response["type"],
+                })
+        if (args.case == "reply-close-windows" and message.get("type") == "message_send"
+                and message.get("payload", {}).get("text", "").startswith("Runtime closed Reply ")):
+            payload = message["payload"]
+            assert message.get("actor_user_id") == "u_alice"
+            assert message.get("session_id") == desktop_credentials["u_alice"]
+            assert payload["conversation_id"] == "runtime_private_alice" and payload.get("request_id")
+            assert response["type"] == "message_deliver", response.get("type")
+            delivered = response["payload"]
+            assert delivered["sender_user_id"] == "u_alice" and delivered["text"] == payload["text"]
+            assert delivered.get("reply_to_message_id", "") == payload.get("reply_to_message_id", "")
+            with event_lock:
+                closed_reply_operations.append({
+                    "text": payload["text"], "request_id": payload["request_id"],
+                    "message_id": delivered["message_id"],
+                    "reply_to_message_id": delivered.get("reply_to_message_id", ""),
+                    "actor": "u_alice", "owned_credential": True,
+                })
         if conference_operation:
             actor = message["actor_user_id"]
             assert message.get("session_id") == desktop_credentials[actor]
@@ -822,6 +854,39 @@ def main() -> int:
         serving = threading.Thread(target=server.serve_forever, daemon=True)
         serving.start()
         def remote_control() -> None:
+            if args.case == "reply-close-windows":
+                try:
+                    deadline = time.monotonic() + 90
+                    while not (root / "runtime-reply-settled").exists():
+                        if stopped.wait(0.005):
+                            return
+                        if time.monotonic() > deadline:
+                            raise TimeoutError("Native closed Reply settlement marker missing")
+                    assert (root / "runtime-reply-handoff-acknowledged").exists()
+                    assert not (root / "runtime-reply-completion-timeout").exists()
+                    # Read the durable state before the second Reply changes its
+                    # composer. This is readback, not another authorization/socket.
+                    snapshot = ServerApplication(db_file=str(database))
+                    draft = snapshot.drafts_service.get("u_alice", "runtime_private_alice")
+                    assert draft and draft.text == "Alice newer closed Reply handoff draft"
+                    assert not draft.reply_to_message_id
+                    with event_lock:
+                        operations = list(closed_reply_operations)
+                    assert len(operations) == 2
+                    rows = snapshot.state.conversations["runtime_private_alice"].messages
+                    held = [row for row in rows if row.get("text") == "Runtime closed Reply held message"]
+                    assert len(held) == 1 and held[0]["sender_user_id"] == "u_alice"
+                    assert held[0]["reply_to_message_id"] == operations[0]["message_id"]
+                    assert set(snapshot.state.sessions) == set(desktop_credentials.values())
+                    (root / "reply-newer-durable-proof.json").write_text(json.dumps({
+                        "fresh_sqlite_object_reload": True, "newer_ordinary_draft": True,
+                        "reply_once": True, "original_authorizations": True,
+                        "before_follow_up_reply": True,
+                    }, indent=2) + "\n", encoding="utf-8")
+                    (root / "runtime-reply-newer-durable").write_text("ready", encoding="utf-8")
+                except (AssertionError, KeyError, OSError, ValueError) as error:
+                    remote_failures.append(type(error).__name__ + ": " + str(error))
+                return
             if args.case == "mentions":
                 try:
                     deadline = time.monotonic() + 90
@@ -1132,6 +1197,12 @@ def main() -> int:
                     json.dumps(restart_rejections, indent=2) + "\n", encoding="utf-8",
                 )
             if window_case:
+                (root / "closed-reply-operations.json").write_text(
+                    json.dumps(closed_reply_operations, indent=2) + "\n", encoding="utf-8",
+                )
+                (root / "closed-reply-draft-operations.json").write_text(
+                    json.dumps(closed_reply_draft_operations, indent=2) + "\n", encoding="utf-8",
+                )
                 (root / "window-conference-operations.json").write_text(
                     json.dumps({"operations": window_conferences, "overlap": conference_overlap,
                                 "held_real_release": conference_release_held}, indent=2) + "\n",
@@ -1177,12 +1248,13 @@ def main() -> int:
                 if message.get("text") == "Runtime native Bob message"]
     assert len(messages) == 1, "Native send did not persist exactly once"
     if window_case:
-        expected_windows = 2 if args.case == "account-windows" else 0 if args.case == "reset-windows" else 1
+        expected_windows = (2 if args.case in ("account-windows", "reply-close-windows")
+                            else 0 if args.case == "reset-windows" else 1)
         for outcome in phase_outcomes:
             report = json.loads((root / f"account-windows-{outcome['phase']}.json").read_text(encoding="utf-8"))
             assert report["registered_primary_windows"] == expected_windows, report
             assert report["automatic_window_restoration_verified"] is False
-            assert report["retained_alice"] == (args.case == "account-windows")
+            assert report["retained_alice"] == (args.case in ("account-windows", "reply-close-windows"))
             assert report["retained_bob"] == (args.case != "reset-windows")
         if args.case == "account-windows":
             assert conference_release_held and not conference_overlap
@@ -1208,6 +1280,34 @@ def main() -> int:
             assert sorted((row["operation"], row["actor"]) for row in window_calls) == [
                 ("call_decline_request", "u_bob"), ("call_invite_request", "u_alice"),
             ]
+        if args.case == "reply-close-windows":
+            assert not remote_failures and len(closed_reply_operations) == 3
+            assert len({row["request_id"] for row in closed_reply_operations}) == 3
+            assert len({row["message_id"] for row in closed_reply_operations}) == 3
+            assert [row["text"] for row in closed_reply_operations] == [
+                "Runtime closed Reply seed", "Runtime closed Reply held message",
+                "Runtime closed Reply follow-up message",
+            ]
+            seed = closed_reply_operations[0]["message_id"]
+            assert not closed_reply_operations[0]["reply_to_message_id"]
+            assert all(row["reply_to_message_id"] == seed for row in closed_reply_operations[1:])
+            rows = durable.state.conversations["runtime_private_alice"].messages
+            for operation in closed_reply_operations:
+                matching = [row for row in rows if row.get("text") == operation["text"]]
+                assert len(matching) == 1 and matching[0]["sender_user_id"] == "u_alice"
+                assert matching[0].get("reply_to_message_id", "") == operation["reply_to_message_id"]
+                assert matching[0]["send_request_id"] == operation["request_id"]
+            draft = durable.drafts_service.get("u_alice", "runtime_private_alice")
+            assert draft and draft.text == "Alice newer closed Reply handoff draft" and not draft.reply_to_message_id
+            assert set(durable.state.sessions) == set(desktop_credentials.values())
+            assert all((root / ("runtime-reply-completion-" + name)).exists()
+                       for name in ("claimed", "entered", "release"))
+            assert not (root / "runtime-reply-completion-timeout").exists()
+            assert all(json.loads((root / "reply-newer-durable-proof.json").read_text()).values())
+            assert closed_reply_draft_operations and closed_reply_draft_operations[-1] == {
+                "text": "Alice newer closed Reply handoff draft", "reply_to_message_id": "",
+                "after_final_close": True, "owned_credential": True, "response_type": "draft_save_response",
+            }
         if not args.case.startswith("account-logout"):
             assert counts["prepare"]["session_end_request"] == 0
     if args.case.startswith("account-logout"):
@@ -1566,7 +1666,10 @@ def main() -> int:
                     "runtime-capacity-archive-preserved", "runtime-capacity-retry")
     if window_case:
         initial_windows = ("runtime-windows-alice", "runtime-windows-alice-archive", "runtime-windows-bob")
-        if args.case == "account-windows":
+        if args.case == "reply-close-windows":
+            captures = ("runtime-alice-draft", *initial_windows, "runtime-reply-before-send",
+                        "runtime-reply-reopened-alice", "runtime-reply-final-alice", "runtime-reply-final-bob")
+        elif args.case == "account-windows":
             captures = ("runtime-alice-draft", *initial_windows, "runtime-windows-reuse-menu",
                         "runtime-windows-reopened-alice", "runtime-windows-locked-alice",
                         "runtime-windows-surviving-alice",
@@ -1600,6 +1703,10 @@ def main() -> int:
         "real_cross_account_busy_decline_verified": args.case == "account-windows",
         "real_conference_cleanup_lifetime_verified": args.case == "account-windows",
         "synthetic_conference_media": args.case == "account-windows",
+        "closed_reply_client_completion_verified": args.case == "reply-close-windows",
+        "reply_completion_boundary": "Declared bounded client-completion timing fixture AFTER the real Reply "
+                                     "result returns, BEFORE GUI completion post. Original provider/socket stays free "
+                                     "for actual handoff/draft ACK. This is not a held network reply.",
         "conference_membership_boundary": "Online membership before/after real leave; SQLite reload verifies "
                                           "conference metadata and authorizations, not persistent room occupancy.",
         "restart_boundary": (

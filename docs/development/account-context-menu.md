@@ -93,6 +93,50 @@ Viewer/PiP handoff, automatic restoration, offline presentation, actual 17-accou
 stress, general rollback, unresolved initial login reliability, full-page and CI
 acceptance remain open. Stages one and two are still incomplete.
 
+TASK-251 adds real acceptance coverage for the earlier closed Reply settlement.
+The native scene sends a real private-group seed, chooses Reply from the actual
+message context menu and clicks Send. A dedicated, bounded client-completion
+fixture pauses the worker after its genuine service result returns and before the
+original GUI completion is posted. The same original connection remains free for
+another primary to adopt Alice and receive a newer ordinary draft ACK. This is a
+client-completion timing fixture, not a held service TCP reply; no result, socket,
+credential or protocol is substituted. Timeout still posts the real result and
+fails validation.
+
+Both themes verify duplicate-click protection, old primary/archive close, real
+other-presenter handoff/draft ACK, original once-only Reply settlement, restored
+message actions, old primary reopen and a successful follow-up Reply. Fresh SQLite
+readback checks the newer draft before the follow-up can change its composer.
+Exact RPC/request/message/target counts and original authorizations are checked.
+The final draft is restored through actual close/flush/ACK/reopen and checked again
+in SQLite. Existing Reply business settlement did not need another repair.
+
+The first run's native scene exited normally but final SQLite validation failed:
+its final same-text predicate could reuse an older runtime desired value before
+the window's 350ms debounce queue flushed. That failed run is retained. The test
+now exercises actual close flushing, and read-only driver logging verifies the
+last real draft-save response in the final-close marker phase. The original final
+SQLite assertion was preserved; Main and adapter header stayed byte-identical
+between these attempts. This corrected validation evidence rather than inventing
+a product Reply defect.
+
+The actual Qt 6.11.3 application and exact isolated candidate object compilation
+passed separately. The new light/dark scenes, seven component/check commands,
+13 affected native regression commands and the existing protected desktop outbox's
+four ordinary/scheduled/offline/cache-failure cases passed. The latter separately
+checks owned client/service restart and Retry; the new Reply scene keeps its
+service running and uses fresh SQLite object readback. Final original overall
+130/130 passed with required native audio and the unchanged 300-second limit.
+Eight current Reply/new-draft/account frames were inspected. Evidence is in
+`artifacts/closed-reply-final-review-v2.json`; assigned independent work was source
+review, and the main agent executed all builds and runtime.
+
+Ordinary primary close/flush is accepted by this scene. Actual application Quit
+with unflushed debounce or pending saves requires a separate genuine user-flow
+audit, recorded in `artifacts/closed-reply-quit-carryover.md`. Forward, Stash and
+complex cross-presenter merging remain mandatory, together with the other open
+desktop/service requirements. This milestone does not complete stages one or two.
+
 Activate and an ordinary account-row click focus the account's registered primary
 when one exists; otherwise they rebind the requesting primary through retained
 activation, including drawer dismissal, profile refresh, drafts and data isolation.

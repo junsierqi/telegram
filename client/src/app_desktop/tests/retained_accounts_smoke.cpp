@@ -292,6 +292,33 @@ std::function<void()> install_runtime_admission_fixture(AccountRuntimes& registr
     };
 }
 
+std::function<void()> make_retained_reply_completion_barrier(const QString& evidence) {
+    const QDir folder(evidence);
+    if (evidence.isEmpty() || !QFile::rename(folder.filePath("runtime-reply-completion-arm"),
+            folder.filePath("runtime-reply-completion-claimed"))) {
+        return {};
+    }
+    return [folder] {
+        const auto mark = [&folder](const QString& name) {
+            QSaveFile output(folder.filePath("runtime-reply-completion-" + name));
+            return output.open(QIODevice::WriteOnly) && output.write("ready") == 5 && output.commit();
+        };
+        // The actual backend result has already returned. Never block the GUI
+        // or discard the genuine completion if this owned timing fixture fails.
+        if (!mark("entered")) {
+            return;
+        }
+        QElapsedTimer timer;
+        timer.start();
+        while (!QFile::exists(folder.filePath("runtime-reply-completion-release")) && timer.elapsed() < 2500) {
+            QThread::msleep(5);
+        }
+        if (!QFile::exists(folder.filePath("runtime-reply-completion-release"))) {
+            static_cast<void>(mark("timeout"));
+        }
+    };
+}
+
 void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     QObject::connect(qApp, &QCoreApplication::aboutToQuit, [] {
         std::cout << "[shutdown] retained about_to_quit\n";
@@ -311,7 +338,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const bool abrupt_locked_restart = scenario == "account-logout-locked-restart";
     const bool account_windows = scenario == "account-windows" || scenario == "account-logout-windows"
         || scenario == "inactive-revoke-windows" || scenario == "inactive-delete-windows"
-        || scenario == "reset-windows";
+        || scenario == "reset-windows" || scenario == "reply-close-windows";
     QPointer<QWidget> separate_account;
     QPointer<QWidget> separate_archive;
     const auto capture_window = [&](QWidget* window, const QString& name) {
@@ -792,6 +819,108 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         capture_window(archive.host, "runtime-windows-alice-archive");
         capture_window(beta.host, "runtime-windows-bob");
         beta.focus();
+        if (scenario == "reply-close-windows") {
+            const QString private_peer = "runtime_private_alice";
+            const QString newer_draft = "Alice newer closed Reply handoff draft";
+            const auto sent_id = [&](const std::string& text) {
+                const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                if (peer) {
+                    for (const auto& message : peer->messages) {
+                        if (message.text == text && message.sender_user_id == "u_alice"
+                                && message.delivery_state != "pending" && message.delivery_state != "failed") {
+                            return QString::fromStdString(message.message_id);
+                        }
+                    }
+                }
+                return QString();
+            };
+            const auto newest_acknowledged = [&] {
+                const auto draft = alice->desired_drafts().constFind(private_peer);
+                return draft != alice->desired_drafts().cend() && draft->text == newer_draft.toStdString()
+                    && draft->reply_to_message_id.empty() && alice->drafts_idle();
+            };
+            alpha.focus();
+            alpha.select_peer(private_peer);
+            alpha.set_text("Runtime closed Reply seed");
+            alpha.send();
+            require(wait_for([&] { return !sent_id("Runtime closed Reply seed").isEmpty(); }),
+                    "Real private group Reply seed did not settle");
+            const auto target = sent_id("Runtime closed Reply seed");
+            alpha.reply(target);
+            alpha.set_text("Runtime closed Reply held message");
+            require(alpha.reply_target() == target && alpha.reply_actions_enabled(),
+                    "Actual message menu did not establish the original group Reply");
+            capture_window(alpha.host, "runtime-reply-before-send");
+            const auto settled = actions.host->property("retainedWindowSendSettled").toUInt();
+            mark("runtime-reply-completion-arm");
+            alpha.send();
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-reply-completion-entered")); }),
+                    "Genuine Reply result did not enter its client-completion fixture");
+            require(!alpha.reply_actions_enabled(), "Pending group Reply did not guard duplicate submission");
+            auto* repeated_send = alpha.host->findChild<QPushButton*>("composerSend");
+            require(repeated_send && repeated_send->isVisible(), "Pending Reply lost its actual Send control");
+            repeated_send->click();
+            require(alpha.host->close() && !alpha.registered() && beta.registered(),
+                    "Closing the Reply presenter retired the unrelated primary");
+            click_window_account(beta, alice_key);
+            require(wait_for([&] { return beta.user() == "u_alice" && beta.client() == alice_provider; }),
+                    "Other primary did not genuinely adopt Alice while its old completion was held");
+            beta.select_peer(private_peer);
+            if (!beta.reply_target().isEmpty()) {
+                auto* cancel = beta.host->findChild<QAbstractButton*>("composerReplyCancel");
+                require(cancel && cancel->isVisible(), "Adopted Reply draft has no real Cancel control");
+                cancel->click();
+            }
+            beta.set_text(newer_draft);
+            require(beta.reply_target().isEmpty() && wait_for(newest_acknowledged),
+                    "Other presenter did not receive its newer ordinary draft acknowledgement");
+            click_window_account(beta, bob_key);
+            require(wait_for([&] { return beta.user() == "u_bob" && beta.client() == bob_provider; }),
+                    "Newer draft handoff did not return the other primary to Bob");
+            require(!alpha.reply_actions_enabled()
+                        && !QFile::exists(folder.filePath("runtime-reply-completion-timeout")),
+                    "Client-completion fixture expired before genuine handoff and draft acknowledgement");
+            mark("runtime-reply-handoff-acknowledged");
+            mark("runtime-reply-completion-release");
+            require(wait_for([&] {
+                return alpha.reply_actions_enabled() && newest_acknowledged()
+                    && actions.host->property("retainedWindowSendSettled").toUInt() > settled
+                    && !sent_id("Runtime closed Reply held message").isEmpty();
+            }), "Closed Reply completion lost its result, controls or the other presenter's newer draft");
+            require(!QFile::exists(folder.filePath("runtime-reply-completion-timeout")),
+                    "Client-completion fixture timed out; this is not accepted product evidence");
+            mark("runtime-reply-settled");
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-reply-newer-durable")); }),
+                    "Real persisted newer draft was not verified before continuing");
+            click_window_account(beta, alice_key, Qt::MiddleButton);
+            require(wait_for([&] { return alpha.registered() && alpha.host->isVisible(); })
+                        && alpha.client() == alice_provider && alpha.text() == newer_draft
+                        && alpha.reply_target().isEmpty() && alpha.reply_actions_enabled()
+                        && alice_provider->session_id() == alice_session && bob_provider->session_id() == bob_session,
+                    "Reopened Reply presenter changed credentials or resurrected the submitted draft");
+            capture_window(alpha.host, "runtime-reply-reopened-alice");
+            alpha.reply(target);
+            alpha.set_text("Runtime closed Reply follow-up message");
+            alpha.send();
+            require(wait_for([&] {
+                return alpha.reply_actions_enabled() && !sent_id("Runtime closed Reply follow-up message").isEmpty();
+            }), "Reopened primary's actual Reply controls remained stuck");
+            alpha.set_text(newer_draft);
+            mark("runtime-reply-final-close");
+            require(alpha.reply_target().isEmpty() && alpha.host->close()
+                        && !alpha.registered() && beta.registered(),
+                    "Final ordinary draft did not flush through an actual primary close");
+            require(wait_for(newest_acknowledged), "Final closed primary draft did not receive its real acknowledgement");
+            click_window_account(beta, alice_key, Qt::MiddleButton);
+            require(wait_for([&] { return alpha.registered() && alpha.host->isVisible(); })
+                        && alpha.text() == newer_draft && alpha.reply_target().isEmpty()
+                        && alpha.canonical_shared() && beta.canonical_shared() && actions.primary_count() == 2,
+                    "Follow-up Reply changed canonical ownership or failed to restore the verified newer draft");
+            capture_window(alpha.host, "runtime-reply-final-alice");
+            capture_window(beta.host, "runtime-reply-final-bob");
+            window_report("prepare");
+            return;
+        }
         if (scenario == "account-windows") {
             click_window_account(beta, alice_key);
             require(wait_for([&] { return alpha.host->isActiveWindow(); })

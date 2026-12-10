@@ -48201,6 +48201,59 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             view->raise();
             view->activate_smoke_window();
         };
+        actions.reply_target = [get] {
+            auto* view = get();
+            return view->composer_reply_mode_ == "Reply" ? view->composer_reply_target_id_ : QString();
+        };
+        actions.reply_actions_enabled = [get] { return get()->reply_ && get()->reply_->isEnabled(); };
+        actions.reply = [get](QString target) {
+            auto* view = get();
+            QModelIndex index;
+            for (int row = 0; row < view->messages_->model()->rowCount(); ++row) {
+                const auto candidate = view->messages_->model()->index(row, 0);
+                if (candidate.data(desktop_ui::BubbleMessageModel::MessageIdRole).toString() == target) {
+                    index = candidate;
+                    break;
+                }
+            }
+            if (!index.isValid()) {
+                throw std::runtime_error("Actual Reply message row is unavailable");
+            }
+            view->messages_->scrollTo(index);
+            qApp->processEvents(QEventLoop::AllEvents, 10);
+            const QPointer<DesktopWindow> guard(view);
+            const auto selected = std::make_shared<bool>(false);
+            QTimer timeout;
+            timeout.setSingleShot(true);
+            QObject::connect(&timeout, &QTimer::timeout, view, [guard] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (guard && menu && menu->parentWidget() == guard && menu->objectName() == "messageContextMenu") {
+                    menu->close();
+                }
+            });
+            QTimer::singleShot(0, view, [guard, selected] {
+                auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+                if (!guard || !menu || menu->parentWidget() != guard || menu->objectName() != "messageContextMenu") {
+                    return;
+                }
+                for (auto* action : menu->actions()) {
+                    if (action->isEnabled() && action->text().remove('&') == "Reply") {
+                        *selected = true;
+                        menu->close();
+                        action->trigger();
+                        return;
+                    }
+                }
+                menu->close();
+            });
+            timeout.start(1500);
+            const auto point = view->messages_->visualRect(index).center();
+            QContextMenuEvent event(QContextMenuEvent::Mouse, point, view->messages_->viewport()->mapToGlobal(point));
+            QApplication::sendEvent(view->messages_->viewport(), &event);
+            if (!*selected || view->composer_reply_mode_ != "Reply" || view->composer_reply_target_id_ != target) {
+                throw std::runtime_error("Actual message menu did not select its captured Reply target");
+            }
+        };
         return actions;
     }
 
@@ -63867,14 +63920,20 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto generation = session_generation_;
         const auto actor = store_.current_user_id(), scope = store_.account_scope();
         const auto retained_owner = QPointer<DesktopWindow>(account_domain());
+        const auto completion_barrier = args_.ui_account_runtime_smoke
+            ? desktop_ui::make_retained_reply_completion_barrier(qstr(args_.smoke_save_dir))
+            : std::function<void()>{};
         std::thread([this, guard = QPointer<DesktopWindow>(this), retained_owner, client, generation, actor, scope, intent,
                      conversation, replyTo, text, pending, silent, scheduledAt, completed,
-                     formatting = std::move(formatting), submitted] {
+                     formatting = std::move(formatting), submitted, completion_barrier] {
             const auto sent = intent       ? client->send_text_once(conversation, intent->text, intent->request_id,
                                                                     intent->options, intent->formatting)
                               : formatting ? client->send_formatted_message(conversation, replyTo, text, *formatting,
                                                                             silent, scheduledAt)
                                            : client->reply_message(conversation, replyTo, text, silent, scheduledAt);
+            if (completion_barrier) {
+                completion_barrier();
+            }
             QMetaObject::invokeMethod(
                 qApp,
                 [this, guard, retained_owner, client, generation, actor, scope, conversation,
