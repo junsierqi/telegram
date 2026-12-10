@@ -14,6 +14,8 @@
 
 namespace telegram_like::client::app_desktop {
 
+struct AccountWindowResource;
+
 struct ConferenceWindowOptions {
     std::shared_ptr<backend::ChatBackend> provider;
     std::string actor_user_id;
@@ -32,6 +34,7 @@ struct ConferenceWindowOptions {
     std::function<void()> prepare_media_capture;
     using CallReplacementOperation = std::function<backend::AckResult()>;
     std::function<CallReplacementOperation()> prepare_call_replacement;
+    std::shared_ptr<AccountWindowResource> account_resource;
 };
 
 class ConferenceWindow final : public QMainWindow {

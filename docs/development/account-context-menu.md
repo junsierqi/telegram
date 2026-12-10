@@ -51,6 +51,48 @@ also remain open. Evidence: `artifacts/account-windows-final-review-v9.json` and
 `artifacts/account-windows-source-review-v9.md`. Full desktop/service stages one
 and two remain incomplete; mobile stage three and Wallet stage four follow them.
 
+TASK-250 repairs the conference cleanup boundary identified above. The actual
+conference receives its accepted Call lease through an optional typed options
+field. Close, end, refresh, old-membership release and replacement operations hold
+that lease through their worker and queued completion lifetimes. Panel destruction
+still releases only its exact binding; the registry remains weak. The resource
+does not strongly own its presenter or panel, and existing no-lease callers remain
+valid.
+
+The pre-repair native run reproduced the precise missing-lease failure after a
+real Alice conference, panel destruction, primary close and a held real membership
+release. The repaired run passes the same assertion in both themes: Bob cannot
+start a call while cleanup is pending, then can create and leave his own conference
+after the original release finishes. Original providers and credentials survive.
+The native test explicitly delivers DeferredDelete only to each non-null targeted
+conference; the earlier unexecuted test preparation omission remains recorded.
+The declared 2.5-second service barrier changes timing only. Conference media in
+this account scene is synthetic; it does not establish physical device or RTP
+handoff acceptance.
+
+The driver checks actual online membership before and after the authorized leave.
+Room occupancy is intentionally ephemeral. Fresh SQLite object reload verifies
+conference ownership/metadata and original authorizations, rather than claiming
+persistent room membership or a service-process restart. No service API, authority
+or persistence schema changed.
+
+Actual Qt 6.11.3 full application and exact isolated candidate object compilation
+passed separately. Ten two-theme window scenes, runtime10/10, registry3/3,
+Store26/26, passcode, existing native three-peer encrypted conference media and
+normal/failure SQLite/JSON replacement paths passed. All 37 affected original
+account regression commands and the subsequent original overall130/130 passed,
+with native audio required and the original 300-second application limit. Ten
+current conference, draft and locked-window frames were inspected. The candidate
+was not separately linked as a full application. Evidence is recorded in
+`artifacts/conference-lifetime-final-review-after-v1.json`; independent work was
+source-only review, while the main agent executed builds and runtime validation.
+
+This closes the demonstrated conference operation lease loss. Held Reply/Forward/
+Stash and conference accept, full active-call media continuity, physical media and
+Viewer/PiP handoff, automatic restoration, offline presentation, actual 17-account
+stress, general rollback, unresolved initial login reliability, full-page and CI
+acceptance remain open. Stages one and two are still incomplete.
+
 Activate and an ordinary account-row click focus the account's registered primary
 when one exists; otherwise they rebind the requesting primary through retained
 activation, including drawer dismissal, profile refresh, drafts and data isolation.

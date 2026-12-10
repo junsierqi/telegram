@@ -843,6 +843,51 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             }), "Real cross-account call did not retain its caller and receive the owning callee's busy response");
             alpha.close_call();
             require(wait_for(actions.call_idle), "Real call control work released neither its panel nor reservation");
+            const auto create_conference = [&](AccountWindowSmokeActions& owner) {
+                auto* picker = owner.new_call();
+                auto* create = picker ? picker->findChild<QPushButton*>("newCallSubmit") : nullptr;
+                require(create && create->isEnabled(), "Actual New Call selector has no enabled creation control");
+                create->click();
+                require(wait_for([&] { return owner.conference() != nullptr; }),
+                        "Actual New Call creation did not open its owned conference");
+            };
+            create_conference(alpha);
+            const QPointer<QWidget> closing_conference(alpha.conference());
+            capture_window(closing_conference, "runtime-windows-conference-alice");
+            mark("runtime-conference-release-arm");
+            require(closing_conference->close(), "Actual conference did not accept close");
+            require(wait_for([&] {
+                if (closing_conference) {
+                    QCoreApplication::sendPostedEvents(closing_conference.data(), QEvent::DeferredDelete);
+                }
+                return !closing_conference && QFile::exists(folder.filePath("runtime-conference-release-entered"));
+            }), "Conference destruction did not reach the actual membership cleanup barrier");
+            require(alpha.host->close() && !alpha.registered() && beta.registered(),
+                    "Closing the conference owner retired another primary");
+            require(!actions.call_idle(), "Conference cleanup lost its account Call lease before the real release settled");
+            beta.call();
+            require(!beta.call_confirmed() && !actions.call_idle() && beta.client() == bob_provider,
+                    "Foreign account bypassed a pending real conference cleanup");
+            mark("runtime-conference-release-checked");
+            mark("runtime-conference-release-continue");
+            require(wait_for(actions.call_idle), "Settled conference cleanup retained its Call lease");
+            require(wait_for([&] { return QFile::exists(folder.filePath("runtime-conference-release-done")); }),
+                    "Actual service membership cleanup did not finish");
+            create_conference(beta);
+            const QPointer<QWidget> next_conference(beta.conference());
+            capture_window(next_conference, "runtime-windows-conference-bob-after-release");
+            require(next_conference->close() && wait_for([&] {
+                if (next_conference) {
+                    QCoreApplication::sendPostedEvents(next_conference.data(), QEvent::DeferredDelete);
+                }
+                return !next_conference && actions.call_idle();
+            }),
+                    "Other account could not finish its conference after the original cleanup");
+            click_window_account(beta, alice_key, Qt::MiddleButton);
+            require(wait_for([&] { return alpha.registered() && alpha.host->isVisible(); })
+                        && alpha.client() == alice_provider && beta.client() == bob_provider
+                        && alice_provider->session_id() == alice_session && bob_provider->session_id() == bob_session,
+                    "Conference cleanup changed the accepted account credentials or primary binding");
             const auto* before_bob = conversation(bob->session()->store(), "conv_alice_bob");
             require(before_bob, "Bob background boundary missing");
             const auto before_unread = before_bob->unread_count;

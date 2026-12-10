@@ -12960,7 +12960,8 @@ private:
                 return backend::AckResult{result.ok, result.error_code, result.error_message};
             });
         };
-        options.synthetic_media = args_.ui_preview || args_.gui_smoke || args_.ui_workflow_smoke;
+        options.synthetic_media = args_.ui_preview || args_.gui_smoke || args_.ui_workflow_smoke
+            || args_.ui_account_runtime_smoke;
         options.display_name = [guard](const std::string& id) {
             return guard ? guard->sender_names_.value(qstr(id), qstr(id)) : QString();
         };
@@ -13148,6 +13149,7 @@ private:
         }
         auto options = conference_window_options();
         options.conversation_can_manage = conversation_can_manage;
+        options.account_resource = resource;
         const auto valid = options.account_valid;
         const auto provider = options.provider;
         const QPointer guard(this);
@@ -48181,6 +48183,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             // Keep the actual result state inspectable after a fast remote busy
             // response closes its panel. Destruction still releases its lease.
             *observed_call = view->native_call_session_;
+        };
+        actions.new_call = [get]() -> QWidget* {
+            auto* view = get();
+            view->show_new_call_dialog();
+            return view->first_account_widget("newCallModal");
+        };
+        actions.conference = [get]() -> QWidget* {
+            return get()->first_account_widget("conferenceWindow");
         };
         actions.focus = [get] {
             auto* view = get();

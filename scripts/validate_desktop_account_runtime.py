@@ -233,6 +233,9 @@ def main() -> int:
     phase_outcomes: list[dict] = []
     window_calls: list[dict] = []
     window_call_id = ""
+    window_conferences: list[dict] = []
+    conference_release_held = False
+    conference_overlap: list[str] = []
     window_secret_audits: list[dict] = []
     desktop_alice_device = ""
     rejected_duplicate_credential = ""
@@ -415,6 +418,44 @@ def main() -> int:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
         nonlocal folder_conflicted_once
         nonlocal window_call_id
+        nonlocal conference_release_held
+        conference_operation = (args.case == "account-windows" and phase == "prepare"
+                                and message.get("type") in (
+                                    "conference_create_request", "conference_leave_request",
+                                ))
+        if (args.case == "account-windows" and phase == "prepare"
+                and (root / "runtime-conference-release-entered").exists()
+                and not (root / "runtime-conference-release-continue").exists()
+                and message.get("actor_user_id") == "u_bob"
+                and message.get("type") in (
+                    "call_invite_request", "conference_create_request", "session_end_request",
+                )):
+            with event_lock:
+                conference_overlap.append(message["type"])
+        with event_lock:
+            hold_conference_release = (
+                conference_operation and message["type"] == "conference_leave_request"
+                and message.get("actor_user_id") == "u_alice" and not conference_release_held
+                and (root / "runtime-conference-release-arm").exists()
+            )
+            if hold_conference_release:
+                conference_release_held = True
+        if hold_conference_release:
+            actor = message["actor_user_id"]
+            conference_id = message["payload"]["conference_id"]
+            assert message.get("session_id") == desktop_credentials[actor]
+            assert app.conference_service.member_session_active(
+                conference_id, actor, desktop_credentials[actor],
+            ), "The delayed cleanup did not own a real active membership"
+            (root / "runtime-conference-release-entered").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 2.5
+            while not (root / "runtime-conference-release-continue").exists():
+                if stopped.wait(0.005):
+                    break
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Native conference close did not release its real cleanup")
+            assert (root / "runtime-conference-release-continue").exists()
+            assert (root / "runtime-conference-release-checked").exists()
         capacity_end = (args.case.startswith("admission-")
                         and message.get("type") == "session_end_request"
                         and message.get("session_id") in capacity_credentials)
@@ -456,6 +497,23 @@ def main() -> int:
             )
         else:
             response = dispatch(message, **options)
+        if conference_operation:
+            actor = message["actor_user_id"]
+            assert message.get("session_id") == desktop_credentials[actor]
+            assert response["type"] == "conference_state", response.get("type")
+            conference_id = response["payload"]["conference_id"]
+            active_member = app.conference_service.member_session_active(
+                conference_id, actor, desktop_credentials[actor],
+            )
+            assert active_member == (message["type"] == "conference_create_request")
+            with event_lock:
+                window_conferences.append({
+                    "operation": message["type"], "actor": actor, "conference_id": conference_id,
+                    "owned_credential": True, "active_after": active_member,
+                    "held_real_cleanup": hold_conference_release,
+                })
+            if hold_conference_release:
+                (root / "runtime-conference-release-done").write_text("ready", encoding="utf-8")
         if args.case == "account-windows" and phase == "prepare" and message.get("type") in (
             "call_invite_request", "call_decline_request",
         ):
@@ -1074,6 +1132,11 @@ def main() -> int:
                     json.dumps(restart_rejections, indent=2) + "\n", encoding="utf-8",
                 )
             if window_case:
+                (root / "window-conference-operations.json").write_text(
+                    json.dumps({"operations": window_conferences, "overlap": conference_overlap,
+                                "held_real_release": conference_release_held}, indent=2) + "\n",
+                    encoding="utf-8",
+                )
                 (root / "window-call-operations.json").write_text(
                     json.dumps(window_calls, indent=2) + "\n", encoding="utf-8",
                 )
@@ -1122,6 +1185,18 @@ def main() -> int:
             assert report["retained_alice"] == (args.case == "account-windows")
             assert report["retained_bob"] == (args.case != "reset-windows")
         if args.case == "account-windows":
+            assert conference_release_held and not conference_overlap
+            assert sorted((row["operation"], row["actor"]) for row in window_conferences) == [
+                ("conference_create_request", "u_alice"), ("conference_create_request", "u_bob"),
+                ("conference_leave_request", "u_alice"), ("conference_leave_request", "u_bob"),
+            ]
+            assert sum(row["held_real_cleanup"] for row in window_conferences) == 1
+            for row in window_conferences:
+                record = durable.state.conferences[row["conference_id"]]
+                assert record.owner_user_id == row["actor"] and not record.ended
+                assert desktop_credentials[row["actor"]] in durable.state.sessions
+                # Online member removal is asserted at the actual service above;
+                # runtime room occupancy is intentionally not SQLite persistence.
             for peer_id, text in (
                 ("runtime_private_alice", "Runtime window delayed Alice message"),
                 ("conv_alice_bob", "Runtime windows background Alice message"),
@@ -1523,6 +1598,10 @@ def main() -> int:
         "physical_capture_playback_or_rtp_verified": False,
         "pending_call_reservation_fixture": args.case == "account-windows",
         "real_cross_account_busy_decline_verified": args.case == "account-windows",
+        "real_conference_cleanup_lifetime_verified": args.case == "account-windows",
+        "synthetic_conference_media": args.case == "account-windows",
+        "conference_membership_boundary": "Online membership before/after real leave; SQLite reload verifies "
+                                          "conference metadata and authorizations, not persistent room occupancy.",
         "restart_boundary": (
             "Both saved accounts resume on original credentials; a second primary is manually reopened. "
             "Automatic multiwindow restoration remains unverified. Service stayed live; fresh SQLite object reload only."

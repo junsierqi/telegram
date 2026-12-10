@@ -44,6 +44,8 @@ struct AccountWindowSmokeActions {
     std::function<QString()> text;
     std::function<void()> send;
     std::function<void()> call;
+    std::function<QWidget*()> new_call;
+    std::function<QWidget*()> conference;
     std::function<void()> focus;
 };
 

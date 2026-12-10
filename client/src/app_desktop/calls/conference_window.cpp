@@ -609,8 +609,10 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
         const auto snapshot = state.snapshot;
         const auto request_lock = state.request_lock;
         const auto active = state.active;
+        const auto resource = state.options.account_resource;
         const QPointer guard(this);
-        std::thread([provider, snapshot, guard, request_lock, active] {
+        std::thread([provider, snapshot, guard, request_lock, active, resource] {
+            static_cast<void>(resource);
             std::lock_guard lock(*request_lock);
             if (!active->load()) {
                 return;
@@ -630,7 +632,8 @@ ConferenceWindow::ConferenceWindow(ConferenceWindowOptions options, QWidget* par
             }
             QMetaObject::invokeMethod(
                 qApp,
-                [guard, result] {
+                [guard, result, resource] {
+                    static_cast<void>(resource);
                     if (!guard || !guard->state_->valid()) {
                         return;
                     }
@@ -687,14 +690,16 @@ ConferenceWindowOptions::CallReplacementOperation ConferenceWindow::prepare_repl
     const auto provider = state.options.provider;
     const auto request_lock = state.request_lock;
     const auto membership = state.local_membership_id;
+    const auto resource = state.options.account_resource;
     const telegram_like::client::calls::ConferenceReplacement old_call{
         state.snapshot.conference_id, state.invitation_token, state.session_id};
     const QPointer guard(this);
-    return [guard, provider, request_lock, membership, old_call] {
+    return [guard, provider, request_lock, membership, old_call, resource] {
         std::lock_guard lock(*request_lock);
         const auto result = telegram_like::client::calls::finish_conference_for_replacement(*provider, old_call);
         membership->store(result.recovered.ok ? result.recovered.local_membership_id : 0);
-        QMetaObject::invokeMethod(qApp, [guard, result] {
+        QMetaObject::invokeMethod(qApp, [guard, result, resource] {
+            static_cast<void>(resource);
             if (!guard) {
                 return;
             }
@@ -739,7 +744,9 @@ void ConferenceWindow::update_invitation(const backend::ConferenceResult& invita
             const auto provider = state_->options.provider;
             const auto id = invitation.conference_id;
             const auto session = state_->session_id;
-            std::thread([provider, id, session, previous] {
+            const auto resource = state_->options.account_resource;
+            std::thread([provider, id, session, previous, resource] {
+                static_cast<void>(resource);
                 if (provider->session_id() == session) {
                     static_cast<void>(provider->release_conference_membership(id, previous));
                 }
@@ -796,9 +803,11 @@ void ConferenceWindow::refresh() {
     const auto generation = state.request_generation;
     const bool muted = state.muted;
     const bool camera_enabled = state.camera_enabled;
+    const auto resource = state.options.account_resource;
     const QPointer guard(this);
     std::thread([provider, actor, id, conversation, token, restart, guard, request_lock, active, local_membership_id, session,
-                 generation, muted, camera_enabled] {
+                 generation, muted, camera_enabled, resource] {
+        static_cast<void>(resource);
         std::lock_guard lock(*request_lock);
         if (!active->load() || provider->session_id() != session || provider->user_id() != actor) {
             return;
@@ -862,8 +871,9 @@ void ConferenceWindow::refresh() {
         }
         QMetaObject::invokeMethod(
             qApp,
-            [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation, can_manage,
+            [guard, snapshot = std::move(snapshot), routes = std::move(routes), generation, can_manage, resource,
              media_state_error = std::move(media_state_error)] {
+                static_cast<void>(resource);
                 if (!guard || !guard->state_->valid() || guard->state_->replacement_pending ||
                     guard->state_->request_generation != generation) {
                     return;
@@ -935,7 +945,11 @@ void ConferenceWindow::closeEvent(QCloseEvent* event) {
             const auto request_lock = state.request_lock;
             const auto local_membership_id = state.local_membership_id;
             const auto session = state.session_id;
-            std::thread([provider, id, request_lock, local_membership_id, session] {
+            const auto resource = state.options.account_resource;
+            // Panel destruction must not release the account reservation while
+            // this original membership cleanup is still using its provider.
+            std::thread([provider, id, request_lock, local_membership_id, session, resource] {
+                static_cast<void>(resource);
                 std::lock_guard lock(*request_lock);
                 if (provider->session_id() == session) {
                     static_cast<void>(provider->release_conference_membership(id, local_membership_id->exchange(0)));
