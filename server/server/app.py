@@ -4798,6 +4798,13 @@ class ServerApplication:
                     mime_type=payload.mime_type,
                     total_size_bytes=payload.total_size_bytes,
                     options=payload.options,
+                    draft_before_send=(
+                        self.drafts_service.get(session.user_id, payload.conversation_id)
+                        if isinstance(payload.options, dict)
+                        and payload.options.get("clear_draft") is True
+                        and isinstance(payload.conversation_id, str)
+                        else None
+                    ),
                 )
                 return make_response(
                     MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE,
@@ -4847,6 +4854,9 @@ class ServerApplication:
         if message_type == MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST:
             try:
                 assert isinstance(payload, AttachmentUploadCompleteRequestPayload)
+                draft_before_send = self.chat_service.upload_draft_to_clear(
+                    payload.upload_id, session.user_id
+                )
                 message_result = self.chat_service.complete_upload(
                     upload_id=payload.upload_id,
                     user_id=session.user_id,
@@ -4869,6 +4879,12 @@ class ServerApplication:
                             sender_user_id=session.user_id,
                             body_summary=notification_text(message_result.text or message_result.filename, message_result.formatting),
                         )
+                try:
+                    if draft_before_send is not None:
+                        self.drafts_service.clear_if_current(draft_before_send)
+                except ServiceError:
+                    # The attachment is already committed and fanned out.
+                    pass
                 return make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,
@@ -5523,6 +5539,7 @@ class ServerApplication:
             last_gift_title=str(features.get("last_gift_title", "")),
             scheduled_repeats_supported=True,
             text_send_clear_draft_supported=True,
+            media_send_clear_draft_supported=True,
         )
 
     def _error_response(

@@ -104,6 +104,7 @@ def main() -> int:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions",
+                        "media-draft-policy", "media-draft-policy-legacy",
                         "admission-secondary", "admission-primary",
                         "read-all", "account-menu",
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
@@ -471,11 +472,16 @@ def main() -> int:
             ended = controller.request(MessageType.SESSION_END_REQUEST, {})
             assert ended["type"] == "session_end_response"
 
+    media_operations: list[dict] = []
+
     def observed(message: dict, **options) -> dict:
         nonlocal desktop_alice_device, rejected_duplicate_credential, original_read_target
         nonlocal folder_conflicted_once
         nonlocal window_call_id
         nonlocal conference_release_held
+        media_case = args.case in ("media-draft-policy", "media-draft-policy-legacy")
+        media_complete = media_case and message.get("type") == "attachment_upload_complete_request"
+        media_before = app.drafts_service.get("u_alice", "runtime_private_alice") if media_complete else None
         policy_send = (args.archive_send_case != "none"
                        and message.get("type") in ("message_send", "message_send_formatted")
                        and message.get("payload", {}).get("text") == "Runtime Archive bound Reply")
@@ -618,12 +624,48 @@ def main() -> int:
             )
             response = dispatch(message, **options)
         if response.get("type") == "account_features_response":
+            if args.case == "media-draft-policy-legacy":
+                response["payload"].pop("media_send_clear_draft_supported", None)
             legacy_policy = args.legacy_archive_clean or args.archive_send_case == "preserve-cold"
             legacy_policy = legacy_policy or args.archive_send_case == "preserve-upgrade" and phase == "prepare"
             downgraded_policy = (args.archive_send_case == "preserve-downgrade" and phase == "restart"
                                  and not (root / "runtime-archive-policy-release").exists())
             if legacy_policy or downgraded_policy:
                 response["payload"].pop("text_send_clear_draft_supported", None)
+        if media_case and message.get("type") in (
+            "attachment_upload_init_request", "attachment_upload_init_configured_request",
+        ):
+            payload = message["payload"]
+            assert payload["filename"] == "draft-policy.txt"
+            assert response["type"] == "attachment_upload_init_response", response
+            media_operations.append({"type": message["type"], "payload": payload})
+            (root / "runtime-media-init-entered").write_text("ready", encoding="utf-8")
+            deadline = time.monotonic() + 4
+            while not (root / "runtime-media-init-release").exists():
+                if stopped.wait(.005) or time.monotonic() > deadline:
+                    raise TimeoutError("Native media timing fixture was not released")
+            # An actual second device confirms the newer native input while the
+            # original upload-init reply is held. No service result is fabricated.
+            with Peer(server.server_address) as controller:
+                controller.login("alice")
+                current = app.drafts_service.get("u_alice", "runtime_private_alice")
+                assert current and current.reply_to_message_id
+                saved = controller.request(MessageType.FORMATTED_DRAFT_SAVE_REQUEST, {
+                    "conversation_id": "runtime_private_alice",
+                    "text": "Native newer draft during media upload",
+                    "reply_to_message_id": current.reply_to_message_id,
+                    "formatting": {"spans": [], "blocks": []},
+                })
+                assert saved["type"] == "draft_save_response", saved
+                media_operations.append({"type": "confirmed_newer_draft_during_upload",
+                                         "draft": asdict(app.drafts_service.get("u_alice", "runtime_private_alice"))})
+                assert controller.request(MessageType.SESSION_END_REQUEST, {})["type"] == "session_end_response"
+        if media_complete:
+            after = app.drafts_service.get("u_alice", "runtime_private_alice")
+            media_operations.append({"type": message["type"], "response_type": response["type"],
+                                     "before": asdict(media_before) if media_before else None,
+                                     "after": asdict(after) if after else None})
+            assert media_before == after and after and after.text == "Native newer draft during media upload"
         if (args.archive_send_case != "none" and message.get("type") in ("message_send", "message_send_formatted")
                 and message.get("payload", {}).get("text") == "Runtime Archive bound Reply"):
             assert message.get("session_id") == desktop_credentials["u_alice"]
@@ -1336,6 +1378,11 @@ def main() -> int:
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
+                if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+                    assert counts[phase]["login_request"] == 3, counts
+                    secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
+                    assert all(secret not in result.stdout + result.stderr for secret in secrets)
+                    continue
                 if phase == "prepare":
                     expected_logins = 4 if args.case.startswith("admission-") else 3 if (effective_case in (
                         "inactive-revoke", "inactive-delete", "locked-revoke", "duplicate-inactive", "remote-read", "read-race",
@@ -1400,6 +1447,10 @@ def main() -> int:
                         )
         finally:
             stopped.set()
+            if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+                (root / "media-operations.json").write_text(
+                    json.dumps(media_operations, indent=2) + "\n", encoding="utf-8",
+                )
             release_read_reply.set()
             remote.join(timeout=6)
             server.shutdown()
@@ -1443,6 +1494,46 @@ def main() -> int:
                     json.dumps(logout_operations, indent=2) + "\n", encoding="utf-8"
                 )
     durable = ServerApplication(db_file=str(database))
+    if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+        assert not remote_failures, remote_failures
+        assert (root / "runtime-media-complete").exists()
+        assert len(media_operations) == 3, media_operations
+        init_options = media_operations[0]["payload"].get("options", {})
+        if args.case == "media-draft-policy":
+            assert init_options["clear_draft"] is False
+        else:
+            assert "clear_draft" not in init_options
+        assert media_operations[-1]["response_type"] == "message_deliver"
+        assert media_operations[-1]["before"] == media_operations[-1]["after"]
+        peer = durable.state.conversations["runtime_private_alice"]
+        attachments = [message for message in peer.messages
+                       if (attachment := durable.state.attachments.get(message.get("attachment_id", ""))) is not None
+                       and attachment.filename == "draft-policy.txt"]
+        assert len(attachments) == 1 and attachments[0]["reply_to_message_id"]
+        attachment = durable.state.attachments[attachments[0]["attachment_id"]]
+        assert attachment.size_bytes == len(b"Owned media draft policy bytes")
+        assert attachment.mime_type == "text/plain" and attachments[0]["sender_user_id"] == "u_alice"
+        assert attachments[0]["text"] == "Native media caption"
+        alice_draft = durable.drafts_service.get("u_alice", "runtime_private_alice")
+        bob_draft = durable.drafts_service.get("u_bob", "conv_alice_bob")
+        assert alice_draft and alice_draft.text == "Native newer draft during media upload"
+        assert alice_draft.reply_to_message_id == attachments[0]["reply_to_message_id"]
+        assert bob_draft and bob_draft.text == "Bob media isolation draft"
+        captures = ("runtime-media-file-confirmation", "runtime-media-settled", "runtime-media-bob-retained")
+        assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
+        assert set(durable.state.sessions) == set(desktop_credentials.values())
+        (root / "result.json").write_text(json.dumps({
+            "validation_type": "real-product-path", "binary_sha256": binary_hash,
+            "theme": args.theme, "case": args.case, "native_captures": len(captures),
+            "fresh_sqlite_reload": True, "normal_exit_verified": True,
+            "protected_pending_policy_and_settlement_verified": True,
+            "media_messages": len(attachments), "phase_outcomes": phase_outcomes,
+            "timing_fixture": "Held real upload-init response until native pending intent inspection; "
+                              "a second real device confirms the newer native Reply draft before release.",
+            "service_process_restart_verified": False,
+        }, indent=2) + "\n", encoding="utf-8")
+        print("native media Send, frozen policy, newer Reply draft and account isolation ok")
+        return 0
     alice_credential = desktop_credentials["u_alice"]
     bob_credential = desktop_credentials["u_bob"]
     if args.case == "logout":

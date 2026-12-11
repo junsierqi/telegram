@@ -5,6 +5,7 @@
 #include "transport/control_plane_client.h"
 
 #include <QAction>
+#include <QAbstractButton>
 #include <QApplication>
 #include <QDialog>
 #include <QDateTime>
@@ -16,6 +17,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QLabel>
 #include <QPointer>
 #include <QPushButton>
 #include <QThread>
@@ -68,6 +70,64 @@ void capture(const RecurringScheduleSmokeActions& actions, QWidget* widget, cons
     QApplication::processEvents();
     require(widget->grab().save(QDir(actions.evidence).filePath(name + ".png")), "Recurring capture failed");
 }
+BubbleListView* chat_messages(const RecurringScheduleSmokeActions& actions) {
+    auto* view = actions.window->findChild<BubbleListView*>("chatMessages");
+    require(view && view->model() && view->isVisible() && view->window() == actions.window->window(),
+            "Actual visible primary chat model is unavailable");
+    return view;
+}
+void record_queue_state(const RecurringScheduleSmokeActions& actions, const QString& phase) {
+    QJsonArray views;
+    const auto* first = actions.window->findChild<BubbleListView*>();
+    for (auto* view : actions.window->findChildren<BubbleListView*>()) {
+        QJsonArray ids;
+        if (view->model()) {
+            for (int row = 0; row < view->model()->rowCount() && row < 12; ++row) {
+                ids.push_back(view->model()->index(row, 0).data(BubbleMessageModel::MessageIdRole).toString());
+            }
+        }
+        views.push_back(QJsonObject{{"name", view->objectName()}, {"first_match", view == first},
+                                    {"visible", view->isVisible()},
+                                    {"rows", view->model() ? view->model()->rowCount() : -1}, {"ids", ids},
+                                    {"parent", view->parentWidget() ? view->parentWidget()->objectName() : QString()}});
+    }
+    QJsonArray messages;
+    const auto* peer = actions.store().selected_conversation();
+    if (peer) {
+        for (const auto& message : peer->messages) {
+            messages.push_back(QJsonObject{{"id", QString::fromStdString(message.message_id)},
+                                           {"scheduled", message.scheduled}, {"deleted", message.deleted},
+                                           {"period", message.schedule_repeat_period}});
+        }
+    }
+    QJsonArray dialogs;
+    for (auto* widget : QApplication::allWidgets()) {
+        if (dynamic_cast<QDialog*>(widget) && widget->isVisible()) {
+            dialogs.push_back(widget->objectName());
+        }
+    }
+    QJsonArray queue_titles;
+    for (auto* label : actions.window->findChildren<QLabel*>()) {
+        if (label->isVisible() && label->text() == "Scheduled Messages") {
+            queue_titles.push_back(label->objectName());
+        }
+    }
+    const auto* button = actions.window->findChild<QAbstractButton*>("composerScheduled");
+    const auto* popup = QApplication::activePopupWidget();
+    const auto* modal = QApplication::activeModalWidget();
+    const auto bytes = QJsonDocument(QJsonObject{
+        {"phase", phase}, {"views", views}, {"stored_messages", messages}, {"visible_dialogs", dialogs},
+        {"queue_titles", queue_titles}, {"window_enabled", actions.window->isEnabled()},
+        {"peer", peer ? QString::fromStdString(peer->conversation_id) : QString()},
+        {"queue_button_present", button != nullptr}, {"queue_button_visible", button && button->isVisible()},
+        {"queue_button_enabled", button && button->isEnabled()},
+        {"queue_button_signals_blocked", button && button->signalsBlocked()},
+        {"active_popup", popup ? popup->objectName() : QString()},
+        {"active_modal", modal ? modal->objectName() : QString()}}).toJson();
+    QSaveFile proof(QDir(actions.evidence).filePath("recurring-queue-state-" + phase + ".json"));
+    require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+            "Actual recurring queue state proof could not commit");
+}
 void fixture_command(const RecurringScheduleSmokeActions& actions, const QString& operation) {
     QSaveFile request(QDir(actions.evidence).filePath(operation + ".request"));
     require(request.open(QIODevice::WriteOnly) && request.write("owned-test-fixture\n") > 0,
@@ -116,7 +176,7 @@ std::optional<chat::Message> find_queued(const RecurringScheduleSmokeActions& ac
     return {};
 }
 void check_footer(const RecurringScheduleSmokeActions& actions, const std::string& id, int period) {
-    auto* view = actions.window->findChild<BubbleListView*>();
+    auto* view = chat_messages(actions);
     require(view && view->model(), "Actual queue model is unavailable");
     bool found = false;
     for (int row = 0; row < view->model()->rowCount(); ++row) {
@@ -542,9 +602,17 @@ void verify_recurring_schedule(const RecurringScheduleSmokeActions& actions) {
     const auto recipient_queue = recipient.list_scheduled_messages(peer);
     require(queued(actions).size() == 5 && recipient_queue.ok && recipient_queue.messages.empty(),
             "Actual owner queue count or recipient privacy is incorrect");
+    record_queue_state(actions, "before");
     actions.open_queue();
-    require(wait([&] { return actions.window->findChild<BubbleListView*>()->model()->rowCount() >= 5; }),
-            "Actual owner scheduled history did not open");
+    record_queue_state(actions, "after-click");
+    const bool queue_opened = wait([&] {
+        return chat_messages(actions)->model()->rowCount() >= 5;
+    });
+    record_queue_state(actions, "after-wait");
+    if (!queue_opened) {
+        capture(actions, actions.window, "recurring-queue-open-failed");
+    }
+    require(queue_opened, "Actual owner scheduled history did not open");
     check_footer(actions, original.message_id, 86400);
     capture(actions, actions.window, "recurring-queue-daily");
     const chat::Message* reply_target_message = nullptr;
@@ -556,7 +624,7 @@ void verify_recurring_schedule(const RecurringScheduleSmokeActions& actions) {
     }
     require(reply_target_message && !reply_target_message->deleted && !reply_target_message->scheduled,
             "Actual quoted regular-history target is unavailable to the native fixture");
-    auto* reply_view = actions.window->findChild<BubbleListView*>();
+    auto* reply_view = chat_messages(actions);
     require(reply_view && reply_view->model(), "Actual scheduled reply model is unavailable");
     QModelIndex reply_index;
     for (int row = 0; row < reply_view->model()->rowCount(); ++row) {

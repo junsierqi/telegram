@@ -6,9 +6,10 @@ desktop, finish on the phone. Telegram does this. Implementation is a
 simple keyed map; no message persistence in conversation history until
 the actual MESSAGE_SEND fires.
 
-Blank text without a Reply target auto-clears the draft. Sending a
-message in the conversation should also clear the draft — that's wired in
-ChatService.send_message via this service's clear() method.
+Blank text without a Reply target auto-clears the draft. API send handlers
+apply the original operation's policy through clear_if_current after success.
+Text clears by default; media preserves unless its init explicitly requests
+clearing. A newer draft must survive an older send finishing later.
 """
 from __future__ import annotations
 

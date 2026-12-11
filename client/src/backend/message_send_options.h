@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 
 namespace telegram_like::client::backend {
@@ -27,12 +28,14 @@ struct MessageSendOptions {
     bool silent = false;
     long long scheduled_at_ms = 0;
     int schedule_repeat_period = 0;
-    // Text cloud-draft policy; media endpoints currently accept only the default.
+    // Text policy. Media keeps the default and uses its separate optional policy.
     bool clear_draft = true;
+    // Absence retains legacy media preservation; either Boolean is explicit.
+    std::optional<bool> media_clear_draft;
 
     [[nodiscard]] bool is_default() const noexcept {
         return reply_to_message_id.empty() && !silent && scheduled_at_ms == 0
-            && schedule_repeat_period == 0 && clear_draft;
+            && schedule_repeat_period == 0 && clear_draft && !media_clear_draft.has_value();
     }
     bool operator==(const MessageSendOptions&) const = default;
 };

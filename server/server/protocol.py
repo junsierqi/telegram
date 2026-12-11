@@ -1581,6 +1581,7 @@ class AccountFeaturesResponsePayload:
     last_gift_title: str = ""
     scheduled_repeats_supported: bool = False
     text_send_clear_draft_supported: bool = False
+    media_send_clear_draft_supported: bool = False
 
 
 @dataclass(slots=True)

@@ -92,7 +92,7 @@ from ..notification_activity import (
 )
 from ..state import (
     AttachmentRecord, AvatarBlobRecord, CallHistoryRecord, ConversationHistoryView, ConversationRecord,
-    InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
+    DraftRecord, InMemoryState, InviteLinkRecord, JoinRequestRecord, TOMBSTONE_USER_ID,
 )
 from .attachment_store import AttachmentBlobStore, message_attachment_ids, poll_attachment_ids
 from .archive import ArchiveService
@@ -145,11 +145,12 @@ class _UploadSession:
     """
     __slots__ = (
         "upload_id", "user_id", "conversation_id", "filename", "mime_type",
-        "total_size_bytes", "next_sequence", "buffer", "options",
+        "total_size_bytes", "next_sequence", "buffer", "options", "draft_to_clear",
     )
 
     def __init__(self, upload_id: str, user_id: str, conversation_id: str,
-                 filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None) -> None:
+                 filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None,
+                 draft_before_send: DraftRecord | None = None) -> None:
         self.upload_id = upload_id
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -158,7 +159,8 @@ class _UploadSession:
         self.total_size_bytes = total_size_bytes
         self.next_sequence = 0
         self.buffer = bytearray()
-        self.options = options or {}
+        self.options = deepcopy(options or {})
+        self.draft_to_clear = draft_before_send if self.options.get("clear_draft", False) else None
 
 
 class ChatService:
@@ -1946,6 +1948,7 @@ class ChatService:
         mime_type: str,
         total_size_bytes: int,
         options: dict | None = None,
+        draft_before_send: DraftRecord | None = None,
     ) -> tuple[str, int]:
         if not isinstance(conversation_id, str) or not isinstance(mime_type, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -1961,6 +1964,7 @@ class ChatService:
                     "formatting",
                     "document_media",
                     "schedule_repeat_period",
+                    "clear_draft",
                 }
                 if not isinstance(options, dict) or any(key not in keys for key in options):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
@@ -1968,6 +1972,7 @@ class ChatService:
                 reply = options.get("reply_to_message_id", "")
                 if (
                     type(options.get("silent", False)) is not bool
+                    or type(options.get("clear_draft", False)) is not bool
                     or type(scheduled) is not int
                     or (scheduled != 0 and not self._now_ms() < scheduled <= 253_402_300_799_999)
                     or not isinstance(reply, str)
@@ -2004,8 +2009,18 @@ class ChatService:
                 mime_type=mime_type or "application/octet-stream",
                 total_size_bytes=total_size_bytes,
                 options=options,
+                draft_before_send=draft_before_send,
             )
             return upload_id, DEFAULT_CHUNK_SIZE_BYTES
+
+    def upload_draft_to_clear(self, upload_id: str, user_id: str) -> DraftRecord | None:
+        with self._membership_lock, self._delivery_lock:
+            session = self._uploads.get(upload_id)
+            if session is None or session.user_id != user_id:
+                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+            # Keep the init-time identity: a newer draft, even identical text,
+            # must not be consumed by an older upload completing later.
+            return session.draft_to_clear
 
     def accept_upload_chunk(
         self,

@@ -230,7 +230,7 @@ public:
         const MessageSendOptions& options, const TextFormatting& formatting,
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024,
         const media::DocumentMedia* attributes = nullptr) {
-        if (!options.clear_draft) {
+        if (!options.clear_draft || options.media_clear_draft.has_value()) {
             return send_options_error(options);
         }
         if (options.is_default() && formatting.empty()) {
@@ -910,9 +910,9 @@ private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;
         const bool valid = valid_message_send_options(options);
-        if (valid && !options.clear_draft) {
+        if (valid && (!options.clear_draft || options.media_clear_draft.has_value())) {
             result.error_code = "unsupported_provider";
-            result.error_message = "Keeping the cloud draft for media isn't supported by this provider.";
+            result.error_message = "Explicit media draft policy isn't supported by this provider.";
             return result;
         }
         result.error_code = valid ? "attachment_send_options_unavailable" : "invalid_send_options";

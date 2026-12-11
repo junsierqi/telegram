@@ -1288,3 +1288,28 @@ mandatory next: media false currently fails explicitly before upload/progress/mo
 effects, rather than silently accepting an unimplemented option. Continue complete
 Forward/Viewer action handoff and remaining desktop/service/compose/account/pages/CI;
 REQ-5/MB-7 and stages one/two stay open before native mobile three and Wallet four.
+
+TASK-256 adds a separate optional media policy after that text-only milestone.
+Configured init accepts strict Boolean `options.clear_draft`; absence and false
+preserve, while true consumes only the original init-time draft after successful
+completion. Actor-scoped capability and immutable SDK/desktop upload intent fence
+explicit policies. Pending-cache metadata is restricted to owned local attachment
+rows and is removed on acknowledgement/deletion. It does not persist upload bodies
+or authorize automatic Retry of an uncertain send. Main-directory API/SDK checks
+pass 50 cases (32 API, 18 SDK), including fractional-size acknowledgement rejection.
+The actual complete Qt 6.11.3 app builds; four native light/dark supported/legacy
+file-sheet Send cases pass with protected-cache settlement, a newer second-device
+draft and SQLite reload. Eight current frames were inspected after correcting a
+show-time caption layout defect. These media cases keep the service process live;
+capability withdrawal uses a declared response fixture. Existing text, drafts,
+attachments, scheduled attachments, protected Outbox, recurring sends, account
+switching and supported/legacy Archive draft regressions pass. The recurring
+harness selects the actual named visible chat model, retaining original waits and
+outcome assertions. The exact indexed candidate separately builds the Qt-free Core,
+passes the same 50 API/SDK checks and Core/cache test, and matches all indexed files.
+The actual full working-tree app passes the original overall 130/130 with required
+native audio, Qt 6.11.3, unchanged 300s bound and explicitly recorded Python exit0.
+The final test-script lint refinement was reverified with the candidate binary;
+final docs are the remaining non-executable delta. No isolated full Qt link is claimed.
+Outside search work is retained as a review candidate, without importing old
+interfaces or transferring its separate ledger's completed states.

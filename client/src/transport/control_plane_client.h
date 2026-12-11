@@ -622,6 +622,7 @@ private:
                                           int schedule_repeat_period = 0, bool clear_draft = true);
     [[nodiscard]] AckResult check_schedule_repeat_support(const backend::MessageSendOptions& options);
     [[nodiscard]] AckResult check_text_draft_support(const backend::MessageSendOptions& options);
+    [[nodiscard]] AckResult check_media_draft_support();
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
         const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();

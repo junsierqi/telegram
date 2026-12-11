@@ -216,6 +216,7 @@ void fill_message_result(MessageResult& result, const JsonObject& payload) {
     result.checklist = read_checklist(payload);
     result.poll = read_poll(payload);
     result.ok = true;
+    result.conversation_id = extract_string(payload, "conversation_id");
     result.message_id = extract_string(payload, "message_id");
     result.sender_user_id = extract_string(payload, "sender_user_id");
     result.text = extract_string(payload, "text");
@@ -1144,7 +1145,8 @@ MessageResult ControlPlaneClient::send_formatted_message(const std::string& conv
 MessageResult ControlPlaneClient::send_text_once(const std::string& conversation_id, const std::string& text,
     const std::string& request_id, const backend::MessageSendOptions& options,
     const backend::TextFormatting& formatting) {
-    if (!backend::valid_text_send_request_id(request_id) || !backend::valid_message_send_options(options)) {
+    if (!backend::valid_text_send_request_id(request_id) || !backend::valid_message_send_options(options)
+            || options.media_clear_draft.has_value()) {
         MessageResult result;
         result.error_code = "invalid_input_payload";
         result.error_message = "Invalid text send operation.";
@@ -1221,6 +1223,25 @@ AckResult ControlPlaneClient::check_text_draft_support(const backend::MessageSen
     }
     if (!features.text_send_clear_draft_supported) {
         return {false, "unsupported_provider", "This server cannot keep your draft while sending this message."};
+    }
+    return {true, {}, {}};
+}
+
+AckResult ControlPlaneClient::check_media_draft_support() {
+    const auto actor = user_id_;
+    const auto session = session_id_;
+    if (actor.empty() || session.empty()) {
+        return {false, "invalid_session", "Sign in before sending this attachment."};
+    }
+    const auto features = account_features_get();
+    if (!features.ok) {
+        return {false, features.error_code, features.error_message};
+    }
+    if (features.user_id != actor || user_id_ != actor || session_id_ != session) {
+        return {false, "invalid_session", "The account changed while checking server capabilities."};
+    }
+    if (!features.media_send_clear_draft_supported) {
+        return {false, "unsupported_provider", "This server can't apply the draft setting for this attachment."};
     }
     return {true, {}, {}};
 }
@@ -1899,11 +1920,34 @@ MessageResult ControlPlaneClient::upload_attachment(
         return result;
     }
 
+    const auto expected_actor = user_id_;
+    const auto expected_session = session_id_;
+    const auto binding_current = [&] {
+        return !options.media_clear_draft.has_value()
+            || (user_id_ == expected_actor && session_id_ == expected_session);
+    };
+    const auto binding_error = [] {
+        MessageResult error;
+        error.error_code = "invalid_session";
+        error.error_message = "The account changed while sending this attachment.";
+        return error;
+    };
+    if (options.media_clear_draft.has_value()) {
+        const auto draft_support = check_media_draft_support();
+        if (!draft_support.ok) {
+            result.error_code = draft_support.error_code;
+            result.error_message = draft_support.error_message;
+            return result;
+        }
+    }
     const auto support = check_schedule_repeat_support(options);
     if (!support.ok) {
         result.error_code = support.error_code;
         result.error_message = support.error_message;
         return result;
+    }
+    if (!binding_current()) {
+        return binding_error();
     }
 
     // ---- 1. init ----
@@ -1920,6 +1964,9 @@ MessageResult ControlPlaneClient::upload_attachment(
         if (options.schedule_repeat_period != 0) {
             init_payload += ",\"schedule_repeat_period\":" + std::to_string(options.schedule_repeat_period);
         }
+        if (options.media_clear_draft.has_value()) {
+            init_payload += ",\"clear_draft\":" + std::string(*options.media_clear_draft ? "true" : "false");
+        }
         if (!formatting.empty()) {
             std::ostringstream encoded;
             write_text_formatting(encoded, formatting, [](auto& out, const auto& value) { out << quote(value); });
@@ -1932,6 +1979,9 @@ MessageResult ControlPlaneClient::upload_attachment(
     }
     init_payload += '}';
     auto init_resp = send_and_wait(configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request", init_payload);
+    if (!binding_current()) {
+        return binding_error();
+    }
     if (!init_resp) { result.error_code = "transport_error"; return result; }
     auto init_obj = parse_payload(*init_resp);
     if (!init_obj || extract_type(*init_resp) != "attachment_upload_init_response") {
@@ -1956,6 +2006,9 @@ MessageResult ControlPlaneClient::upload_attachment(
     std::size_t offset = 0;
     int sequence = 0;
     while (offset < total) {
+        if (!binding_current()) {
+            return binding_error();
+        }
         // Parenthesise std::min so MSVC's <windows.h> `min` macro doesn't
         // intercept the call — Schannel headers in our TLS path pull it in.
         const std::size_t this_chunk = (std::min)(chunk_size, total - offset);
@@ -1965,6 +2018,9 @@ MessageResult ControlPlaneClient::upload_attachment(
           + ",\"sequence\":" + std::to_string(sequence)
           + ",\"content_b64\":" + quote(base64_encode(body)) + "}";
         auto chunk_resp = send_and_wait("attachment_upload_chunk_request", chunk_payload);
+        if (!binding_current()) {
+            return binding_error();
+        }
         if (!chunk_resp) { result.error_code = "transport_error"; return result; }
         auto chunk_obj = parse_payload(*chunk_resp);
         if (!chunk_obj || extract_type(*chunk_resp) != "attachment_upload_chunk_ack") {
@@ -1982,10 +2038,16 @@ MessageResult ControlPlaneClient::upload_attachment(
     }
 
     // ---- 3. complete ----
+    if (!binding_current()) {
+        return binding_error();
+    }
     const std::string complete_payload =
         "{\"upload_id\":" + quote(upload_id)
       + ",\"caption\":" + quote(caption) + "}";
     auto complete_resp = send_and_wait("attachment_upload_complete_request", complete_payload);
+    if (!binding_current()) {
+        return binding_error();
+    }
     if (!complete_resp) { result.error_code = "transport_error"; return result; }
     auto complete_obj = parse_payload(*complete_resp);
     if (!complete_obj || extract_type(*complete_resp) != "message_deliver") {
@@ -1997,7 +2059,26 @@ MessageResult ControlPlaneClient::upload_attachment(
         }
         return result;
     }
+    const auto invalid_acknowledgement = [] {
+        MessageResult error;
+        error.error_code = "bad_response";
+        error.error_message = "The attachment acknowledgement does not match the original upload.";
+        return error;
+    };
+    if (options.media_clear_draft.has_value()) {
+        const auto* size_value = find_member(*complete_obj, "size_bytes");
+        const auto* size = size_value ? std::get_if<double>(&size_value->storage) : nullptr;
+        if (!size || *size != static_cast<double>(content.size())) {
+            return invalid_acknowledgement();
+        }
+    }
     fill_message_result(result, *complete_obj);
+    if (options.media_clear_draft.has_value()
+            && (result.conversation_id != conversation_id || result.sender_user_id != expected_actor
+                || result.message_id.empty() || result.attachment_id.empty()
+                || result.filename != filename || result.size_bytes != static_cast<long long>(content.size()))) {
+        return invalid_acknowledgement();
+    }
     return result;
 }
 
@@ -2701,6 +2782,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.premium = extract_bool(*payload_obj, "premium");
     result.scheduled_repeats_supported = extract_bool(*payload_obj, "scheduled_repeats_supported");
     result.text_send_clear_draft_supported = extract_bool(*payload_obj, "text_send_clear_draft_supported");
+    result.media_send_clear_draft_supported = extract_bool(*payload_obj, "media_send_clear_draft_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));

@@ -24,10 +24,136 @@ const chat::Message& find(const chat::ChatStore& store, const std::string& id) {
     }
     throw std::runtime_error("Options message missing");
 }
+
+std::string snapshot(const chat::ChatStore& store) {
+    std::ostringstream output;
+    require(store.save_to_stream(output), "Policy snapshot failed");
+    return output.str();
+}
+
+std::string replaced(std::string value, const std::string& before, const std::string& after) {
+    const auto position = value.find(before);
+    if (position == std::string::npos) {
+        throw std::runtime_error("Policy mutation target missing: " + before);
+    }
+    require(value.find(before, position + before.size()) == std::string::npos,
+            "Policy mutation target ambiguous");
+    value.replace(position, before.size(), after);
+    return value;
+}
+
+void media_policy_cache() {
+    for (const auto policy : {std::optional<bool>{}, std::optional<bool>{false}, std::optional<bool>{true}}) {
+        chat::ChatStore store;
+        store.set_account_scope("media-policy");
+        store.set_current_user("alice");
+        backend::SyncResult seed;
+        seed.ok = true;
+        backend::SyncedConversation room;
+        room.conversation_id = "room";
+        seed.conversations.push_back(room);
+        store.apply_sync(seed);
+        store.set_selected_conversation("room");
+        backend::MessageSendOptions options;
+        options.media_clear_draft = policy;
+        require(options.is_default() == !policy.has_value(), "Explicit false media intent became default");
+        const auto before = snapshot(store);
+        if (policy.has_value()) {
+            require(store.add_pending_text_send("room", "text", options).empty()
+                        && snapshot(store) == before,
+                    "Media policy reached text intent or partially mutated allocator");
+            require(store.add_pending_attachment_message("", "caption", "file.bin", "text/plain", 5, 1, {}, options).empty()
+                        && store.add_pending_attachment_message("room", "caption", "", "text/plain", 5, 1, {}, options).empty()
+                        && store.add_pending_attachment_message("room", "caption", "file.bin", "", 5, 1, {}, options).empty()
+                        && store.add_pending_attachment_message("room", "caption", "file.bin", "text/plain", 0, 1, {}, options).empty()
+                        && snapshot(store) == before,
+                    "Invalid explicit media domain created a pending row or mutated allocator");
+            chat::ChatStore anonymous;
+            const auto anonymous_before = snapshot(anonymous);
+            require(anonymous.add_pending_attachment_message("room", "caption", "file.bin", "text/plain", 5, 1, {}, options).empty()
+                        && snapshot(anonymous) == anonymous_before,
+                    "Explicit media policy created an unowned pending intent");
+        }
+        const auto id = store.add_pending_attachment_message(
+            "room", "caption", "file.bin", "application/octet-stream", 5, 1000, {}, options);
+        require(!id.empty() && find(store, id).send_media_clear_draft == policy,
+                "Pending attachment lost three-state draft policy");
+        const auto encoded = snapshot(store);
+        const std::string key = "\"send_media_clear_draft\":";
+        if (policy.has_value()) {
+            require(encoded.find(key + (*policy ? "true" : "false")) != std::string::npos,
+                    "Explicit media Boolean was not serialized");
+        } else {
+            require(encoded.find(key) == std::string::npos, "Legacy media snapshot gained explicit policy");
+        }
+        chat::ChatStore reopened;
+        reopened.set_account_scope("media-policy");
+        std::istringstream input(encoded);
+        require(reopened.load_from_stream(input), "Valid media policy cache rejected");
+        reopened.set_selected_conversation("room");
+        require(find(reopened, id).send_media_clear_draft == policy,
+                "Cache reload collapsed absent/false/true media intent");
+        store.fail_pending_message("room", id, "fixture failure");
+        std::istringstream failed(snapshot(store));
+        require(reopened.load_from_stream(failed) && find(reopened, id).send_media_clear_draft == policy,
+                "Failed attachment lost immutable draft intent");
+        if (policy.has_value()) {
+            const auto stable = snapshot(reopened);
+            const auto reject = [&](const std::string& malformed) {
+                std::istringstream source(malformed);
+                std::string error;
+                require(!reopened.load_from_stream(source, &error) && !error.empty(),
+                        "Malformed media intent cache accepted");
+                require(snapshot(reopened) == stable, "Rejected media cache partially mutated active account");
+            };
+            for (const auto* value : {"null", "0", "\"false\"", "[]", "{}"}) {
+                reject(replaced(encoded, key + (*policy ? "true" : "false"), key + value));
+            }
+            for (const auto& mutation : {
+                     std::pair<std::string, std::string>{"\"sender_user_id\":\"alice\"", "\"sender_user_id\":\"bob\""},
+                     {"\"message_id\":\"" + id + "\"", "\"message_id\":\"canonical\""},
+                     {"\"delivery_state\":\"pending\"", "\"delivery_state\":\"sent\""},
+                     {"\"deleted\":false", "\"deleted\":true"},
+                     {"\"attachment_id\":\"pending\"", "\"attachment_id\":\"canonical-file\""},
+                     {"\"filename\":\"file.bin\"", "\"filename\":\"\""},
+                     {"\"mime_type\":\"application/octet-stream\"", "\"mime_type\":\"\""},
+                     {"\"size_bytes\":5", "\"size_bytes\":0"},
+                     {"\"deleted_message_ids\":[]", "\"deleted_message_ids\":[\"" + id + "\"]"},
+                     {"\"forwarded_from_name\":\"\"", "\"forwarded_from_name\":\"Other sender\""},
+                     {"\"scheduled_at_ms\":0", "\"scheduled_at_ms\":-1"}}) {
+                reject(replaced(encoded, mutation.first, mutation.second));
+            }
+            auto text_snapshot = replaced(encoded, "\"attachment_id\":\"pending\"", "\"attachment_id\":\"\"");
+            reject(replaced(text_snapshot, "\"filename\":\"file.bin\"", "\"filename\":\"\""));
+            reopened.set_current_user("bob");
+            const auto other_account = snapshot(reopened);
+            std::istringstream wrong_owner(encoded);
+            require(!reopened.load_from_stream(wrong_owner) && snapshot(reopened) == other_account,
+                    "Media cache crossed active actor or mutated it on rejection");
+        }
+        backend::MessageResult ack;
+        ack.ok = true;
+        ack.message_id = "canonical-media-policy";
+        ack.conversation_id = "room";
+        ack.sender_user_id = "alice";
+        ack.attachment_id = "canonical-file";
+        ack.filename = "file.bin";
+        ack.mime_type = "application/octet-stream";
+        ack.size_bytes = 5;
+        store.resolve_pending_message("room", id, ack);
+        require(!find(store, ack.message_id).send_media_clear_draft.has_value(),
+                "Canonical attachment retained local media intent");
+        std::istringstream original(encoded);
+        require(store.load_from_stream(original), "Deletion fixture reload failed");
+        store.apply_message_deleted("room", id);
+        require(!find(store, id).send_media_clear_draft.has_value(), "Deleted attachment retained media intent");
+    }
+}
 } // namespace
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "Expected isolated options cache path");
+        media_policy_cache();
         const backend::MessageSendOptions plain;
         require(plain.is_default() && backend::valid_message_send_options(plain),
                 "Default options changed");
@@ -161,7 +287,8 @@ int main(int argc, char** argv) {
         require(find(store, recurring_ack.message_id).schedule_repeat_period == 86400,
                 "Canonical ACK reconciliation dropped recurrence metadata");
         std::cout << "[ok] portable media send options/project capability and disconnect/negative "
-                     "atomicity/pending legacy defaults/existing cache codec/canonical ACK\n";
+                     "atomicity/pending legacy defaults/three-state media cache/type and actor/domain rejection/"
+                     "ACK and deletion cleanup/canonical options\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "[FAIL] " << e.what() << '\n';

@@ -112,6 +112,9 @@ target_link_libraries(contact_selection_test PRIVATE client_core)
 add_executable(text_send_operation_test "${core_sources}/transport/text_send_operation_test.cpp")
 target_link_libraries(text_send_operation_test PRIVATE client_core)
 
+add_executable(attachment_send_policy_test "${core_sources}/transport/attachment_send_policy_test.cpp")
+target_link_libraries(attachment_send_policy_test PRIVATE client_core)
+
 add_executable(mutation_request_cache_test "${core_sources}/transport/mutation_request_cache_test.cpp")
 target_link_libraries(mutation_request_cache_test PRIVATE client_core)
 
@@ -171,6 +174,11 @@ target_link_libraries(chat_store_view_test PRIVATE client_core)
 
 add_executable(local_drafts_test "${core_sources}/chat/local_drafts_test.cpp")
 target_link_libraries(local_drafts_test PRIVATE client_core)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    add_executable(message_send_options_test "${core_sources}/chat/message_send_options_test.cpp")
+    target_link_libraries(message_send_options_test PRIVATE client_core)
+endif()
 
 add_executable(push_subscriptions_test "${core_sources}/transport/push_subscriptions_test.cpp")
 target_link_libraries(push_subscriptions_test PRIVATE client_core)

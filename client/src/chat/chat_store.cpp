@@ -1104,7 +1104,7 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
 std::string ChatStore::add_pending_text_send(const std::string& conversation_id, const std::string& text,
     const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
     if (account_data().current_user_id.empty() || conversation_id.empty() || text.empty() ||
-        !backend::valid_message_send_options(options)) {
+        !backend::valid_message_send_options(options) || options.media_clear_draft.has_value()) {
         return {};
     }
     std::string request_id;
@@ -1162,6 +1162,7 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         account_data().current_user_id.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
         (message->delivery_state != "pending" && message->delivery_state != "failed") ||
         !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
+        message->send_media_clear_draft.has_value() ||
         message->contact_card || message->poll || message->checklist || message->call_action || message->pin_action ||
         !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
         !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms,
@@ -1208,6 +1209,11 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     if (!backend::valid_message_send_options(options) || !options.clear_draft) {
         return {};
     }
+    if (options.media_clear_draft.has_value()
+            && (account_data().current_user_id.empty() || conversation_id.empty()
+                || filename.empty() || mime_type.empty() || size_bytes <= 0)) {
+        return {};
+    }
     Message message;
     message.conversation_id = conversation_id;
     message.message_id = next_local_message_id(account_data().local_message_counter, account_data().conversations, account_data().deleted_message_ids);
@@ -1225,6 +1231,7 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     message.scheduled_at_ms = options.scheduled_at_ms;
     message.scheduled = options.scheduled_at_ms > 0;
     message.schedule_repeat_period = options.schedule_repeat_period;
+    message.send_media_clear_draft = options.media_clear_draft;
     upsert_message(message, false);
     return message.message_id;
 }
@@ -2102,6 +2109,9 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                     out << ",\"send_clear_draft\":false";
                 }
             }
+            if (message.send_media_clear_draft.has_value()) {
+                out << ",\"send_media_clear_draft\":" << (*message.send_media_clear_draft ? "true" : "false");
+            }
             out << ",\"attachment_id\":";
             write_string(out, message.attachment_id);
             out << ",\"filename\":";
@@ -2557,6 +2567,34 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                                 "Delivery was interrupted. Retry this message to check its status.";
                         }
                     }
+                    if (const auto* policy_value = find_member(msg_object, "send_media_clear_draft")) {
+                        const auto* policy = std::get_if<bool>(&policy_value->storage);
+                        const auto deleted = decoded.account_data().deleted_message_ids.find(conversation.conversation_id);
+                        const bool known_deleted = deleted != decoded.account_data().deleted_message_ids.end()
+                            && deleted->second.contains(message.message_id);
+                        if (!policy || saved_user.empty() || message.sender_user_id != saved_user
+                                || (!account_data().current_user_id.empty()
+                                    && account_data().current_user_id != saved_user)
+                                || message.deleted || known_deleted || !message.send_request_id.empty() || !message.send_clear_draft
+                                || message.conversation_id != conversation.conversation_id
+                                || !message.message_id.starts_with("local_")
+                                || (message.delivery_state != "pending" && message.delivery_state != "failed")
+                                || message.attachment_id != "pending" || message.filename.empty()
+                                || message.mime_type.empty() || message.size_bytes <= 0
+                                || message.contact_card || message.poll || message.checklist
+                                || message.call_action || message.pin_action || !message.story_reply_to_id.empty()
+                                || !message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
+                                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
+                                || !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
+                                                                        message.scheduled_at_ms,
+                                                                        message.schedule_repeat_period})) {
+                            if (error) {
+                                *error = "invalid_attachment_send_intent";
+                            }
+                            return false;
+                        }
+                        message.send_media_clear_draft = *policy;
+                    }
                     decoded.preserve_message_deletion(message);
                     conversation.messages.push_back(std::move(message));
                 }
@@ -2618,6 +2656,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     if(message.deleted) {
         message.send_request_id.clear();
         message.send_clear_draft = true;
+        message.send_media_clear_draft.reset();
         message.text.clear();
         message.story_reply_to_id.clear();
         message.call_action.reset();

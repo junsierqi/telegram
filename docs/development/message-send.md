@@ -124,11 +124,9 @@ post-commit draft-clear failure handling is unchanged.
 An unsupported original false operation remains retryable and shows a native
 explanation. Feedback is associated with its original nonce and withdrawn when
 that operation succeeds or its error changes; a later unrelated toast is preserved.
-Media APIs retain their existing reply/silent/schedule behavior. For this new
-field they accept only the legacy true default and explicitly refuse false before
-upload, progress or model effects. This preserves their current behavior, not an
-accepted media draft-clear implementation. Complete media policy remains required
-before media and Viewer action acceptance.
+Media APIs retain their existing reply/silent/schedule behavior. The text-only
+`clear_draft` option must retain its true default at media boundaries; explicit
+media intent uses the separate optional policy described below.
 
 Verification includes 30 real TCP/JSON/SQLite service cases, 27 portable SDK checks
 including actual authenticated user/session rebinding, and eight native client-cold
@@ -138,3 +136,53 @@ covers client/service process restart. Ten current frames were actually inspecte
 64 regression commands passed, and the original overall 130/130 passed with required
 native audio and the unchanged 300s application bound. These are bounded checks,
 not all-peer/media, reference pixel, PostgreSQL live or complete-stage acceptance.
+
+## Media cloud-draft policy
+
+Configured attachment upload init accepts strict Boolean `options.clear_draft`.
+Absence preserves the legacy cloud draft; false explicitly preserves it; true
+captures the actor's original draft at init and conditionally clears that exact
+record after a successful completion. Init, chunks, cancellation and failed
+completion never clear it. A newer record, including an identical-text ABA save,
+survives. Attachment commit and draft clear remain separate durable operations;
+post-commit clear failures retain the existing text-send handling.
+
+Portable `MessageSendOptions.media_clear_draft` represents these three states.
+Text boundaries reject this field. Unsupported providers reject explicit media
+intent before transport or progress. The SDK checks actor-scoped
+`media_send_clear_draft_supported` before an explicit upload and fences the original
+actor and authorization through completion. It rejects an acknowledgement with a
+different peer, sender, filename, size, or missing message/attachment identity.
+There is no policy downgrade or automatic resend after an uncertain outcome.
+
+The desktop accepts capability only for the exact provider, generation, actor,
+service scope and authorization. Its central media path freezes explicit false
+when support is confirmed and otherwise retains the absent legacy policy. The
+worker never recomputes this intent. Protected-cache `send_media_clear_draft`
+exists only for an owned local pending/failed attachment; absent old metadata
+stays absent, malformed types or incompatible message domains fail atomically,
+and canonical acknowledgement or deletion removes this local metadata.
+
+The current main-directory verification passes 32 JSON/SQLite API checks, 18 SDK
+scenarios and three-state Core/cache rejection checks. Explicit acknowledgements
+reject fractional sizes before integer conversion. The full Qt 6.11.3 application
+build and four native light/dark supported/legacy file-sheet Send cases pass;
+eight current frames were inspected. The sheet refits after show-time layout
+settles so its caption remains fully visible. Native checks preserve a newer
+second-device draft during an actual held upload and verify canonical settlement,
+protected cache and durable SQLite data. Capability withdrawal is a declared
+response fixture; these media cases do not restart the service process.
+
+Existing text SDK, service drafts/attachments, scheduled attachments, protected
+Outbox, account switching and supported/legacy Archive draft paths pass. The native
+recurring test now selects the visible named chat model instead of a hidden Saved
+Groups model; original waits and outcome assertions remain. The exact indexed
+candidate independently builds the Qt-free Core and policy checks, passes the same
+50 API/SDK cases and Core/cache test, and matches every indexed file. The actual
+full working-tree application's original overall passes 130/130 with required
+native audio, Qt 6.11.3 and the unchanged 300s bound; the Python process exit is
+explicitly recorded as zero. Two validation-script lint fixes were reverified
+against the candidate binary, and final docs were refreshed from the index.
+The candidate is not claimed as a separately linked full Qt application. This policy does not
+establish durable upload bodies, automatic recovery, grouped albums, full
+Forward/Viewer handoff, PostgreSQL or full stage acceptance.

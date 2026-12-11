@@ -36,6 +36,7 @@
 #include <QJsonObject>
 #include <QLineEdit>
 #include <QLabel>
+#include <QLayout>
 #include <QKeyEvent>
 #include <QPushButton>
 #include <QPointer>
@@ -46,10 +47,14 @@
 #include <QSystemTrayIcon>
 #include <QThread>
 #include <QTextBrowser>
+#include <QTextDocument>
+#include <QTextEdit>
+#include <QRegion>
 #include <QWidget>
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <tuple>
 
@@ -1036,6 +1041,152 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 && alice_provider != bob_provider && actions.canonical_shared(),
             "Adding an account retired the previous live provider or canonical model");
     require(!conversation(actions.store(), "runtime_private_alice"), "Private Alice peer leaked into Bob");
+    if (scenario == "media-draft-policy" || scenario == "media-draft-policy-legacy") {
+        const bool supported = scenario == "media-draft-policy";
+        actions.select_peer("conv_alice_bob");
+        actions.set_text("Bob media isolation draft");
+        require(wait_for([&] { return bob->drafts_idle(); }), "Bob media draft did not settle");
+        click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_alice"; }), "Media owner did not activate");
+        actions.select_peer("runtime_private_alice");
+        auto view = actions.window_actions(actions.host);
+        if (supported) {
+            require(wait_for([&] { return view.media_draft_policy_supported(); }),
+                    "Media policy capability did not reach the exact active owner");
+        } else {
+            require(!view.media_draft_policy_supported(), "Legacy account advertised media policy");
+        }
+        actions.set_text("Native media Reply seed");
+        actions.send();
+        std::string target;
+        require(wait_for([&] {
+            const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+            for (const auto& message : peer->messages) {
+                if (message.text == "Native media Reply seed" && !message.message_id.starts_with("local_")) {
+                    target = message.message_id;
+                }
+            }
+            return !target.empty();
+        }), "Media Reply seed did not reach the real service");
+        view.reply(QString::fromStdString(target));
+        actions.set_text("Native media caption");
+        QPointer<QDialog> page = view.prepare_media_fixture();
+        require(page && page->isVisible(), "Real file confirmation did not open");
+        actions.set_text("Native media retained draft");
+        const auto confirmed = [&](const std::string& text) {
+            const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+            return local && !local->dirty && local->draft.text == text
+                && local->draft.reply_to_message_id == target && alice->drafts_idle();
+        };
+        require(wait_for([&] { return confirmed("Native media retained draft"); }),
+                "Independent retained Reply draft was not confirmed before media Send");
+        const QPointer<QTextEdit> caption = page->findChild<QTextEdit*>("sendFileCaption");
+        require(caption, "Actual file confirmation caption editor is missing");
+        const auto caption_visible = [&] {
+            if (!caption || !caption->isVisible()) {
+                return false;
+            }
+            const auto caret = caption->cursorRect();
+            return caption->viewport()->rect().contains(caret)
+                && QRegion(caret).subtracted(caption->viewport()->visibleRegion()).isEmpty()
+                && caption->fontMetrics().height() <= caption->viewport()->height();
+        };
+        const bool initially_visible = caption_visible();
+        QElapsedTimer caption_timer;
+        caption_timer.start();
+        const bool caption_ready = wait_for(caption_visible);
+        require(caption, "Actual file confirmation caption disappeared before inspection");
+        QSaveFile caption_proof(folder.filePath("runtime-media-caption-geometry.json"));
+        const auto caption_bytes = QJsonDocument(QJsonObject{
+            {"initially_visible", initially_visible}, {"fully_visible", caption_ready},
+            {"wait_ms", caption_timer.elapsed()}, {"field_height", caption->parentWidget()->height()},
+            {"field_parent_height", caption->parentWidget()->parentWidget()->height()},
+            {"field_parent_hint", caption->parentWidget()->parentWidget()->sizeHint().height()},
+            {"field_parent_minimum", caption->parentWidget()->parentWidget()->minimumHeight()},
+            {"field_parent_minimum_hint", caption->parentWidget()->parentWidget()->minimumSizeHint().height()},
+            {"dialog_height", page->height()}, {"dialog_hint", page->sizeHint().height()},
+            {"dialog_minimum", page->minimumHeight()}, {"dialog_maximum", page->maximumHeight()},
+            {"dialog_layout_hint", page->layout()->sizeHint().height()},
+            {"editor_height", caption->height()}, {"viewport_height", caption->viewport()->height()},
+            {"viewport_y", caption->viewport()->y()},
+            {"visible_height", caption->viewport()->visibleRegion().boundingRect().height()},
+            {"document_height", caption->document()->size().height()},
+            {"font_height", caption->fontMetrics().height()},
+            {"caret_y", caption->cursorRect().y()}, {"caret_height", caption->cursorRect().height()},
+            {"vertical_scroll_maximum", caption->verticalScrollBar()->maximum()},
+            {"device_pixel_ratio", caption->devicePixelRatioF()}}).toJson();
+        require(caption_proof.open(QIODevice::WriteOnly)
+                    && caption_proof.write(caption_bytes) == caption_bytes.size() && caption_proof.commit(),
+                "Actual caption geometry proof could not commit");
+        capture_window(page, "runtime-media-file-confirmation");
+        require(caption_ready && caption->toPlainText() == "Native media caption",
+                "Actual file confirmation clips the caption text or caret");
+        auto* send = page->findChild<QAbstractButton*>("sendFilesSend");
+        require(send && send->isEnabled(), "File confirmation has no enabled actual Send button");
+        send->click();
+        require(wait_for([&] { return QFile::exists(folder.filePath("runtime-media-init-entered")); }),
+                "Actual media Send did not reach the declared upload-init timing barrier");
+        const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+        const chat::Message* pending = nullptr;
+        for (const auto& message : peer->messages) {
+            if (message.filename == "draft-policy.txt" && message.delivery_state == "pending") {
+                require(!pending, "Media Send created duplicate pending rows");
+                pending = &message;
+            }
+        }
+        require(pending && pending->send_media_clear_draft == (supported ? std::optional<bool>{false} : std::nullopt)
+                    && pending->reply_to_message_id == target,
+                "Actual pending media lost frozen policy or Reply intent");
+        const auto cached_store = [&] {
+            QFile cache(QString::fromStdString(alice->view.cache_file));
+            require(cache.open(QIODevice::ReadOnly), "Actual protected media cache is missing");
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            require(!key.isEmpty(), "Owned media cache key is unavailable");
+            const auto plaintext = open_local_cache(cache.readAll(), key);
+            clear_local_passcode_key(key);
+            require(plaintext.has_value(), "Actual media cache was not protected with its owner key");
+            chat::ChatStore cached;
+            cached.set_account_scope(alice->session()->store().account_scope());
+            cached.set_current_user("u_alice");
+            std::istringstream input(plaintext->toStdString());
+            require(cached.load_from_stream(input), "Actual protected media cache failed its strict Core decoder");
+            return cached;
+        };
+        const auto before_cache = cached_store();
+        const auto* cached_peer = conversation(before_cache, "runtime_private_alice");
+        require(cached_peer && std::any_of(cached_peer->messages.begin(), cached_peer->messages.end(), [&](const auto& message) {
+            return message.message_id == pending->message_id && message.send_media_clear_draft == pending->send_media_clear_draft
+                && message.reply_to_message_id == target;
+        }), "Actual protected pending cache lost the original media policy or Reply");
+        actions.set_text("Native newer draft during media upload");
+        mark("runtime-media-init-release");
+        require(wait_for([&] {
+            const auto* current = conversation(alice->session()->store(), "runtime_private_alice");
+            return std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& message) {
+                return message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
+                    && message.attachment_id != "pending" && !message.send_media_clear_draft.has_value()
+                    && message.reply_to_message_id == target;
+            }) && confirmed("Native newer draft during media upload");
+        }), "Media did not settle its original Reply while preserving the newer composer draft");
+        require(actions.text() == "Native newer draft during media upload" && view.reply_target().toStdString() == target,
+                "Media completion changed newer Reply input");
+        const auto after_cache = cached_store();
+        const auto* settled_peer = conversation(after_cache, "runtime_private_alice");
+        require(settled_peer && std::count_if(settled_peer->messages.begin(), settled_peer->messages.end(), [](const auto& message) {
+            return message.filename == "draft-policy.txt";
+        }) == 1 && std::any_of(settled_peer->messages.begin(), settled_peer->messages.end(), [&](const auto& message) {
+            return message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
+                && !message.send_media_clear_draft.has_value() && message.reply_to_message_id == target;
+        }), "Protected media settlement retained stale local intent or duplicate attachment rows");
+        capture("runtime-media-settled");
+        click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+        require(wait_for([&] { return actions.user() == "u_bob"; }), "Media isolation could not reopen Bob");
+        actions.select_peer("conv_alice_bob");
+        require(actions.text() == "Bob media isolation draft", "Media completion changed another account draft");
+        capture("runtime-media-bob-retained");
+        mark("runtime-media-complete");
+        return;
+    }
     const auto* before = conversation(alice->session()->store(), "conv_alice_bob");
     require(before, "Inactive Alice shared conversation missing");
     const auto unread = before->unread_count;

@@ -57,6 +57,8 @@ struct AccountWindowSmokeActions {
     std::function<QString()> reply_target;
     std::function<bool()> reply_actions_enabled;
     std::function<bool()> text_draft_policy_supported;
+    std::function<bool()> media_draft_policy_supported;
+    std::function<QDialog*()> prepare_media_fixture;
 };
 
 struct RetainedAccountsSmokeActions {

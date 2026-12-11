@@ -8607,6 +8607,11 @@ protected:
         if(event->mimeData()->hasImage() && imageMimeDropped) { const auto callback=imageMimeDropped; if(callback(event->mimeData(),media)) { event->setDropAction(Qt::CopyAction); event->accept(); return; } }
         event->ignore();
     }
+    void showEvent(QShowEvent* event) override {
+        QDialog::showEvent(event);
+        // Child size hints settle during polish and the modal host's placement.
+        QTimer::singleShot(0, this, [this] { fit(); });
+    }
     void resizeEvent(QResizeEvent* event) override { QDialog::resizeEvent(event); if(dropOverlay_) { dropOverlay_->setGeometry(rect()); positionDropZones(); } }
     bool eventFilter(QObject* watched,QEvent* event) override { if(routeCaptionDrop(watched,event)) return true; if(watched==caption_->editor() && event->type()==QEvent::KeyPress) { auto* key=static_cast<QKeyEvent*>(event); if(key->key()==Qt::Key_Escape && clearSelection()) { key->accept(); return true; } if(shortcutHandler && shortcutHandler(key)) { key->accept(); return true; } if(key->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); key->accept(); return true; } } return QDialog::eventFilter(watched,event); }
     void keyPressEvent(QKeyEvent* event) override { if(event->key()==Qt::Key_Escape && clearSelection()) { event->accept(); return; } if(shortcutHandler && shortcutHandler(event)) { event->accept(); return; } if(event->matches(QKeySequence::Open)) { if(!contextValid || contextValid()) add->click(); event->accept(); return; } QDialog::keyPressEvent(event); }
@@ -15217,6 +15222,7 @@ private:
     void request_header_account_features() {
         if (!client_ || store_.current_user_id().empty()) {
             header_text_draft_policy_supported_ = false;
+            header_media_draft_policy_supported_ = false;
             return;
         }
         const auto provider = client_;
@@ -15236,6 +15242,7 @@ private:
         header_features_session_ = session;
         header_premium_.reset();
         header_text_draft_policy_supported_ = false;
+        header_media_draft_policy_supported_ = false;
         const auto accept = [this, provider, generation, user, scope, session](const auto& result) {
             if (shutting_down_ || client_ != provider || session_generation_ != generation
                     || store_.current_user_id() != user || store_.account_scope() != scope
@@ -15248,6 +15255,7 @@ private:
             if (result.ok && result.user_id == user) {
                 header_premium_ = result.premium;
                 header_text_draft_policy_supported_ = result.text_send_clear_draft_supported;
+                header_media_draft_policy_supported_ = result.media_send_clear_draft_supported;
             }
         };
         if (desktop_ui::is_preview_backend(*provider)) {
@@ -15270,9 +15278,9 @@ private:
         }).detach();
     }
 
-    bool accepted_text_draft_policy() const {
+    const DesktopWindow* accepted_header_features_owner() const {
         const auto* owner = account_owner_ ? account_owner_.data() : this;
-        return accepted_account_view() && owner->accepted_account_view()
+        if (accepted_account_view() && owner->accepted_account_view()
             && owner->client_ == client_ && owner->presented_session_ == presented_session_
             && owner->store_.current_user_id() == store_.current_user_id()
             && owner->store_.account_scope() == store_.account_scope()
@@ -15281,8 +15289,20 @@ private:
             && owner->header_features_user_ == store_.current_user_id()
             && owner->header_features_scope_ == store_.account_scope()
             && owner->header_features_session_ == client_->session_id()
-            && client_->user_id() == store_.current_user_id()
-            && owner->header_text_draft_policy_supported_;
+            && client_->user_id() == store_.current_user_id()) {
+            return owner;
+        }
+        return nullptr;
+    }
+
+    bool accepted_text_draft_policy() const {
+        const auto* owner = accepted_header_features_owner();
+        return owner && owner->header_text_draft_policy_supported_;
+    }
+
+    bool accepted_media_draft_policy() const {
+        const auto* owner = accepted_header_features_owner();
+        return owner && owner->header_media_draft_policy_supported_;
     }
 
     bool header_has_creation(const desktop_ui::DesktopConversation& peer) const {
@@ -44083,8 +44103,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void check_preview_profile_privacy() {
-        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedPremium=header_premium_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;
-        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_premium_=savedPremium;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;const auto savedPremium=header_premium_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;const auto savedMediaDraftPolicy=header_media_draft_policy_supported_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_premium_=savedPremium;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;header_media_draft_policy_supported_=savedMediaDraftPolicy;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
         if(modal_host_)modal_host_->dismissAll();const auto fixtureSync=gui_smoke_reference_sync();const auto fixture=desktop_ui::make_preview_backend(fixtureSync,"alice");fixture->connect("preview",0);fixture->login("alice","preview","profile-privacy");quint64 fixtureGeneration=session_generation_;
         const auto scope=[&](bool alternate){client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(alternate ? "profile-privacy-fixture-b" : "profile-privacy-fixture-a");store_.set_current_user("alice");store_.apply_sync(fixtureSync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve profile privacy composer");};scope(false);
         desktop_ui::ProfilePrivacySmokeActions actions;actions.output=qstr(args_.smoke_save_dir);actions.person=store_.selected_conversation() ? peer_user_id_for(*store_.selected_conversation()) : QString();actions.privacy=[this]()->QDialog*{show_native_privacy_page();return modal_host_?modal_host_->activeDialog():nullptr;};actions.active=[this]{return modal_host_?modal_host_->activeDialog():nullptr;};actions.search=[this]{show_settings_search_dialog();};actions.close=[this]{if(modal_host_)modal_host_->dismissAll();};actions.invalidate=[this]{++session_generation_;};actions.restoreOwner=[&]{client_=fixture;session_generation_=fixtureGeneration;};actions.setScope=scope;actions.setAvailable=[&](bool available){client_=available ? fixture : backend::make_backend();++session_generation_;fixtureGeneration=session_generation_;};
@@ -44095,8 +44115,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void check_preview_account_inactivity() {
-        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;const auto savedPremium=header_premium_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
-        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;header_premium_=savedPremium;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
+        const auto savedClient=client_;const auto savedStore=store_;const auto savedGeneration=session_generation_;const auto savedFeatureOwner=header_features_owner_;const auto savedFeatureGeneration=header_features_generation_;const auto savedFeatureUser=header_features_user_;const auto savedFeatureScope=header_features_scope_;const auto savedFeatureSession=header_features_session_;const auto savedDraftPolicy=header_text_draft_policy_supported_;const auto savedMediaDraftPolicy=header_media_draft_policy_supported_;const auto savedPremium=header_premium_;const auto savedDraft=composer_snapshot();const auto savedDrafts=composer_drafts_;const auto savedDraftPeer=composer_draft_peer_;const auto savedBefore=composer_before_edit_;const auto savedStashes=compose_stashes_,savedScheduled=scheduled_stashes_;
+        const auto restore=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=savedClient;store_=savedStore;session_generation_=savedGeneration;header_features_owner_=savedFeatureOwner;header_features_generation_=savedFeatureGeneration;header_features_user_=savedFeatureUser;header_features_scope_=savedFeatureScope;header_features_session_=savedFeatureSession;header_text_draft_policy_supported_=savedDraftPolicy;header_media_draft_policy_supported_=savedMediaDraftPolicy;header_premium_=savedPremium;conversation_->setText(qstr(store_.selected_conversation_id()));render_store();compose_stashes_=savedStashes;scheduled_stashes_=savedScheduled;refresh_compose_stash();apply_composer_snapshot(savedDraft);composer_drafts_=savedDrafts;composer_draft_peer_=savedDraftPeer;composer_before_edit_=savedBefore;});
         const auto sync=gui_smoke_reference_sync();const auto first=desktop_ui::make_preview_backend(sync,"alice"),second=desktop_ui::make_preview_backend(sync,"alice");auto fixture=first;quint64 fixtureGeneration=session_generation_;
         const auto useOther=[&](bool other){fixture=other?second:first;client_=fixture;++session_generation_;fixtureGeneration=session_generation_;store_.clear();store_.set_account_scope(other?"inactivity-fixture-b":"inactivity-fixture-a");store_.set_current_user("alice");store_.apply_sync(sync);store_.set_selected_conversation("ref_user_hello_blake");conversation_->setText(qstr(store_.selected_conversation_id()));render_store();apply_composer_snapshot({});composer_->setText("Preserve inactivity composer");};
         if(modal_host_)modal_host_->dismissAll();useOther(false);const auto recent=QSettings().value(settings_search_recent_key());const auto restoreRecent=qScopeGuard([&]{if(modal_host_)modal_host_->dismissAll();client_=first;store_.set_account_scope("inactivity-fixture-a");store_.set_current_user("alice");if(recent.isValid())QSettings().setValue(settings_search_recent_key(),recent);else QSettings().remove(settings_search_recent_key());});
@@ -48532,6 +48552,16 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         };
         actions.reply_actions_enabled = [get] { return get()->reply_ && get()->reply_->isEnabled(); };
         actions.text_draft_policy_supported = [get] { return get()->accepted_text_draft_policy(); };
+        actions.media_draft_policy_supported = [get] { return get()->accepted_media_draft_policy(); };
+        actions.prepare_media_fixture = [get]() -> QDialog* {
+            PreparedDesktopFile file;
+            file.name = "draft-policy.txt";
+            file.path = file.name;
+            file.mime = "text/plain";
+            file.source_mime = file.mime;
+            file.content = client_files::PreparedFileContent::fromBytes("Owned media draft policy bytes");
+            return get()->show_prepared_files({std::move(file)}).data();
+        };
         actions.composer_mode = [get] { return get()->composer_reply_mode_; };
         actions.restore_drafts_fixture = [get](const backend::DraftListResult& drafts) {
             get()->restore_server_drafts(drafts);
@@ -66915,9 +66945,13 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     int attachment_uploads_=0;
-    bool upload_prepared_attachments(const std::vector<PreparedDesktopFile>& files,const QString& captionText,const std::string& conversation,const std::function<void(std::vector<PreparedDesktopFile>,QString)>& completed={},const telegram_like::client::backend::MessageSendOptions& options={},const NativeRichTextState& captionState={}) {
+    bool upload_prepared_attachments(const std::vector<PreparedDesktopFile>& files,const QString& captionText,const std::string& conversation,const std::function<void(std::vector<PreparedDesktopFile>,QString)>& completed={},const telegram_like::client::backend::MessageSendOptions& requested_options={},const NativeRichTextState& captionState={}) {
         if(!client_ || files.empty()) return false;
         const bool live = uses_project_backend();
+        auto options = requested_options;
+        if (live && !options.media_clear_draft.has_value() && accepted_media_draft_policy()) {
+            options.media_clear_draft = false;
+        }
         if(!telegram_like::client::backend::valid_message_send_options(options)||(!live&&!options.is_default()&&!client_->capabilities().attachment_send_options)){show_native_toast("Media send options are unavailable. Your files have been kept.");return false;}
         const auto owner=client_; const auto generation=session_generation_; const auto scope=store_.account_scope(),user=store_.current_user_id();
         const auto remaining=std::make_shared<std::vector<PreparedDesktopFile>>(); const auto retainedCaption=std::make_shared<QString>(captionText); const auto outstanding=std::make_shared<int>(int(files.size()));
@@ -69529,6 +69563,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     std::uint64_t header_features_generation_=0;
     std::optional<bool> header_premium_;
     bool header_text_draft_policy_supported_ = false;
+    bool header_media_draft_policy_supported_ = false;
     NativeTopBarButton* header_call_ {nullptr};
     NativeHeaderActions* header_actions_ {nullptr};
     QToolButton* details_toggle_btn_ {nullptr};
