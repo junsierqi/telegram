@@ -1313,3 +1313,31 @@ The final test-script lint refinement was reverified with the candidate binary;
 final docs are the remaining non-executable delta. No isolated full Qt link is claimed.
 Outside search work is retained as a review candidate, without importing old
 interfaces or transferring its separate ledger's completed states.
+
+TASK-257 continues the local media admission boundary. The existing project path
+ignored the pending-cache save result; the unchanged 567bece product with a new
+native fault probe actually closed its file sheet when cache writes failed.
+The desktop now checks that save before upload counters or worker creation,
+retires only its own new unsent local rows and retains the sheet/prepared data
+with visible storage feedback. Existing local deletion preserves shared account
+bindings; no service/Core/schema or permission change is involved. Configured
+cache failure is refused, while explicit cache disabling retains its documented
+non-durable behavior. Actual native8 passes: four supported/legacy, light/dark
+cache-refusal/recovery cases and four normal media cases. Exactly its new local
+row is retired and absent from the actual chat model; protected backup, shared
+binding, caption/Reply and other-account input survive. Existing single-upload
+assertions remain, with active row counts excluding allowed deleted tombstones.
+Eight current frames were inspected. Fresh authorized domain reads confirm exact
+original file bytes in all8 retained SQLite databases; the permanent parent driver
+adds this check and its updated end-to-end case passes. No service PID restart or
+additional TCP fetch is inferred from those fresh database reads.
+
+The actual optimized full Qt6113 application and indexed candidate Main/native
+probe objects pass separately; candidate objects use Release defines with /Od and
+copied/hash-checked generated includes, not an independent full Qt/MOC link.
+Every indexed candidate file matches. Account switching, Archive supported/legacy,
+protected Outbox and recurring native regressions pass; original overall130 with
+required native audio, unchanged300s and explicit Python exit0 passes. Core/SDK/
+service sources are identical to567bece, retaining their earlier verified proof.
+All original failures remain. Durable media body/Retry and remaining REQ5/MB7,
+desktop/service/fullpage acceptance remain open before mobile3 and Wallet4.

@@ -1041,8 +1041,10 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 && alice_provider != bob_provider && actions.canonical_shared(),
             "Adding an account retired the previous live provider or canonical model");
     require(!conversation(actions.store(), "runtime_private_alice"), "Private Alice peer leaked into Bob");
-    if (scenario == "media-draft-policy" || scenario == "media-draft-policy-legacy") {
-        const bool supported = scenario == "media-draft-policy";
+    if (scenario == "media-draft-policy" || scenario == "media-draft-policy-legacy"
+            || scenario == "media-draft-policy-cache-failure"
+            || scenario == "media-draft-policy-legacy-cache-failure") {
+        const bool supported = !scenario.contains("legacy");
         actions.select_peer("conv_alice_bob");
         actions.set_text("Bob media isolation draft");
         require(wait_for([&] { return bob->drafts_idle(); }), "Bob media draft did not settle");
@@ -1123,13 +1125,82 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 "Actual file confirmation clips the caption text or caret");
         auto* send = page->findChild<QAbstractButton*>("sendFilesSend");
         require(send && send->isEnabled(), "File confirmation has no enabled actual Send button");
+        if (scenario.endsWith("cache-failure")) {
+            const auto cache = QString::fromStdString(alice->view.cache_file);
+            const auto backup = cache + ".media-admission-fixture-backup";
+            const auto owned_root = QDir::cleanPath(folder.absolutePath()) + '/';
+            require(QDir::cleanPath(QFileInfo(cache).absoluteFilePath()).startsWith(owned_root, Qt::CaseInsensitive)
+                        && QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                    "Media cache denial is outside fresh owned evidence");
+            require(QFile::rename(cache, backup), "Media admission cache backup failed");
+            const auto restore = [&] {
+                if (QFileInfo(cache).isDir()) {
+                    (void)QDir().rmdir(cache);
+                }
+                if (QFileInfo::exists(backup)) {
+                    (void)QFile::rename(backup, cache);
+                }
+            };
+            const auto restore_guard = qScopeGuard(restore);
+            QFile saved(backup);
+            require(saved.open(QIODevice::ReadOnly), "Media cache backup could not be read");
+            const auto protected_bytes = saved.readAll();
+            saved.close();
+            require(QDir().mkdir(cache), "Media cache denial directory could not be created");
+            send->click();
+            require(page && page->isVisible() && send->isEnabled(),
+                    "Failed media cache save closed the actual file sheet or disabled Send");
+            require(caption && caption->toPlainText() == "Native media caption"
+                        && view.text() == "Native media retained draft"
+                        && view.reply_target() == QString::fromStdString(target) && view.canonical_shared(),
+                    "Media cache refusal lost caption/Reply/input or detached the shared account");
+            const auto* unchanged_peer = conversation(alice->session()->store(), "runtime_private_alice");
+            require(unchanged_peer && std::none_of(unchanged_peer->messages.begin(), unchanged_peer->messages.end(),
+                [](const auto& message) { return !message.deleted && message.filename == "draft-policy.txt"; }),
+                "Refused media admission left an active local attachment row");
+            auto* history = actions.host->findChild<BubbleListView*>("chatMessages");
+            require(history && history->isVisible() && history->model(),
+                    "Actual media refusal history is unavailable");
+            int retired = 0;
+            for (const auto& message : unchanged_peer->messages) {
+                if (message.filename != "draft-policy.txt" || !message.deleted) {
+                    continue;
+                }
+                ++retired;
+                require(message.message_id.starts_with("local_") && !message.send_media_clear_draft.has_value(),
+                        "Refused local media retained active policy metadata");
+                for (int row = 0; row < history->model()->rowCount(); ++row) {
+                    require(history->model()->index(row, 0).data(BubbleMessageModel::MessageIdRole).toString()
+                                != QString::fromStdString(message.message_id),
+                            "Refused media left a visible attachment row");
+                }
+            }
+            require(retired == 1, "Media cache refusal did not retire exactly its new local row");
+            require(saved.open(QIODevice::ReadOnly) && saved.readAll() == protected_bytes,
+                    "Media refusal changed the protected cache backup");
+            saved.close();
+            auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+            QElapsedTimer feedback_timer;
+            feedback_timer.start();
+            require(wait_for([&] {
+                return feedback_timer.elapsed() >= 240 && toast && toast->isVisible()
+                    && toast->text().contains("local storage");
+            }), "Media cache refusal has no visible local-storage feedback");
+            capture_window(actions.host, "runtime-media-cache-refused");
+            require(!QFile::exists(folder.filePath("runtime-media-init-entered")),
+                    "Media cache refusal started a transport upload");
+            mark("runtime-media-cache-refused");
+            restore();
+            require(QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                    "Media cache fault did not restore original owned storage");
+        }
         send->click();
         require(wait_for([&] { return QFile::exists(folder.filePath("runtime-media-init-entered")); }),
                 "Actual media Send did not reach the declared upload-init timing barrier");
         const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
         const chat::Message* pending = nullptr;
         for (const auto& message : peer->messages) {
-            if (message.filename == "draft-policy.txt" && message.delivery_state == "pending") {
+            if (!message.deleted && message.filename == "draft-policy.txt" && message.delivery_state == "pending") {
                 require(!pending, "Media Send created duplicate pending rows");
                 pending = &message;
             }
@@ -1163,7 +1234,7 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(wait_for([&] {
             const auto* current = conversation(alice->session()->store(), "runtime_private_alice");
             return std::any_of(current->messages.begin(), current->messages.end(), [&](const auto& message) {
-                return message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
+                return !message.deleted && message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
                     && message.attachment_id != "pending" && !message.send_media_clear_draft.has_value()
                     && message.reply_to_message_id == target;
             }) && confirmed("Native newer draft during media upload");
@@ -1173,9 +1244,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         const auto after_cache = cached_store();
         const auto* settled_peer = conversation(after_cache, "runtime_private_alice");
         require(settled_peer && std::count_if(settled_peer->messages.begin(), settled_peer->messages.end(), [](const auto& message) {
-            return message.filename == "draft-policy.txt";
+            return !message.deleted && message.filename == "draft-policy.txt";
         }) == 1 && std::any_of(settled_peer->messages.begin(), settled_peer->messages.end(), [&](const auto& message) {
-            return message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
+            return !message.deleted && message.filename == "draft-policy.txt" && !message.message_id.starts_with("local_")
                 && !message.send_media_clear_draft.has_value() && message.reply_to_message_id == target;
         }), "Protected media settlement retained stale local intent or duplicate attachment rows");
         capture("runtime-media-settled");

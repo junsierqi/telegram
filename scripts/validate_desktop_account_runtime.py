@@ -97,6 +97,12 @@ def run_locked_restart_prepare(
     )
 
 
+MEDIA_DRAFT_CASES = (
+    "media-draft-policy", "media-draft-policy-legacy",
+    "media-draft-policy-cache-failure", "media-draft-policy-legacy-cache-failure",
+)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -105,6 +111,7 @@ def main() -> int:
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--case", choices=("switch", "badge", "badge-policy", "mentions",
                         "media-draft-policy", "media-draft-policy-legacy",
+                        "media-draft-policy-cache-failure", "media-draft-policy-legacy-cache-failure",
                         "admission-secondary", "admission-primary",
                         "read-all", "account-menu",
                         "account-logout", "account-logout-failure", "account-logout-uncertain",
@@ -479,7 +486,7 @@ def main() -> int:
         nonlocal folder_conflicted_once
         nonlocal window_call_id
         nonlocal conference_release_held
-        media_case = args.case in ("media-draft-policy", "media-draft-policy-legacy")
+        media_case = args.case in MEDIA_DRAFT_CASES
         media_complete = media_case and message.get("type") == "attachment_upload_complete_request"
         media_before = app.drafts_service.get("u_alice", "runtime_private_alice") if media_complete else None
         policy_send = (args.archive_send_case != "none"
@@ -624,7 +631,7 @@ def main() -> int:
             )
             response = dispatch(message, **options)
         if response.get("type") == "account_features_response":
-            if args.case == "media-draft-policy-legacy":
+            if args.case.startswith("media-draft-policy-legacy"):
                 response["payload"].pop("media_send_clear_draft_supported", None)
             legacy_policy = args.legacy_archive_clean or args.archive_send_case == "preserve-cold"
             legacy_policy = legacy_policy or args.archive_send_case == "preserve-upgrade" and phase == "prepare"
@@ -1378,7 +1385,7 @@ def main() -> int:
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
-                if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+                if args.case in MEDIA_DRAFT_CASES:
                     assert counts[phase]["login_request"] == 3, counts
                     secrets = ("alice_pw", "bob_pw", *desktop_credentials.values(), *fixture_credentials)
                     assert all(secret not in result.stdout + result.stderr for secret in secrets)
@@ -1447,7 +1454,7 @@ def main() -> int:
                         )
         finally:
             stopped.set()
-            if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+            if args.case in MEDIA_DRAFT_CASES:
                 (root / "media-operations.json").write_text(
                     json.dumps(media_operations, indent=2) + "\n", encoding="utf-8",
                 )
@@ -1494,12 +1501,12 @@ def main() -> int:
                     json.dumps(logout_operations, indent=2) + "\n", encoding="utf-8"
                 )
     durable = ServerApplication(db_file=str(database))
-    if args.case in ("media-draft-policy", "media-draft-policy-legacy"):
+    if args.case in MEDIA_DRAFT_CASES:
         assert not remote_failures, remote_failures
         assert (root / "runtime-media-complete").exists()
         assert len(media_operations) == 3, media_operations
         init_options = media_operations[0]["payload"].get("options", {})
-        if args.case == "media-draft-policy":
+        if not args.case.startswith("media-draft-policy-legacy"):
             assert init_options["clear_draft"] is False
         else:
             assert "clear_draft" not in init_options
@@ -1513,6 +1520,10 @@ def main() -> int:
         attachment = durable.state.attachments[attachments[0]["attachment_id"]]
         assert attachment.size_bytes == len(b"Owned media draft policy bytes")
         assert attachment.mime_type == "text/plain" and attachments[0]["sender_user_id"] == "u_alice"
+        fetched = durable.chat_service.fetch_attachment(
+            attachment_id=attachment.attachment_id, requester_user_id="u_alice",
+        )
+        assert base64.b64decode(fetched.content_b64, validate=True) == b"Owned media draft policy bytes"
         assert attachments[0]["text"] == "Native media caption"
         alice_draft = durable.drafts_service.get("u_alice", "runtime_private_alice")
         bob_draft = durable.drafts_service.get("u_bob", "conv_alice_bob")
@@ -1520,6 +1531,9 @@ def main() -> int:
         assert alice_draft.reply_to_message_id == attachments[0]["reply_to_message_id"]
         assert bob_draft and bob_draft.text == "Bob media isolation draft"
         captures = ("runtime-media-file-confirmation", "runtime-media-settled", "runtime-media-bob-retained")
+        if args.case.endswith("cache-failure"):
+            assert (root / "runtime-media-cache-refused").exists()
+            captures += ("runtime-media-cache-refused",)
         assert all((root / f"{name}.png").stat().st_size > 1000 for name in captures)
         assert set(durable.state.sessions) == set(desktop_credentials.values())
         (root / "result.json").write_text(json.dumps({
@@ -1527,6 +1541,7 @@ def main() -> int:
             "theme": args.theme, "case": args.case, "native_captures": len(captures),
             "fresh_sqlite_reload": True, "normal_exit_verified": True,
             "protected_pending_policy_and_settlement_verified": True,
+            "cache_write_refusal_then_single_upload_verified": args.case.endswith("cache-failure"),
             "media_messages": len(attachments), "phase_outcomes": phase_outcomes,
             "timing_fixture": "Held real upload-init response until native pending intent inspection; "
                               "a second real device confirms the newer native Reply draft before release.",

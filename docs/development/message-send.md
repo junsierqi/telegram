@@ -186,3 +186,35 @@ against the candidate binary, and final docs were refreshed from the index.
 The candidate is not claimed as a separately linked full Qt application. This policy does not
 establish durable upload bodies, automatic recovery, grouped albums, full
 Forward/Viewer handoff, PostgreSQL or full stage acceptance.
+
+## Media pending-cache admission
+
+For a project account with a configured cache, the desktop must save the new
+pending attachment state before starting its upload worker or changing upload
+counters. A failed save returns false to the file sheet, retaining its prepared
+bytes, caption and Reply. Only the newly allocated unsent local rows are retired
+through existing local deletion; shared account views remain bound. The visible
+storage error allows another Send after storage is restored. Existing explicitly
+disabled-cache behavior remains compatible and does not establish durability.
+
+The original 567bece product with the new native probe reproduced a cache-write
+failure closing the file sheet. Its program, source identity and failed run are
+retained. Eight actual native cases pass: supported/legacy refusal and recovery
+in both themes, plus the four original normal media cases. Refusal preserves the
+protected backup, shared account binding and input, retires exactly its new local
+row and leaves that ID absent from the actual chat model. Active-row assertions
+exclude deleted local tombstones while the original single-upload checks remain.
+Eight current refusal/recovery frames were inspected; success hides its old error.
+Fresh authorized service reads verify exact original file bytes in all eight
+retained SQLite databases. The permanent driver includes that assertion and its
+updated parent workflow also passes. These are not service PID restart checks.
+
+The actual optimized Qt 6.11.3 full app and independent indexed Main/native-probe
+objects compile separately. Candidate objects retain Release defines with /Od
+and copied, hash-checked generated includes; no independent full Qt/MOC link is
+claimed. Every indexed candidate file matches. Account switching, supported/legacy
+Archive, protected Outbox and recurring sends pass. The original overall passes
+130/130 with required native audio and the unchanged 300s limit, explicit exit0.
+Unchanged Core/SDK/service proof is retained by source identity, not falsely rerun.
+This admission guard does not persist media bodies or enable automatic retries
+after an uncertain server outcome; remaining acceptance stays open.

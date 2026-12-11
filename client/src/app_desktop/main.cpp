@@ -66981,7 +66981,24 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             if (live && options.scheduled_at_ms > 0) { pending.emplace_back(); continue; }
             pending.push_back(store_.add_pending_attachment_message(conversation,i+1==int(files.size()) ? str(captionText) : str(files[i].caption),str(files[i].name),str(files[i].mime),files[i].content.size(),0,documentMedia[i],options));
         }
-        attachment_uploads_+=int(files.size()); save_cache(); render_store(); send_->setEnabled(false); attach_->setEnabled(false);
+        const bool cache_saved = save_cache();
+        if (live && !active_cache_file_.empty() && !cache_saved) {
+            // Only these new unsent IDs belong to this refused attempt. Keep
+            // the shared account binding and the caller's prepared file sheet.
+            for (const auto& id : pending) {
+                if (!id.empty()) {
+                    store_.apply_message_deleted(conversation, id);
+                }
+            }
+            render_store();
+            show_native_toast("Could not save this attachment. Check local storage and try again. Your files have been kept.",
+                modal_host_ ? modal_host_->activeDialog() : nullptr, 5000);
+            return false;
+        }
+        attachment_uploads_ += int(files.size());
+        render_store();
+        send_->setEnabled(false);
+        attach_->setEnabled(false);
         if(store_.selected_conversation_id()==conversation)messages_->scrollToBottom();
         for(int i=0;i<int(files.size());++i)if(client_media::is_sticker(documentMedia[i],str(files[i].mime))&&!files[i].thumbnail.isNull())messages_->set_sticker_frame(qstr(pending[i]),"pending",*documentMedia[i],QPixmap::fromImage(files[i].thumbnail),{});
 
