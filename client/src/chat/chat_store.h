@@ -61,6 +61,7 @@ struct Message {
     std::optional<backend::MessageMentionStatus> mention_status;
     bool send_clear_draft{true};
     std::optional<bool> send_media_clear_draft;
+    std::string send_body_key;
 };
 
 // A copy of one original text intent; retries never read the current composer.
@@ -73,6 +74,24 @@ struct PendingTextSend {
     backend::MessageSendOptions options;
     backend::TextFormatting formatting;
 };
+
+// Original per-file intent; protected bytes live in the frontend's scoped cache.
+struct PendingAttachmentSend {
+    std::string local_message_id;
+    std::string conversation_id;
+    std::string sender_user_id;
+    std::string request_id;
+    std::string text;
+    backend::MessageSendOptions options;
+    backend::TextFormatting formatting;
+    std::string filename;
+    std::string mime_type;
+    long long size_bytes = 0;
+    std::optional<media::DocumentMedia> document_media;
+    std::string body_key;
+};
+
+[[nodiscard]] bool valid_pending_attachment_send(const PendingAttachmentSend& intent);
 
 // Device-local ordinary composer intent. An empty body is a pending clear.
 // The service still authorizes and owns every cloud draft operation.
@@ -199,6 +218,15 @@ public:
                                                              long long created_at_ms = 0,
                                                              std::optional<media::DocumentMedia> document_media = std::nullopt,
                                                              const backend::MessageSendOptions& options = {});
+    [[nodiscard]] std::string add_pending_attachment_send(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, long long size_bytes,
+        const backend::MessageSendOptions& options = {}, const backend::TextFormatting& formatting = {},
+        std::optional<media::DocumentMedia> document_media = std::nullopt);
+    [[nodiscard]] std::optional<PendingAttachmentSend> pending_attachment_send(
+        const std::string& conversation_id, const std::string& local_message_id) const;
+    [[nodiscard]] std::optional<PendingAttachmentSend> retry_pending_attachment_send(
+        const std::string& conversation_id, const std::string& local_message_id);
     void resolve_pending_message(const std::string& conversation_id,
                                  const std::string& local_message_id,
                                  const backend::MessageResult& message);
@@ -253,6 +281,8 @@ public:
     [[nodiscard]] bool load_from_file(const std::string& path, std::string* error = nullptr);
 
 private:
+    [[nodiscard]] std::string new_send_request_id() const;
+    bool mark_send_retry(const std::string& conversation_id, const std::string& local_message_id);
     [[nodiscard]] Conversation& ensure_conversation(const std::string& conversation_id);
     void upsert_message(Message message, bool count_unread);
     void apply_push_payload(const std::string& type, const std::string& envelope_json);

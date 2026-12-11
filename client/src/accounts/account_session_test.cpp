@@ -508,13 +508,53 @@ void run(const std::string& host, unsigned short port) {
                 && !a->store().pending_text_send(intent->conversation_id, local)
                 && !a->settle_text_send(a->store().account_scope(), *intent, acknowledgement),
             "Retained text completion was lost or applied more than once");
+    const auto features = alice->account_features_get();
+    require(features.ok && !a->settle_account_features("foreign-scope", features)
+        && a->settle_account_features(a->store().account_scope(), features)
+        && a->account_features() && a->account_features()->media_send_once_supported,
+        "Accepted account capabilities lost their local identity binding");
+    auto foreign_features = features;
+    foreign_features.user_id = "u_bob";
+    require(!a->settle_account_features(a->store().account_scope(), foreign_features),
+        "Another actor replaced accepted send capabilities");
+    const std::string body("Owned media\0bytes", 17);
+    const auto media_local = a->store().add_pending_attachment_send("conv_alice_bob", "Retained media caption",
+        "owned.bin", "application/octet-stream", body.size());
+    const auto media_intent = a->store().pending_attachment_send("conv_alice_bob", media_local);
+    require(media_intent.has_value(), "Retained media intent unavailable");
+    const auto media_result = alice->send_attachment_once(media_intent->conversation_id, media_intent->text,
+        media_intent->filename, media_intent->mime_type, body, media_intent->request_id, media_intent->options);
+    require(media_result.ok && alice->fetch_attachment(media_result.attachment_id).content == body,
+        "Actual retained media bytes failed");
+    auto malformed_media = media_result;
+    malformed_media.attachment_id.clear();
+    require(!a->settle_attachment_send(a->store().account_scope(), *media_intent, malformed_media)
+        && !b->settle_attachment_send(b->store().account_scope(), *media_intent, media_result)
+        && !a->settle_attachment_send("foreign-scope", *media_intent, media_result),
+        "Invalid media ACK or foreign scope/account settled a retained body");
+    require(a->settle_attachment_send(a->store().account_scope(), *media_intent, media_result)
+        && !a->store().pending_attachment_send(media_intent->conversation_id, media_local)
+        && !a->settle_attachment_send(a->store().account_scope(), *media_intent, media_result),
+        "Retained media settlement duplicated or retained the pending row");
+    alice->disconnect();
+    require(!a->valid() && a->owns_local_identity() && a->account_features(),
+        "A transient disconnection discarded owned local recovery capability metadata");
+    const auto offline_local = a->store().add_pending_attachment_send("conv_alice_bob", "",
+        "offline.bin", "application/octet-stream", 1);
+    const auto offline_intent = a->store().pending_attachment_send("conv_alice_bob", offline_local);
+    backend::MessageResult unavailable;
+    unavailable.error_code = "transport_error";
+    require(offline_intent && a->settle_attachment_send(a->store().account_scope(), *offline_intent, unavailable)
+        && a->store().retry_pending_attachment_send("conv_alice_bob", offline_local),
+        "Offline media failure could not preserve and retry its original local intent");
     alice->disconnect();
     require(alice->connect(host, port), "The owned rebound-provider fixture could not reconnect");
     const auto rebound = alice->login("bob", "bob_pw", "runtime-core-rebound");
     require(rebound.ok && !a->valid(), "A provider rebound to another actor kept the old runtime valid");
     require(a->retire() && alice->is_connected() && alice->profile_get().ok,
             "Retiring a stale owner disconnected another bound identity");
-    require(!a->accepts_push("message_deliver", delivered), "A retired account still accepts queued events");
+    require(!a->accepts_push("message_deliver", delivered) && !a->account_features() && !a->owns_local_identity(),
+        "A retired account still accepts queued events or local capabilities");
     require(b->retire() && !bob->is_connected() && alice->profile_get().ok,
             "Retiring one account stopped a different account transport");
     alice->disconnect();

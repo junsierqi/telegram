@@ -20,6 +20,9 @@ struct TextOutboxSmokeActions {
     std::function<const chat::ChatStore&()> store;
     std::function<QString()> cache_path;
     std::function<void(bool)> send;
+    std::function<void(bool)> send_media;
+    std::function<bool()> media_ready;
+    std::function<bool()> media_sheet_kept;
     std::function<void()> disconnect_provider;
     std::function<QString()> composer_text;
     std::function<QMenu*(const std::string&)> open_menu;

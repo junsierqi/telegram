@@ -29,6 +29,10 @@ from server.server.message_sends import (
     send_intent_fingerprint,
 )
 from server.server.protocol import ErrorCode, MessageType, ServiceError
+from server.server.services.chat import (
+    MAX_ACTIVE_UPLOADS_PER_USER,
+    UPLOAD_IDLE_TIMEOUT_SECONDS,
+)
 from server.server.services.group_policy import GroupPermission
 from server.server.state import ConversationRecord
 
@@ -364,6 +368,57 @@ def attachment_snapshot_barrier(storage: dict) -> dict:
     return {"staged_attachment_not_exported_by_concurrent_snapshot": True, "rollback_before_guard_release": True}
 
 
+def idle_upload_retirement(storage: dict) -> dict:
+    app = ServerApplication(**storage)
+    now = [100.0]
+    with (patch.object(app.chat_service, "_upload_now_seconds", side_effect=lambda: now[0]),
+          local_server(app) as address, Peer(address) as alice):
+        alice.login("alice")
+        active = prepare(alice, "media-idle-active", total_size_bytes=len(BODY) + 1)
+        for index in range(MAX_ACTIVE_UPLOADS_PER_USER - 1):
+            initialized = alice.request(MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST, {
+                "conversation_id": PEER, "filename": "idle.bin", "mime_type": "application/octet-stream",
+                "total_size_bytes": 1, "request_id": f"media-idle-{index}",
+            })
+            assert initialized["type"] == "attachment_upload_init_response"
+        error(alice.request(MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST, {
+            "conversation_id": PEER, "filename": "limit.bin", "mime_type": "application/octet-stream",
+            "total_size_bytes": 1, "request_id": "media-idle-limit",
+        }), ErrorCode.UPLOAD_LIMIT_REACHED)
+        now[0] += UPLOAD_IDLE_TIMEOUT_SECONDS - 1
+        refreshed = alice.request(MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST, {
+            "upload_id": active, "request_id": "media-idle-active", "sequence": 1, "content_b64": "eA==",
+        })
+        assert refreshed["type"] == "attachment_upload_chunk_ack"
+        stamp = app.chat_service._uploads[active].last_activity_seconds
+        now[0] += 1
+        fresh = prepare(alice, "media-idle-new")
+        assert len(app.chat_service._uploads) == 2, "Expired buffers retained occupied slots"
+        error(complete(alice, active, "wrong-key"), ErrorCode.UNKNOWN_UPLOAD)
+        assert app.chat_service._uploads[active].last_activity_seconds == stamp
+        accepted = complete(alice, active, "media-idle-active")
+        assert accepted["type"] == "message_deliver"
+        legacy = alice.request(MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST, {
+            "conversation_id": PEER, "filename": "legacy.bin", "mime_type": "application/octet-stream",
+            "total_size_bytes": len(BODY), "options": {"clear_draft": True},
+        })["payload"]["upload_id"]
+        before = deepcopy(app.state._runtime_payload())
+        now[0] += UPLOAD_IDLE_TIMEOUT_SECONDS
+        # Even an expired buffer cannot be retired by a crossed key/mode call.
+        error(complete(alice, legacy, "foreign-operation"), ErrorCode.UNKNOWN_UPLOAD)
+        assert legacy in app.chat_service._uploads
+        error(alice.request(MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST, {
+            "upload_id": legacy, "caption": CAPTION,
+        }), ErrorCode.UNKNOWN_UPLOAD)
+        error(complete(alice, fresh, "media-idle-new"), ErrorCode.UNKNOWN_UPLOAD)
+        assert app.state._runtime_payload() == before, "Expiry changed durable/draft/message state"
+        replay = send(alice, "media-idle-active", contents=BODY + b"x")
+        assert replay["replayed"] and replay["message_id"] == accepted["payload"]["message_id"]
+    return {"monotonic_idle_seconds": UPLOAD_IDLE_TIMEOUT_SECONDS, "slots_recovered": True,
+            "active_chunks_refresh": True, "crossed_requests_do_not_retire_or_refresh": True,
+            "committed_receipt_survives_expiration": True}
+
+
 def process_restart(storage: dict) -> dict:
     with process_service(storage) as (address, before_pid, _), Peer(address) as alice:
         alice.login("alice")
@@ -396,14 +451,17 @@ def sdk_cases(binary: Path, folder: Path) -> list[dict]:
                                 attachment_dir=str(folder / f"sdk-{mode}-blobs"))
         requests = []
         mutations = []
+        responses = []
         original = app.dispatch
 
         def dispatch(request, *, mode=mode, requests=requests, original=original, mutations=mutations,
+                     responses=responses,
                      **kwargs):
             requests.append({"type": request["type"], "payload": deepcopy(request.get("payload", {}))})
             response = original(request, **kwargs)
             kind = response.get("type")
             payload = response.get("payload", {})
+            responses.append({"type": kind, "error_code": payload.get("code")})
             if kind == "account_features_response":
                 if mode == "absent":
                     payload.pop("media_send_once_supported", None)
@@ -441,6 +499,8 @@ def sdk_cases(binary: Path, folder: Path) -> list[dict]:
         (folder / f"sdk-{mode}-operations.json").write_text(json.dumps({
             "return_code": result.returncode, "upload_requests": uploads,
             "declared_mutations": mutations, "dropped_message_ids": dropped,
+            "request_types": [request["type"] for request in requests],
+            "response_types": responses,
         }, indent=2) + "\n", encoding="utf-8")
         assert result.returncode == 0, (mode, result.stdout, result.stderr)
         assert all("_once_request" in request["type"] for request in uploads), "Unkeyed fallback occurred"
@@ -491,7 +551,7 @@ def main() -> None:
         for backend in ("json", "sqlite"):
             for case in (round_trip, conflicts_and_binding, malformed_and_legacy,
                          lifecycle_and_schedule, rollback_and_race, membership_and_reply,
-                         changed_permissions, attachment_snapshot_barrier, process_restart):
+                         changed_permissions, attachment_snapshot_barrier, idle_upload_retirement, process_restart):
                 with tempfile.TemporaryDirectory(prefix="owned-media-once-") as temporary:
                     directory = Path(temporary)
                     storage = ({"state_file": str(directory / "state.json")} if backend == "json"

@@ -6,6 +6,7 @@ production desktop, shared SDK, service permissions and SQLite persistence.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import contextmanager
 import hashlib
 import json
@@ -33,10 +34,14 @@ SOURCES = (
     "client/src/app_desktop/tests/text_outbox_smoke.h",
     "client/src/app_desktop/tests/text_outbox_smoke.cpp", "client/cmake/DesktopApplication.cmake",
     "client/src/transport/control_plane_client.cpp", "scripts/validate_desktop_text_outbox.py",
+    "client/src/accounts/account_session.h", "client/src/accounts/account_session.cpp",
+    "client/src/app_desktop/accounts/account_cache.h", "client/src/app_desktop/accounts/account_cache.cpp",
+    "client/src/backend/backend_models.h", "client/src/backend/chat_backend.h",
+    "server/server/app.py", "server/server/protocol.py", "server/server/services/chat.py",
 )
 
 
-def serve(pipe, database: str, port: int, drop: bool) -> None:
+def serve(pipe, database: str, port: int, drop: bool, media: bool = False) -> None:
     try:
         app = ServerApplication(db_file=database)
         sends = []
@@ -44,8 +49,9 @@ def serve(pipe, database: str, port: int, drop: bool) -> None:
 
         def dispatch(message, **options):
             payload = message.get("payload", {})
-            if (message.get("type") in {"message_send", "message_send_formatted"}
-                    and payload.get("text") == PROCESS_TEXT):
+            if ((media and message.get("type") == "attachment_upload_init_once_request")
+                    or (not media and message.get("type") in {"message_send", "message_send_formatted"}
+                        and payload.get("text") == PROCESS_TEXT)):
                 sends.append(payload.get("request_id"))
             return original(message, **options)
 
@@ -71,10 +77,10 @@ def serve(pipe, database: str, port: int, drop: bool) -> None:
 
 
 @contextmanager
-def service(database: Path, port: int = 0, *, drop: bool = False):
+def service(database: Path, port: int = 0, *, drop: bool = False, media: bool = False):
     context = multiprocessing.get_context("spawn")
     parent, child = context.Pipe()
-    process = context.Process(target=serve, args=(child, str(database), port, drop))
+    process = context.Process(target=serve, args=(child, str(database), port, drop, media))
     process.start()
     child.close()
     try:
@@ -98,18 +104,23 @@ def service(database: Path, port: int = 0, *, drop: bool = False):
         parent.close()
 
 
-def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: str) -> dict:
+def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: str,
+           media: bool = False, cases: set[str] | None = None, platform: str = "offscreen") -> dict:
     frozen = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in SOURCES}
     binary_hash = hashlib.sha256(binary.read_bytes()).hexdigest()
     environment = os.environ.copy()
-    environment.update(QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
+    environment.update(QT_QPA_PLATFORM=platform, QT_SCALE_FACTOR="1", PYTHONIOENCODING="utf-8")
     environment["PATH"] = str(qt_bin) + os.pathsep + environment.get("PATH", "")
     environment["QT_PLUGIN_PATH"] = str(qt_bin.parent / "plugins")
     environment["QT_QPA_PLATFORM_PLUGIN_PATH"] = str(qt_bin.parent / "plugins/platforms")
     records = []
     evidence.mkdir(parents=True, exist_ok=True)
     for case, scheduled in (("ordinary", False), ("scheduled", True), ("offline", False),
-                            ("cache-save-failure", False)):
+                            ("cache-save-failure", False), ("corrupt-body", False), ("remove-outbox", False)):
+        if case in {"corrupt-body", "remove-outbox"} and not media:
+            continue
+        if cases is not None and case not in cases:
+            continue
         destination = evidence / case
         destination.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="owned-native-text-outbox-") as temporary:
@@ -126,7 +137,7 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: 
 
             def launch(phase: str, port: int) -> dict:
                 (ui / "text-outbox-input.json").write_text(
-                    json.dumps({"phase": phase, "scheduled": scheduled, "case": case}), encoding="utf-8")
+                    json.dumps({"phase": phase, "scheduled": scheduled, "case": case, "media": media}), encoding="utf-8")
                 command = [str(binary), "--ui-text-outbox-smoke", "--host", "127.0.0.1", "--port", str(port),
                            "--user", "alice", "--password", "alice_pw", "--device", "owned-native-text-outbox",
                            "--cache-file", str(ui / "owned-chat-cache"), "--smoke-save-dir", str(ui)]
@@ -143,8 +154,8 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: 
                 versions.append({"compiled": version[1], "runtime": version[2]})
                 return json.loads((ui / ("text-outbox-" + phase + ".json")).read_text(encoding="utf-8"))
 
-            committed_loss = case in {"ordinary", "scheduled"}
-            with service(database, drop=committed_loss) as first:
+            committed_loss = case in {"ordinary", "scheduled", "corrupt-body"}
+            with service(database, drop=committed_loss, media=media) as first:
                 sent = launch("first", first["port"])
             key = sent["request_id"]
             durable = ServerApplication(db_file=str(database))
@@ -164,9 +175,38 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: 
                                 "existing_protected_cache_kept": True, "qt_versions": versions})
                 print("[ok]", theme, case, "actual native send stopped before transport", flush=True)
                 continue
-            with service(database, first["port"]) as restored:
+            if case == "corrupt-body":
+                bodies = list(ui.rglob("send-*.bin"))
+                assert len(bodies) == 1
+                body = bodies[0].resolve()
+                assert body.is_relative_to(ui.resolve()) and body.is_file() and not body.is_symlink()
+                sealed = body.read_bytes()
+                assert sealed.startswith(b"TLCC") and b"Owned media draft policy bytes" not in sealed
+                shutil.copy2(body, destination / "original-body.protected")
+                body.write_bytes(sealed[:-1] + bytes([sealed[-1] ^ 1]))
+            with service(database, first["port"], media=media) as restored:
                 recovered = launch("restore", restored["port"])
             assert first["pid"] != restored["pid"] and sent["client_pid"] != recovered["client_pid"]
+            if case == "remove-outbox":
+                assert recovered["local_operation_removed"] and recovered["request_id"] == key
+                assert restored["result"] == {"sends": [], "dropped": []}
+                final = ServerApplication(db_file=str(database))
+                assert not matching(final, PROCESS_TEXT) and not final.state.message_send_receipts
+                assert not final.state.attachments
+                records.append({"case": case, "passed": True, "actual_local_removal_action": True,
+                                "prepared_body_retired": True, "no_service_effect": True, "qt_versions": versions})
+                continue
+            if case == "corrupt-body":
+                assert recovered["body_read_refused"] and recovered["request_id"] == key
+                assert restored["result"] == {"sends": [], "dropped": []}
+                final = ServerApplication(db_file=str(database))
+                assert final.state.message_send_receipts[("u_alice", key)] == previous_receipt
+                assert len(matching(final, PROCESS_TEXT)) == 1 and len(final.state.attachments) == 1
+                records.append({"case": case, "passed": True, "actual_retry_action": True,
+                                "corrupt_sealed_body_refused_before_upload": True,
+                                "original_key_retained": True, "no_additional_service_effect": True,
+                                "qt_versions": versions})
+                continue
             assert restored["result"]["sends"] == [key], "Repeated native Retry click produced another RPC"
             final = ServerApplication(db_file=str(database))
             messages = matching(final, PROCESS_TEXT)
@@ -176,6 +216,13 @@ def verify(binary: Path, qt_bin: Path, evidence: Path, theme: str, expected_qt: 
                 assert receipt == previous_receipt
             assert recovered["request_id"] == key and recovered["one_local_message"]
             assert sent["protected_cache_verified"] and recovered["protected_cache_verified"]
+            if media:
+                attachment = final.state.attachments[messages[0]["attachment_id"]]
+                assert attachment.filename == "draft-policy.txt" and attachment.mime_type == "text/plain"
+                fetched = final.chat_service.fetch_attachment(attachment_id=attachment.attachment_id,
+                                                              requester_user_id="u_alice")
+                assert base64.b64decode(fetched.content_b64, validate=True) == b"Owned media draft policy bytes"
+                assert len(final.state.attachments) == 1
             records.append({
                 "case": case, "passed": True, "actual_send_control": sent["actual_send_control"],
                 "actual_retry_action": recovered["actual_retry_action"], "qt_versions": versions,
@@ -201,9 +248,15 @@ def main() -> None:
     parser.add_argument("--evidence-dir", type=Path, required=True)
     parser.add_argument("--theme", choices=("light", "dark"), default="light")
     parser.add_argument("--expected-qt-version", default="6.11.3")
+    parser.add_argument("--media", action="store_true")
+    parser.add_argument("--case", action="append", choices=(
+        "ordinary", "scheduled", "offline", "cache-save-failure", "corrupt-body", "remove-outbox",
+    ))
+    parser.add_argument("--platform", choices=("offscreen", "windows"), default="offscreen")
     args = parser.parse_args()
     report = verify(args.binary.resolve(), args.qt_bin.resolve(), args.evidence_dir, args.theme,
-                    args.expected_qt_version)
+                    args.expected_qt_version, media=args.media,
+                    cases=set(args.case) if args.case else None, platform=args.platform)
     (args.evidence_dir / "verification.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

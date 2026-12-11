@@ -36,6 +36,17 @@
 
 namespace telegram_like::client::chat {
 
+bool valid_pending_attachment_send(const PendingAttachmentSend& intent) {
+    return intent.local_message_id.starts_with("local_") && intent.local_message_id.size() > 6
+        && !intent.sender_user_id.empty() && !intent.conversation_id.empty()
+        && backend::valid_send_request_id(intent.request_id) && intent.body_key == intent.request_id
+        && !intent.filename.empty() && !intent.mime_type.empty() && intent.size_bytes > 0
+        && intent.size_bytes <= static_cast<long long>(backend::attachment_upload_max_bytes)
+        && intent.options.clear_draft && !intent.options.media_clear_draft.value_or(false)
+        && backend::valid_message_send_options(intent.options)
+        && (!intent.document_media || media::valid_document_media_for_mime(*intent.document_media, intent.mime_type));
+}
+
 namespace {
 using telegram_like::client::transport::JsonObject;
 using telegram_like::client::transport::JsonArray;
@@ -43,6 +54,60 @@ using telegram_like::client::transport::JsonParser;
 using telegram_like::client::transport::JsonValue;
 using telegram_like::client::transport::find_member;
 using telegram_like::client::transport::string_or_empty;
+
+backend::MessageSendOptions original_send_options(const Message& message) {
+    return {message.reply_to_message_id, message.silent, message.scheduled_at_ms,
+        message.schedule_repeat_period, message.send_clear_draft, message.send_media_clear_draft};
+}
+
+bool local_pending_identity(const Message& message, const std::string& actor) {
+    return !actor.empty() && !message.deleted && message.message_id.starts_with("local_")
+        && message.sender_user_id == actor
+        && (message.delivery_state == "pending" || message.delivery_state == "failed");
+}
+
+bool text_send_metadata(const Message& message) {
+    return !message.text.empty() && message.attachment_id.empty() && message.filename.empty()
+        && !message.document_media && !message.send_media_clear_draft.has_value()
+        && message.send_body_key.empty() && !message.contact_card && !message.poll && !message.checklist
+        && !message.call_action && !message.pin_action && message.story_reply_to_id.empty()
+        && message.forwarded_from_message_id.empty()
+        && backend::valid_message_send_options(original_send_options(message));
+}
+
+bool attachment_send_metadata(const Message& message) {
+    return message.attachment_id == "pending" && !message.filename.empty() && !message.mime_type.empty()
+        && message.size_bytes > 0 && message.send_clear_draft
+        && !message.contact_card && !message.poll && !message.checklist && !message.call_action && !message.pin_action
+        && message.story_reply_to_id.empty() && message.forwarded_from_message_id.empty()
+        && message.forwarded_from_conversation_id.empty() && message.forwarded_from_sender_user_id.empty()
+        && message.forwarded_from_name.empty()
+        && backend::valid_message_send_options(original_send_options(message));
+}
+
+PendingAttachmentSend attachment_intent(const Message& message) {
+    return {message.message_id, message.conversation_id, message.sender_user_id, message.send_request_id,
+        message.text, original_send_options(message), message.formatting, message.filename, message.mime_type,
+        message.size_bytes, message.document_media, message.send_body_key};
+}
+
+bool reliable_attachment_metadata(const Message& message) {
+    return attachment_send_metadata(message) && valid_pending_attachment_send(attachment_intent(message));
+}
+
+template <typename Rows>
+auto find_message(Rows& rows, const std::string& conversation_id, const std::string& message_id)
+        -> decltype(&rows.front().messages.front()) {
+    for (auto& peer : rows) {
+        if (peer.conversation_id == conversation_id) {
+            const auto found = std::find_if(peer.messages.begin(), peer.messages.end(), [&](const auto& message) {
+                return message.message_id == message_id;
+            });
+            return found == peer.messages.end() ? nullptr : &*found;
+        }
+    }
+    return nullptr;
+}
 
 void recover_local_message_counter(int& counter, std::string_view id) {
     if (!id.starts_with("local_")) {
@@ -1101,12 +1166,7 @@ std::string ChatStore::add_pending_message(const std::string& conversation_id,
     return message.message_id;
 }
 
-std::string ChatStore::add_pending_text_send(const std::string& conversation_id, const std::string& text,
-    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
-    if (account_data().current_user_id.empty() || conversation_id.empty() || text.empty() ||
-        !backend::valid_message_send_options(options) || options.media_clear_draft.has_value()) {
-        return {};
-    }
+std::string ChatStore::new_send_request_id() const {
     std::string request_id;
     try {
         std::random_device random;
@@ -1129,14 +1189,21 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
     } catch (const std::exception&) {
         return {};
     }
+    return request_id;
+}
+
+std::string ChatStore::add_pending_text_send(const std::string& conversation_id, const std::string& text,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting) {
+    if (account_data().current_user_id.empty() || conversation_id.empty() || text.empty() ||
+        !backend::valid_message_send_options(options) || options.media_clear_draft.has_value()) {
+        return {};
+    }
+    auto request_id = new_send_request_id();
     if (request_id.empty()) {
         return {};
     }
     const auto local_id = add_pending_message(conversation_id, text, 0, options.reply_to_message_id, formatting);
-    auto& messages = ensure_conversation(conversation_id).messages;
-    const auto pending = std::find_if(messages.begin(), messages.end(), [&](const auto& message) {
-        return message.message_id == local_id;
-    });
+    auto* pending = find_message(account_data().conversations, conversation_id, local_id);
     pending->send_request_id = std::move(request_id);
     pending->silent = options.silent;
     pending->scheduled_at_ms = options.scheduled_at_ms;
@@ -1148,25 +1215,10 @@ std::string ChatStore::add_pending_text_send(const std::string& conversation_id,
 
 std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& conversation_id,
     const std::string& local_message_id) const {
-    const auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(), [&](const auto& conversation) {
-        return conversation.conversation_id == conversation_id;
-    });
-    if (peer == account_data().conversations.end()) {
-        return {};
-    }
-    const auto message = std::find_if(peer->messages.begin(), peer->messages.end(), [&](const auto& candidate) {
-        return candidate.message_id == local_message_id;
-    });
-    if (message == peer->messages.end() || message->deleted || message->text.empty() ||
-        message->message_id.rfind("local_", 0) != 0 || message->sender_user_id != account_data().current_user_id ||
-        account_data().current_user_id.empty() || !backend::valid_text_send_request_id(message->send_request_id) ||
-        (message->delivery_state != "pending" && message->delivery_state != "failed") ||
-        !message->attachment_id.empty() || !message->filename.empty() || message->document_media ||
-        message->send_media_clear_draft.has_value() ||
-        message->contact_card || message->poll || message->checklist || message->call_action || message->pin_action ||
-        !message->story_reply_to_id.empty() || !message->forwarded_from_message_id.empty() ||
-        !backend::valid_message_send_options({message->reply_to_message_id, message->silent, message->scheduled_at_ms,
-                                              message->schedule_repeat_period, message->send_clear_draft})) {
+    const auto* message = find_message(account_data().conversations, conversation_id, local_message_id);
+    if (!message || !local_pending_identity(*message, account_data().current_user_id)
+            || message->conversation_id != conversation_id || !backend::valid_send_request_id(message->send_request_id)
+            || !text_send_metadata(*message)) {
         return {};
     }
     return PendingTextSend{
@@ -1175,8 +1227,7 @@ std::optional<PendingTextSend> ChatStore::pending_text_send(const std::string& c
         message->sender_user_id,
         message->send_request_id,
         message->text,
-        {message->reply_to_message_id, message->silent, message->scheduled_at_ms,
-            message->schedule_repeat_period, message->send_clear_draft},
+        original_send_options(*message),
         message->formatting};
 }
 
@@ -1186,16 +1237,17 @@ std::optional<PendingTextSend> ChatStore::retry_pending_text_send(const std::str
     if (!intent) {
         return {};
     }
-    auto& messages = ensure_conversation(conversation_id).messages;
-    const auto message = std::find_if(messages.begin(), messages.end(), [&](const auto& candidate) {
-        return candidate.message_id == local_message_id;
-    });
-    if (message->delivery_state != "failed") {
-        return {};
+    return mark_send_retry(conversation_id, local_message_id) ? intent : std::nullopt;
+}
+
+bool ChatStore::mark_send_retry(const std::string& conversation_id, const std::string& local_message_id) {
+    auto* message = find_message(account_data().conversations, conversation_id, local_message_id);
+    if (!message || message->delivery_state != "failed") {
+        return false;
     }
     message->delivery_state = "pending";
     message->delivery_error.clear();
-    return intent;
+    return true;
 }
 
 std::string ChatStore::add_pending_attachment_message(const std::string& conversation_id,
@@ -1236,6 +1288,51 @@ std::string ChatStore::add_pending_attachment_message(const std::string& convers
     return message.message_id;
 }
 
+std::string ChatStore::add_pending_attachment_send(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, long long size_bytes, const backend::MessageSendOptions& options,
+        const backend::TextFormatting& formatting, std::optional<media::DocumentMedia> document_media) {
+    if (account_data().account_scope.empty() || account_data().current_user_id.empty()
+            || conversation_id.empty() || filename.empty() || mime_type.empty() || size_bytes <= 0
+            || size_bytes > static_cast<long long>(backend::attachment_upload_max_bytes)
+            || !options.clear_draft || options.media_clear_draft.value_or(false)
+            || !backend::valid_message_send_options(options)
+            || (document_media && !media::valid_document_media_for_mime(*document_media, mime_type))) {
+        return {};
+    }
+    const auto request_id = new_send_request_id();
+    if (request_id.empty()) {
+        return {};
+    }
+    const auto local = add_pending_attachment_message(conversation_id, caption, filename, mime_type, size_bytes,
+        0, std::move(document_media), options);
+    auto* pending = find_message(account_data().conversations, conversation_id, local);
+    if (!pending) {
+        return {};
+    }
+    pending->send_request_id = request_id;
+    pending->send_body_key = request_id;
+    pending->formatting = formatting;
+    return local;
+}
+
+std::optional<PendingAttachmentSend> ChatStore::pending_attachment_send(
+        const std::string& conversation_id, const std::string& local_message_id) const {
+    const auto* message = find_message(account_data().conversations, conversation_id, local_message_id);
+    if (account_data().account_scope.empty() || !message
+            || !local_pending_identity(*message, account_data().current_user_id)
+            || message->conversation_id != conversation_id || !reliable_attachment_metadata(*message)) {
+        return {};
+    }
+    return attachment_intent(*message);
+}
+
+std::optional<PendingAttachmentSend> ChatStore::retry_pending_attachment_send(
+        const std::string& conversation_id, const std::string& local_message_id) {
+    const auto intent = pending_attachment_send(conversation_id, local_message_id);
+    return intent && mark_send_retry(conversation_id, local_message_id) ? intent : std::nullopt;
+}
+
 void ChatStore::resolve_pending_message(const std::string& conversation_id,
                                                const std::string& local_message_id,
                                                const backend::MessageResult& message) {
@@ -1260,6 +1357,15 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
         // A late completion cannot recreate an outbox entry removed or replaced
         // by account switching, local clearing or a prior completion.
         return;
+    }
+    if (it != conversation.messages.end() && !it->send_body_key.empty()) {
+        if (!reliable_attachment_metadata(*it) || message.attachment_id.empty() || message.attachment_id == "pending"
+                || message.filename.empty() || message.mime_type.empty() || message.size_bytes <= 0
+                || message.size_bytes > static_cast<long long>(backend::attachment_upload_max_bytes)
+                || (!message.replayed && (message.filename != it->filename || message.mime_type != it->mime_type
+                    || message.size_bytes != it->size_bytes))) {
+            return;
+        }
     }
     // Only an explicitly linked, still-current input may be consumed or
     // reasserted. New content drops the association, including A-to-B-to-A.
@@ -2109,6 +2215,10 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
                     out << ",\"send_clear_draft\":false";
                 }
             }
+            if (!message.send_body_key.empty()) {
+                out << ",\"send_body_key\":";
+                write_string(out, message.send_body_key);
+            }
             if (message.send_media_clear_draft.has_value()) {
                 out << ",\"send_media_clear_draft\":" << (*message.send_media_clear_draft ? "true" : "false");
             }
@@ -2537,34 +2647,41 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         }
                         message.send_clear_draft = *clear;
                     }
+                    if (const auto* body = find_member(msg_object, "send_body_key")) {
+                        const auto* value = body->as_string();
+                        if (!value || !backend::valid_send_request_id(*value)) {
+                            if (error) {
+                                *error = "invalid_attachment_send_intent";
+                            }
+                            return false;
+                        }
+                        message.send_body_key = *value;
+                    }
                     if (const auto* key = find_member(msg_object, "send_request_id")) {
                         const auto* value = key->as_string();
-                        if (!value ||
-                            (!value->empty() &&
-                             (!backend::valid_text_send_request_id(*value) || saved_user.empty() ||
-                              (!account_data().current_user_id.empty() && account_data().current_user_id != saved_user) ||
-                              message.sender_user_id != saved_user || message.deleted || message.text.empty() ||
-                              message.conversation_id != conversation.conversation_id ||
-                              message.message_id.rfind("local_", 0) != 0 ||
-                              (message.delivery_state != "pending" && message.delivery_state != "failed") ||
-                              !message.attachment_id.empty() || !message.filename.empty() || message.document_media ||
-                              message.contact_card || message.poll || message.checklist || message.call_action || message.pin_action ||
-                              !message.story_reply_to_id.empty() || !message.forwarded_from_message_id.empty() ||
-                              !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
-                                                                    message.scheduled_at_ms,
-                                                                    message.schedule_repeat_period,
-                                                                    message.send_clear_draft}) ||
-                              !send_request_ids.insert(*value).second))) {
+                        if (!value) {
                             if (error) {
                                 *error = "invalid_text_send_intent";
                             }
                             return false;
                         }
                         message.send_request_id = *value;
+                        if (!value->empty() && (!backend::valid_send_request_id(*value)
+                                || !local_pending_identity(message, saved_user)
+                                || (!account_data().current_user_id.empty() && account_data().current_user_id != saved_user)
+                                || message.conversation_id != conversation.conversation_id
+                                || (message.send_body_key.empty() ? !text_send_metadata(message)
+                                                                 : !reliable_attachment_metadata(message))
+                                || !send_request_ids.insert(*value).second)) {
+                            if (error) {
+                                *error = message.send_body_key.empty()
+                                    ? "invalid_text_send_intent" : "invalid_attachment_send_intent";
+                            }
+                            return false;
+                        }
                         if (!value->empty() && message.delivery_state == "pending") {
                             message.delivery_state = "failed";
-                            message.delivery_error =
-                                "Delivery was interrupted. Retry this message to check its status.";
+                            message.delivery_error = "Delivery was interrupted. Retry this message to check its status.";
                         }
                     }
                     if (const auto* policy_value = find_member(msg_object, "send_media_clear_draft")) {
@@ -2572,28 +2689,29 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                         const auto deleted = decoded.account_data().deleted_message_ids.find(conversation.conversation_id);
                         const bool known_deleted = deleted != decoded.account_data().deleted_message_ids.end()
                             && deleted->second.contains(message.message_id);
-                        if (!policy || saved_user.empty() || message.sender_user_id != saved_user
-                                || (!account_data().current_user_id.empty()
-                                    && account_data().current_user_id != saved_user)
-                                || message.deleted || known_deleted || !message.send_request_id.empty() || !message.send_clear_draft
+                        if (!policy || !local_pending_identity(message, saved_user)
+                                || (!account_data().current_user_id.empty() && account_data().current_user_id != saved_user)
+                                || known_deleted || (!message.send_request_id.empty() && message.send_body_key.empty())
                                 || message.conversation_id != conversation.conversation_id
-                                || !message.message_id.starts_with("local_")
-                                || (message.delivery_state != "pending" && message.delivery_state != "failed")
-                                || message.attachment_id != "pending" || message.filename.empty()
-                                || message.mime_type.empty() || message.size_bytes <= 0
-                                || message.contact_card || message.poll || message.checklist
-                                || message.call_action || message.pin_action || !message.story_reply_to_id.empty()
-                                || !message.forwarded_from_message_id.empty() || !message.forwarded_from_conversation_id.empty()
-                                || !message.forwarded_from_sender_user_id.empty() || !message.forwarded_from_name.empty()
-                                || !backend::valid_message_send_options({message.reply_to_message_id, message.silent,
-                                                                        message.scheduled_at_ms,
-                                                                        message.schedule_repeat_period})) {
+                                || !attachment_send_metadata(message)) {
                             if (error) {
                                 *error = "invalid_attachment_send_intent";
                             }
                             return false;
                         }
                         message.send_media_clear_draft = *policy;
+                    }
+                    if (!message.send_body_key.empty()) {
+                        const auto deleted = decoded.account_data().deleted_message_ids.find(conversation.conversation_id);
+                        if (saved_scope.empty() || !local_pending_identity(message, saved_user)
+                                || (deleted != decoded.account_data().deleted_message_ids.end()
+                                    && deleted->second.contains(message.message_id))
+                                || !reliable_attachment_metadata(message)) {
+                            if (error) {
+                                *error = "invalid_attachment_send_intent";
+                            }
+                            return false;
+                        }
                     }
                     decoded.preserve_message_deletion(message);
                     conversation.messages.push_back(std::move(message));
@@ -2655,6 +2773,7 @@ void ChatStore::preserve_message_deletion(Message& message) {
     else if(const auto known=account_data().deleted_message_ids.find(message.conversation_id);known!=account_data().deleted_message_ids.end() && known->second.contains(message.message_id)) message.deleted=true;
     if(message.deleted) {
         message.send_request_id.clear();
+        message.send_body_key.clear();
         message.send_clear_draft = true;
         message.send_media_clear_draft.reset();
         message.text.clear();

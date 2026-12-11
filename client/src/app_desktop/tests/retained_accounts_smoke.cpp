@@ -1,6 +1,7 @@
 #include "app_desktop/tests/retained_accounts_smoke.h"
 
 #include "app_desktop/accounts/account_registry.h"
+#include "app_desktop/accounts/account_cache.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_assets.h"
 #include "app_desktop/desktop_local_passcode.h"
@@ -1208,6 +1209,16 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         require(pending && pending->send_media_clear_draft == (supported ? std::optional<bool>{false} : std::nullopt)
                     && pending->reply_to_message_id == target,
                 "Actual pending media lost frozen policy or Reply intent");
+        const auto media_intent = alice->session()->store().pending_attachment_send(
+            "runtime_private_alice", pending->message_id);
+        require(media_intent.has_value() == supported, "Accepted media capability did not select its recovery contract");
+        if (media_intent) {
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            const auto body = read_prepared_attachment_body(QString::fromStdString(alice->view.cache_file),
+                alice->session()->store().account_scope(), *media_intent, key);
+            clear_local_passcode_key(key);
+            require(body && *body == "Owned media draft policy bytes", "Actual pending media body was not sealed durably");
+        }
         const auto cached_store = [&] {
             QFile cache(QString::fromStdString(alice->view.cache_file));
             require(cache.open(QIODevice::ReadOnly), "Actual protected media cache is missing");
@@ -1230,6 +1241,11 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 && message.reply_to_message_id == target;
         }), "Actual protected pending cache lost the original media policy or Reply");
         actions.set_text("Native newer draft during media upload");
+        if (media_intent) {
+            click_saved_account(actions, QString::fromStdString(bob->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_bob"; }), "Pending media could not retain its inactive owner");
+            require(actions.text() == "Bob media isolation draft", "Pending media changed the other account input");
+        }
         mark("runtime-media-init-release");
         require(wait_for([&] {
             const auto* current = conversation(alice->session()->store(), "runtime_private_alice");
@@ -1239,6 +1255,15 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                     && message.reply_to_message_id == target;
             }) && confirmed("Native newer draft during media upload");
         }), "Media did not settle its original Reply while preserving the newer composer draft");
+        if (media_intent) {
+            click_saved_account(actions, QString::fromStdString(alice->session()->key()));
+            require(wait_for([&] { return actions.user() == "u_alice"; }), "Settled media owner could not reactivate");
+            auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+            const auto body = read_prepared_attachment_body(QString::fromStdString(alice->view.cache_file),
+                alice->session()->store().account_scope(), *media_intent, key);
+            clear_local_passcode_key(key);
+            require(!body, "Durable inactive media settlement retained its prepared body");
+        }
         require(actions.text() == "Native newer draft during media upload" && view.reply_target().toStdString() == target,
                 "Media completion changed newer Reply input");
         const auto after_cache = cached_store();

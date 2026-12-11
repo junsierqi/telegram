@@ -295,6 +295,7 @@ struct MessagePinResult {
 };
 
 inline constexpr std::size_t attachment_chunk_max_bytes = 64 * 1024;
+inline constexpr std::size_t attachment_upload_max_bytes = 64 * 1024 * 1024;
 
 struct AttachmentChunkResult {
     bool ok{false};

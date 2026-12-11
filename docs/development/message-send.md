@@ -229,9 +229,11 @@ upload identifiers are random across service lifetimes. Wrong actors, keys or
 legacy/once routes cannot mutate or retire another active buffer. Incomplete
 buffers remain ephemeral and bounded by the existing upload limits. There is
 no upload-cancel RPC in this contract.
-An abandoned attempt retains its existing active-upload slot until retirement
-or process replacement; this foundation does not add expiration or resumable
-buffer storage. Client recovery and service cleanup remain acceptance work.
+Uploads expire after 15 minutes without an accepted chunk. Valid initialization
+reclaims expired slots before enforcing the existing limits. Ownership, route
+mode and operation key are checked before lookup-side expiry or mutation, so an
+invalid caller cannot retire or refresh another upload. Buffers are not resumed
+across service restarts; a retry uploads the original bytes again.
 
 The new `media_send_once_supported` account capability defaults to false in
 providers. The Qt-free `send_attachment_once` method refuses unsupported
@@ -285,3 +287,48 @@ original overall passes 130/130 with required native audio, Qt 6.11.3, unchanged
 and links the Qt-free Core/SDK; no separate candidate full Qt link is claimed.
 All source/index/candidate bytes are checked. These checks retain legacy flows
 and do not establish native reliable media Retry or complete either stage.
+
+## Prepared media recovery (TASK-259)
+
+The desktop extends the existing outbox and ordered upload worker. With an
+accepted once capability and protected account cache, it saves the original
+per-file intent and encrypted content before starting transport. Retry reads
+that immutable content with the original key, caption, formatting, Reply and
+schedule; it never resubmits the current composer or silently changes protocols.
+The existing local cache publisher provides bounded reads and no-overwrite
+publication. Bodies bind scope, actor, conversation, local ID and request key.
+Only a successful durable account snapshot permits pruning unreferenced bodies;
+failed admission removes only bodies newly published by that attempt.
+
+Legacy providers, disabled caching and platforms without the existing local
+protection implementation retain their ordinary send path, chosen before
+admission. Already accepted reliable sends never downgrade. Shared Core carries
+only typed metadata and remains independent of Qt. A disconnected accepted owner
+can retain a prepared operation locally; the service still authenticates every
+attempt. Body reads cap the actual read as well as checking the initial file size.
+Removing a local outbox row or clearing its recovery cache removes local retry
+material. It does not cancel an operation that may already have reached the
+service. No upload cancellation RPC is implied.
+
+The actual working tree and complete 2577-file index snapshot match byte for
+byte. Their independently built Core/SDK pass the outbox/account checks and
+43 media checks (20 API, 22 SDK, one seven-vector compatibility check). Original
+media50, text SDK27 and recurring/mention checks remain compatible. Actual and
+independent full-project Qt cache targets pass the original migration and new
+body/binding/corruption/rollback/retirement checks. This is a separately linked
+candidate Qt cache test, not an independent candidate desktop application link.
+
+The optimized actual Qt 6.11.3 application passes 15 targeted Windows commands:
+both themes' six media recovery cases, old text recovery, eight media policy/
+cache/owner cases, switching, mentions, badges and recurring sends. The recovery
+cases cover ordinary/scheduled committed ACK loss, offline admission, refused
+cache writes, corrupt body rejection and explicit local removal. Real executable
+and service PID changes retain the original key/bytes and one canonical result.
+Inactive-owner settlement preserves the other account and newer independent
+Reply draft. Seven final frames were inspected. The original overall130 passes
+with native audio and the unchanged 300s limit under its original offscreen
+conditions. An additional forced-Windows overall variant failed at Stories video
+playback and remains separately recorded; it is not counted as a passing run.
+The prior committed desktop binary reproduces that failure with the same current
+service and Windows conditions. Native Stories window acceptance remains open.
+Remaining desktop/service/full-page and other-platform acceptance stays open.

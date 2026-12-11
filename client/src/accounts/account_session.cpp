@@ -54,6 +54,27 @@ bool AccountSession::owns_identity() const {
     return !retired_ && binding_matches() && store_.current_user_id() == authentication_.user_id;
 }
 
+bool AccountSession::owns_local_identity() const {
+    const bool closed = provider_ && !provider_->is_connected()
+        && provider_->user_id().empty() && provider_->session_id().empty();
+    return !retired_ && (binding_matches() || closed) && store_.current_user_id() == authentication_.user_id;
+}
+
+const backend::AccountFeaturesResult* AccountSession::account_features() const {
+    return owns_local_identity() && account_features_.ok && account_features_scope_ == store_.account_scope()
+        ? &account_features_ : nullptr;
+}
+
+bool AccountSession::settle_account_features(
+        const std::string& scope, const backend::AccountFeaturesResult& features) {
+    if (!valid() || scope != store_.account_scope() || !features.ok || features.user_id != authentication_.user_id) {
+        return false;
+    }
+    account_features_ = features;
+    account_features_scope_ = scope;
+    return true;
+}
+
 bool AccountSession::valid() const {
     return owns_identity() && provider_->is_connected();
 }
@@ -155,13 +176,11 @@ bool AccountSession::settle_preferences(const std::string& scope, const std::str
     return true;
 }
 
-bool AccountSession::settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
-        const backend::MessageResult& result) {
-    if (!valid() || store_.account_scope() != scope || intent.sender_user_id != authentication_.user_id) {
-        return false;
-    }
-    const auto pending = store_.pending_text_send(intent.conversation_id, intent.local_message_id);
-    if (!pending || pending->request_id != intent.request_id) {
+template <typename Intent>
+bool AccountSession::settle_send(const std::string& scope, const Intent& intent,
+        const backend::MessageResult& result, bool allow_disconnected) {
+    if (!(allow_disconnected ? owns_local_identity() : valid())
+            || store_.account_scope() != scope || intent.sender_user_id != authentication_.user_id) {
         return false;
     }
     if (result.ok) {
@@ -172,9 +191,26 @@ bool AccountSession::settle_text_send(const std::string& scope, const chat::Pend
         store_.resolve_pending_message(intent.conversation_id, intent.local_message_id, result);
     } else {
         store_.fail_pending_message(intent.conversation_id, intent.local_message_id,
-                                    result.error_code + " " + result.error_message);
+            result.error_code + " " + result.error_message);
     }
     return true;
+}
+
+bool AccountSession::settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
+        const backend::MessageResult& result) {
+    const auto pending = store_.pending_text_send(intent.conversation_id, intent.local_message_id);
+    return pending && pending->request_id == intent.request_id && settle_send(scope, intent, result, false);
+}
+
+bool AccountSession::settle_attachment_send(const std::string& scope, const chat::PendingAttachmentSend& intent,
+        const backend::MessageResult& result) {
+    const auto pending = store_.pending_attachment_send(intent.conversation_id, intent.local_message_id);
+    if (!pending || pending->request_id != intent.request_id || pending->body_key != intent.body_key
+            || !chat::valid_pending_attachment_send(intent)) {
+        return false;
+    }
+    return settle_send(scope, intent, result, true)
+        && (!result.ok || !store_.pending_attachment_send(intent.conversation_id, intent.local_message_id));
 }
 
 bool AccountSession::accepts_push(const std::string& type, const std::string& envelope) const {
@@ -242,6 +278,8 @@ bool AccountSession::retire() noexcept {
     retired_ = true;
     notification_rules_ = {};
     notification_rules_scope_.clear();
+    account_features_ = {};
+    account_features_scope_.clear();
     try {
         // A stale owner must not disconnect a provider rebound to another identity.
         if (binding_matches()) {

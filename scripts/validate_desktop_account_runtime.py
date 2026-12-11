@@ -487,7 +487,9 @@ def main() -> int:
         nonlocal window_call_id
         nonlocal conference_release_held
         media_case = args.case in MEDIA_DRAFT_CASES
-        media_complete = media_case and message.get("type") == "attachment_upload_complete_request"
+        media_complete = media_case and message.get("type") in (
+            "attachment_upload_complete_request", "attachment_upload_complete_once_request",
+        )
         media_before = app.drafts_service.get("u_alice", "runtime_private_alice") if media_complete else None
         policy_send = (args.archive_send_case != "none"
                        and message.get("type") in ("message_send", "message_send_formatted")
@@ -633,6 +635,7 @@ def main() -> int:
         if response.get("type") == "account_features_response":
             if args.case.startswith("media-draft-policy-legacy"):
                 response["payload"].pop("media_send_clear_draft_supported", None)
+                response["payload"].pop("media_send_once_supported", None)
             legacy_policy = args.legacy_archive_clean or args.archive_send_case == "preserve-cold"
             legacy_policy = legacy_policy or args.archive_send_case == "preserve-upgrade" and phase == "prepare"
             downgraded_policy = (args.archive_send_case == "preserve-downgrade" and phase == "restart"
@@ -641,6 +644,7 @@ def main() -> int:
                 response["payload"].pop("text_send_clear_draft_supported", None)
         if media_case and message.get("type") in (
             "attachment_upload_init_request", "attachment_upload_init_configured_request",
+            "attachment_upload_init_once_request",
         ):
             payload = message["payload"]
             assert payload["filename"] == "draft-policy.txt"

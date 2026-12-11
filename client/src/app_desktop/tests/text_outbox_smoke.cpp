@@ -1,12 +1,14 @@
 #include "app_desktop/tests/text_outbox_smoke.h"
 
 #include "app_desktop/desktop_local_passcode.h"
+#include "app_desktop/accounts/account_cache.h"
 #include "chat/chat_store.h"
 
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -97,6 +99,35 @@ std::optional<chat::Message> pending(const chat::ChatStore& store) {
     return {};
 }
 
+std::optional<chat::PendingTextSend> original_intent(
+        const chat::ChatStore& store, const std::string& local, bool media) {
+    if (!media) {
+        return store.pending_text_send(peer_id, local);
+    }
+    const auto intent = store.pending_attachment_send(peer_id, local);
+    if (!intent) {
+        return {};
+    }
+    return chat::PendingTextSend{intent->local_message_id, intent->conversation_id, intent->sender_user_id,
+        intent->request_id, intent->text, intent->options, intent->formatting};
+}
+
+void verify_saved_body(const TextOutboxSmokeActions& actions, const chat::ChatStore& store,
+        const std::string& local) {
+    const auto intent = store.pending_attachment_send(peer_id, local);
+    require(intent.has_value(), "Original typed media intent missing");
+    auto key = restore_local_cache_key(QSettings().value("security/localCacheKeyRecord").toByteArray());
+    const auto body = read_prepared_attachment_body(actions.cache_path(), store.account_scope(), *intent, key);
+    clear_local_passcode_key(key);
+    require(body && *body == "Owned media draft policy bytes", "Original sealed upload body changed or disappeared");
+}
+
+void require_no_prepared_bodies(const TextOutboxSmokeActions& actions) {
+    QDirIterator bodies(actions.cache_path() + ".pending-media", {"send-*.bin"},
+        QDir::Files, QDirIterator::Subdirectories);
+    require(!bodies.hasNext(), "Retired local operation retained its prepared body");
+}
+
 void write_json(const QDir& folder, const QString& name, const QJsonObject& value) {
     QFile file(folder.filePath(name));
     const auto bytes = QJsonDocument(value).toJson();
@@ -133,6 +164,8 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
     const auto config = QJsonDocument::fromJson(file.readAll()).object();
     const auto phase = config.value("phase").toString();
     const bool scheduled = config.value("scheduled").toBool();
+    const bool media = config.value("media").toBool();
+    const auto send = media ? actions.send_media : actions.send;
     const auto scenario = config.value("case").toString("ack-loss");
     if (phase == "first") {
         actions.primary_sign_in();
@@ -142,6 +175,9 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
     }
     require(wait_for([&] { return actions.logged_in() && actions.store().current_user_id() == "u_alice"; }),
             "Actual authenticated outbox account unavailable");
+    if (media) {
+        require(wait_for(actions.media_ready), "Actual media capability/cache binding unavailable");
+    }
     if (phase == "first") {
         if (scenario == "cache-save-failure") {
             const auto original = protected_snapshot(actions, folder, "before-fault");
@@ -152,12 +188,16 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
             before_file.close();
             {
                 CacheWriteBlocker blocked(folder, actions.cache_path());
-                actions.send(false);
+                send(false);
             }
             const auto message = pending(actions.store());
-            require(message && message->delivery_state == "failed" && message->delivery_error == "cache_save_failed" &&
-                        actions.composer_text().toStdString() == owned_text,
+            require(media ? (!message && actions.media_sheet_kept() && actions.composer_text().toStdString() == owned_text)
+                          : (message && message->delivery_state == "failed" && message->delivery_error == "cache_save_failed" &&
+                        actions.composer_text().toStdString() == owned_text),
                     "Failed durable write transmitted or cleared the actual composer");
+            if (media) {
+                require_no_prepared_bodies(actions);
+            }
             QFile after_file(actions.cache_path());
             require(after_file.open(QIODevice::ReadOnly) && after_file.readAll() == before,
                     "Cache write failure replaced existing protected bytes");
@@ -165,7 +205,7 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
             after_file.close();
             write_json(folder, "text-outbox-first.json",
                        {
-                           {"request_id", QString::fromStdString(message->send_request_id)},
+                           {"request_id", media ? QString{} : QString::fromStdString(message->send_request_id)},
                            {"client_pid", static_cast<double>(QCoreApplication::applicationPid())},
                            {"actual_send_control", true},
                            {"cache_save_failed", true},
@@ -177,30 +217,35 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
                         const auto* opacity =
                             feedback ? qobject_cast<QGraphicsOpacityEffect*>(feedback->graphicsEffect()) : nullptr;
                         return feedback && feedback->isVisible() && (!opacity || opacity->opacity() >= 0.95) &&
-                               feedback->text() == "Could not save this message. Your draft has been kept.";
+                               feedback->text() == (media
+                                   ? "Could not save this attachment. Check local storage and try again. Your files have been kept."
+                                   : "Could not save this message. Your draft has been kept.");
                     }),
                     "Actual durable-write error feedback missing");
-            require(actions.host->grab().save(folder.filePath("text-outbox-cache-error.png")),
+            require((media ? feedback->window() : actions.host)->grab().save(folder.filePath("text-outbox-cache-error.png")),
                     "Actual cache error frame failed");
             return;
         }
-        if (scenario == "offline") {
+        if (scenario == "offline" || scenario == "remove-outbox") {
             actions.disconnect_provider();
         }
-        actions.send(scheduled);
+        send(scheduled);
         require(wait_for([&] {
                     const auto message = pending(actions.store());
                     return message && message->delivery_state == "failed";
                 }),
                 "Actual send did not reach uncertain failed outbox state");
         const auto message = *pending(actions.store());
-        const auto intent = actions.store().pending_text_send(peer_id, message.message_id);
+        const auto intent = original_intent(actions.store(), message.message_id, media);
         require(intent && (intent->options.scheduled_at_ms > 0) == scheduled, "Actual composer lost scheduled intent");
         const auto disk = protected_snapshot(actions, folder, phase);
-        const auto persisted = disk.pending_text_send(peer_id, message.message_id);
+        const auto persisted = original_intent(disk, message.message_id, media);
         require(persisted && persisted->request_id == intent->request_id && persisted->text == intent->text &&
                     persisted->options == intent->options,
                 "Protected disk cache changed the original operation");
+        if (media) {
+            verify_saved_body(actions, disk, message.message_id);
+        }
         write_json(folder, "text-outbox-first.json",
                    {
                        {"request_id", QString::fromStdString(intent->request_id)},
@@ -221,16 +266,56 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
                     static_cast<double>(message.scheduled_at_ms) == original.value("scheduled_at_ms").toDouble(),
                 "Actual executable restart changed operation identity or schedule");
         require(message.delivery_state == "failed", "Interrupted operation was not explicitly retryable");
+        if (media && scenario != "corrupt-body") {
+            verify_saved_body(actions, actions.store(), message.message_id);
+        }
         auto* menu = actions.open_menu(message.message_id);
         require(menu, "Actual outbox menu unavailable");
         qApp->processEvents();
-        auto* retry = menu->findChild<QAction*>("retryTextSendAction");
+        if (media && scenario == "remove-outbox") {
+            auto* remove = menu->findChild<QAction*>("removeTextOutboxAction");
+            require(remove && remove->isEnabled(), "Actual local outbox removal unavailable");
+            remove->trigger();
+            menu->close();
+            require(!pending(actions.store()), "Removed local operation remained retryable");
+            const auto disk = protected_snapshot(actions, folder, phase);
+            require(!pending(disk), "Local removal was not saved durably");
+            require_no_prepared_bodies(actions);
+            write_json(folder, "text-outbox-restore.json", {
+                {"request_id", original.value("request_id")},
+                {"client_pid", static_cast<double>(QCoreApplication::applicationPid())},
+                {"local_operation_removed", true},
+            });
+            menu->deleteLater();
+            return;
+        }
+        auto* retry = menu->findChild<QAction*>(media ? "retryAttachmentSendAction" : "retryTextSendAction");
         require(retry && retry->text() == "Retry" && retry->isEnabled(), "Actual stable text Retry action missing");
         require(menu->findChild<QAction*>("removeTextOutboxAction"), "Explicit local outbox removal missing");
         require(menu->grab().save(folder.filePath("text-outbox-retry-menu.png")), "Actual retry menu capture failed");
         retry->trigger();
         retry->trigger(); // A second click while pending must not issue another RPC.
         menu->close();
+        if (media && scenario == "corrupt-body") {
+            require(wait_for([&] {
+                const auto failed = pending(actions.store());
+                return failed && failed->delivery_state == "failed"
+                    && failed->delivery_error.starts_with("prepared_body_unavailable");
+            }), "Corrupt protected media reached upload or lost its retry identity");
+            const auto disk = protected_snapshot(actions, folder, phase);
+            const auto retained = disk.pending_attachment_send(peer_id, message.message_id);
+            require(retained && retained->request_id == message.send_request_id,
+                "Corrupt-body refusal lost the original durable retry intent");
+            write_json(folder, "text-outbox-restore.json", {
+                {"request_id", original.value("request_id")},
+                {"client_pid", static_cast<double>(QCoreApplication::applicationPid())},
+                {"body_read_refused", true}, {"actual_retry_action", true},
+            });
+            require(actions.host->grab().save(folder.filePath("text-outbox-corrupt-body.png")),
+                "Corrupt-body failure frame missing");
+            menu->deleteLater();
+            return;
+        }
         require(wait_for([&] { return !pending(actions.store()); }), "Native retry did not resolve original operation");
         std::string server_id;
         int count = 0;
@@ -246,6 +331,9 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
         require(count == 1, "Actual retry left duplicate local/server message rows");
         const auto disk = protected_snapshot(actions, folder, phase);
         require(!pending(disk), "Resolved outbox was not durable");
+        if (media) {
+            require_no_prepared_bodies(actions);
+        }
         write_json(folder, "text-outbox-restore.json",
                    {
                        {"request_id", original.value("request_id")},
@@ -258,6 +346,10 @@ void verify_text_outbox(const TextOutboxSmokeActions& actions) {
                    });
         menu->deleteLater();
     }
+    require(wait_for([&] {
+        auto* toast = actions.host->findChild<QLabel*>("nativeToast");
+        return !toast || !toast->isVisible() || toast->text() != "Switching accounts...";
+    }), "Account restoration feedback did not settle before capture");
     require(actions.host->grab().save(folder.filePath("text-outbox-" + phase + ".png")),
             "Actual outbox page capture failed");
 }

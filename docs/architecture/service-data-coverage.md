@@ -1367,3 +1367,28 @@ expiration/cancellation guarantee; client recovery and service cleanup remain op
 Current roadmap: finish Windows desktop and real Python service first, considering
 Linux/macOS portability with independent platform verification. Stage3 covers
 mobile and Web; stage4 is Wallet. Discuss their scope after stages1/2 are complete.
+
+TASK-259 prepared-media recovery extends the existing typed
+outbox, account settlement, protected cache publication and ordered worker.
+Original bytes remain device-local encrypted data, with no service permissions
+or remote durable state moved into Core. Service upload buffers now expire after
+15 minutes of inactivity; accepted chunks refresh activity, and valid init
+reclaims expired slots before existing limits. Wrong actor/key/mode cannot
+mutate or refresh another buffer. This adds no daemon, cancel RPC or durable
+upload-buffer schema. Accepted native sends preserve encrypted original content
+and intent before transport; cold Retry never downgrades or reads a newer input.
+Only a durable snapshot permits ordinary body retirement; failed admission
+discards only its newly published bodies. Actual file reads are bounded.
+
+Actual and complete exact-index candidates pass Core/account checks and43
+media API/SDK checks. Independent candidate Core/SDK and full-project Qt cache
+targets link separately. Both cache targets pass original migration and new
+binding/corruption/rollback/retirement checks. Actual optimized Qt6113 passes15
+targeted Windows commands, including light/dark cold media recovery, inactive
+owner settlement, legacy/cache refusal, old text, switching and recurring sends.
+The original overall130/native audio/300s passes using its original offscreen
+conditions. A separately forced-Windows overall fails at Stories video playback
+and is retained as an unaccepted variant. No whole-stage, full-page or other-OS
+acceptance follows from this local milestone.
+The prior committed desktop binary also reproduces the same playback failure
+against the current service in that Windows variant; its follow-up stays open.

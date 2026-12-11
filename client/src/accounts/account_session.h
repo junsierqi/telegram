@@ -35,6 +35,13 @@ public:
                             const backend::AckResult& result);
     bool settle_text_send(const std::string& scope, const chat::PendingTextSend& intent,
                           const backend::MessageResult& result);
+    bool settle_attachment_send(const std::string& scope, const chat::PendingAttachmentSend& intent,
+                                const backend::MessageResult& result);
+    // Accepted capability metadata can stage local recovery while disconnected;
+    // the provider/service must authenticate and authorize any later network send.
+    const backend::AccountFeaturesResult* account_features() const;
+    bool settle_account_features(const std::string& scope, const backend::AccountFeaturesResult& features);
+    bool owns_local_identity() const;
     // Last accepted metadata may outlive a transient connection loss, never its identity.
     bool owns_identity() const;
     const backend::NotificationRules* notification_rules() const;
@@ -46,6 +53,9 @@ public:
     bool retire() noexcept;
 
 private:
+    template <typename Intent>
+    bool settle_send(const std::string& scope, const Intent& intent,
+                     const backend::MessageResult& result, bool allow_disconnected);
     AccountSession(std::string key, std::shared_ptr<backend::ChatBackend> provider,
                    backend::LoginResult authentication, chat::ChatStore canonical_view);
     bool binding_matches() const;
@@ -55,6 +65,8 @@ private:
     chat::ChatStore store_;
     backend::NotificationRules notification_rules_;
     std::string notification_rules_scope_;
+    backend::AccountFeaturesResult account_features_;
+    std::string account_features_scope_;
     bool retired_ = false;
 };
 

@@ -135,6 +135,7 @@ MAX_ACTIVE_UPLOADS_PER_USER = 8
 # users beyond ~125 concurrent uploaders. Operators can lift this once the
 # blob store gains a streaming write path.
 MAX_ACTIVE_UPLOADS_TOTAL = 256
+UPLOAD_IDLE_TIMEOUT_SECONDS = 15 * 60
 
 
 class _UploadSession:
@@ -147,11 +148,13 @@ class _UploadSession:
     __slots__ = (
         "upload_id", "user_id", "conversation_id", "filename", "mime_type",
         "total_size_bytes", "next_sequence", "buffer", "options", "draft_to_clear", "request_id",
+        "last_activity_seconds",
     )
 
     def __init__(self, upload_id: str, user_id: str, conversation_id: str,
                  filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None,
-                 draft_before_send: DraftRecord | None = None, request_id: str = "") -> None:
+                 draft_before_send: DraftRecord | None = None, request_id: str = "",
+                 now_seconds: float = 0) -> None:
         self.request_id = request_id
         self.upload_id = upload_id
         self.user_id = user_id
@@ -163,6 +166,7 @@ class _UploadSession:
         self.buffer = bytearray()
         self.options = deepcopy(options or {})
         self.draft_to_clear = draft_before_send if self.options.get("clear_draft", False) else None
+        self.last_activity_seconds = now_seconds
 
 
 class ChatService:
@@ -1905,6 +1909,22 @@ class ChatService:
 
     # ---- chunked upload (M88) ----
 
+    @staticmethod
+    def _upload_now_seconds() -> float:
+        return time.monotonic()
+
+    def _owned_upload(self, upload_id: str, user_id: str, request_id: str) -> _UploadSession:
+        # Called under the upload domain locks. Invalid callers never retire or
+        # refresh another operation, even when its buffer is due for expiration.
+        session = self._uploads.get(upload_id)
+        if (session is None or session.user_id != user_id
+                or session.request_id != request_id):
+            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+        if self._upload_now_seconds() - session.last_activity_seconds >= UPLOAD_IDLE_TIMEOUT_SECONDS:
+            self._uploads.pop(upload_id, None)
+            raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+        return session
+
     def init_upload(
         self,
         *,
@@ -1970,6 +1990,10 @@ class ChatService:
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if total_size_bytes > MAX_CHUNKED_UPLOAD_BYTES:
                 raise ServiceError(ErrorCode.UPLOAD_TOO_LARGE)
+            now_seconds = self._upload_now_seconds()
+            for old_id, old in list(self._uploads.items()):
+                if now_seconds - old.last_activity_seconds >= UPLOAD_IDLE_TIMEOUT_SECONDS:
+                    self._uploads.pop(old_id, None)
             if len(self._uploads) >= MAX_ACTIVE_UPLOADS_TOTAL:
                 raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
             active = sum(1 for s in self._uploads.values() if s.user_id == user_id)
@@ -1987,14 +2011,13 @@ class ChatService:
                 options=options,
                 draft_before_send=draft_before_send,
                 request_id=request_id,
+                now_seconds=now_seconds,
             )
             return upload_id, DEFAULT_CHUNK_SIZE_BYTES
 
     def upload_draft_to_clear(self, upload_id: str, user_id: str) -> DraftRecord | None:
         with self._membership_lock, self._delivery_lock:
-            session = self._uploads.get(upload_id)
-            if session is None or session.user_id != user_id:
-                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+            session = self._owned_upload(upload_id, user_id, "")
             # Keep the init-time identity: a newer draft, even identical text,
             # must not be consumed by an older upload completing later.
             return session.draft_to_clear
@@ -2009,10 +2032,7 @@ class ChatService:
         request_id: str = "",
     ) -> int:
         with self._membership_lock, self._delivery_lock:
-            session = self._uploads.get(upload_id)
-            if (session is None or session.user_id != user_id
-                    or session.request_id != request_id):
-                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+            session = self._owned_upload(upload_id, user_id, request_id)
             if sequence != session.next_sequence:
                 raise ServiceError(ErrorCode.UPLOAD_CHUNK_OUT_OF_ORDER)
             if not content_b64:
@@ -2030,6 +2050,7 @@ class ChatService:
                 raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
             session.buffer.extend(chunk)
             session.next_sequence += 1
+            session.last_activity_seconds = self._upload_now_seconds()
             return len(session.buffer)
 
     def complete_upload(
@@ -2049,11 +2070,8 @@ class ChatService:
         self, upload_id: str, user_id: str, caption: str, request_id: str,
     ) -> tuple[MessageDeliverPayload, bool]:
         with self._membership_lock, self._delivery_lock:
-            session = self._uploads.get(upload_id)
             # A crossed legacy/once route or another key must not retire this buffer.
-            if (session is None or session.user_id != user_id
-                    or session.request_id != request_id):
-                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
+            self._owned_upload(upload_id, user_id, request_id)
             try:
                 return self._complete_upload_locked(upload_id, user_id, caption)
             except ServiceError:

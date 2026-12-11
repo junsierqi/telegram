@@ -49,7 +49,8 @@ std::size_t message_count(const chat::ChatStore& store, const std::string& id) {
     return count;
 }
 
-backend::MessageResult acknowledgement(const chat::PendingTextSend& intent) {
+template <typename Intent>
+backend::MessageResult acknowledgement(const Intent& intent) {
     backend::MessageResult result;
     result.ok = true;
     result.message_id = "msg_owned_text";
@@ -64,6 +65,62 @@ backend::MessageResult acknowledgement(const chat::PendingTextSend& intent) {
     result.schedule_repeat_period = intent.options.schedule_repeat_period;
     result.formatting = intent.formatting;
     return result;
+}
+
+void media_outbox_checks() {
+    auto store = owned_store();
+    backend::MessageSendOptions options{"msg_1", true, 4102444800000LL};
+    options.media_clear_draft = false;
+    backend::TextFormatting formatting;
+    formatting.spans.push_back({0, 8, "**"});
+    const auto local = store.add_pending_attachment_send(peer, "Original caption", "owned.bin",
+        "application/octet-stream", 17, options, formatting);
+    const auto intent = store.pending_attachment_send(peer, local);
+    require(intent && intent->body_key == intent->request_id && !intent->request_id.empty()
+        && intent->options == options && !store.pending_text_send(peer, local), "Typed original media intent lost");
+    const auto empty = store.add_pending_attachment_send(peer, "", "empty-caption.bin", "application/octet-stream", 1);
+    require(store.pending_attachment_send(peer, empty).has_value(), "Empty media caption refused");
+    const auto text = store.add_pending_text_send(peer, "Independent text");
+    require(store.pending_text_send(peer, text)->request_id != intent->request_id,
+        "Shared operation-key generator reused a media key");
+    options.media_clear_draft = true;
+    require(store.add_pending_attachment_send(peer, "", "bad.bin", "application/octet-stream", 1, options).empty(),
+        "Reliable draft clearing accepted");
+    auto restored = owned_store();
+    const auto encoded = snapshot(store);
+    std::istringstream input(encoded);
+    require(restored.load_from_stream(input), "Media cache restore failed");
+    const auto recovered = restored.pending_attachment_send(peer, local);
+    require(recovered && recovered->request_id == intent->request_id && recovered->text == intent->text
+        && recovered->body_key == intent->body_key && recovered->options == intent->options
+        && recovered->filename == intent->filename && !recovered->formatting.empty(), "Immutable media cache changed");
+    require(restored.retry_pending_attachment_send(peer, local).has_value()
+        && !restored.retry_pending_attachment_send(peer, local), "Double media Retry admitted");
+    auto ack = acknowledgement(*intent);
+    restored.resolve_pending_message(peer, local, ack);
+    require(restored.pending_attachment_send(peer, local).has_value(), "Non-media ACK retired a media body");
+    ack.attachment_id = "att_owned";
+    ack.filename = intent->filename;
+    ack.mime_type = intent->mime_type;
+    ack.size_bytes = intent->size_bytes;
+    restored.resolve_pending_message(peer, local, ack);
+    require(!restored.pending_attachment_send(peer, local) && message_count(restored, local) == 0
+        && message_count(restored, ack.message_id) == 1, "Media canonical settlement duplicated or retained metadata");
+    restored.resolve_pending_message(peer, local, ack);
+    require(message_count(restored, ack.message_id) == 1, "Late media ACK recreated a row");
+    store.apply_message_deleted(peer, local);
+    require(!store.pending_attachment_send(peer, local), "Deleted media retained a retry body reference");
+    const auto original = snapshot(restored);
+    for (const auto& replacement : {std::string("wrong-key"), std::string("../escape")}) {
+        auto invalid = encoded;
+        const auto marker = std::string("\"send_body_key\":\"") + intent->body_key + "\"";
+        const auto at = invalid.find(marker);
+        require(at != std::string::npos, "Owned media cache marker absent");
+        invalid.replace(at, marker.size(), "\"send_body_key\":\"" + replacement + "\"");
+        std::istringstream corrupt(invalid);
+        require(!restored.load_from_stream(corrupt) && snapshot(restored) == original,
+            "Invalid media binding changed the existing store");
+    }
 }
 
 void cache_load_atomicity() {
@@ -356,6 +413,7 @@ void process_flow(const std::string& host, unsigned short port, const std::strin
 
 int main(int argc, char** argv) {
     try {
+        media_outbox_checks();
         cache_load_atomicity();
         unit_checks();
         if (argc != 1) {

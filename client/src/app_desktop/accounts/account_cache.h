@@ -3,6 +3,7 @@
 #include "app_desktop/accounts/account_registry.h"
 #include "chat/chat_store.h"
 
+#include <QByteArray>
 #include <QByteArrayView>
 #include <QStringList>
 #include <optional>
@@ -36,5 +37,24 @@ struct AccountCacheReadResult {
 // Existing canonical data always wins, including empty clear markers and failed
 // reads. Legacy sources remain untouched and cannot authorize another actor.
 [[nodiscard]] AccountCacheReadResult read_account_cache(const AccountCacheRequest& request);
+
+enum class CachePublishResult { Published, Existing, Failed };
+
+// Immutable device-local bytes. The accepted scope/actor and body key are part
+// of the protected payload; these values never establish service permissions.
+[[nodiscard]] CachePublishResult save_prepared_attachment_body(
+    const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
+    QByteArrayView content, QByteArrayView key, QString* error = nullptr);
+[[nodiscard]] std::optional<QByteArray> read_prepared_attachment_body(
+    const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
+    QByteArrayView key, QString* error = nullptr);
+// Call after the corresponding snapshot is durably saved. Unknown files and
+// symbolic links remain untouched; only unreferenced owned body names retire.
+[[nodiscard]] bool prune_prepared_attachment_bodies(
+    const QString& cache_path, const chat::ChatStore& saved_store, QString* error = nullptr);
+// Admission rollback only: the caller tracks this exact body as newly published.
+[[nodiscard]] bool discard_prepared_attachment_body(
+    const QString& cache_path, const std::string& scope, const chat::PendingAttachmentSend& intent,
+    QString* error = nullptr);
 
 } // namespace telegram_like::client::app_desktop

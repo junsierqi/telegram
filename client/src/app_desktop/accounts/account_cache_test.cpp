@@ -5,6 +5,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -81,9 +82,96 @@ QString target(const desktop::AccountCacheRequest& request) {
 
 } // namespace
 
+void prepared_body_checks() {
+    QTemporaryDir directory;
+    require(directory.isValid(), "Owned media body directory failed");
+    const auto cache_path = directory.filePath("account.cache");
+    auto store = fixture("owned-body-scope", "u_alice");
+    const QByteArray body("Owned media\0bytes", 17);
+    const auto local = store.add_pending_attachment_send("conv_alice_bob", "Original caption", "owned.bin",
+        "application/octet-stream", body.size());
+    const auto intent = store.pending_attachment_send("conv_alice_bob", local);
+    require(intent.has_value(), "Owned typed body intent unavailable");
+    const auto key = desktop::create_local_cache_key();
+    require(key.size() == 32, "Owned body protection key unavailable");
+    QString reason;
+    require(desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *intent, body, key, &reason)
+        == desktop::CachePublishResult::Published, "Original sealed body was not published");
+    QString body_path;
+    QDirIterator files(directory.path(), {"send-*.bin"}, QDir::Files, QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        require(body_path.isEmpty(), "Body publication duplicated files");
+        body_path = files.next();
+    }
+    require(!body_path.isEmpty(), "Published body path absent");
+    const auto sealed = read(body_path);
+    require(!sealed.contains(body) && desktop::read_prepared_attachment_body(
+        cache_path, store.account_scope(), *intent, key) == body, "Body protection or original bytes failed");
+    require(desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *intent, body, key)
+        == desktop::CachePublishResult::Existing && read(body_path) == sealed,
+        "Identical publication replaced immutable protected bytes");
+    const QByteArray changed(body.size(), 'x');
+    require(desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *intent, changed, key)
+        == desktop::CachePublishResult::Failed && read(body_path) == sealed, "Conflicting body overwrote original");
+    const auto refused_local = store.add_pending_attachment_send("conv_alice_bob", "Refused admission", "refused.bin",
+        "application/octet-stream", body.size());
+    const auto refused = store.pending_attachment_send("conv_alice_bob", refused_local);
+    require(refused && desktop::save_prepared_attachment_body(cache_path, store.account_scope(), *refused, body, key)
+        == desktop::CachePublishResult::Published, "Owned admission rollback body unavailable");
+    require(desktop::discard_prepared_attachment_body(cache_path, store.account_scope(), *refused)
+        && desktop::discard_prepared_attachment_body(cache_path, store.account_scope(), *refused)
+        && !desktop::read_prepared_attachment_body(cache_path, store.account_scope(), *refused, key)
+        && read(body_path) == sealed, "Admission rollback retired an existing operation or was not idempotent");
+    store.apply_message_deleted("conv_alice_bob", refused_local);
+    const auto foreign_key = desktop::create_local_cache_key();
+    auto foreign_local = *intent;
+    foreign_local.local_message_id = "local_999";
+    require(!desktop::read_prepared_attachment_body(cache_path, "foreign-scope", *intent, key)
+        && !desktop::read_prepared_attachment_body(cache_path, store.account_scope(), *intent, foreign_key)
+        && !desktop::read_prepared_attachment_body(cache_path, store.account_scope(), foreign_local, key),
+        "Foreign scope/key/local identity read the original body");
+    auto corrupt = sealed;
+    corrupt.back() = static_cast<char>(corrupt.back() ^ 1);
+    write(body_path, corrupt);
+    require(!desktop::read_prepared_attachment_body(cache_path, store.account_scope(), *intent, key),
+        "Corrupt body authenticated");
+    write(body_path, sealed);
+    QFile oversized(body_path);
+    require(oversized.open(QIODevice::WriteOnly) && oversized.resize(
+        static_cast<qint64>(backend::attachment_upload_max_bytes) + 65536), "Owned oversized body fixture failed");
+    oversized.close();
+    require(!desktop::read_prepared_attachment_body(cache_path, store.account_scope(), *intent, key),
+        "Oversized body bypassed the read bound");
+    write(body_path, sealed);
+    require(desktop::prune_prepared_attachment_bodies(cache_path, store) && read(body_path) == sealed,
+        "Pending referenced body was removed");
+    const auto unknown = QDir(QFileInfo(body_path).absolutePath()).filePath("unrelated.bin");
+    write(unknown, "Owned unrelated data");
+    auto bob = fixture("owned-body-scope", "u_bob");
+    const auto bob_local = bob.add_pending_attachment_send("conv_alice_bob", "", "bob.bin", "application/octet-stream", body.size());
+    const auto bob_intent = bob.pending_attachment_send("conv_alice_bob", bob_local);
+    require(bob_intent && desktop::save_prepared_attachment_body(cache_path, bob.account_scope(), *bob_intent, body, key)
+        == desktop::CachePublishResult::Published, "Independent actor body publication failed");
+    store.apply_message_deleted("conv_alice_bob", local);
+    require(storage::save_cache_snapshot(desktop::protect_local_cache(encode(store), key), cache_path),
+        "Owned deletion snapshot failed");
+    require(desktop::prune_prepared_attachment_bodies(cache_path, store) && !QFileInfo::exists(body_path)
+        && read(unknown) == "Owned unrelated data"
+        && desktop::read_prepared_attachment_body(cache_path, bob.account_scope(), *bob_intent, key) == body,
+        "Retirement removed unrelated or another actor's data");
+    const auto blocked = directory.filePath("blocked.cache");
+    write(blocked + ".pending-media", "Owned directory blocker");
+    require(desktop::save_prepared_attachment_body(blocked, bob.account_scope(), *bob_intent, body, key)
+        == desktop::CachePublishResult::Failed && read(blocked + ".pending-media") == "Owned directory blocker",
+        "Body directory failure replaced existing data");
+    std::cout << "[ok] sealed immutable media bodies, original bytes, no overwrite, actor/scope/key/local binding, "
+        "corruption/read bounds, durable retirement and unrelated-file preservation\n";
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     try {
+        prepared_body_checks();
         require(argc == 2 && QDir::isAbsolutePath(app.arguments()[1]), "Expected owned artifact directory");
         QTemporaryDir temporary(QDir(app.arguments()[1]).filePath("account-cache-XXXXXX"));
         require(temporary.isValid(), "Owned account cache root failed");
