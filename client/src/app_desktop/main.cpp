@@ -10686,6 +10686,7 @@ public:
             contact_cache_attempted_ = account_owner_->contact_cache_attempted_;
             contact_ids_ = account_owner_->contact_ids_;
             render_store();
+            restore_local_composer_drafts(false);
         } else {
             local_passcode_enabled_ = account_domain()->local_passcode_enabled_;
             local_passcode_record_ = account_domain()->local_passcode_record_;
@@ -11010,6 +11011,10 @@ public:
                 navigate_to_message(conversation_id, search_message);
                 return;
             }
+            if (route_existing_conversation(conversation_id)) {
+                render_conversation_list();
+                return;
+            }
             narrow_show_list_ = false;
             store_.set_selected_conversation(conversation_id);
             conversation_->setText(qstr(conversation_id));
@@ -11189,6 +11194,84 @@ private:
             }
         }
         return result;
+    }
+
+    bool accepted_account_view() const {
+        if (!client_ || !presented_session_ || !logged_in_ || shutting_down_ || presentation_closed_
+                || local_desktop_locked_) {
+            return false;
+        }
+        const auto* domain = account_domain();
+        const auto runtime = domain->account_runtimes_ ? domain->account_runtimes_->find(client_) : nullptr;
+        const auto* primary = account_owner_ ? account_owner_.data() : this;
+        return runtime && !primary->shutting_down_ && !primary->presentation_closed_ && !primary->local_desktop_locked_
+            && !primary->account_sign_out_pending()
+            && !runtime->property("logoutPending").toBool()
+            && (!account_owner_ || (archive_window_open_ && primary->client_ == client_
+                && primary->presented_session_ == presented_session_))
+            && runtime->session() == presented_session_ && runtime->session()->owns_identity()
+            && account_window(qstr(runtime->session()->key())) == primary
+            && runtime->session()->provider() == client_
+            && runtime->session()->authentication().user_id == store_.current_user_id()
+            && runtime->session()->store().account_scope() == store_.account_scope()
+            && &runtime->session()->store().conversation_view() == &store_.conversation_view();
+    }
+
+    DesktopWindow* existing_conversation_presenter(const std::string& peer) const {
+        if (peer.empty() || !accepted_account_view()) {
+            return nullptr;
+        }
+        if (store_.selected_conversation_id() == peer) {
+            return const_cast<DesktopWindow*>(this);
+        }
+        for (auto* view : account_views()) {
+            if (view != this && view->client_ == client_ && view->presented_session_ == presented_session_
+                    && view->store_.current_user_id() == store_.current_user_id()
+                    && view->store_.account_scope() == store_.account_scope()
+                    && view->store_.selected_conversation_id() == peer && view->accepted_account_view()) {
+                return view;
+            }
+        }
+        return nullptr;
+    }
+
+    bool route_existing_conversation(const std::string& peer, const QString& message = {}) {
+        auto* view = existing_conversation_presenter(peer);
+        if (!view || view == this) {
+            if (peer != store_.selected_conversation_id() && accepted_account_view()
+                    && (store_.selected_conversation_id().empty() || unique_ordinary_draft_source())) {
+                restore_local_composer_drafts(false);
+            }
+            return false;
+        }
+        if (!message.isEmpty()) {
+            view->navigate_to_message(peer, message);
+        } else if (view->scheduled_history_active()) {
+            view->leave_scheduled_history();
+        }
+        view->showNormal();
+        view->raise();
+        view->activateWindow();
+        view->request_open_chat_focus();
+        return true;
+    }
+
+    bool unique_ordinary_draft_source() const {
+        if (!accepted_account_view() || store_.selected_conversation_id().empty()) {
+            return false;
+        }
+        for (auto* view : account_views()) {
+            if (view != this && view->client_ == client_ && view->presented_session_ == presented_session_
+                    && view->store_.selected_conversation_id() == store_.selected_conversation_id()
+                    && view->accepted_account_view()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool unique_archive_draft_source() const {
+        return account_owner_ && unique_ordinary_draft_source();
     }
 
     void refresh_domain_protection() {
@@ -11695,7 +11778,22 @@ private:
         const auto current=[this,client,generation] { return !shutting_down_ && client_==client && generation==session_generation_; };
         auto* actions=new NativeNotificationActions(notice); notice->installEventFilter(this);
         notice->refreshDisplay=[this,notice,conversation,message,current] { if(!current()) { notice->close(); return; } refresh_native_notification_appearance(notice,conversation,message); }; notice->refreshDisplay();
-        QObject::connect(notice,&QPushButton::clicked,this,[this,current,id,notice=QPointer<QPushButton>(notice)] { if(current()) { narrow_show_list_=false; store_.set_selected_conversation(id); conversation_->setText(qstr(id)); render_store(); showNormal(); raise(); activateWindow(); composer_->setFocus(); } if(notice) notice->close(); });
+        QObject::connect(notice, &QPushButton::clicked, this,
+            [this, current, id, notice = QPointer<QPushButton>(notice)] {
+                if (current() && !route_existing_conversation(id)) {
+                    narrow_show_list_ = false;
+                    store_.set_selected_conversation(id);
+                    conversation_->setText(qstr(id));
+                    render_store();
+                    showNormal();
+                    raise();
+                    activateWindow();
+                    composer_->setFocus();
+                }
+                if (notice) {
+                    notice->close();
+                }
+            });
         QObject::connect(actions->reply,&QPushButton::clicked,this,[this,current,id,mid,notice,actions,hideTimer] {
             if(!current()) { notice->close(); return; }
             if(!actions->property("notificationCanReply").toBool()) return;
@@ -12782,7 +12880,14 @@ private:
             navigate_to_message(conversation, entry.message);
             return;
         }
-        modal_host_->dismissAll(); narrow_show_list_=false; store_.set_selected_conversation(conversation); conversation_->setText(qstr(conversation)); render_store();
+        modal_host_->dismissAll();
+        if (route_existing_conversation(conversation)) {
+            return;
+        }
+        narrow_show_list_ = false;
+        store_.set_selected_conversation(conversation);
+        conversation_->setText(qstr(conversation));
+        render_store();
         request_open_chat_focus();
     }
 
@@ -20015,6 +20120,8 @@ protected:
     void closeEvent(QCloseEvent* event) override {
         finish_voice_capture(false);
         if (account_owner_) {
+            flush_server_drafts();
+            save_cache();
             archive_window_open_ = false;
             if (archive_search_) archive_search_->cancel();
             stop_voice_playback();
@@ -21592,6 +21699,9 @@ protected:
                 return;
             }
             dialog->accept();
+            if (route_existing_conversation(id)) {
+                return;
+            }
             narrow_show_list_ = false;
             store_.set_selected_conversation(id);
             conversation_->setText(qstr(id));
@@ -48286,6 +48396,17 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             archive->activate_smoke_window();
             return archive;
         };
+        actions.open_archive_list = [get]() -> QWidget* {
+            auto* view = get();
+            view->open_archive(true);
+            if (!view->archive_window_) {
+                throw std::runtime_error("Owned primary did not open the real Archive list");
+            }
+            return view->archive_window_.data();
+        };
+        actions.navigate_anchor = [get](std::string peer, QString message) {
+            get()->navigate_to_message(std::move(peer), std::move(message));
+        };
         actions.select_peer = [get](QString peer) {
             auto* view = get();
             view->store_.set_selected_conversation(str(peer));
@@ -48378,12 +48499,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto point = view->messages_->visualRect(index).center();
             QContextMenuEvent event(QContextMenuEvent::Mouse, point, view->messages_->viewport()->mapToGlobal(point));
             QApplication::sendEvent(view->messages_->viewport(), &event);
-            if (!*selected || view->composer_reply_mode_ != label || view->composer_reply_target_id_ != target) {
+            if (!*selected || (label != "Retry"
+                    && (view->composer_reply_mode_ != label || view->composer_reply_target_id_ != target))) {
                 throw std::runtime_error("Actual message menu did not select its captured draft action target");
             }
         };
         actions.reply = [message_action](QString target) { message_action(target, "Reply"); };
         actions.edit = [message_action](QString target) { message_action(target, "Edit"); };
+        actions.retry_outbox = [message_action](QString target) { message_action(target, "Retry"); };
         return actions;
     }
 
@@ -56852,6 +56975,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if(!info_context_valid()) return false;
         const auto id=right_info_peer_id();
         if(!right_info_has_chat()) { show_information(this,"New private chat","Starting a new private chat is not supported by this account service yet."); return false; }
+        if (route_existing_conversation(id)) {
+            return true;
+        }
         reset_info_navigation(); store_.set_selected_conversation(id); conversation_->setText(qstr(id));
         narrow_show_list_=false; render_store(); request_open_chat_focus(); return true;
     }
@@ -60804,6 +60930,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             return;
         }
         auto* view = archive_window_.data();
+        view->flush_server_drafts();
         archive_window_.clear();
         view->archive_window_open_ = false;
         view->shutting_down_ = true;
@@ -60833,12 +60960,27 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             set_sidebar_folder(SidebarFolder::Archived);
             return;
         }
-        if (!archive_window_) {
+        const bool created = !archive_window_;
+        if (created) {
             archive_window_ = new DesktopWindow(args_, this, this);
             archive_window_->resize(size());
             archive_window_->move(pos() + QPoint(30, 30));
         }
+        if (!archive_window_->archive_window_open_) {
+            const auto peer = archive_window_->store_.selected_conversation_id();
+            if (!peer.empty() && existing_conversation_presenter(peer)) {
+                archive_window_->store_.set_selected_conversation({});
+                archive_window_->conversation_->clear();
+                archive_window_->render_store();
+            }
+        }
         archive_window_->archive_window_open_ = true;
+        if (created) {
+            archive_window_->set_message_action_enabled(archive_window_->accepted_account_view());
+        }
+        if (archive_window_->unique_archive_draft_source()) {
+            archive_window_->restore_local_composer_drafts(false);
+        }
         archive_window_->set_sidebar_folder(SidebarFolder::Archived);
         archive_window_->showNormal();
         archive_window_->raise();
@@ -61022,6 +61164,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     void navigate_to_message(std::string conversation, QString message) {
         if (!client_ || conversation.empty() || message.isEmpty()) {
+            return;
+        }
+        if (route_existing_conversation(conversation, message)) {
             return;
         }
         if (scheduled_history_active()) {
@@ -62396,21 +62541,26 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void queue_server_draft() {
-        // Archive composers are independent views, not owners of the primary's
-        // ordinary draft. Failed-list/offline primaries still materialize locally.
-        if (account_owner_ || presentation_closed_ ||
+        // Normal navigation has one presenter per peer. Legacy overlapping
+        // Archive fixtures cannot overwrite another view's ordinary intent.
+        if ((account_owner_ && !unique_archive_draft_source()) || presentation_closed_ ||
             composer_restoring_ || scheduled_history_active() || !client_ ||
-            composer_draft_peer_.empty() || composer_draft_peer_ != store_.selected_conversation_id()) return;
+            composer_draft_peer_.empty() || composer_draft_peer_ != store_.selected_conversation_id()) {
+            return;
+        }
 
         const auto snapshot = composer_snapshot();
         const auto peer = qstr(composer_draft_peer_);
-        if (snapshot.mode == "Edit" || snapshot.mode == "Forward") return;
+        if (snapshot.mode == "Edit" || snapshot.mode == "Forward") {
+            return;
+        }
         const auto rich = composer_snapshot_state(snapshot);
         draft_sync_pending_[peer] = backend::ConversationDraft{
             composer_draft_peer_, str(snapshot.text), snapshot.mode == "Reply" ? str(snapshot.target) : "", 0,
             project_text_formatting(rich)};
         (void)store_.stage_local_draft(draft_sync_pending_[peer]);
-        if (!draft_sync_supported_ || draft_sync_generation_ != session_generation_) {
+        const auto* primary = account_owner_ ? account_owner_.data() : this;
+        if (!primary->draft_sync_supported_ || primary->draft_sync_generation_ != session_generation_) {
             return;
         }
         const auto version = ++draft_sync_version_;
@@ -62420,16 +62570,23 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
     }
 
     void flush_server_drafts() {
-        if (account_owner_ || shutting_down_ || !client_ || draft_sync_pending_.isEmpty()
-                || draft_sync_generation_ != session_generation_) return;
+        const auto* primary = account_owner_ ? account_owner_.data() : this;
+        if ((account_owner_ && !unique_archive_draft_source()) || shutting_down_ || !client_
+                || draft_sync_pending_.isEmpty() || primary->draft_sync_generation_ != session_generation_) {
+            return;
+        }
         auto pending_canonical = draft_sync_pending_;
         for (auto draft = pending_canonical.begin(); draft != pending_canonical.end(); ++draft) {
             if (const auto* local = store_.local_draft(str(draft.key()))) {
                 draft.value() = local->draft;
             }
         }
-        if (account_runtimes_ && account_runtimes_->queue_drafts(client_, pending_canonical)) {
+        auto* registry = account_owner_ ? &account_runtimes() : account_runtimes_.get();
+        if (registry && registry->queue_drafts(client_, pending_canonical)) {
             draft_sync_pending_.clear();
+            return;
+        }
+        if (account_owner_) {
             return;
         }
         if (draft_sync_in_flight_) return;
@@ -62461,11 +62618,30 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         if (result.ok) {
             store_.merge_cloud_drafts(result.drafts);
         }
+        restore_local_composer_drafts(result.ok);
+    }
+
+    static ComposerSnapshot ordinary_draft_snapshot(const backend::ConversationDraft& draft) {
+        ComposerSnapshot snapshot;
+        snapshot.text = qstr(draft.text);
+        snapshot.rich = project_contact_note_editor({draft.text, draft.formatting.spans, draft.formatting.blocks});
+        snapshot.target = qstr(draft.reply_to_message_id);
+        if (!snapshot.target.isEmpty()) {
+            snapshot.mode = "Reply";
+        }
+        snapshot.position = snapshot.anchor = static_cast<int>(snapshot.text.size());
+        return snapshot;
+    }
+
+    void restore_local_composer_drafts(bool complete_cloud_snapshot) {
+        if (!composer_) {
+            return;
+        }
         std::map<std::string, backend::ConversationDraft> drafts;
         for (const auto& [peer, local] : store_.local_drafts()) {
             drafts[peer] = local.draft;
         }
-        if (result.ok) {
+        if (complete_cloud_snapshot) {
             // A successful full cloud list also confirms absence. Old RAM-only
             // ordinary drafts must not survive an acknowledged remote clear.
             for (auto draft = composer_drafts_.cbegin(); draft != composer_drafts_.cend(); ++draft) {
@@ -62485,14 +62661,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             const auto& chats = store_.conversation_view();
             if (std::none_of(chats.begin(), chats.end(), [&](const auto& chat) {
                     return chat.conversation_id == draft.conversation_id;
-                })) continue;
+                })) {
+                continue;
+            }
 
-            ComposerSnapshot snapshot;
-            snapshot.text = qstr(draft.text);
-            snapshot.rich = project_contact_note_editor({draft.text,draft.formatting.spans,draft.formatting.blocks});
-            snapshot.target = qstr(draft.reply_to_message_id);
-            if (!snapshot.target.isEmpty()) snapshot.mode = "Reply";
-            snapshot.position = snapshot.anchor = static_cast<int>(snapshot.text.size());
+            auto snapshot = ordinary_draft_snapshot(draft);
             if (composer_draft_peer_ == draft.conversation_id) {
                 if (scheduled_history_active() || composer_reply_mode_ == "Forward") {
                     continue;
@@ -63786,19 +63959,97 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
 
     using PendingTextSend = telegram_like::client::chat::PendingTextSend;
 
+    enum class DraftSendSettlement { None, Consumed, Preserved };
+
     bool uses_project_text_outbox() const {
         return client_ && args_.backend_provider == "project" && !desktop_ui::is_preview_backend(*client_) &&
                !store_.current_user_id().empty();
     }
 
+    std::uint64_t archive_submission_revision(const ComposerSnapshot& submitted) {
+        if (!unique_archive_draft_source() || scheduled_history_active()
+                || submitted.mode == "Edit" || submitted.mode == "Forward"
+                || composer_draft_peer_ != store_.selected_conversation_id()
+                || submitted.mode != composer_reply_mode_ || submitted.target != composer_reply_target_id_
+                || composer_snapshot_state(submitted) != composer_snapshot_state(composer_snapshot())) {
+            return 0;
+        }
+        queue_server_draft();
+        const auto* draft = store_.local_draft(composer_draft_peer_);
+        return draft ? draft->revision : 0;
+    }
+
+    std::uint64_t archive_primary_draft_revision() {
+        if (!account_owner_ || unique_archive_draft_source() || !accepted_account_view()) {
+            return 0;
+        }
+        auto* primary = account_owner_.data();
+        const auto& peer = store_.selected_conversation_id();
+        if (!primary->accepted_account_view() || primary->scheduled_history_active()
+                || primary->composer_draft_peer_ != peer || primary->store_.selected_conversation_id() != peer) {
+            return 0;
+        }
+        const auto submitted = primary->composer_snapshot();
+        if (submitted.mode == "Edit" || submitted.mode == "Forward") {
+            return 0;
+        }
+        primary->queue_server_draft();
+        const auto* local = store_.local_draft(peer);
+        if (!local || (local->draft.text.empty() && local->draft.reply_to_message_id.empty())) {
+            return 0;
+        }
+        const auto canonical = ordinary_draft_snapshot(local->draft);
+        return canonical.mode == submitted.mode && canonical.target == submitted.target
+            && composer_snapshot_state(canonical) == composer_snapshot_state(submitted) ? local->revision : 0;
+    }
+
+    void apply_consumed_local_draft(const std::string& peer, const backend::ConversationDraft& before) {
+        const auto submitted = ordinary_draft_snapshot(before);
+        const auto same = [&](const ComposerSnapshot& value) {
+            return value.mode == submitted.mode && value.target == submitted.target
+                && composer_snapshot_state(value) == composer_snapshot_state(submitted);
+        };
+        const QScopedValueRollback guard(composer_restoring_, true);
+        if (composer_draft_peer_ == peer && composer_before_edit_ && same(*composer_before_edit_)) {
+            composer_before_edit_ = ComposerSnapshot{};
+        }
+        if (scheduled_peer_ == peer && scheduled_regular_before_ && same(*scheduled_regular_before_)) {
+            scheduled_regular_before_ = ComposerSnapshot{};
+        }
+        auto draft = composer_drafts_.find(qstr(peer));
+        if (draft != composer_drafts_.end() && draft->before_edit && same(*draft->before_edit)) {
+            draft->before_edit = ComposerSnapshot{};
+        }
+        finish_submitted_composer_edit(peer, submitted, false);
+    }
+
     std::optional<PendingTextSend> start_project_text_send(const std::string& peer, const std::string& text,
                                                            const backend::MessageSendOptions& options,
-                                                           const backend::TextFormatting& formatting) {
+                                                           const backend::TextFormatting& formatting,
+                                                           std::uint64_t submitted_revision = 0,
+                                                           std::uint64_t preserved_revision = 0,
+                                                           backend::MessageResult* failure = nullptr) {
+        const auto* input = store_.local_draft(peer);
+        const auto revision = submitted_revision ? submitted_revision : preserved_revision;
+        if (revision && input && input->revision == revision && !input->submitted_request_id.empty()) {
+            const std::string message = "Use Retry on the existing message. Your draft has been kept.";
+            if (failure) {
+                failure->error_code = "draft_send_pending";
+                failure->error_message = message;
+            }
+            statusBar()->showMessage(qstr(message));
+            return {};
+        }
         const auto local = store_.add_pending_text_send(peer, text, options, formatting);
         auto intent = store_.pending_text_send(peer, local);
+        const auto submitted_input = revision && input
+            ? std::optional<backend::ConversationDraft>{input->draft} : std::nullopt;
         // An explicitly disabled cache permits in-memory recovery only. An
         // enabled cache must commit the original operation before any RPC.
-        if (!intent || (!active_cache_file_.empty() && !save_cache())) {
+        if (!intent || (submitted_revision && preserved_revision)
+                || (revision && (!submitted_input
+                    || !store_.link_local_draft_send(*intent, revision, submitted_input, preserved_revision != 0)))
+                || (!active_cache_file_.empty() && !save_cache())) {
             if (intent) {
                 store_.fail_pending_message(peer, local, "cache_save_failed");
             }
@@ -63809,24 +64060,67 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         return intent;
     }
 
-    void settle_retained_text_send(const std::shared_ptr<backend::ChatBackend>& provider,
+    DraftSendSettlement settle_retained_text_send(const std::shared_ptr<backend::ChatBackend>& provider,
             const std::string& scope, const PendingTextSend& intent, const backend::MessageResult& result,
             const std::optional<ComposerSnapshot>& submitted = {}) {
         if (!is_account_domain()) {
-            account_domain()->settle_retained_text_send(provider, scope, intent, result, submitted);
-            return;
+            return account_domain()->settle_retained_text_send(provider, scope, intent, result, submitted);
         }
         observe_forward_comment(intent, scope, result);
         const auto runtime = account_runtimes_ ? account_runtimes_->find(provider) : nullptr;
-        if (shutting_down_ || !runtime || !runtime->session()->settle_text_send(scope, intent, result)) {
-            return;
+        std::optional<telegram_like::client::chat::LocalDraftState> bound;
+        if (runtime) {
+            const auto* local = runtime->session()->store().local_draft(intent.conversation_id);
+            if (local && local->submitted_request_id == intent.request_id) {
+                bound = *local;
+            }
         }
+        if (shutting_down_ || !runtime || !runtime->session()->settle_text_send(scope, intent, result)) {
+            return DraftSendSettlement::None;
+        }
+        const auto* current = runtime->session()->store().local_draft(intent.conversation_id);
+        const bool consumed = result.ok && bound && !bound->submitted_preserves_draft && current
+            && current->revision > bound->revision
+            && current->draft.text.empty() && current->draft.reply_to_message_id.empty()
+            && current->submitted_request_id.empty();
+        const bool preserved = result.ok && bound && bound->submitted_preserves_draft && current
+            && current->revision > bound->revision && current->dirty && current->submitted_request_id.empty()
+            && current->draft.text == bound->draft.text
+            && current->draft.reply_to_message_id == bound->draft.reply_to_message_id
+            && composer_snapshot_state(ordinary_draft_snapshot(current->draft))
+                == composer_snapshot_state(ordinary_draft_snapshot(bound->draft));
         if (args_.ui_account_runtime_smoke) {
             setProperty("retainedWindowSendSettled", property("retainedWindowSendSettled").toUInt() + 1);
         }
         auto* presenter = runtime_presenter(runtime);
         if (presenter) {
             presenter->capture_active_account_runtime();
+        }
+        if (consumed) {
+            const auto original = ordinary_draft_snapshot(bound->draft);
+            const auto matches = [&](const ComposerSnapshot& value) {
+                return value.mode == original.mode && value.target == original.target
+                    && composer_snapshot_state(value) == composer_snapshot_state(original);
+            };
+            auto& drafts = account_drafts()[qstr(runtime->session()->key())].regular;
+            auto saved = drafts.find(qstr(intent.conversation_id));
+            if (saved != drafts.end() && matches(saved->current)) {
+                saved->current = {};
+                saved->before_edit.reset();
+            } else if (saved != drafts.end() && saved->before_edit && matches(*saved->before_edit)) {
+                saved->before_edit = ComposerSnapshot{};
+            }
+            for (auto* view : account_views()) {
+                if (view->client_ == provider && view->presented_session_ == runtime->session()
+                        && !view->shutting_down_ && view->store_.account_scope() == scope) {
+                    view->apply_consumed_local_draft(intent.conversation_id, bound->draft);
+                }
+            }
+        }
+        if (consumed || preserved) {
+            if (const auto* canonical = runtime->session()->store().local_draft(intent.conversation_id)) {
+                account_runtimes_->queue_drafts(provider, {{qstr(intent.conversation_id), canonical->draft}});
+            }
         }
         if (result.ok && submitted && intent.options.scheduled_at_ms == 0) {
             const auto key = qstr(runtime->session()->key());
@@ -63857,6 +64151,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         } else {
             save_inactive_account_cache(runtime);
         }
+        return consumed ? DraftSendSettlement::Consumed
+            : preserved ? DraftSendSettlement::Preserved : DraftSendSettlement::None;
     }
 
     void retry_text_send(const std::string& peer, const std::string& local) {
@@ -63894,9 +64190,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         }
                         return;
                     }
-                    if (result.ok) {
+                    const auto* draft = window->store_.local_draft(intent.conversation_id);
+                    const bool bound = draft && draft->submitted_request_id == intent.request_id;
+                    if (bound && retained_owner) {
+                        retained_owner->settle_retained_text_send(provider, scope, intent, result);
+                    } else if (result.ok) {
                         window->store_.resolve_pending_message(intent.conversation_id, intent.local_message_id, result);
-                    } else {
+                    }
+                    if (!result.ok) {
                         window->store_.fail_pending_message(intent.conversation_id, intent.local_message_id,
                                                             result.error_code + " " + result.error_message);
                         window->statusBar()->showMessage(result.error_message.empty() ? "Send failed"
@@ -63978,9 +64279,19 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch();
         const bool reliable = uses_project_text_outbox();
+        const auto submitted = composer_snapshot();
+        const auto submitted_revision = reliable && !scheduled ? archive_submission_revision(submitted) : 0;
+        const auto preserved_revision = reliable && !scheduled && !submitted_revision
+            ? archive_primary_draft_revision() : 0;
+        const bool archive_sender = account_owner_ && reliable && !scheduled;
+        const bool finish_after_ack = keepUntilAck || (archive_sender && !submitted_revision);
+        if (finish_after_ack && !send_->isEnabled()) {
+            return false;
+        }
         const auto intent =
             reliable ? start_project_text_send(conversation, text,
-                                               {{}, silent, scheduled_at_ms, schedule_repeat_period}, formatting)
+                                               {{}, silent, scheduled_at_ms, schedule_repeat_period}, formatting,
+                                               submitted_revision, preserved_revision)
                      : std::optional<PendingTextSend>{};
         if (reliable && !intent) {
             return false;
@@ -63988,11 +64299,10 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto local_message_id = intent      ? intent->local_message_id
                                       : scheduled ? std::string()
                                                   : store_.add_pending_message(conversation, text, 0, {}, formatting);
-        const auto submitted = composer_snapshot();
         const bool inScheduledView = scheduled_history_active();
         const auto retained_draft = account_owner_ ? std::optional<ComposerSnapshot>{}
                                                   : std::optional<ComposerSnapshot>{submitted};
-        if (!scheduled && !keepUntilAck) {
+        if (!scheduled && !finish_after_ack) {
             composer_->clear();
             hide_composer_reply_bar();
         }
@@ -64006,9 +64316,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto scope = store_.account_scope();
         const auto retained_owner = QPointer<DesktopWindow>(account_domain());
         std::thread([window_guard = QPointer<DesktopWindow>(this), this, retained_owner, client, generation,
-                     user, scope, intent, retained_draft,
+                     user, scope, intent, retained_draft, submitted_revision, preserved_revision, archive_sender,
                      conversation, text, local_message_id, silent, scheduled_at_ms, submitted, inScheduledView,
-                     scheduled, rich, formatting, keepUntilAck, completed = std::move(completed)] {
+                     scheduled, rich, formatting, finish_after_ack, completed = std::move(completed)] {
             const auto sent =
                 intent ? client->send_text_once(conversation, intent->text, intent->request_id, intent->options,
                                                 intent->formatting)
@@ -64017,8 +64327,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QMetaObject::invokeMethod(
                 qApp,
                 [this, conversation, local_message_id, sent, window_guard, retained_owner, client, generation,
-                 user, scope, submitted, intent, retained_draft,
-                 inScheduledView, scheduled, keepUntilAck, completed] {
+                 user, scope, submitted, intent, retained_draft, submitted_revision, preserved_revision, archive_sender,
+                 inScheduledView, scheduled, finish_after_ack, completed] {
                     if (window_guard && window_guard->args_.ui_secondary_sign_in_smoke) {
                         window_guard->setProperty("secondarySignInOldSendCompletions",
                                                   window_guard->property("secondarySignInOldSendCompletions").toInt() +
@@ -64033,8 +64343,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         // Its exact completed operation must release the local UI gate.
                         send_->setEnabled(true);
                     }
+                    const auto settlement = (submitted_revision || preserved_revision) && retained_owner && intent
+                        ? retained_owner->settle_retained_text_send(client, scope, *intent, sent)
+                        : DraftSendSettlement::None;
                     if (!same_presentation || presentation_closed_) {
-                        if (retained_owner && intent) {
+                        if (!submitted_revision && !preserved_revision && retained_owner && intent) {
                             retained_owner->settle_retained_text_send(client, scope, *intent, sent, retained_draft);
                         }
                         return;
@@ -64051,13 +64364,14 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                         render_store();
                         statusBar()->showMessage(sent.error_message.empty() ? "Send failed" : qstr(sent.error_message));
                     } else {
-                        if (!local_message_id.empty()) {
+                        if (!submitted_revision && !preserved_revision && !local_message_id.empty()) {
                             store_.resolve_pending_message(conversation, local_message_id, sent);
                         }
                         if (scheduled) {
                             store_.apply_sent_message(conversation, sent);
                         }
-                        if (scheduled || keepUntilAck) {
+                        if ((scheduled || finish_after_ack)
+                                && (!archive_sender || settlement == DraftSendSettlement::Consumed)) {
                             finish_scheduled_composer(conversation, submitted, inScheduledView);
                         }
                         if (!sent.attachment_id.empty() && store_.selected_conversation_id() == conversation) {
@@ -64084,7 +64398,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                               bool silent, long long scheduledAt,
                               const std::function<void(const backend::MessageResult&)>& completed,
                               std::optional<backend::TextFormatting> formatting = {}, int schedule_repeat_period = 0,
-                              std::optional<ComposerSnapshot> submitted = {}) {
+                              std::optional<ComposerSnapshot> submitted = {},
+                              std::shared_ptr<DraftSendSettlement> draft_receipt = {}) {
         if (!client_ || conversation.empty() || replyTo.empty() || text.empty()) {
             return false;
         }
@@ -64095,14 +64410,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         const bool scheduled = scheduledAt > QDateTime::currentMSecsSinceEpoch();
         const bool reliable = uses_project_text_outbox();
+        const auto submitted_revision = reliable && !scheduled && submitted ? archive_submission_revision(*submitted) : 0;
+        const auto preserved_revision = reliable && !scheduled && submitted && !submitted_revision
+            ? archive_primary_draft_revision() : 0;
+        backend::MessageResult failed;
+        failed.error_code = "cache_save_failed";
+        failed.error_message = "Could not save this message. Your draft has been kept.";
         const auto intent = reliable ? start_project_text_send(conversation, text,
                                                                {replyTo, silent, scheduledAt, schedule_repeat_period},
-                                                               formatting.value_or(backend::TextFormatting{}))
+                                                               formatting.value_or(backend::TextFormatting{}),
+                                                               submitted_revision, preserved_revision, &failed)
                                      : std::optional<PendingTextSend>{};
         if (reliable && !intent) {
-            backend::MessageResult failed;
-            failed.error_code = "cache_save_failed";
-            failed.error_message = "Could not save this message. Your draft has been kept.";
             if (completed) {
                 completed(failed);
             }
@@ -64118,8 +64437,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto generation = session_generation_;
         const auto actor = store_.current_user_id(), scope = store_.account_scope();
         const auto retained_owner = QPointer<DesktopWindow>(account_domain());
-        const auto completion_barrier = args_.ui_account_runtime_smoke
-            ? desktop_ui::make_retained_reply_completion_barrier(qstr(args_.smoke_save_dir))
+        const auto* fixture_owner = account_domain();
+        const auto completion_barrier = fixture_owner->args_.ui_account_runtime_smoke
+            ? desktop_ui::make_retained_reply_completion_barrier(qstr(fixture_owner->args_.smoke_save_dir))
             : std::function<void()>{};
         if (account_owner_) {
             // Capture the source role while it is alive. A late archive reply
@@ -64128,7 +64448,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         }
         std::thread([this, guard = QPointer<DesktopWindow>(this), retained_owner, client, generation, actor, scope, intent,
                      conversation, replyTo, text, pending, silent, scheduledAt, completed,
-                     formatting = std::move(formatting), submitted, completion_barrier] {
+                     formatting = std::move(formatting), submitted, completion_barrier,
+                     submitted_revision, preserved_revision, draft_receipt] {
             const auto sent = intent       ? client->send_text_once(conversation, intent->text, intent->request_id,
                                                                     intent->options, intent->formatting)
                               : formatting ? client->send_formatted_message(conversation, replyTo, text, *formatting,
@@ -64140,22 +64461,28 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
             QMetaObject::invokeMethod(
                 qApp,
                 [this, guard, retained_owner, client, generation, actor, scope, conversation,
-                 pending, sent, completed, intent, submitted] {
+                 pending, sent, completed, intent, submitted, submitted_revision, preserved_revision, draft_receipt] {
+                    const auto settlement = (submitted_revision || preserved_revision) && retained_owner && intent
+                        ? retained_owner->settle_retained_text_send(client, scope, *intent, sent)
+                        : DraftSendSettlement::None;
+                    if (draft_receipt) {
+                        *draft_receipt = settlement;
+                    }
                     if (!guard || shutting_down_ || client_ != client || generation != session_generation_ ||
                         actor != store_.current_user_id() || scope != store_.account_scope()
                         || (presentation_closed_ && !retained_presentation_valid())) {
-                        if (retained_owner && intent) {
+                        if (!submitted_revision && !preserved_revision && retained_owner && intent) {
                             retained_owner->settle_retained_text_send(client, scope, *intent, sent, submitted);
                         }
                         return;
                     }
-                    if (presentation_closed_ && retained_owner && intent) {
+                    if (!submitted_revision && !preserved_revision && presentation_closed_ && retained_owner && intent) {
                         retained_owner->settle_retained_text_send(client, scope, *intent, sent, submitted);
                     }
                     if (!pending.empty()) {
-                        if (sent.ok) {
+                        if (sent.ok && !submitted_revision && !preserved_revision) {
                             store_.resolve_pending_message(conversation, pending, sent);
-                        } else {
+                        } else if (!sent.ok) {
                             store_.fail_pending_message(conversation, pending,
                                                         sent.error_code + " " + sent.error_message);
                         }
@@ -64194,11 +64521,18 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         const auto submitted = composer_snapshot();
         const bool scheduled = scheduled_at_ms > QDateTime::currentMSecsSinceEpoch(),
                    inScheduledView = scheduled_history_active();
+        const auto draft_receipt = !scheduled && uses_project_text_outbox() && account_owner_
+            ? std::make_shared<DraftSendSettlement>(DraftSendSettlement::None)
+            : std::shared_ptr<DraftSendSettlement>{};
+        const bool keep_archive_input = draft_receipt && !unique_archive_draft_source();
+        if (keep_archive_input && !reply_->isEnabled()) {
+            return false;
+        }
         set_message_action_enabled(false);
         const bool accepted = submit_reply_request(
             conversation, str(target), text, silent, scheduled_at_ms,
             [this, conversation, submitted, scheduled, inScheduledView, keepUntilAck,
-             completed](const backend::MessageResult& sent) {
+             completed, draft_receipt, keep_archive_input](const backend::MessageResult& sent) {
                 set_message_action_enabled(true);
                 if (!sent.ok) {
                     statusBar()->showMessage(sent.error_message.empty() ? "Reply failed" : qstr(sent.error_message));
@@ -64210,7 +64544,8 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 if (scheduled) {
                     store_.apply_sent_message(conversation, sent);
                 }
-                if (scheduled || keepUntilAck) {
+                if ((scheduled || keepUntilAck || keep_archive_input)
+                        && (!draft_receipt || *draft_receipt == DraftSendSettlement::Consumed)) {
                     finish_scheduled_composer(conversation, submitted, inScheduledView);
                     render_store();
                 }
@@ -64224,8 +64559,9 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                     completed(true);
                 }
             },
-            rich ? std::optional{project_text_formatting(formatted)} : std::nullopt, schedule_repeat_period, submitted);
-        if (accepted && !scheduled && !keepUntilAck) {
+            rich ? std::optional{project_text_formatting(formatted)} : std::nullopt, schedule_repeat_period,
+            submitted, draft_receipt);
+        if (accepted && !scheduled && !keepUntilAck && !keep_archive_input) {
             composer_->clear();
             hide_composer_reply_bar();
         }
@@ -68355,6 +68691,11 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
         sync.ok = true;
         sync.conversations.push_back(result.conversation);
         store_.apply_incremental_sync(sync);
+        if (select && route_existing_conversation(result.conversation.conversation_id)) {
+            save_cache();
+            render_conversation_list();
+            return;
+        }
         if (select) {
             store_.set_selected_conversation(result.conversation.conversation_id);
             conversation_->setText(qstr(result.conversation.conversation_id));

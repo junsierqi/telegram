@@ -37,7 +37,6 @@
 namespace telegram_like::client::chat {
 
 namespace {
-
 using telegram_like::client::transport::JsonObject;
 using telegram_like::client::transport::JsonArray;
 using telegram_like::client::transport::JsonParser;
@@ -219,6 +218,39 @@ void write_string(std::ostream& out, std::string_view value) {
     out << '"' << json_escape(value) << '"';
 }
 
+std::string formatting_bytes(const backend::TextFormatting& formatting) {
+    std::ostringstream output;
+    transport::write_text_formatting(output, formatting, write_string);
+    return output.str();
+}
+
+bool validate_local_draft_send_binding(ChatStore& store, LocalDraftState& local) {
+    if (local.submitted_request_id.empty()) {
+        local.submitted_preserves_draft = false;
+        return false;
+    }
+    for (const auto& conversation : store.conversation_view()) {
+        if (conversation.conversation_id != local.draft.conversation_id) {
+            continue;
+        }
+        for (const auto& message : conversation.messages) {
+            if (message.send_request_id != local.submitted_request_id) {
+                continue;
+            }
+            if (const auto pending = store.pending_text_send(conversation.conversation_id, message.message_id);
+                    pending && store.link_local_draft_send(*pending, local.revision, local.draft,
+                        local.submitted_preserves_draft)) {
+                return true;
+            }
+            break;
+        }
+        break;
+    }
+    // A stale association grants no rights, while the ordinary input remains.
+    local.submitted_request_id.clear();
+    local.submitted_preserves_draft = false;
+    return false;
+}
 
 std::string lower_copy(std::string_view value) {
     std::string out;
@@ -525,11 +557,6 @@ std::uint64_t ChatStore::stage_local_draft(backend::ConversationDraft draft) {
         return 0;
     }
     const auto* previous = local_draft(draft.conversation_id);
-    const auto formatting_bytes = [](const backend::TextFormatting& formatting) {
-        std::ostringstream output;
-        transport::write_text_formatting(output, formatting, write_string);
-        return output.str();
-    };
     if (previous && previous->draft.text == draft.text
             && previous->draft.reply_to_message_id == draft.reply_to_message_id
             && formatting_bytes(previous->draft.formatting) == formatting_bytes(draft.formatting)) {
@@ -553,6 +580,40 @@ bool ChatStore::acknowledge_local_draft(const std::string& conversation_id, std:
     return true;
 }
 
+bool ChatStore::link_local_draft_send(const PendingTextSend& intent, std::uint64_t expected_revision,
+        const std::optional<backend::ConversationDraft>& submitted_input, bool preserve_draft) {
+    const auto pending = pending_text_send(intent.conversation_id, intent.local_message_id);
+    const auto found = account_data().local_drafts.find(intent.conversation_id);
+    if (!pending || found == account_data().local_drafts.end() || (preserve_draft && !submitted_input)) {
+        return false;
+    }
+    // Editors may submit typed Markdown as normalized text/formatting. The
+    // explicit original input is checked independently of the real wire intent.
+    // A preserving sender may submit unrelated contents while protecting the
+    // explicitly supplied ordinary input; it never acquires consumption rights.
+    const auto input = submitted_input.value_or(backend::ConversationDraft{
+        pending->conversation_id, pending->text, pending->options.reply_to_message_id, 0, pending->formatting});
+    if (expected_revision == 0 || found->second.revision != expected_revision
+            || (!found->second.submitted_request_id.empty()
+                && (found->second.submitted_request_id != pending->request_id
+                    || found->second.submitted_preserves_draft != preserve_draft))
+            || pending->request_id != intent.request_id
+            || pending->sender_user_id != intent.sender_user_id || pending->text != intent.text
+            || pending->options != intent.options || pending->options.scheduled_at_ms != 0
+            || pending->options.schedule_repeat_period != 0
+            || formatting_bytes(pending->formatting) != formatting_bytes(intent.formatting)
+            || input.conversation_id != pending->conversation_id
+            || (!preserve_draft && input.reply_to_message_id != pending->options.reply_to_message_id)
+            || found->second.draft.text != input.text
+            || found->second.draft.reply_to_message_id != input.reply_to_message_id
+            || formatting_bytes(found->second.draft.formatting) != formatting_bytes(input.formatting)) {
+        return false;
+    }
+    found->second.submitted_request_id = pending->request_id;
+    found->second.submitted_preserves_draft = preserve_draft;
+    return true;
+}
+
 bool ChatStore::has_dirty_local_drafts() const {
     return std::any_of(local_drafts().begin(), local_drafts().end(), [](const auto& item) {
         return item.second.dirty;
@@ -564,6 +625,15 @@ std::uint64_t ChatStore::local_drafts_revision() const {
 }
 
 void ChatStore::merge_cloud_drafts(const std::vector<backend::ConversationDraft>& drafts) {
+    // A send can clear the cloud draft before its client completion arrives.
+    // Absence alone cannot settle it; accepted new cloud contents still replace
+    // a clean input and revoke the old operation's consumption rights.
+    std::unordered_set<std::string> unresolved;
+    for (auto& [peer, local] : account_data().local_drafts) {
+        if (validate_local_draft_send_binding(*this, local)) {
+            unresolved.insert(peer);
+        }
+    }
     std::map<std::string, backend::ConversationDraft> confirmed;
     for (const auto& draft : drafts) {
         if (!draft.conversation_id.empty()) {
@@ -571,7 +641,7 @@ void ChatStore::merge_cloud_drafts(const std::vector<backend::ConversationDraft>
         }
     }
     for (const auto& [peer, local] : local_drafts()) {
-        if (!local.dirty && !confirmed.contains(peer)) {
+        if (!local.dirty && !unresolved.contains(peer) && !confirmed.contains(peer)) {
             confirmed[peer] = {peer, "", "", 0, {}};
         }
     }
@@ -1179,6 +1249,26 @@ void ChatStore::resolve_pending_message(const std::string& conversation_id,
         // A late completion cannot recreate an outbox entry removed or replaced
         // by account switching, local clearing or a prior completion.
         return;
+    }
+    // Only an explicitly linked, still-current input may be consumed or
+    // reasserted. New content drops the association, including A-to-B-to-A.
+    if (it != conversation.messages.end() && !it->send_request_id.empty()) {
+        const auto* draft = local_draft(conversation_id);
+        if (draft && draft->submitted_request_id == it->send_request_id) {
+            const auto pending = pending_text_send(conversation_id, local_message_id);
+            const bool preserve = draft->submitted_preserves_draft;
+            if (pending && link_local_draft_send(*pending, draft->revision, draft->draft, preserve)) {
+                if (!preserve) {
+                    (void)stage_local_draft({conversation_id, "", "", 0, {}});
+                } else if (account_data().local_draft_revision != (std::numeric_limits<std::uint64_t>::max)()) {
+                    // The independent sender has no permission to consume this
+                    // input. A new version also rejects any earlier draft ACK.
+                    auto reasserted = draft->draft;
+                    const auto revision = ++account_data().local_draft_revision;
+                    account_data().local_drafts[conversation_id] = {std::move(reasserted), revision, true};
+                }
+            }
+        }
     }
     Message resolved = message_from_result(conversation_id, message);
     preserve_message_deletion(resolved);
@@ -1872,6 +1962,13 @@ bool ChatStore::save_to_stream(std::ostream& out, std::string* error) const {
         write_string(out, local.draft.reply_to_message_id);
         out << ",\"revision\":";
         write_string(out, std::to_string(local.revision));
+        if (!local.submitted_request_id.empty()) {
+            out << ",\"submitted_request_id\":";
+            write_string(out, local.submitted_request_id);
+            if (local.submitted_preserves_draft) {
+                out << ",\"submitted_preserves_draft\":true";
+            }
+        }
         out << ",\"dirty\":" << (local.dirty ? "true" : "false") << ",\"formatting\":";
         transport::write_text_formatting(out, local.draft.formatting, write_string);
         out << '}';
@@ -2205,8 +2302,24 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
                 }
                 backend::ConversationDraft draft{*peer->as_string(), *text->as_string(),
                     *reply->as_string(), 0, std::move(formatting)};
+                std::string submitted_request_id;
+                if (const auto* submitted = find_member(*fields, "submitted_request_id")) {
+                    if (!submitted->is_string() || !backend::valid_text_send_request_id(*submitted->as_string())) {
+                        return false;
+                    }
+                    submitted_request_id = *submitted->as_string();
+                }
+                bool submitted_preserves_draft = false;
+                if (const auto* preserve_value = find_member(*fields, "submitted_preserves_draft")) {
+                    const auto* preserve = std::get_if<bool>(&preserve_value->storage);
+                    if (!preserve || (*preserve && submitted_request_id.empty())) {
+                        return false;
+                    }
+                    submitted_preserves_draft = *preserve;
+                }
                 if (!decoded.account_data().local_drafts.emplace(draft.conversation_id,
-                        LocalDraftState{draft, *revision, *dirty}).second) {
+                        LocalDraftState{draft, *revision, *dirty, std::move(submitted_request_id),
+                            submitted_preserves_draft}).second) {
                     return false;
                 }
             }
@@ -2436,6 +2549,9 @@ bool ChatStore::load_from_stream(std::istream& in, std::string* error) {
     decoded.account_data().conversations = std::move(loaded);
     decoded.account_data().account_scope = saved_scope;
     decoded.account_data().current_user_id = string_or_empty(object, "current_user_id");
+    for (auto& entry : decoded.account_data().local_drafts) {
+        (void)validate_local_draft_send_binding(decoded, entry.second);
+    }
     // Legacy snapshots carry local IDs but no allocator state. Recover only
     // representable numbers; opaque IDs remain unchanged and collision-checked.
     for (const auto& conversation : decoded.account_data().conversations) {
@@ -2592,13 +2708,29 @@ void ChatStore::apply_checklist_update(const std::string& conversation_id, const
         apply_checklist_snapshot(conversation_id, update.message_id, *update.checklist);
 }
 
-void ChatStore::apply_message_deleted(const std::string& conversation_id,const std::string& message_id) {
-    if(message_id.empty()) return;
-    auto peer=std::find_if(account_data().conversations.begin(),account_data().conversations.end(),[&](const auto& p) { return p.conversation_id==conversation_id; });
-    if(peer==account_data().conversations.end()) return;
+void ChatStore::apply_message_deleted(const std::string& conversation_id, const std::string& message_id) {
+    if (message_id.empty()) {
+        return;
+    }
+    auto peer = std::find_if(account_data().conversations.begin(), account_data().conversations.end(),
+                            [&](const auto& item) { return item.conversation_id == conversation_id; });
+    if (peer == account_data().conversations.end()) {
+        return;
+    }
     account_data().deleted_message_ids[conversation_id].insert(message_id);
-    auto found=std::find_if(peer->messages.begin(),peer->messages.end(),[&](const auto& m) { return m.message_id==message_id; });
-    if(found!=peer->messages.end()) { found->deleted=true; preserve_message_deletion(*found); }
+    auto found = std::find_if(peer->messages.begin(), peer->messages.end(),
+                             [&](const auto& message) { return message.message_id == message_id; });
+    if (found != peer->messages.end()) {
+        const auto request = found->send_request_id;
+        found->deleted = true;
+        preserve_message_deletion(*found);
+        const auto local = account_data().local_drafts.find(conversation_id);
+        if (!request.empty() && local != account_data().local_drafts.end()
+                && local->second.submitted_request_id == request) {
+            local->second.submitted_request_id.clear();
+            local->second.submitted_preserves_draft = false;
+        }
+    }
 }
 
 void ChatStore::apply_conversation_flags(const std::string& conversation_id,

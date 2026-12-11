@@ -392,3 +392,60 @@ See `artifacts/empty-reply-final-review-v1.json`. Archive composer durability,
 complex compose/conflict rules, media/account/full-page/CI work and complete
 desktop/service stages one and two remain open before native mobile three and
 Wallet four.
+
+## TASK-254: Shared ordinary Archive drafts and exact send associations
+
+Normal ordinary navigation now reuses an accepted presenter for the same account
+and history before changing the source selection. List actions use actual Qt row
+events in validation; cross-window message anchors enter the production navigation
+handler through the owned test adapter. New Archive views already started without
+a selected peer before this change; no selection-copy constructor repair is claimed.
+Unique Archive input now participates in the existing shared local revision model,
+protected cache and domain draft synchronization through close, retirement and Quit.
+Legacy forced same-peer views cannot overwrite a primary through an unconditional
+Archive snapshot. Complex Forward/Viewer action transfer is still separate work.
+
+An explicit local revision/original-request association controls consumption or
+protection of independent ordinary input. Optional existing-version cache fields
+preserve legacy decoding; malformed modes fail before publication and orphaned
+associations lose authority. New content, ABA, Cancel and accepted cloud replacement
+revoke old rights. Existing associations cannot change nonce or mode; a repeated
+Send is refused before creating another pending row, with an accurate Retry prompt.
+Matching outbox removal revokes its association without changing input/version/dirty
+state. Removal has source UI-route inspection and two-mode portable counterexamples;
+this milestone does not add a separately executed Archive Remove native scene.
+
+The original Archive cold-loss failure, deterministic clean-primary legacy failures
+and two new portable permission/deletion failures are retained. The corrected actual
+Qt 6.11.3 working tree passed component/check9 including service draft9, legacy2,
+Archive send14/ordinary Quit16/empty-or-blank Reply16, original primary Quit16/Reply16,
+broad44 commands including original protected Outbox4, and final original overall
+130/130 with required native audio and unchanged 300s application bound. Quit keeps
+the owned service live and checks fresh SQLite objects; Outbox separately restarts
+owned client/service processes. The new Archive sends use an owned one-member group
+and its keep-until-ACK branch, while the distinct retained primary is private. This
+is not independent acceptance of every private optimistic-send or media branch.
+
+Eighteen actual current frames were inspected and hashed. Their differing display
+pixel dimensions are workflow evidence rather than a controlled reference pixel
+comparison. Before cold Retry, delivered-plus-failed-local duplicate presentation
+remains unaccepted. The visible `1 members` header differs from the reference singular
+form and remains tracked in `artifacts/fullpage-member-count-parity-gap.md`.
+
+The exact isolated candidate independently compiled Root/native/conference/runtime/registry
+OBJECTs and separate test objects. Portable Core independently linked and ran with
+candidate Python TCP/temporary SQLite SDK checks, no Qt DLL dependency and candidate
+draft9/9. This is separate from the actual full Qt application runtime; no independently
+linked isolated Qt application is claimed. All ten sources were frozen during validation;
+the final delta is documentation only and all seven code hashes match both snapshots.
+
+The current Python text-send API still clears drafts after a non-replayed successful
+send. A preserving association therefore compensates with a new dirty revision and
+upload; this is not complete reference `clearDraft` parity. The mandatory next
+vertical adds explicit `clear_draft`, confirmed capability, immutable protected
+outbox policy, compatible default-true receipts, strict Boolean parsing and real
+TCP/durability checks. Shared media options must not silently ignore the policy.
+Then continue Forward recipient and Viewer Draw/photo-editor complete payload
+handoff, remaining peer/media/account/full-page/CI work, native mobile stage three
+and Wallet stage four. Complete REQ-5/MB-7 and desktop/service stages one and two
+remain open. Evidence: `artifacts/archive-drafts-final-review-v10.json`.

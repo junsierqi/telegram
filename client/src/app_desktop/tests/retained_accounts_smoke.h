@@ -39,6 +39,8 @@ struct AccountWindowSmokeActions {
     std::function<const chat::ChatStore&()> store;
     std::function<QWidget*()> open_drawer;
     std::function<QWidget*(QString)> open_archive_peer;
+    std::function<QWidget*()> open_archive_list;
+    std::function<void(std::string, QString)> navigate_anchor;
     std::function<void(QString)> select_peer;
     std::function<void(QString)> set_text;
     std::function<QString()> text;
@@ -49,6 +51,7 @@ struct AccountWindowSmokeActions {
     std::function<void()> focus;
     std::function<void(QString)> reply;
     std::function<void(QString)> edit;
+    std::function<void(QString)> retry_outbox;
     std::function<QString()> composer_mode;
     std::function<void(const backend::DraftListResult&)> restore_drafts_fixture;
     std::function<QString()> reply_target;

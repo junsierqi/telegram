@@ -129,13 +129,34 @@ def main() -> int:
     parser.add_argument("--quit-reply-cancel", action="store_true")
     parser.add_argument("--quit-reply-cloud-only", action="store_true",
                         help="Archive only owned chat caches before cold restart to prove cloud Reply restoration.")
+    parser.add_argument("--quit-archive-draft", action="store_true",
+                        help="Use a real Archive list peer distinct from the retained primary composer.")
+    parser.add_argument("--archive-before-probe", action="store_true",
+                        help="Before-repair durability probe; new initial/routing assertions are after-repair only.")
+    parser.add_argument("--legacy-archive-clean", action="store_true",
+                        help="Wait for the real primary draft ACK before the declared overlapping Archive send.")
+    parser.add_argument("--archive-send-case", default="none", choices=(
+        "none", "close", "superseded", "aba", "cold-retry", "cold-committed", "cache-failure", "preserve-cold",
+    ))
     parser.add_argument("--quit-entry", default="shortcut", choices=("shortcut", "tray", "qt", "last-window"))
     args = parser.parse_args()
+    if args.legacy_archive_clean and args.case != "archive-old-send-same-text":
+        parser.error("The clean primary probe requires archive-old-send-same-text")
     reply_variant = args.quit_drafts_variant in ("reply-empty", "reply-blank")
     if (args.quit_reply_cancel or args.quit_reply_cloud_only) and (args.case != "quit-drafts" or not reply_variant):
         parser.error("Reply probes require --case quit-drafts and a reply-empty/reply-blank variant")
     if args.quit_reply_cloud_only and args.quit_drafts_refused:
         parser.error("Cloud-only restoration requires accepted cloud saves")
+    if args.quit_archive_draft and (args.case != "quit-drafts" or args.draft_presentation):
+        parser.error("Archive draft coverage requires quit-drafts without the primary presentation fixture")
+    if args.archive_before_probe and not args.quit_archive_draft:
+        parser.error("The before Archive probe requires --quit-archive-draft")
+    if args.archive_send_case != "none" and (
+        not args.quit_archive_draft or args.quit_drafts_variant != "ordinary"
+        or args.quit_entry != "shortcut" or args.archive_before_probe or args.quit_drafts_refused
+        or args.quit_reply_cancel or args.quit_reply_cloud_only
+    ):
+        parser.error("Archive send probes require the ordinary unique Archive shortcut flow")
     old_send_cases = ("old-send", "old-send-newer-draft", "archive-old-send", "archive-old-send-same-text")
     old_send_text = ("Alice private retained draft" if args.case == "archive-old-send-same-text"
                      else "Runtime pending Alice private message")
@@ -267,6 +288,8 @@ def main() -> int:
     conference_overlap: list[str] = []
     closed_reply_operations: list[dict] = []
     closed_reply_draft_operations: list[dict] = []
+    legacy_archive_draft_writes: list[dict] = []
+    archive_send_operations: list[dict] = []
     window_secret_audits: list[dict] = []
     quit_cache_early_writes: list[str] = []
     desktop_alice_device = ""
@@ -576,7 +599,39 @@ def main() -> int:
                 message=ServiceError(ErrorCode.UNKNOWN, "Owned inactive logout refusal"),
             )
         else:
+            legacy_primary_before = (
+                app.drafts_service.get("u_alice", "runtime_private_alice")
+                if args.legacy_archive_clean and message.get("type") == "message_send"
+                and message.get("payload", {}).get("text") == old_send_text else None
+            )
             response = dispatch(message, **options)
+        if (args.archive_send_case != "none" and message.get("type") in ("message_send", "message_send_formatted")
+                and message.get("payload", {}).get("text") == "Runtime Archive bound Reply"):
+            assert message.get("session_id") == desktop_credentials["u_alice"]
+            with event_lock:
+                archive_send_operations.append({
+                    "phase": phase, "request_id": message["payload"]["request_id"],
+                    "response_type": response["type"], "replayed": response.get("payload", {}).get("replayed"),
+                    "while_cache_blocked": (root / "runtime-archive-cache-blocked").exists()
+                    and not (root / "runtime-archive-cache-recovered").exists(),
+                })
+        if (args.legacy_archive_clean and message.get("type") in (
+                "draft_save_request", "formatted_draft_save_request",
+            ) and message.get("actor_user_id") == "u_alice"
+                and message.get("payload", {}).get("conversation_id") == "runtime_private_alice"
+                and message["payload"].get("text") == "Alice private retained draft"):
+            assert response["type"] == "draft_save_response"
+            snapshot = ServerApplication(db_file=str(database))
+            persisted = snapshot.drafts_service.get("u_alice", "runtime_private_alice")
+            assert persisted and persisted.text == "Alice private retained draft"
+            with event_lock:
+                legacy_archive_draft_writes.append({
+                    "after_send_clear": (root / "legacy-archive-service-clear.json").exists(),
+                    "response_type": response["type"], "fresh_sqlite_text": persisted.text,
+                })
+                (root / "legacy-archive-draft-writes.json").write_text(
+                    json.dumps(legacy_archive_draft_writes, indent=2) + "\n", encoding="utf-8",
+                )
         if (args.case == "reply-close-windows" and message.get("type") in (
                 "draft_save_request", "formatted_draft_save_request",
             ) and message.get("actor_user_id") == "u_alice"
@@ -819,6 +874,16 @@ def main() -> int:
                     raise TimeoutError("Native cancellation did not release its real profile response")
         if (args.case in old_send_cases and message.get("type") == "message_send"
                 and message.get("payload", {}).get("text") == old_send_text):
+            if args.legacy_archive_clean:
+                assert legacy_primary_before and legacy_primary_before.text == "Alice private retained draft"
+                snapshot = ServerApplication(db_file=str(database))
+                assert snapshot.drafts_service.get("u_alice", "runtime_private_alice") is None
+                assert response["type"] == "message_deliver"
+                (root / "legacy-archive-service-clear.json").write_text(json.dumps({
+                    "before_text": legacy_primary_before.text, "after_text": None,
+                    "fresh_sqlite_reload": True, "response_type": response["type"],
+                    "request_id": message["payload"]["request_id"],
+                }, indent=2) + "\n", encoding="utf-8")
             (root / "runtime-old-send-entered").write_text("ready", encoding="utf-8")
             deadline = time.monotonic() + 2.5
             while not (root / "runtime-old-send-release").exists():
@@ -1143,6 +1208,10 @@ def main() -> int:
                                 "quit_drafts_variant": args.quit_drafts_variant,
                                 "quit_reply_cancel": args.quit_reply_cancel,
                                 "quit_reply_cloud_only": args.quit_reply_cloud_only,
+                                "quit_archive_draft": args.quit_archive_draft,
+                                "archive_before_probe": args.archive_before_probe,
+                                "legacy_archive_clean": args.legacy_archive_clean,
+                                "archive_send_case": args.archive_send_case,
                                 "quit_entry": args.quit_entry,
                                 "mention_voice_wav": mention_voice_wav if args.case == "mentions" else "",
                                 "folder_state": asdict(app.chat_folders_service.get("u_alice")),
@@ -1203,14 +1272,15 @@ def main() -> int:
                     assert forced["kill_requested"] and forced["accepted_forced_exit"]
                     assert not forced["normal_exit_verified"] and result.returncode != 0
                     assert "desktop retained account runtime workflow smoke ok" not in result.stdout
-                else:
-                    assert result.returncode == 0, result.stdout + result.stderr
-                    assert "desktop retained account runtime workflow smoke ok" in result.stdout
                 phase_outcomes.append({
                     "phase": phase, "return_code": result.returncode,
                     "expected_forced_termination": forced_prepare,
                     "normal_exit_verified": not forced_prepare and result.returncode == 0,
                 })
+                (root / "phase-outcomes.json").write_text(json.dumps(phase_outcomes, indent=2) + "\n", encoding="utf-8")
+                if not forced_prepare:
+                    assert result.returncode == 0, result.stdout + result.stderr
+                    assert "desktop retained account runtime workflow smoke ok" in result.stdout
                 if args.case == "quit-drafts" and phase == "prepare":
                     snapshot = ServerApplication(db_file=str(database))
                     rows = {}
@@ -1224,8 +1294,17 @@ def main() -> int:
                     (root / "quit-drafts-before-cold.json").write_text(json.dumps({
                         "fresh_sqlite_reload": True, "normal_prepare_exit": True,
                         "drafts": rows, "reply_targets": reply_targets,
+                        "archive_source": args.quit_archive_draft,
+                        "alice_primary_text": (
+                            snapshot.drafts_service.get("u_alice", "conv_alice_bob").text
+                            if snapshot.drafts_service.get("u_alice", "conv_alice_bob") else None
+                        ),
                         "declared_final_save_refusal": args.quit_drafts_refused,
                     }, indent=2) + "\n", encoding="utf-8")
+                    if args.archive_send_case in ("cold-committed", "preserve-cold"):
+                        assert (root / "runtime-archive-before-send-draft-confirmed").exists()
+                        assert rows["u_alice"] is None, "Committed send did not leave the confirmed cloud draft absent"
+                        assert not (root / "runtime-reply-completion-timeout").exists()
                 versions = re.search(r"\[qt-version\] compile=(\S+) runtime=(\S+)", result.stdout)
                 assert versions and versions.group(1) == versions.group(2) == "6.11.3"
                 assert "[qt-platform] windows" in result.stdout
@@ -1370,18 +1449,59 @@ def main() -> int:
                         else "Alice immediate application Quit draft"),
             "u_bob": ("conv_alice_bob", "Bob immediate application Quit draft"),
         }
+        if args.archive_send_case != "none":
+            expected["u_alice"] = ("runtime_private_alice", {
+                "close": "",
+                "superseded": "Runtime Archive newer ordinary draft",
+                "aba": "Runtime Archive bound Reply",
+                "cold-retry": "",
+                "cold-committed": "",
+                "cache-failure": "",
+                "preserve-cold": "Runtime Archive bound Reply",
+            }[args.archive_send_case])
         observed = {}
         reply_seed = ""
-        if reply_variant:
+        if reply_variant or args.quit_archive_draft:
+            seed_text = "Runtime Archive draft seed" if args.quit_archive_draft else "Runtime empty Reply seed"
             seeds = [message for message in durable.state.conversations["runtime_private_alice"].messages
-                     if message.get("text") == "Runtime empty Reply seed"]
+                     if message.get("text") == seed_text]
             assert len(seeds) == 1
-            assert len(durable.state.conversations["runtime_private_alice"].messages) == 1
+            assert len(durable.state.conversations["runtime_private_alice"].messages) == (
+                1 if args.archive_send_case == "none" else 2)
             reply_seed = seeds[0]["message_id"]
+        if args.archive_send_case != "none":
+            intent = json.loads((root / "archive-outbox-intent.json").read_text(encoding="utf-8"))
+            replies = [row for row in durable.state.conversations["runtime_private_alice"].messages
+                       if row.get("text") == "Runtime Archive bound Reply"]
+            assert len(replies) == 1 and replies[0]["reply_to_message_id"] == reply_seed
+            receipt = durable.state.message_send_receipts[("u_alice", intent["request_id"])]
+            assert (receipt.message_id == replies[0]["message_id"]
+                    and receipt.conversation_id == "runtime_private_alice")
+            assert intent["preserves_draft"] == (args.archive_send_case == "preserve-cold")
+            assert (root / "runtime-archive-send-settled").exists()
+            assert not (root / "runtime-reply-completion-timeout").exists()
+            expected_operations = ([("prepare", False), ("restart", True)]
+                                   if args.archive_send_case in ("cold-committed", "preserve-cold") else
+                                   [("restart", False)] if args.archive_send_case in ("cold-retry", "cache-failure")
+                                   else [("prepare", False)])
+            assert [(row["phase"], row["replayed"]) for row in archive_send_operations] == expected_operations
+            if args.archive_send_case in ("cold-retry", "cache-failure"):
+                assert (root / "runtime-archive-resend-rejected").exists()
+            assert all(row["request_id"] == intent["request_id"] and row["response_type"] == "message_deliver"
+                       and not row["while_cache_blocked"] for row in archive_send_operations)
+            (root / "archive-send-proof.json").write_text(json.dumps({
+                "intent": intent, "operations": archive_send_operations, "server_reply_count": len(replies),
+                "fresh_sqlite_reload": True, "normal_client_restart": True,
+                "boundary": "Client cold restart only; service remains live during this scenario.",
+            }, indent=2) + "\n", encoding="utf-8")
         for user, (peer, text) in expected.items():
             draft = durable.drafts_service.get(user, peer)
             target = reply_seed if reply_variant and user == "u_alice" and not args.quit_reply_cancel else ""
+            if args.archive_send_case == "aba" and user == "u_alice":
+                target = reply_seed
             should_clear = user == "u_alice" and (args.quit_drafts_variant == "clear" or args.quit_reply_cancel)
+            should_clear = should_clear or (user == "u_alice" and args.archive_send_case in (
+                "close", "cold-retry", "cold-committed", "cache-failure"))
             observed[user] = {
                 "conversation_id": peer, "expected_text": text,
                 "persisted_text": draft.text if draft else None,
@@ -1403,6 +1523,14 @@ def main() -> int:
             json.dumps(proof, indent=2) + "\n", encoding="utf-8",
         )
         assert (root / "runtime-quit-drafts-restored").exists()
+        if args.quit_archive_draft:
+            primary = durable.drafts_service.get("u_alice", "conv_alice_bob")
+            assert primary and primary.text == "Alice primary retained beside Archive"
+            assert not primary.reply_to_message_id
+            assert args.archive_before_probe or (root / "runtime-archive-routing-verified").exists()
+            proof["archive_source"] = True
+            proof["distinct_primary_input_preserved"] = True
+            proof["normal_navigation_verified"] = not args.archive_before_probe
         if reply_variant:
             before = json.loads((root / "quit-drafts-before-cold.json").read_text(encoding="utf-8"))
             if not args.quit_drafts_refused:
@@ -1795,6 +1923,12 @@ def main() -> int:
         pending = [message for peer in durable.state.conversations.values() for message in peer.messages
                    if message.get("text") == old_send_text]
         assert len(pending) == 1 and pending[0]["sender_user_id"] == "u_alice"
+        if args.legacy_archive_clean:
+            assert (root / "runtime-legacy-primary-reasserted").exists()
+            assert any(row["after_send_clear"] for row in legacy_archive_draft_writes)
+            assert all(row["response_type"] == "draft_save_response"
+                       and row["fresh_sqlite_text"] == "Alice private retained draft"
+                       for row in legacy_archive_draft_writes)
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == binary_hash
     captures = ("runtime-alice-draft", "runtime-bob-background-unread", "runtime-alice-returned",
                 "runtime-bob-returned")

@@ -1200,3 +1200,52 @@ Archive composer durability and window/draft ownership still require source-back
 design and integration. Complex compose/cloud conflicts, remaining service/media/
 account/full-page/CI acceptance and stages one/two stay mandatory before native
 mobile three and Wallet four.
+
+## TASK-254: Archive ordinary input through existing durable service APIs
+
+Unique Archive input now uses the existing typed draft APIs, shared Qt-free local
+revision state, protected cache and accepted account runtime. Service permissions
+and durable data remain Python-owned. Normal same-history navigation reuses its
+accepted presenter; it does not create a per-window draft database or new service
+namespace. Exact local original-request associations express consumption versus
+protection of an independent primary input. They survive cold retry, reject
+nonce/mode rebinding and lose authority on newer input/ABA/Cancel/accepted cloud
+replacement or matching local outbox removal. Optional protected-cache fields are
+device intent metadata, not service authorization.
+
+Actual before failures and corrected source hashes are retained separately. The
+current Qt 6.11.3 working tree passed nine component/check commands including service draft9,
+legacy2, Archive send14/ordinary Quit16/empty-or-blank Reply16, original primary
+Quit16/Reply16, broad44 commands including protected Outbox4, and original overall
+130/130 with required native audio and the unchanged 300s application bound. Native
+proofs check original authorizations, actual Quit/cold UI and fresh SQLite objects.
+The service remains live across Quit; Outbox separately covers owned client/service
+process restart. New Archive send cases use an independent one-member group; every
+private optimistic-send/media branch is not independently accepted here. Removal
+revocation has portable counterexamples and source UI-route inspection, without a
+new separately executed Archive Remove native scene.
+
+The exact isolated candidate independently compiled Root/native/conference/runtime/registry
+OBJECTs and separate test objects. Portable Core independently linked and ran with
+candidate Python TCP/temporary SQLite SDK checks, no Qt DLL dependency and candidate
+draft9/9. This is separate from the actual full Qt application runtime; no independently
+linked isolated Qt application is claimed. All ten sources were frozen during validation;
+the final delta is documentation only and all seven code hashes match both snapshots.
+
+The authoritative cloud-clear policy is still incomplete: existing text sends clear
+the current draft on non-replayed success. Client protection reasserts an unchanged
+primary as a new dirty version after strict completion, but cannot establish the
+reference's explicit `clearDraft` behavior or cross-device conflict/CAS parity.
+The next mandatory vertical must add an explicit policy with confirmed capability,
+immutable original outbox options, strict Boolean validation, default-true receipt
+compatibility and real TCP/JSON/SQLite verification. A supported false policy must
+preserve cloud data directly without a compensating upload; media paths must not
+silently drop a shared option.
+
+Eighteen current frames were inspected; full reference pixels, the before-Retry
+delivered/failed-local duplicate presentation and the confirmed group-header
+singular/plural discrepancy remain unaccepted. Then complete Forward/Viewer payload
+handoff and remaining desktop/service/peer/media/account/full-page/CI acceptance.
+REQ-5/MB-7 and stages one/two remain open before native mobile three and Wallet four.
+See `artifacts/archive-drafts-final-review-v10.json` and
+`artifacts/fullpage-member-count-parity-gap.md`.

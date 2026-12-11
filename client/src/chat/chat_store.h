@@ -78,6 +78,8 @@ struct LocalDraftState {
     backend::ConversationDraft draft;
     std::uint64_t revision = 0;
     bool dirty = true;
+    std::string submitted_request_id;
+    bool submitted_preserves_draft = false;
 };
 
 struct Conversation {
@@ -145,6 +147,8 @@ public:
     [[nodiscard]] const std::map<std::string, LocalDraftState>& local_drafts() const;
     [[nodiscard]] const LocalDraftState* local_draft(const std::string& conversation_id) const;
     [[nodiscard]] bool acknowledge_local_draft(const std::string& conversation_id, std::uint64_t revision);
+    [[nodiscard]] bool link_local_draft_send(const PendingTextSend& intent, std::uint64_t expected_revision,
+        const std::optional<backend::ConversationDraft>& submitted_input = {}, bool preserve_draft = false);
     [[nodiscard]] bool has_dirty_local_drafts() const;
     [[nodiscard]] std::uint64_t local_drafts_revision() const;
     void merge_cloud_drafts(const std::vector<backend::ConversationDraft>& drafts);

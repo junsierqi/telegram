@@ -147,6 +147,28 @@ void click_window_account(const AccountWindowSmokeActions& actions, const QStrin
     QApplication::sendEvent(row, &release);
 }
 
+void click_chat_row(const AccountWindowSmokeActions& actions, const std::string& peer) {
+    auto* list = actions.host->findChild<QListWidget*>("chatList");
+    require(list && list->isVisible() && list->isEnabled(), "Actual chat list is unavailable");
+    QListWidgetItem* target = nullptr;
+    for (int row = 0; row < list->count(); ++row) {
+        if (list->item(row)->data(Qt::UserRole).toString().toStdString() == peer) {
+            require(!target, "Actual chat list has duplicate peer rows");
+            target = list->item(row);
+        }
+    }
+    require(target, "Actual chat list does not contain the requested peer");
+    list->scrollToItem(target);
+    const auto local = QPointF(list->visualItemRect(target).center());
+    const auto global = QPointF(list->viewport()->mapToGlobal(local.toPoint()));
+    const QPointer<QListWidget> guard(list);
+    QMouseEvent press(QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(list->viewport(), &press);
+    require(bool(guard), "Actual chat list disappeared before mouse release");
+    QMouseEvent release(QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(list->viewport(), &release);
+}
+
 QStringList choose_account_context_action(const RetainedAccountsSmokeActions& actions,
         const std::shared_ptr<AccountRuntime>& runtime, const QString& object_name,
         const QString& frame = {}, const std::function<void()>& before_trigger = {}) {
@@ -341,17 +363,31 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const auto quit_variant = config["quit_drafts_variant"].toString("ordinary");
     const auto quit_entry = config["quit_entry"].toString("shortcut");
     const bool quit_reply = quit_variant == "reply-empty" || quit_variant == "reply-blank";
+    const bool quit_archive = config["quit_archive_draft"].toBool();
+    const bool archive_before_probe = config["archive_before_probe"].toBool();
+    const auto archive_send_case = config["archive_send_case"].toString("none");
+    const bool archive_send = archive_send_case != "none";
+    const bool archive_preserve = archive_send_case == "preserve-cold";
+    const bool archive_send_cold = archive_send_case == "cold-retry" || archive_send_case == "cold-committed"
+        || archive_send_case == "cache-failure" || archive_preserve;
+    const QString archive_reply_text = "Runtime Archive bound Reply";
+    const QString archive_newer_text = "Runtime Archive newer ordinary draft";
+    const QString archive_primary_text = "Alice primary retained beside Archive";
+    const std::string draft_seed_text = quit_archive ? "Runtime Archive draft seed" : "Runtime empty Reply seed";
     if (scenario == "quit-drafts" && quit_entry == "tray") {
         actions.prepare_quit_tray_fixture();
     }
-    const QString quit_alice_text = quit_variant == "clear" || quit_variant == "reply-empty"
+    const QString quit_alice_text = archive_send
+        ? (archive_send_cold ? archive_reply_text : archive_send_case == "superseded" ? archive_newer_text
+            : archive_send_case == "aba" ? archive_reply_text : QString())
+        : quit_variant == "clear" || quit_variant == "reply-empty"
         ? QString() : quit_variant == "reply-blank" ? QStringLiteral(" \n ")
         : QStringLiteral("Alice immediate application Quit draft");
     const auto reply_seed_target = [&](const chat::ChatStore& store) {
         const auto* peer = conversation(store, "runtime_private_alice");
         if (peer) {
             for (const auto& message : peer->messages) {
-                if (message.text == "Runtime empty Reply seed"
+                if (message.text == draft_seed_text
                         && message.delivery_state != "pending" && message.delivery_state != "failed") {
                     return QString::fromStdString(message.message_id);
                 }
@@ -572,14 +608,35 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             require(wait_for([&] { return actions.primary_window("u_alice") != nullptr; }),
                     "Cold Quit draft account could not reopen its own primary");
             auto alpha = actions.window_actions(actions.primary_window("u_alice"));
-            alpha.select_peer("runtime_private_alice");
-            capture_window(alpha.host, "runtime-quit-restarted-alice");
-            require(alpha.text() == quit_alice_text,
+            auto draft_view = alpha;
+            if (quit_archive) {
+                alpha.select_peer("conv_alice_bob");
+                require(alpha.text() == archive_primary_text, "Cold Archive recovery lost the distinct primary input");
+                capture_window(alpha.host, "runtime-archive-primary-retained");
+                draft_view = actions.window_actions(alpha.open_archive_list());
+                if (!archive_before_probe) {
+                    require(draft_view.store().selected_conversation_id().empty() && draft_view.text().isEmpty(),
+                            "Cold Archive copied the primary active composer");
+                }
+                click_chat_row(draft_view, "runtime_private_alice");
+                capture_window(draft_view.host, "runtime-archive-draft-restored");
+            } else {
+                alpha.select_peer("runtime_private_alice");
+            }
+            capture_window(draft_view.host, "runtime-quit-restarted-alice");
+            require(draft_view.text() == quit_alice_text,
                     "Cold Quit recovery lost Alice's latest ordinary draft");
             if (quit_reply) {
                 const auto target = reply_seed_target(alpha.store());
-                require(!target.isEmpty() && alpha.composer_mode() == "Reply" && alpha.reply_target() == target,
+                require(!target.isEmpty() && draft_view.composer_mode() == "Reply" && draft_view.reply_target() == target,
                         "Cold empty Reply lost its actual message target or mode");
+            }
+            if (archive_send) {
+                require(draft_view.reply_target() == (archive_send_case == "aba" || (archive_send_cold && !archive_preserve)
+                            ? reply_seed_target(alpha.store()) : QString()),
+                        "Cold Archive completion changed the retained Reply target");
+                require(!archive_preserve || draft_view.composer_mode().isEmpty(),
+                        "Cold preservation changed primary ordinary input into another compose mode");
             }
             for (const auto& [user, peer, text] : std::vector<std::tuple<std::string, std::string, std::string>>{
                     {"u_alice", "runtime_private_alice", quit_alice_text.toStdString()},
@@ -598,28 +655,63 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                             "Protected empty Reply snapshot lost the real target");
                 }
             }
+            if (archive_send_cold) {
+                QFile intent_file(folder.filePath("archive-outbox-intent.json"));
+                require(intent_file.open(QIODevice::ReadOnly), "Original Archive intent evidence is unavailable");
+                const auto original = QJsonDocument::fromJson(intent_file.readAll()).object();
+                intent_file.close();
+                const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                require(local && local->submitted_request_id == original["request_id"].toString().toStdString()
+                            && local->submitted_preserves_draft == archive_preserve,
+                        "Cold Archive cache lost its explicit submitted request binding");
+                const auto submitted_revision = local->revision;
+                QString pending_id;
+                const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                if (peer) {
+                    for (const auto& message : peer->messages) {
+                        const auto pending = alice->session()->store().pending_text_send("runtime_private_alice", message.message_id);
+                        if (pending && pending->request_id == local->submitted_request_id) {
+                            pending_id = QString::fromStdString(pending->local_message_id);
+                        }
+                    }
+                }
+                require(!pending_id.isEmpty(), "Cold Archive cache lost the original pending outbox operation");
+                capture_window(draft_view.host, "runtime-archive-before-cold-retry");
+                draft_view.retry_outbox(pending_id);
+                require(wait_for([&] {
+                    const auto* current = alice->session()->store().local_draft("runtime_private_alice");
+                    return current && current->draft.text == (archive_preserve ? archive_reply_text.toStdString() : "")
+                        && current->draft.reply_to_message_id.empty() && current->revision > submitted_revision
+                        && current->submitted_request_id.empty() && !current->dirty && alice->drafts_idle()
+                        && !alice->session()->store().pending_text_send("runtime_private_alice", pending_id.toStdString())
+                        && draft_view.text() == (archive_preserve ? archive_reply_text : QString())
+                        && draft_view.reply_target().isEmpty() && draft_view.composer_mode().isEmpty();
+                }), "Actual cold Archive Retry did not settle its consuming or preserving draft effect");
+                capture_window(draft_view.host, "runtime-archive-send-settled");
+                mark("runtime-archive-send-settled");
+            }
             if (quit_entry == "last-window") {
                 alpha.host->close();
             }
             mark("runtime-quit-drafts-restored");
             if (config["quit_reply_cancel"].toBool()) {
                 require(quit_reply, "Cancel probe requires an actual Reply draft");
-                alpha.focus();
-                auto* cancel = alpha.host->findChild<QToolButton*>("composerReplyCancel");
+                draft_view.focus();
+                auto* cancel = draft_view.host->findChild<QToolButton*>("composerReplyCancel");
                 require(cancel && cancel->isVisible() && cancel->isEnabled(), "Actual Cancel Reply is unavailable");
                 cancel->click();
-                require(alpha.composer_mode().isEmpty() && alpha.reply_target().isEmpty()
-                            && alpha.text() == quit_alice_text,
+                require(draft_view.composer_mode().isEmpty() && draft_view.reply_target().isEmpty()
+                            && draft_view.text() == quit_alice_text,
                         "Cancel Reply changed the input or retained its target");
                 require(wait_for([&] {
                     const auto* local = alice->session()->store().local_draft("runtime_private_alice");
                     return local && !local->dirty && local->draft.reply_to_message_id.empty() && alice->drafts_idle();
                 }), "Actual Cancel Reply did not settle its clear intent");
-                const auto cloud = alpha.client()->list_drafts();
+                const auto cloud = draft_view.client()->list_drafts();
                 require(cloud.ok && std::none_of(cloud.drafts.begin(), cloud.drafts.end(), [](const auto& draft) {
                     return draft.conversation_id == "runtime_private_alice";
                 }), "Actual Cancel Reply kept a blank server draft");
-                capture_window(alpha.host, "runtime-empty-reply-cancelled");
+                capture_window(draft_view.host, "runtime-empty-reply-cancelled");
                 mark("runtime-empty-reply-cancelled");
             }
             const auto quit = resolve_quit(beta.host);
@@ -862,6 +954,21 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
     const auto alice_session = alice_provider->session_id();
     actions.select_peer("runtime_private_alice");
     actions.set_text("Alice private retained draft");
+    if (config["legacy_archive_clean"].toBool()) {
+        require(wait_for([&] {
+            const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+            return local && !local->dirty && local->draft.text == "Alice private retained draft"
+                && local->submitted_request_id.empty() && alice->drafts_idle();
+        }), "Real primary draft acknowledgement did not precede the legacy Archive send");
+        const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+        QSaveFile proof(folder.filePath("legacy-archive-primary-before-send.json"));
+        const auto bytes = QJsonDocument(QJsonObject{
+            {"text", QString::fromStdString(local->draft.text)}, {"dirty", local->dirty},
+            {"revision", static_cast<qint64>(local->revision)},
+            {"submitted_request_id", QString::fromStdString(local->submitted_request_id)}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+                "Legacy primary draft acknowledgement evidence could not commit");
+    }
     capture("runtime-alice-draft");
     if (old_send) {
         mark("runtime-old-send-arm");
@@ -966,27 +1073,295 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
             return peer && peer->archived;
         }), "Separate primary did not archive its own authorized private peer");
-        separate_archive = alpha.open_archive_peer("runtime_private_alice");
+        if (quit_archive) {
+            alpha.select_peer("conv_alice_bob");
+            alpha.set_text(archive_primary_text);
+            actions.flag_menu(alpha.host, "conv_alice_bob", "Archive chat");
+            require(wait_for([&] {
+                const auto* peer = conversation(alice->session()->store(), "conv_alice_bob");
+                return peer && peer->archived;
+            }), "Primary peer did not enter the real Archive list before the route probe");
+            separate_archive = alpha.open_archive_list();
+        } else {
+            separate_archive = alpha.open_archive_peer("runtime_private_alice");
+        }
         auto archive = actions.window_actions(separate_archive);
         require(archive.user() == "u_alice" && archive.client() == alice_provider && archive.canonical_shared()
                     && !archive.has_local_key() && !archive.registered() && actions.primary_count() == 2,
                 "Separate primary's archive borrowed another account or became a primary");
+        if (quit_archive) {
+            capture_window(archive.host, "runtime-archive-initial");
+            if (!archive_before_probe) {
+                require(archive.store().selected_conversation_id().empty() && archive.text().isEmpty(),
+                        "New Archive copied the primary active composer");
+            }
+            click_chat_row(archive, "runtime_private_alice");
+            require(archive.store().selected_conversation_id() == "runtime_private_alice",
+                    "Actual Archive row did not open its unique peer");
+        }
         capture_window(alpha.host, "runtime-windows-alice");
         capture_window(archive.host, "runtime-windows-alice-archive");
         capture_window(beta.host, "runtime-windows-bob");
         beta.focus();
         if (scenario == "quit-drafts") {
-            if (quit_reply) {
-                alpha.focus();
-                alpha.set_text("Runtime empty Reply seed");
-                alpha.send();
+            auto draft_view = quit_archive ? archive : alpha;
+            if (quit_reply || quit_archive) {
+                draft_view.focus();
+                draft_view.set_text(QString::fromStdString(draft_seed_text));
+                draft_view.send();
                 require(wait_for([&] { return !reply_seed_target(alpha.store()).isEmpty(); }),
                         "Real empty Reply seed message did not settle");
-                alpha.set_text("Temporary input before empty Reply");
-                alpha.reply(reply_seed_target(alpha.store()));
-                require(alpha.composer_mode() == "Reply"
-                            && alpha.reply_target() == reply_seed_target(alpha.store()),
-                        "Actual message menu did not select the empty Reply target");
+                if (quit_reply) {
+                    draft_view.set_text("Temporary input before empty Reply");
+                    draft_view.reply(reply_seed_target(alpha.store()));
+                    require(draft_view.composer_mode() == "Reply"
+                                && draft_view.reply_target() == reply_seed_target(alpha.store()),
+                            "Actual message menu did not select the empty Reply target");
+                }
+            }
+            if (quit_archive && !archive_before_probe) {
+                draft_view.set_text("Archive routing retained input");
+                const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                require(local, "Unique Archive input did not enter canonical local data");
+                const auto revision = local->revision;
+                const auto bob_text = beta.text();
+                click_chat_row(draft_view, "conv_alice_bob");
+                require(wait_for([&] { return alpha.host->isActiveWindow(); })
+                            && draft_view.store().selected_conversation_id() == "runtime_private_alice"
+                            && draft_view.text() == "Archive routing retained input"
+                            && alpha.text() == archive_primary_text && beta.text() == bob_text
+                            && alice->session()->store().local_draft("runtime_private_alice")->revision == revision,
+                        "Archive same-peer row did not reuse its exact primary without changing source input");
+                alpha.navigate_anchor("runtime_private_alice", reply_seed_target(alpha.store()));
+                require(wait_for([&] { return draft_view.host->isActiveWindow(); })
+                            && alpha.store().selected_conversation_id() == "conv_alice_bob"
+                            && alpha.text() == archive_primary_text && draft_view.text() == "Archive routing retained input"
+                            && alice->session()->store().local_draft("runtime_private_alice")->revision == revision,
+                        "Primary message anchor did not route to the existing Archive presenter");
+                capture_window(alpha.host, "runtime-archive-routing-primary");
+                capture_window(draft_view.host, "runtime-archive-routing-source");
+                mark("runtime-archive-routing-verified");
+            }
+            if (archive_send) {
+                const auto target = reply_seed_target(alpha.store());
+                draft_view.reply(target);
+                draft_view.set_text(archive_reply_text);
+                require(draft_view.composer_mode() == "Reply" && draft_view.reply_target() == target
+                            && draft_view.reply_actions_enabled(),
+                        "Actual Archive Reply controls were not ready before Send");
+                if (archive_preserve) {
+                    // Declared legacy overlap only. Normal navigation must
+                    // continue to reuse the existing presenter instead.
+                    alpha.select_peer("runtime_private_alice");
+                    if (!alpha.reply_target().isEmpty()) {
+                        auto* cancel = alpha.host->findChild<QAbstractButton*>("composerReplyCancel");
+                        require(cancel && cancel->isVisible(), "Legacy primary Reply has no actual Cancel control");
+                        cancel->click();
+                    }
+                    require(alpha.composer_mode().isEmpty(), "Legacy primary ordinary input has another compose mode");
+                    alpha.set_text(archive_newer_text);
+                    alpha.set_text(archive_reply_text);
+                    require(wait_for([&] {
+                        const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                        return local && !local->dirty && local->draft.text == archive_reply_text.toStdString()
+                            && local->draft.reply_to_message_id.empty() && alice->drafts_idle();
+                    }), "Legacy primary ordinary input did not confirm before the independent Archive Reply");
+                    draft_view.focus();
+                    draft_view.reply(target);
+                    draft_view.set_text(archive_reply_text);
+                    require(draft_view.reply_target() == target && alpha.reply_target().isEmpty(),
+                            "Legacy fixture did not keep primary ordinary input distinct from the Archive Reply");
+                }
+                if (archive_send_case == "cold-committed" || archive_preserve) {
+                    require(wait_for([&] {
+                        const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                        return local && !local->dirty && local->draft.text == archive_reply_text.toStdString()
+                            && local->draft.reply_to_message_id == (archive_preserve ? "" : target.toStdString())
+                            && alice->drafts_idle();
+                    }), "Real Archive Reply draft was not acknowledged before the committed cold-send probe");
+                    mark("runtime-archive-before-send-draft-confirmed");
+                }
+                const auto* submitted = alice->session()->store().local_draft("runtime_private_alice");
+                require(submitted && submitted->draft.text == archive_reply_text.toStdString()
+                            && submitted->draft.reply_to_message_id == (archive_preserve ? "" : target.toStdString()),
+                        "Archive send did not retain its declared canonical input");
+                const auto submitted_revision = submitted->revision;
+                capture_window(draft_view.host, "runtime-archive-before-bound-send");
+                if (archive_send_case == "cold-retry") {
+                    alice_provider->disconnect();
+                    require(alice->session()->owns_identity(), "Cold Retry fixture lost the accepted Alice identity");
+                } else if (archive_send_case != "cache-failure") {
+                    mark("runtime-reply-completion-arm");
+                }
+                if (archive_send_case == "cache-failure") {
+                    const auto cache = QString::fromStdString(alice->view.cache_file);
+                    const auto backup = cache + ".archive-send-fixture-backup";
+                    const auto owned_root = QDir::cleanPath(folder.absolutePath()) + '/';
+                    require(QDir::cleanPath(QFileInfo(cache).absoluteFilePath()).startsWith(owned_root, Qt::CaseInsensitive)
+                                && QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                            "Archive cache denial is outside fresh owned evidence");
+                    require(QFile::rename(cache, backup), "Archive cache backup failed");
+                    const auto restore = [&] {
+                        if (QFileInfo(cache).isDir()) {
+                            (void)QDir().rmdir(cache);
+                        }
+                        if (QFileInfo::exists(backup)) {
+                            (void)QFile::rename(backup, cache);
+                        }
+                    };
+                    const auto restore_guard = qScopeGuard(restore);
+                    QFile saved(backup);
+                    require(saved.open(QIODevice::ReadOnly), "Archive backup could not be read");
+                    const auto protected_bytes = saved.readAll();
+                    saved.close();
+                    require(QDir().mkdir(cache), "Archive cache blocker could not be created");
+                    mark("runtime-archive-cache-blocked");
+                    draft_view.send();
+                    require(draft_view.text() == archive_reply_text && draft_view.reply_actions_enabled(),
+                            "Cache refusal lost the Archive input or left Reply controls pending");
+                    require(saved.open(QIODevice::ReadOnly) && saved.readAll() == protected_bytes,
+                            "Cache refusal changed the protected backup");
+                    saved.close();
+                    restore();
+                    require(QFileInfo(cache).isFile() && !QFileInfo::exists(backup),
+                            "Archive cache fixture could not restore its owned file");
+                    mark("runtime-archive-cache-recovered");
+                } else {
+                    draft_view.send();
+                }
+                const auto* after_send = alice->session()->store().local_draft("runtime_private_alice");
+                if (!after_send || after_send->submitted_request_id.empty()) {
+                    capture_window(draft_view.host, "runtime-archive-submit-failed");
+                    if (const auto* status = draft_view.host->findChild<QStatusBar*>()) {
+                        std::cerr << "Archive submit status: " << status->currentMessage().toStdString() << '\n';
+                    }
+                    if (const auto* peer = conversation(alice->session()->store(), "runtime_private_alice")) {
+                        for (const auto& message : peer->messages) {
+                            if (message.text == archive_reply_text.toStdString()) {
+                                std::cerr << "Archive submitted row: " << message.delivery_state << ' '
+                                    << message.delivery_error << '\n';
+                            }
+                        }
+                    }
+                }
+                require(after_send && !after_send->submitted_request_id.empty(),
+                        "Actual Archive Send did not retain its explicit original-request binding");
+                if (archive_send_case == "cold-retry" || archive_send_case == "cache-failure") {
+                    require(wait_for([&] {
+                        const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                        return peer && std::any_of(peer->messages.begin(), peer->messages.end(), [&](const auto& message) {
+                            return message.text == archive_reply_text.toStdString() && message.delivery_state == "failed";
+                        });
+                    }), "Refused Archive Send did not retain a failed outbox operation");
+                    require(wait_for([&] { return draft_view.reply_actions_enabled(); }),
+                            "Refused Archive Send did not release its action gate");
+                    const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                    require(peer, "Refused Archive Send lost its conversation");
+                    const auto count = peer->messages.size();
+                    const auto original = *alice->session()->store().local_draft("runtime_private_alice");
+                    draft_view.send();
+                    const auto* unchanged = alice->session()->store().local_draft("runtime_private_alice");
+                    peer = conversation(alice->session()->store(), "runtime_private_alice");
+                    const auto* status = draft_view.host->findChild<QStatusBar*>();
+                    require(peer && peer->messages.size() == count && unchanged
+                                && unchanged->revision == original.revision
+                                && unchanged->submitted_request_id == original.submitted_request_id
+                                && unchanged->submitted_preserves_draft == original.submitted_preserves_draft
+                                && draft_view.text() == archive_reply_text && draft_view.reply_actions_enabled()
+                                && status && status->currentMessage().contains("Use Retry"),
+                            "Repeated Send changed the original operation or hid the required Retry action");
+                    mark("runtime-archive-resend-rejected");
+                } else {
+                    require(wait_for([&] { return QFile::exists(folder.filePath("runtime-reply-completion-entered")); }),
+                            "Real Archive Reply result did not enter the completion barrier");
+                }
+                const auto* bound = alice->session()->store().local_draft("runtime_private_alice");
+                require(bound && bound->revision == submitted_revision && !bound->submitted_request_id.empty()
+                            && bound->submitted_preserves_draft == archive_preserve,
+                        "Archive Reply was not bound to its original local revision");
+                QSaveFile intent_file(folder.filePath("archive-outbox-intent.json"));
+                require(intent_file.open(QIODevice::WriteOnly), "Archive intent evidence could not open");
+                const auto intent_bytes = QJsonDocument(QJsonObject{
+                    {"request_id", QString::fromStdString(bound->submitted_request_id)},
+                    {"revision", static_cast<qint64>(submitted_revision)}, {"reply_target", target},
+                    {"text", archive_reply_text}, {"case", archive_send_case},
+                    {"preserves_draft", bound->submitted_preserves_draft}}).toJson();
+                require(intent_file.write(intent_bytes) == intent_bytes.size() && intent_file.commit(),
+                        "Archive intent evidence could not commit");
+                if (archive_send_cold) {
+                    require(draft_view.text() == archive_reply_text && draft_view.reply_target() == target,
+                            "Unsettled Archive send lost the original input before Quit");
+                    mark("runtime-archive-cold-send-armed");
+                } else {
+                    require(draft_view.host->close() && !draft_view.host->isVisible() && alpha.registered() && beta.registered(),
+                            "Closing Archive retired an unrelated primary");
+                    const auto pending_view = actions.window_actions(alpha.open_archive_list());
+                    require(!pending_view.reply_actions_enabled() && pending_view.host->close(),
+                            "Reopening Archive bypassed its own pending Reply gate");
+                    std::uint64_t retained_revision = 0;
+                    if (archive_send_case != "close") {
+                        alpha.navigate_anchor("runtime_private_alice", target);
+                        require(alpha.store().selected_conversation_id() == "runtime_private_alice"
+                                    && alpha.text() == archive_reply_text && alpha.reply_target() == target,
+                                "Primary did not adopt the closed Archive's canonical input");
+                        auto* cancel = alpha.host->findChild<QAbstractButton*>("composerReplyCancel");
+                        require(cancel && cancel->isVisible(), "Adopted Archive Reply has no real Cancel control");
+                        cancel->click();
+                        alpha.set_text(archive_newer_text);
+                        if (archive_send_case == "aba") {
+                            alpha.reply(target);
+                            alpha.set_text(archive_reply_text);
+                        }
+                        require(wait_for([&] {
+                            const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                            return local && local->draft.text == quit_alice_text.toStdString()
+                                && local->revision > submitted_revision && local->submitted_request_id.empty()
+                                && !local->dirty && alice->drafts_idle();
+                        }), "Newer Archive handoff was not acknowledged before the original completion");
+                        retained_revision = alice->session()->store().local_draft("runtime_private_alice")->revision;
+                    }
+                    require(!QFile::exists(folder.filePath("runtime-reply-completion-timeout")),
+                            "Archive completion barrier expired before the handoff");
+                    mark("runtime-reply-completion-release");
+                    require(wait_for([&] {
+                        const auto* local = alice->session()->store().local_draft("runtime_private_alice");
+                        const auto* peer = conversation(alice->session()->store(), "runtime_private_alice");
+                        const bool delivered = peer && std::any_of(peer->messages.begin(), peer->messages.end(),
+                            [&](const auto& message) {
+                                return message.text == archive_reply_text.toStdString()
+                                    && message.reply_to_message_id == target.toStdString()
+                                    && message.delivery_state != "pending" && message.delivery_state != "failed";
+                            });
+                        return delivered && draft_view.reply_actions_enabled() && local && !local->dirty
+                            && local->draft.text == quit_alice_text.toStdString() && local->submitted_request_id.empty()
+                            && (archive_send_case == "close" ? local->revision > submitted_revision
+                                : local->revision == retained_revision) && alice->drafts_idle();
+                    }), "Closed Archive completion lost its result or consumed a newer draft");
+                    require(!QFile::exists(folder.filePath("runtime-reply-completion-timeout")),
+                            "Archive completion timed out; this is not accepted product evidence");
+                    if (archive_send_case != "close") {
+                        require(alpha.text() == quit_alice_text,
+                                "Old Archive completion replaced the primary's newer RAM composer");
+                        QString primary_anchor;
+                        if (const auto* peer = conversation(alpha.store(), "conv_alice_bob")) {
+                            for (const auto& message : peer->messages) {
+                                if (message.text == "Runtime native Bob message") {
+                                    primary_anchor = QString::fromStdString(message.message_id);
+                                }
+                            }
+                        }
+                        require(!primary_anchor.isEmpty(), "Real primary return anchor is unavailable");
+                        alpha.navigate_anchor("conv_alice_bob", primary_anchor);
+                    }
+                    require(alpha.text() == archive_primary_text, "Archive handoff lost the distinct primary input");
+                    draft_view = actions.window_actions(alpha.open_archive_list());
+                    click_chat_row(draft_view, "runtime_private_alice");
+                    require(draft_view.text() == quit_alice_text
+                                && draft_view.reply_target() == (archive_send_case == "aba" ? target : QString()),
+                            "Reopened Archive restored stale RAM instead of the current canonical input");
+                    capture_window(draft_view.host, "runtime-archive-send-settled");
+                    mark("runtime-archive-send-settled");
+                }
             }
             if (config["presentation_checks"].toBool()) {
                 const QString peer = "runtime_private_alice";
@@ -1072,11 +1447,13 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
                 capture_window(alpha.host, "runtime-drafts-cloud-fallback");
                 mark("runtime-draft-presentation-complete");
             }
-            alpha.select_peer("runtime_private_alice");
+            if (!quit_archive) {
+                alpha.select_peer("runtime_private_alice");
+            }
             beta.select_peer("conv_alice_bob");
             beta.focus();
             if (quit_variant == "clear") {
-                alpha.set_text("Alice immediate application Quit draft");
+                draft_view.set_text("Alice immediate application Quit draft");
                 require(wait_for([&] {
                     const auto* local = alice->session()->store().local_draft("runtime_private_alice");
                     return local && !local->dirty && local->draft.text == "Alice immediate application Quit draft"
@@ -1095,7 +1472,9 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
             actions.host->setProperty("retainedWorkflowOwnsQuit", true);
             // No event pumping, capture or draft flush between the final input
             // and the genuine application action. Quit must own persistence.
-            alpha.set_text(quit_alice_text);
+            if (!archive_send) {
+                draft_view.set_text(quit_alice_text);
+            }
             if (quit_entry == "last-window") {
                 separate_archive->close();
                 alpha.host->close();
@@ -3287,8 +3666,31 @@ void verify_retained_accounts(const RetainedAccountsSmokeActions& actions) {
         const auto expected = scenario == "old-send-newer-draft"
             ? QStringLiteral("Alice newer draft during in-flight send")
             : scenario.startsWith("archive-old-send") ? QStringLiteral("Alice private retained draft") : QString();
+        QSaveFile proof(folder.filePath("runtime-old-send-returned-state.json"));
+        const auto* local = actions.store().local_draft("runtime_private_alice");
+        const auto bytes = QJsonDocument(QJsonObject{
+            {"matching_messages", static_cast<qint64>(matching)}, {"actual_text", actions.text()},
+            {"expected_text", expected}, {"canonical_text", local ? QString::fromStdString(local->draft.text) : QString()},
+            {"canonical_revision", local ? static_cast<qint64>(local->revision) : 0},
+            {"canonical_dirty", local && local->dirty}}).toJson();
+        require(proof.open(QIODevice::WriteOnly) && proof.write(bytes) == bytes.size() && proof.commit(),
+                "Old send returned-state evidence could not commit");
         require(matching == 1 && actions.text() == expected,
                 "Returning account duplicated its old send, restored submitted text or cleared a newer draft");
+        if (config["legacy_archive_clean"].toBool()) {
+            QFile original(folder.filePath("legacy-archive-primary-before-send.json"));
+            require(original.open(QIODevice::ReadOnly), "Confirmed primary evidence is unavailable");
+            const auto original_state = QJsonDocument::fromJson(original.readAll()).object();
+            original.close();
+            const auto original_revision = static_cast<std::uint64_t>(original_state["revision"].toInteger());
+            require(wait_for([&] {
+                const auto* current = alice->session()->store().local_draft("runtime_private_alice");
+                return current && current->revision > original_revision && !current->dirty
+                    && current->draft.text == expected.toStdString() && current->submitted_request_id.empty()
+                    && !current->submitted_preserves_draft && alice->drafts_idle();
+            }), "Legacy send did not reassert and confirm the unchanged primary revision");
+            mark("runtime-legacy-primary-reasserted");
+        }
     } else {
         require(actions.text() == "Alice private retained draft", "Alice text draft was not retained");
     }
