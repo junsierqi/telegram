@@ -56,7 +56,9 @@ void click(QListWidget* list, QPoint point, Qt::KeyboardModifiers modifiers = {}
     mouse(list->viewport(), QEvent::MouseButtonRelease, point, modifiers);
     QApplication::processEvents();
 }
-void activate_playback(QWidget* viewer) {
+}  // namespace
+
+void activate_story_playback(QWidget* viewer) {
     auto* window = viewer->window();
     window->raise();
     window->activateWindow();
@@ -65,7 +67,6 @@ void activate_playback(QWidget* viewer) {
     });
     viewer->setFocus(Qt::OtherFocusReason);
 }
-}  // namespace
 
 void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog* page, const QJsonObject& config) {
     const QPointer<QDialog> contacts(page);
@@ -131,7 +132,7 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
         const QPointer<NativeStoriesPhotoViewer> viewer(
             dynamic_cast<NativeStoriesPhotoViewer*>(photo->findChild<QWidget*>("projectStoryViewer")));
         require(viewer, "Actual native playback viewer missing");
-        activate_playback(viewer);
+        activate_story_playback(viewer);
         require(viewer && viewer->currentPhoto().id == initial && !viewer->imageReady(),
                 "Failed media did not remain an unviewed loading/error item");
         require(photo->grab().save(QDir(actions.evidence).filePath("story-playback-media-error.png")),
@@ -257,7 +258,7 @@ void verify_contact_stories(const ContactSelectionSmokeActions& actions, QDialog
         photo->grab().save(QDir(actions.evidence).filePath("contact-story-initial-state.png"));
         require(viewer && viewer->isVisible() && viewer->imageReady() && viewer->currentPhoto().id == expected,
                 "Avatar did not load the actual first unread media into the existing native viewer");
-        activate_playback(viewer);
+        activate_story_playback(viewer);
         QElapsedTimer playback_wait;
         playback_wait.start();
         bool playback_diagnostic = false;

@@ -5,6 +5,7 @@
 #include "app_desktop/tests/media_summary_smoke.h"
 #include "app_desktop/tests/call_history_workflow_smoke.h"
 #include "app_desktop/tests/conversation_calls_smoke.h"
+#include "app_desktop/tests/contact_stories_smoke.h"
 #include "app_desktop/bubble_list_view.h"
 #include "app_desktop/desktop_animation_policy.h"
 #include "app_desktop/desktop_local_passcode.h"
@@ -54352,6 +54353,7 @@ captionScroll->verticalScrollBar()->setValue(captionScroll->verticalScrollBar()-
                 auto* play = player->findChild<QAbstractButton*>("storyVideoPlayPause");
                 require(play, "the video story did not offer a playback control");
                 player->setPaused(true);
+                desktop_ui::activate_story_playback(player);
                 play->click();
                 require(wait_for([&] { return player->imageReady() && player->playback_position_ms() > 0; }),
                     "the native story player never decoded and played a video frame");
