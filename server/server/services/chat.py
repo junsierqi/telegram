@@ -82,6 +82,7 @@ from ..protocol import (
 from ..message_sends import (
     MessageSendReceipt,
     forward_intent_fingerprint,
+    media_intent_fingerprint,
     send_intent_fingerprint,
     validate_clear_draft,
     validate_send_request_id,
@@ -145,12 +146,13 @@ class _UploadSession:
     """
     __slots__ = (
         "upload_id", "user_id", "conversation_id", "filename", "mime_type",
-        "total_size_bytes", "next_sequence", "buffer", "options", "draft_to_clear",
+        "total_size_bytes", "next_sequence", "buffer", "options", "draft_to_clear", "request_id",
     )
 
     def __init__(self, upload_id: str, user_id: str, conversation_id: str,
                  filename: str, mime_type: str, total_size_bytes: int, options: dict | None = None,
-                 draft_before_send: DraftRecord | None = None) -> None:
+                 draft_before_send: DraftRecord | None = None, request_id: str = "") -> None:
+        self.request_id = request_id
         self.upload_id = upload_id
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -913,32 +915,11 @@ class ChatService:
                 else ""
             )
             if previous:
-                if (
-                    previous.fingerprint != fingerprint
-                    or previous.conversation_id != conversation_id
-                ):
-                    raise ServiceError(
-                        ErrorCode.INVALID_INPUT_PAYLOAD,
-                        "This message operation was already used for different content.",
-                    )
-                try:
-                    message = self._find_visible_message(
-                        conversation,
-                        previous.message_id,
-                        sender_user_id,
-                        allow_schedule=True,
-                    )
-                except ServiceError as error:
-                    if error.code != ErrorCode.UNKNOWN_MESSAGE:
-                        raise
-                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
-                if (
-                    message.get("deleted")
-                    or message.get("send_request_id") != request_id
-                    or message.get("sender_user_id") != sender_user_id
-                ):
-                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-                return self._text_delivery(conversation_id, message), True
+                message = self._receipt_message(
+                    previous, conversation, sender_user_id, request_id, fingerprint,
+                    allow_schedule=True,
+                )
+                return self._message_delivery(conversation_id, message), True
             self._require_schedule_repeat(sender_user_id, period)
             if reply_to_message_id:
                 reply_to = self._find_visible_message(
@@ -974,25 +955,28 @@ class ChatService:
                     fingerprint,
                 )
             self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
-            return self._text_delivery(conversation_id, message), False
+            return self._message_delivery(conversation_id, message), False
 
-    @staticmethod
-    def _text_delivery(conversation_id: str, message: dict) -> MessageDeliverPayload:
-        return MessageDeliverPayload(
-            conversation_id=conversation_id,
-            message_id=message["message_id"],
-            sender_user_id=message["sender_user_id"],
-            text=message["text"],
-            created_at_ms=int(message.get("created_at_ms", 0)),
-            reply_to_message_id=message.get("reply_to_message_id", ""),
-            silent=bool(message.get("silent", False)),
-            scheduled_at_ms=int(message.get("scheduled_at_ms", 0)),
-            scheduled=bool(message.get("scheduled", False)),
-            formatting=message.get("formatting"),
-            schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
-            if message.get("scheduled")
-            else 0,
-        )
+    def _receipt_message(
+        self, receipt: MessageSendReceipt, conversation: ConversationRecord,
+        actor: str, request_id: str, fingerprint: str, *, allow_schedule: bool = False,
+        conflict_message: str = "This message operation was already used for different content.",
+    ) -> dict:
+        if receipt.conversation_id != conversation.conversation_id or receipt.fingerprint != fingerprint:
+            raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, conflict_message)
+        try:
+            message = self._find_visible_message(
+                conversation, receipt.message_id, actor, allow_schedule=allow_schedule,
+            )
+        except ServiceError as error:
+            if error.code != ErrorCode.UNKNOWN_MESSAGE:
+                raise
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
+        if (receipt.user_id != actor or receipt.request_id != request_id
+                or message.get("deleted") or message.get("send_request_id") != request_id
+                or message.get("sender_user_id") != actor):
+            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        return message
 
     def send_contact_card(self, conversation_id: str, actor: str, contact: ContactCardPayload) -> MessageDeliverPayload:
         if not isinstance(conversation_id, str) or not conversation_id:
@@ -1050,9 +1034,7 @@ class ChatService:
                 message["message_id"], intent.fingerprint(),
             )
             self._commit_new_message(conversation, message, now_ms, send_receipt=receipt)
-            delivery = self._text_delivery(intent.conversation_id, message)
-            delivery.contact_card = contact
-            return delivery, False
+            return self._message_delivery(intent.conversation_id, message), False
 
     def _contact_card_receipt(
         self, actor: str, intent: ContactCardIntent,
@@ -1061,29 +1043,13 @@ class ChatService:
         if previous is None:
             return None
         conversation = self._require_participant(intent.conversation_id, actor)
-        if previous.conversation_id != intent.conversation_id or previous.fingerprint != intent.fingerprint():
-            raise ServiceError(
-                ErrorCode.INVALID_INPUT_PAYLOAD,
-                "This message operation was already used for different content.",
-            )
-        try:
-            message = self._find_visible_message(conversation, previous.message_id, actor)
-        except ServiceError as error:
-            if error.code != ErrorCode.UNKNOWN_MESSAGE:
-                raise
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
-        if (
-            message.get("deleted")
-            or message.get("send_request_id") != intent.request_id
-            or message.get("sender_user_id") != actor
-        ):
-            raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
+        message = self._receipt_message(
+            previous, conversation, actor, intent.request_id, intent.fingerprint(),
+        )
         contact = self._contact_card(message)
         if contact is None:
             raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD)
-        delivery = self._text_delivery(intent.conversation_id, message)
-        delivery.contact_card = contact
-        return delivery
+        return self._message_delivery(intent.conversation_id, message)
 
     @staticmethod
     def _contact_card(message: dict) -> ContactCardPayload | None:
@@ -1949,11 +1915,15 @@ class ChatService:
         total_size_bytes: int,
         options: dict | None = None,
         draft_before_send: DraftRecord | None = None,
+        request_id: str = "",
     ) -> tuple[str, int]:
         if not isinstance(conversation_id, str) or not isinstance(mime_type, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        request_id = validate_send_request_id(request_id)
         with self._membership_lock, self._delivery_lock:
-            conversation = self.require_message_delivery(conversation_id, user_id)
+            previous = self._state.message_send_receipts.get((user_id, request_id)) if request_id else None
+            conversation = (self._require_participant(conversation_id, user_id) if previous
+                            else self.require_message_delivery(conversation_id, user_id))
             if not isinstance(filename, str) or not filename.strip():
                 raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
             if options is not None:
@@ -1974,12 +1944,18 @@ class ChatService:
                     type(options.get("silent", False)) is not bool
                     or type(options.get("clear_draft", False)) is not bool
                     or type(scheduled) is not int
-                    or (scheduled != 0 and not self._now_ms() < scheduled <= 253_402_300_799_999)
+                    or scheduled < 0 or scheduled > 253_402_300_799_999
+                    or (scheduled != 0 and not previous and scheduled <= self._now_ms())
                     or not isinstance(reply, str)
                 ):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
-                self._require_schedule_repeat(user_id, options.get("schedule_repeat_period", 0))
-                if reply and self._find_visible_message(conversation, reply, user_id).get(
+                if request_id and options.get("clear_draft", False):
+                    raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD,
+                                       "Reliable media sends must preserve the cloud draft.")
+                period = validate_schedule_repeat_period(options.get("schedule_repeat_period", 0))
+                if not previous:
+                    self._require_schedule_repeat(user_id, period)
+                if reply and not previous and self._find_visible_message(conversation, reply, user_id).get(
                     "deleted"
                 ):
                     raise ServiceError(ErrorCode.UNKNOWN_MESSAGE)
@@ -2000,7 +1976,7 @@ class ChatService:
             if active >= MAX_ACTIVE_UPLOADS_PER_USER:
                 raise ServiceError(ErrorCode.UPLOAD_LIMIT_REACHED)
             self._upload_counter += 1
-            upload_id = f"upl_{self._upload_counter}"
+            upload_id = "upl_" + secrets.token_hex(16) if request_id else f"upl_{self._upload_counter}"
             self._uploads[upload_id] = _UploadSession(
                 upload_id=upload_id,
                 user_id=user_id,
@@ -2010,6 +1986,7 @@ class ChatService:
                 total_size_bytes=total_size_bytes,
                 options=options,
                 draft_before_send=draft_before_send,
+                request_id=request_id,
             )
             return upload_id, DEFAULT_CHUNK_SIZE_BYTES
 
@@ -2029,10 +2006,12 @@ class ChatService:
         user_id: str,
         sequence: int,
         content_b64: str,
+        request_id: str = "",
     ) -> int:
         with self._membership_lock, self._delivery_lock:
             session = self._uploads.get(upload_id)
-            if session is None or session.user_id != user_id:
+            if (session is None or session.user_id != user_id
+                    or session.request_id != request_id):
                 raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
             if sequence != session.next_sequence:
                 raise ServiceError(ErrorCode.UPLOAD_CHUNK_OUT_OF_ORDER)
@@ -2054,24 +2033,36 @@ class ChatService:
             return len(session.buffer)
 
     def complete_upload(
-        self,
-        *,
-        upload_id: str,
-        user_id: str,
-        caption: str,
+        self, *, upload_id: str, user_id: str, caption: str,
     ) -> MessageDeliverPayload:
+        delivery, _ = self._complete_upload(upload_id, user_id, caption, "")
+        return delivery
+
+    def complete_upload_once(
+        self, *, upload_id: str, user_id: str, caption: str, request_id: str,
+    ) -> tuple[MessageDeliverPayload, bool]:
+        if not validate_send_request_id(request_id):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        return self._complete_upload(upload_id, user_id, caption, request_id)
+
+    def _complete_upload(
+        self, upload_id: str, user_id: str, caption: str, request_id: str,
+    ) -> tuple[MessageDeliverPayload, bool]:
         with self._membership_lock, self._delivery_lock:
+            session = self._uploads.get(upload_id)
+            # A crossed legacy/once route or another key must not retire this buffer.
+            if (session is None or session.user_id != user_id
+                    or session.request_id != request_id):
+                raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
             try:
                 return self._complete_upload_locked(upload_id, user_id, caption)
             except ServiceError:
-                session = self._uploads.get(upload_id)
-                if session is not None and session.user_id == user_id:
-                    self._uploads.pop(upload_id, None)
+                self._uploads.pop(upload_id, None)
                 raise
 
     def _complete_upload_locked(
         self, upload_id: str, user_id: str, caption: str
-    ) -> MessageDeliverPayload:
+    ) -> tuple[MessageDeliverPayload, bool]:
         session = self._uploads.get(upload_id)
         if session is None or session.user_id != user_id:
             raise ServiceError(ErrorCode.UNKNOWN_UPLOAD)
@@ -2080,14 +2071,27 @@ class ChatService:
             self._uploads.pop(upload_id, None)
             raise ServiceError(ErrorCode.UPLOAD_SIZE_MISMATCH)
 
-        try:
-            conversation = self.require_message_delivery(session.conversation_id, user_id)
-        except ServiceError:
-            self._uploads.pop(upload_id, None)
-            raise
         if not isinstance(caption, str):
             raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
         formatting = message_formatting(caption, session.options.get("formatting"))
+        previous = (self._state.message_send_receipts.get((user_id, session.request_id))
+                    if session.request_id else None)
+        conversation = (self._require_participant(session.conversation_id, user_id) if previous
+                        else self.require_message_delivery(session.conversation_id, user_id))
+        decoded = bytes(session.buffer)
+        fingerprint = media_intent_fingerprint(
+            session.conversation_id, session.filename, session.mime_type,
+            decoded, caption, session.options, formatting,
+        ) if session.request_id else ""
+        if previous:
+            message = self._receipt_message(
+                previous, conversation, user_id, session.request_id, fingerprint,
+                allow_schedule=True,
+            )
+            if not message.get("attachment_id") or message["attachment_id"] not in self._state.attachments:
+                raise ServiceError(ErrorCode.UNKNOWN_ATTACHMENT)
+            self._uploads.pop(upload_id, None)
+            return self._message_delivery(session.conversation_id, message), True
         now = self._now_ms()
         scheduled_at = session.options.get("scheduled_at_ms", 0)
         period = self._require_schedule_repeat(
@@ -2101,7 +2105,6 @@ class ChatService:
         # Same persistence path as the small-file send_attachment_message:
         # write through the blob store when it has a backing root, otherwise
         # keep the bytes inline so fetch_attachment can still serve them.
-        decoded = bytes(session.buffer)
         attachment_id = "att_" + secrets.token_hex(16)
         try:
             storage_key = self._attachment_store.put(attachment_id, decoded)
@@ -2140,30 +2143,16 @@ class ChatService:
             message["schedule_repeat_period"] = period
         if document_media is not None:
             message["document_media"] = document_media
-        self._commit_attachment_message(conversation, message, attachment)
+        receipt = None
+        if session.request_id:
+            message["send_request_id"] = session.request_id
+            receipt = MessageSendReceipt(
+                user_id, session.request_id, session.conversation_id, message_id, fingerprint,
+            )
+        self._commit_attachment_message(conversation, message, attachment, send_receipt=receipt)
         # Session served its purpose; release memory.
         self._uploads.pop(upload_id, None)
-        return MessageDeliverPayload(
-            conversation_id=session.conversation_id,
-            message_id=message_id,
-            sender_user_id=user_id,
-            text=caption,
-            created_at_ms=int(message["created_at_ms"]),
-            attachment_id=attachment_id,
-            filename=session.filename,
-            mime_type=session.mime_type,
-            size_bytes=session.total_size_bytes,
-            scheduled_at_ms=message["scheduled_at_ms"],
-            scheduled=scheduled,
-            schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
-            if scheduled
-            else 0,
-            silent=message["silent"],
-            reply_to_message_id=reply,
-            formatting=formatting,
-            document_media=document_media,
-            media_unread=media_unread(conversation, message, user_id),
-        )
+        return self._message_delivery(session.conversation_id, message), False
 
     def send_attachment_message(
         self,
@@ -2229,12 +2218,16 @@ class ChatService:
 
     def _commit_attachment_message(self, conversation: ConversationRecord, message: dict,
                                    attachment: AttachmentRecord, *, now_ms: int | None = None,
-                                   additional: tuple[AttachmentRecord, ...] = ()) -> None:
+                                   additional: tuple[AttachmentRecord, ...] = (),
+                                   send_receipt: MessageSendReceipt | None = None) -> None:
         attachments = (attachment, *additional)
-        with self._membership_lock, self._delivery_lock:
+        with self.message_mutation():
             self._state.attachments.update((record.attachment_id, record) for record in attachments)
             try:
-                self._commit_new_message(conversation, message, self._now_ms() if now_ms is None else now_ms)
+                self._commit_new_message(
+                    conversation, message, self._now_ms() if now_ms is None else now_ms,
+                    send_receipt=send_receipt,
+                )
             except ServiceError:
                 for record in attachments:
                     self._state.attachments.pop(record.attachment_id, None)
@@ -3816,18 +3809,11 @@ class ChatService:
             target = (self._require_participant(target_conversation_id, actor_user_id) if previous
                       else self.require_message_delivery(target_conversation_id, actor_user_id))
             if previous:
-                if previous.fingerprint != fingerprint or previous.conversation_id != target_conversation_id:
-                    raise ServiceError(ErrorCode.INVALID_INPUT_PAYLOAD, "This forwarding operation was already used for another intent.")
-                try:
-                    message = self._find_visible_message(target, previous.message_id, actor_user_id)
-                except ServiceError as error:
-                    if error.code != ErrorCode.UNKNOWN_MESSAGE:
-                        raise
-                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED) from None
-                if (message.get("deleted") or message.get("sender_user_id") != actor_user_id
-                        or message.get("send_request_id") != request_id):
-                    raise ServiceError(ErrorCode.MESSAGE_ALREADY_DELETED)
-                return self._forward_delivery(target_conversation_id, message), True
+                message = self._receipt_message(
+                    previous, target, actor_user_id, request_id, fingerprint,
+                    conflict_message="This forwarding operation was already used for another intent.",
+                )
+                return self._message_delivery(target_conversation_id, message), True
             source_conversation = self._require_participant(source_conversation_id, actor_user_id)
             source = self._find_visible_message(source_conversation, source_message_id, actor_user_id)
             if source.get("deleted"):
@@ -3892,16 +3878,22 @@ class ChatService:
                 target, [message], int(message["created_at_ms"]),
                 forward_source=(source_conversation_id, source_message_id), send_receipt=receipt,
             )
-            return self._forward_delivery(target_conversation_id, message), False
+            return self._message_delivery(target_conversation_id, message), False
 
-    def _forward_delivery(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
+    def _message_delivery(self, conversation_id: str, message: dict) -> MessageDeliverPayload:
         filename, mime_type, size_bytes = self._attachment_meta(message)
         return MessageDeliverPayload(
             conversation_id=conversation_id,
             message_id=message["message_id"],
             sender_user_id=message["sender_user_id"],
             text=message["text"],
-            created_at_ms=int(message["created_at_ms"]),
+            created_at_ms=int(message.get("created_at_ms", 0)),
+            reply_to_message_id=message.get("reply_to_message_id", ""),
+            silent=bool(message.get("silent", False)),
+            scheduled_at_ms=int(message.get("scheduled_at_ms", 0)),
+            scheduled=bool(message.get("scheduled", False)),
+            schedule_repeat_period=int(message.get("schedule_repeat_period", 0))
+            if message.get("scheduled") else 0,
             attachment_id=str(message.get("attachment_id", "")),
             filename=filename,
             mime_type=mime_type,

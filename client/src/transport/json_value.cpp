@@ -1,6 +1,7 @@
 #include "transport/json_value.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <string_view>
@@ -322,6 +323,17 @@ char JsonParser::peek() const {
 const JsonValue* find_member(const JsonObject& object, const std::string_view key) {
     const auto it = object.find(std::string(key));
     return it == object.end() ? nullptr : &it->second;
+}
+
+std::optional<long long> read_nonnegative_integer(
+        const JsonObject& object, const std::string_view key, const long long maximum) {
+    const auto* value = find_member(object, key);
+    const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
+    if (!number || !std::isfinite(*number) || *number < 0 || std::floor(*number) != *number
+            || *number > 9007199254740991.0 || *number > static_cast<double>(maximum)) {
+        return std::nullopt;
+    }
+    return static_cast<long long>(*number);
 }
 
 std::string string_or_empty(const JsonObject& object, const std::string_view key) {

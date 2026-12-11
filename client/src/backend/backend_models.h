@@ -659,6 +659,7 @@ struct AccountFeaturesResult {
     bool scheduled_repeats_supported{false};
     bool text_send_clear_draft_supported{false};
     bool media_send_clear_draft_supported{false};
+    bool media_send_once_supported{false};
 };
 
 enum class PresenceApproximation { Unknown, Recently, Week, Month, LongAgo };

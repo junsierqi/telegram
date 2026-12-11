@@ -234,6 +234,12 @@ public:
         const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
         ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024,
         const media::DocumentMedia* attributes = nullptr) override;
+    [[nodiscard]] MessageResult send_attachment_once(
+        const std::string& conversation_id, const std::string& caption, const std::string& filename,
+        const std::string& mime_type, const std::string& content, const std::string& request_id,
+        const backend::MessageSendOptions& options = {}, const backend::TextFormatting& formatting = {},
+        ChunkedUploadProgressCallback progress = {}, std::size_t chunk_size = 256 * 1024,
+        const media::DocumentMedia* attributes = nullptr) override;
     MessageResult send_attachment_with_document_media(
         const std::string& conversation_id, const std::string& caption, const std::string& filename,
         const std::string& mime_type, const std::string& content,
@@ -611,7 +617,7 @@ private:
         const std::string& conversation_id, const std::string& caption, const std::string& filename,
         const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,
         const backend::TextFormatting& formatting, const media::DocumentMedia* attributes,
-        ChunkedUploadProgressCallback progress, std::size_t chunk_size);
+        ChunkedUploadProgressCallback progress, std::size_t chunk_size, const std::string& request_id = {});
     [[nodiscard]] ConversationActionResult create_group_request(const std::vector<std::string>& participants,
         const std::string& title, std::optional<int> auto_delete_seconds, const std::string& photo_png);
     [[nodiscard]] ConversationActionResult create_channel_request(const std::string& title,
@@ -620,9 +626,9 @@ private:
                                           const std::string& text, bool silent, long long scheduled_at_ms,
                                           const backend::TextFormatting* formatting, const std::string& request_id = {},
                                           int schedule_repeat_period = 0, bool clear_draft = true);
-    [[nodiscard]] AckResult check_schedule_repeat_support(const backend::MessageSendOptions& options);
-    [[nodiscard]] AckResult check_text_draft_support(const backend::MessageSendOptions& options);
-    [[nodiscard]] AckResult check_media_draft_support();
+    enum class SendCapabilityMode { RepeatOnly, Text, Media, ReliableMedia };
+    [[nodiscard]] AckResult check_send_support(
+        const backend::MessageSendOptions& options, SendCapabilityMode mode);
     [[nodiscard]] MessageResult edit_text(const std::string& conversation_id, const std::string& message_id,
         const std::string& text, const backend::TextFormatting* formatting);
     void dispatcher_loop();

@@ -906,6 +906,16 @@ public:
         result.error_message = "Chunked attachment downloads are unavailable for this provider.";
         return result;
     }
+    virtual MessageResult send_attachment_once(
+        const std::string&, const std::string&, const std::string&, const std::string&,
+        const std::string&, const std::string&, const MessageSendOptions& = {},
+        const TextFormatting& = {}, ChunkedUploadProgressCallback = {},
+        std::size_t = 256 * 1024, const media::DocumentMedia* = nullptr) {
+        MessageResult result;
+        result.error_code = "unsupported_provider";
+        result.error_message = "Reliable media sends are unavailable for this provider.";
+        return result;
+    }
 private:
     static MessageResult send_options_error(const MessageSendOptions& options) {
         MessageResult result;

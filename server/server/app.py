@@ -140,6 +140,9 @@ from .protocol import (
     PushTokenRegisterRequestPayload,
     PushTokenUnregisterRequestPayload,
     AttachmentUploadInitRequestPayload,
+    AttachmentUploadInitOnceRequestPayload,
+    AttachmentUploadChunkOnceRequestPayload,
+    AttachmentUploadCompleteOnceRequestPayload,
     AttachmentUploadInitResponsePayload,
     AttachmentUploadChunkRequestPayload,
     AttachmentUploadChunkAckPayload,
@@ -4786,11 +4789,16 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type in (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST):
+        if message_type in (
+            MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST,
+            MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST,
+            MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST,
+        ):
             try:
                 assert isinstance(payload, AttachmentUploadInitRequestPayload)
                 if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST and not isinstance(payload.options, dict):
                     raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+                request_id = payload.request_id if isinstance(payload, AttachmentUploadInitOnceRequestPayload) else ""
                 upload_id, chunk_size = self.chat_service.init_upload(
                     conversation_id=payload.conversation_id,
                     user_id=session.user_id,
@@ -4798,6 +4806,7 @@ class ServerApplication:
                     mime_type=payload.mime_type,
                     total_size_bytes=payload.total_size_bytes,
                     options=payload.options,
+                    request_id=request_id,
                     draft_before_send=(
                         self.drafts_service.get(session.user_id, payload.conversation_id)
                         if isinstance(payload.options, dict)
@@ -4806,7 +4815,7 @@ class ServerApplication:
                         else None
                     ),
                 )
-                return make_response(
+                response = make_response(
                     MessageType.ATTACHMENT_UPLOAD_INIT_RESPONSE,
                     correlation_id=correlation_id,
                     session_id=session_id,
@@ -4815,6 +4824,9 @@ class ServerApplication:
                         upload_id=upload_id, chunk_size=chunk_size,
                     ),
                 ).to_dict()
+                if request_id:
+                    response["payload"]["request_id"] = request_id
+                return response
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
@@ -4823,16 +4835,19 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST:
+        if message_type in (MessageType.ATTACHMENT_UPLOAD_CHUNK_REQUEST,
+                            MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST):
             try:
                 assert isinstance(payload, AttachmentUploadChunkRequestPayload)
+                request_id = payload.request_id if isinstance(payload, AttachmentUploadChunkOnceRequestPayload) else ""
                 received_bytes = self.chat_service.accept_upload_chunk(
                     upload_id=payload.upload_id,
                     user_id=session.user_id,
                     sequence=payload.sequence,
                     content_b64=payload.content_b64,
+                    request_id=request_id,
                 )
-                return make_response(
+                response = make_response(
                     MessageType.ATTACHMENT_UPLOAD_CHUNK_ACK,
                     correlation_id=correlation_id,
                     session_id=session_id,
@@ -4843,6 +4858,9 @@ class ServerApplication:
                         received_bytes=received_bytes,
                     ),
                 ).to_dict()
+                if request_id:
+                    response["payload"]["request_id"] = request_id
+                return response
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
@@ -4851,20 +4869,28 @@ class ServerApplication:
                     message=exc,
                 )
 
-        if message_type == MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST:
+        if message_type in (MessageType.ATTACHMENT_UPLOAD_COMPLETE_REQUEST,
+                            MessageType.ATTACHMENT_UPLOAD_COMPLETE_ONCE_REQUEST):
             try:
                 assert isinstance(payload, AttachmentUploadCompleteRequestPayload)
-                draft_before_send = self.chat_service.upload_draft_to_clear(
-                    payload.upload_id, session.user_id
-                )
-                message_result = self.chat_service.complete_upload(
-                    upload_id=payload.upload_id,
-                    user_id=session.user_id,
-                    caption=payload.caption,
-                )
-                if message_result.scheduled:
-                    self._push_scheduled_snapshot(message_result.conversation_id, session.user_id, session_id)
+                request_id = payload.request_id if isinstance(payload, AttachmentUploadCompleteOnceRequestPayload) else ""
+                replayed = False
+                draft_before_send = None
+                if request_id:
+                    message_result, replayed = self.chat_service.complete_upload_once(
+                        upload_id=payload.upload_id, user_id=session.user_id,
+                        caption=payload.caption, request_id=request_id,
+                    )
                 else:
+                    draft_before_send = self.chat_service.upload_draft_to_clear(
+                        payload.upload_id, session.user_id,
+                    )
+                    message_result = self.chat_service.complete_upload(
+                        upload_id=payload.upload_id, user_id=session.user_id, caption=payload.caption,
+                    )
+                if not replayed and message_result.scheduled:
+                    self._push_scheduled_snapshot(message_result.conversation_id, session.user_id, session_id)
+                elif not replayed:
                     self._fanout_to_conversation(
                         conversation_id=message_result.conversation_id,
                         origin_session_id=session_id,
@@ -4885,13 +4911,16 @@ class ServerApplication:
                 except ServiceError:
                     # The attachment is already committed and fanned out.
                     pass
-                return make_response(
+                response = make_response(
                     MessageType.MESSAGE_DELIVER,
                     correlation_id=correlation_id,
                     session_id=session_id,
                     actor_user_id=session.user_id,
                     payload=message_result,
                 ).to_dict()
+                if request_id:
+                    response["payload"].update(request_id=request_id, replayed=replayed)
+                return response
             except ServiceError as exc:
                 return self._error_response(
                     correlation_id=correlation_id,
@@ -5540,6 +5569,7 @@ class ServerApplication:
             scheduled_repeats_supported=True,
             text_send_clear_draft_supported=True,
             media_send_clear_draft_supported=True,
+            media_send_once_supported=True,
         )
 
     def _error_response(

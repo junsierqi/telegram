@@ -115,6 +115,9 @@ target_link_libraries(text_send_operation_test PRIVATE client_core)
 add_executable(attachment_send_policy_test "${core_sources}/transport/attachment_send_policy_test.cpp")
 target_link_libraries(attachment_send_policy_test PRIVATE client_core)
 
+add_executable(attachment_send_once_test "${core_sources}/transport/attachment_send_once_test.cpp")
+target_link_libraries(attachment_send_once_test PRIVATE client_core)
+
 add_executable(mutation_request_cache_test "${core_sources}/transport/mutation_request_cache_test.cpp")
 target_link_libraries(mutation_request_cache_test PRIVATE client_core)
 

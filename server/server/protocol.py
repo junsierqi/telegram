@@ -658,6 +658,9 @@ class MessageType(StrEnum):
     ATTACHMENT_UPLOAD_CHUNK_REQUEST = "attachment_upload_chunk_request"
     ATTACHMENT_UPLOAD_CHUNK_ACK = "attachment_upload_chunk_ack"
     ATTACHMENT_UPLOAD_COMPLETE_REQUEST = "attachment_upload_complete_request"
+    ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST = "attachment_upload_init_once_request"
+    ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST = "attachment_upload_chunk_once_request"
+    ATTACHMENT_UPLOAD_COMPLETE_ONCE_REQUEST = "attachment_upload_complete_once_request"
     # Phone-number + OTP authentication (M90)
     PHONE_OTP_REQUEST = "phone_otp_request"
     PHONE_OTP_REQUEST_RESPONSE = "phone_otp_request_response"
@@ -1582,6 +1585,7 @@ class AccountFeaturesResponsePayload:
     scheduled_repeats_supported: bool = False
     text_send_clear_draft_supported: bool = False
     media_send_clear_draft_supported: bool = False
+    media_send_once_supported: bool = False
 
 
 @dataclass(slots=True)
@@ -2572,6 +2576,21 @@ class AttachmentUploadChunkAckPayload:
 class AttachmentUploadCompleteRequestPayload:
     upload_id: str
     caption: str = ""
+
+
+@dataclass(slots=True)
+class AttachmentUploadInitOnceRequestPayload(AttachmentUploadInitRequestPayload):
+    request_id: str = ""
+
+
+@dataclass(slots=True)
+class AttachmentUploadChunkOnceRequestPayload(AttachmentUploadChunkRequestPayload):
+    request_id: str = ""
+
+
+@dataclass(slots=True)
+class AttachmentUploadCompleteOnceRequestPayload(AttachmentUploadCompleteRequestPayload):
+    request_id: str = ""
 
 
 @dataclass(slots=True)
@@ -3881,6 +3900,45 @@ def parse_request_payload(message_type: MessageType, payload: dict[str, Any]) ->
         )
     if message_type == MessageType.PUSH_TOKEN_LIST_REQUEST:
         return {}
+    if message_type in (
+        MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST,
+        MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST,
+        MessageType.ATTACHMENT_UPLOAD_COMPLETE_ONCE_REQUEST,
+    ):
+        if not isinstance(payload, dict):
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        if message_type == MessageType.ATTACHMENT_UPLOAD_INIT_ONCE_REQUEST:
+            required = {"conversation_id", "filename", "mime_type", "total_size_bytes", "request_id"}
+            allowed = required | {"options"}
+            valid = (
+                all(isinstance(payload.get(key), str) for key in (
+                    "conversation_id", "filename", "mime_type", "request_id",
+                ))
+                and type(payload.get("total_size_bytes")) is int
+                and isinstance(payload.get("options", {}), dict)
+            )
+            model = AttachmentUploadInitOnceRequestPayload
+        elif message_type == MessageType.ATTACHMENT_UPLOAD_CHUNK_ONCE_REQUEST:
+            required = allowed = {"upload_id", "request_id", "sequence", "content_b64"}
+            valid = (
+                all(isinstance(payload.get(key), str) for key in (
+                    "upload_id", "request_id", "content_b64",
+                ))
+                and type(payload.get("sequence")) is int
+                and payload["sequence"] >= 0
+            )
+            model = AttachmentUploadChunkOnceRequestPayload
+        else:
+            required = {"upload_id", "request_id"}
+            allowed = required | {"caption"}
+            valid = (
+                all(isinstance(payload.get(key), str) for key in ("upload_id", "request_id"))
+                and isinstance(payload.get("caption", ""), str)
+            )
+            model = AttachmentUploadCompleteOnceRequestPayload
+        if not valid or set(payload) - allowed or required - set(payload) or not payload["request_id"]:
+            raise ServiceError(ErrorCode.INVALID_ATTACHMENT_PAYLOAD)
+        return model(**payload)
     if message_type in (MessageType.ATTACHMENT_UPLOAD_INIT_REQUEST, MessageType.ATTACHMENT_UPLOAD_INIT_CONFIGURED_REQUEST):
         return AttachmentUploadInitRequestPayload(
             conversation_id=payload.get("conversation_id", ""),

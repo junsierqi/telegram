@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass
 
-from .message_sends import validate_send_request_id
+from .message_sends import intent_fingerprint, validate_send_request_id
 from .protocol import ErrorCode, MessageSendContactOnceRequestPayload, ServiceError
 
 MAX_VCARD_BYTES = 32 * 1024
@@ -99,5 +97,4 @@ class ContactCardIntent:
             "display_name": self.display_name if not self.target_user_id else "",
             "vcard": self.vcard,
         }
-        encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-        return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+        return intent_fingerprint(content)

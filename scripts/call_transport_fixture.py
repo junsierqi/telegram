@@ -3,37 +3,9 @@ from __future__ import annotations
 
 import json
 import threading
-from typing import Any, Callable
+from typing import Any
 
-
-def _drop_first_reply(server: Any, matches: Callable[[dict], bool], identity: str) -> list[str]:
-    dropped: list[str] = []
-    lock = threading.Lock()
-    original = server.RequestHandlerClass
-
-    class ReplyStream:
-        def __init__(self, stream: Any) -> None:
-            self.stream = stream
-
-        def write(self, data: bytes) -> int:
-            envelope = json.loads(data)
-            if matches(envelope):
-                with lock:
-                    if not dropped:
-                        dropped.append(envelope["payload"][identity])
-                        return len(data)
-            return self.stream.write(data)
-
-        def __getattr__(self, name: str) -> Any:
-            return getattr(self.stream, name)
-
-    class Handler(original):
-        def setup(self) -> None:
-            super().setup()
-            self.wfile = ReplyStream(self.wfile)
-
-    server.RequestHandlerClass = Handler
-    return dropped
+from scripts.validate_connection_resume import drop_first_reply as _drop_first_reply
 
 
 def drop_first_call_reply(server: Any, *, state: str = "ringing") -> list[str]:

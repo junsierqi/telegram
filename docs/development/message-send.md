@@ -218,3 +218,70 @@ Archive, protected Outbox and recurring sends pass. The original overall passes
 Unchanged Core/SDK/service proof is retained by source identity, not falsely rerun.
 This admission guard does not persist media bodies or enable automatic retries
 after an uncertain server outcome; remaining acceptance stays open.
+
+## Preserving media send identity
+
+The opt-in `attachment_upload_init_once_request`,
+`attachment_upload_chunk_once_request` and `attachment_upload_complete_once_request`
+carry the same nonempty `request_id`. The authenticated actor owns that key;
+an upload identifier is neither an operation identity nor authorization. Once
+upload identifiers are random across service lifetimes. Wrong actors, keys or
+legacy/once routes cannot mutate or retire another active buffer. Incomplete
+buffers remain ephemeral and bounded by the existing upload limits. There is
+no upload-cancel RPC in this contract.
+An abandoned attempt retains its existing active-upload slot until retirement
+or process replacement; this foundation does not add expiration or resumable
+buffer storage. Client recovery and service cleanup remain acceptance work.
+
+The new `media_send_once_supported` account capability defaults to false in
+providers. The Qt-free `send_attachment_once` method refuses unsupported
+providers; it never falls back to an unkeyed send. Every once acknowledgement
+echoes the key, and completion additionally carries a strict Boolean `replayed`.
+The SDK retains the original actor/session across capability checks, progress
+callbacks and all upload steps. The synchronous caller retains stable content
+bytes; small intent metadata is frozen before callbacks.
+
+The first successful commit binds the key to the received bytes' SHA-256,
+filename, normalized MIME, caption, formatting, Reply, silent/original schedule,
+repeat and optional media draft policy. It uses the existing actor-scoped
+`MessageSendReceipt` and atomic attachment/message transaction with blob rollback;
+no receipt schema or permission ownership moves to the client. A matching retry
+reuploads the original bytes, then returns the current visible canonical message
+without another blob, unread change, notification or draft effect. Current
+membership and lineage remain required. Replay precedes checks that apply only
+to new sends, including a past original schedule or a subsequently deleted Reply.
+Deleted or hidden results are never recreated; a changed intent is rejected.
+
+This reliable contract preserves cloud drafts: media `clear_draft` may be absent
+or false; true is explicitly rejected before admission. Ordinary legacy media
+true/false/absent behavior remains available. Reliable clearing needs durable
+original-draft provenance and is not accepted here. Durable prepared client bodies
+and desktop Retry wiring remain mandatory following work.
+
+Reuse is an acceptance requirement: send capability checks share one typed-mode
+implementation, text/forward/contact/media share canonical fingerprint encoding
+and receipt/delivery logic while retaining their own ACL and scheduling rules.
+Matching numeric readers share the existing JSON module. Tests extend the shared
+upload fixture and use the existing TCP, process and dropped-reply fixtures.
+
+Current foundation verification passes 41 named checks: 18 owned JSON/SQLite
+API scenarios, 22 SDK scenarios including actual service PID replacement, and
+one compatibility check covering seven fixed pre-refactor fingerprint vectors.
+The same 41 named checks pass against a
+separately built exact-index Core/SDK candidate. Original media policy50,
+text SDK27, text receipts30, contact/forward and connection6 checks also pass
+on the final service source. The candidate additionally passes legacy media50,
+text SDK27, recurring service/SDK and both mention tests. Both SDK binaries have
+no Qt runtime imports. Non-object payloads on every once route receive structured
+attachment errors; actual partially received uploads are abandoned across PID
+replacement without crossing new sessions.
+
+The actual optimized full Qt 6.11.3 application builds and passes 11 targeted
+native commands: four normal media/theme/provider combinations, two cache-failure
+recoveries, account switching, mentions, badges, protected Outbox and recurring
+sends. Six current confirmation/refusal/recovery frames were inspected. The
+original overall passes 130/130 with required native audio, Qt 6.11.3, unchanged
+300s and explicit process exit0. The exact-index candidate independently builds
+and links the Qt-free Core/SDK; no separate candidate full Qt link is claimed.
+All source/index/candidate bytes are checked. These checks retain legacy flows
+and do not establish native reliable media Retry or complete either stage.

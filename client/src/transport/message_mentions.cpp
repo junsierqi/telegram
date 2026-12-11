@@ -1,29 +1,17 @@
 #include "transport/message_mentions.h"
 
-#include <cmath>
 #include <limits>
 #include <set>
 
 namespace telegram_like::client::transport {
 namespace {
 
-bool nonnegative_integer(const JsonObject& fields, const char* key, long long& result) {
-    const auto* value = find_member(fields, key);
-    const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
-    if (!number || !std::isfinite(*number) || *number < 0 || *number > 9007199254740991.0
-            || std::floor(*number) != *number) {
-        return false;
-    }
-    result = static_cast<long long>(*number);
-    return true;
-}
-
 bool version(const JsonObject& fields, int& result) {
-    long long number = 0;
-    if (!nonnegative_integer(fields, "version", number) || number > std::numeric_limits<int>::max()) {
+    const auto number = read_nonnegative_integer(fields, "version", (std::numeric_limits<int>::max)());
+    if (!number) {
         return false;
     }
-    result = static_cast<int>(number);
+    result = static_cast<int>(*number);
     return true;
 }
 
@@ -95,13 +83,15 @@ bool read_conversation_mention_state(
     }
     const auto* object = value->as_object();
     backend::ConversationMentionState state;
+    const auto unread = object ? read_nonnegative_integer(*object, "unread_count") : std::nullopt;
+    const auto pinned = object ? read_nonnegative_integer(*object, "pinned_unread_count") : std::nullopt;
     if (!object || !identifier(state.conversation_id = string_or_empty(*object, "conversation_id"))
             || !identifier(state.user_id = string_or_empty(*object, "user_id"))
-            || !nonnegative_integer(*object, "unread_count", state.unread_count)
-            || !nonnegative_integer(*object, "pinned_unread_count", state.pinned_unread_count)
-            || state.pinned_unread_count > state.unread_count || !version(*object, state.version)) {
+            || !unread || !pinned || *pinned > *unread || !version(*object, state.version)) {
         return false;
     }
+    state.unread_count = *unread;
+    state.pinned_unread_count = *pinned;
     result = std::move(state);
     return true;
 }

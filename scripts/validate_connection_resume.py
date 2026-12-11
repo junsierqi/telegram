@@ -5,15 +5,17 @@ AuthService object. This does not establish C++ ChatStore recovery acceptance.
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 import json
 import multiprocessing
 import os
-from pathlib import Path
 import socket
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -85,9 +87,43 @@ class Peer:
                 return response['payload']
 
 
+def drop_first_reply(server: Any, matches: Callable[[dict], bool], identity: str) -> list[str]:
+    dropped: list[str] = []
+    lock = threading.Lock()
+    original = server.RequestHandlerClass
+
+    class ReplyStream:
+        def __init__(self, stream: Any) -> None:
+            self.stream = stream
+
+        def write(self, data: bytes) -> int:
+            envelope = json.loads(data)
+            if matches(envelope):
+                with lock:
+                    if not dropped:
+                        dropped.append(envelope["payload"][identity])
+                        return len(data)
+            return self.stream.write(data)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.stream, name)
+
+    class Handler(original):
+        def setup(self) -> None:
+            super().setup()
+            self.wfile = ReplyStream(self.wfile)
+
+    server.RequestHandlerClass = Handler
+    return dropped
+
+
 @contextmanager
-def local_server(app):
+def local_server(
+    app: ServerApplication, configure: Callable[[ThreadedControlPlaneServer], Any] | None = None,
+):
     with ThreadedControlPlaneServer(('127.0.0.1', 0), app) as server:
+        if configure is not None:
+            configure(server)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

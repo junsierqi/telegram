@@ -1341,3 +1341,29 @@ required native audio, unchanged300s and explicit Python exit0 passes. Core/SDK/
 service sources are identical to567bece, retaining their earlier verified proof.
 All original failures remain. Durable media body/Retry and remaining REQ5/MB7,
 desktop/service/fullpage acceptance remain open before mobile3 and Wallet4.
+
+TASK-258 adds preserving media-once API/portable SDK identity on the existing
+receipt and attachment/message transaction. No new durable table or client-owned
+permission is introduced. Every once upload step carries the original actor/key;
+ephemeral buffer IDs are random across service lifetimes. Matching committed
+replay returns current visible media without new durable or notification effects.
+Reliable media clear=true is refused; ordinary policy remains compatible. The
+shared fingerprint encoder, receipt guard, delivery mapper, SDK feature check,
+JSON integer reader and network/upload fixtures reduce duplicate implementations.
+Actual and independently built exact-index candidate each pass41 named checks
+(API18, SDK22, one seven-vector legacy fingerprint check). Final once routes
+reject non-object payloads with structured errors; actual PID replacement loses
+partial upload buffers without crossing sessions and retains committed receipts.
+Legacy media50, text SDK27/receipts30, contact/forward and connection6 pass;
+candidate also passes legacy media50/text27, recurring and both mention tests.
+Both SDK binaries import no Qt. Actual optimized full Qt6113 builds, passes11
+targeted native commands and original overall130 with required native audio,
+unchanged300s and explicit process exit0. Six current frames were inspected.
+Candidate Core/SDK links independently; no candidate full Qt link is claimed.
+This does not accept native durable media bodies/Retry or complete either stage.
+Uncommitted buffers retain the existing active-upload limits and have no new
+expiration/cancellation guarantee; client recovery and service cleanup remain open.
+
+Current roadmap: finish Windows desktop and real Python service first, considering
+Linux/macOS portability with independent platform verification. Stage3 covers
+mobile and Web; stage4 is Wallet. Discuss their scope after stages1/2 are complete.

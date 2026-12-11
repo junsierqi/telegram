@@ -1159,18 +1159,11 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
         result.error_code = "invalid_session";
         return result;
     }
-    const auto support = check_schedule_repeat_support(options);
+    const auto support = check_send_support(options, SendCapabilityMode::Text);
     if (!support.ok) {
         MessageResult result;
         result.error_code = support.error_code;
         result.error_message = support.error_message;
-        return result;
-    }
-    const auto draft_support = check_text_draft_support(options);
-    if (!draft_support.ok) {
-        MessageResult result;
-        result.error_code = draft_support.error_code;
-        result.error_message = draft_support.error_message;
         return result;
     }
     if (expected_actor != user_id_ || expected_session != session_id_) {
@@ -1184,29 +1177,13 @@ MessageResult ControlPlaneClient::send_text_once(const std::string& conversation
                      options.clear_draft);
 }
 
-AckResult ControlPlaneClient::check_schedule_repeat_support(const backend::MessageSendOptions& options) {
-    if (options.schedule_repeat_period == 0) {
-        return {true, {}, {}};
-    }
-    if (user_id_.empty()) {
-        return {false, "invalid_session", "Sign in before scheduling a repeating message."};
-    }
-    const auto features = account_features_get();
-    if (!features.ok) {
-        return {false, features.error_code, features.error_message};
-    }
-    if (features.user_id != user_id_) {
-        return {false, "invalid_session", "The account changed while checking server capabilities."};
-    }
-    if (!features.scheduled_repeats_supported) {
-        return {false, "unsupported_provider", "This server does not support repeating scheduled messages."};
-    }
-    // The advertised capability is not an account permission; Python authorizes the send.
-    return {true, {}, {}};
-}
-
-AckResult ControlPlaneClient::check_text_draft_support(const backend::MessageSendOptions& options) {
-    if (options.clear_draft) {
+AckResult ControlPlaneClient::check_send_support(
+        const backend::MessageSendOptions& options, const SendCapabilityMode mode) {
+    const bool text_policy = mode == SendCapabilityMode::Text && !options.clear_draft;
+    const bool media_policy = (mode == SendCapabilityMode::Media || mode == SendCapabilityMode::ReliableMedia)
+        && options.media_clear_draft.has_value();
+    const bool reliable_media = mode == SendCapabilityMode::ReliableMedia;
+    if (!options.schedule_repeat_period && !text_policy && !media_policy && !reliable_media) {
         return {true, {}, {}};
     }
     const auto actor = user_id_;
@@ -1221,28 +1198,19 @@ AckResult ControlPlaneClient::check_text_draft_support(const backend::MessageSen
     if (features.user_id != actor || user_id_ != actor || session_id_ != session) {
         return {false, "invalid_session", "The account changed while checking server capabilities."};
     }
-    if (!features.text_send_clear_draft_supported) {
+    if (options.schedule_repeat_period && !features.scheduled_repeats_supported) {
+        return {false, "unsupported_provider", "This server does not support repeating scheduled messages."};
+    }
+    if (text_policy && !features.text_send_clear_draft_supported) {
         return {false, "unsupported_provider", "This server cannot keep your draft while sending this message."};
     }
-    return {true, {}, {}};
-}
-
-AckResult ControlPlaneClient::check_media_draft_support() {
-    const auto actor = user_id_;
-    const auto session = session_id_;
-    if (actor.empty() || session.empty()) {
-        return {false, "invalid_session", "Sign in before sending this attachment."};
-    }
-    const auto features = account_features_get();
-    if (!features.ok) {
-        return {false, features.error_code, features.error_message};
-    }
-    if (features.user_id != actor || user_id_ != actor || session_id_ != session) {
-        return {false, "invalid_session", "The account changed while checking server capabilities."};
-    }
-    if (!features.media_send_clear_draft_supported) {
+    if (media_policy && !features.media_send_clear_draft_supported) {
         return {false, "unsupported_provider", "This server can't apply the draft setting for this attachment."};
     }
+    if (reliable_media && !features.media_send_once_supported) {
+        return {false, "unsupported_provider", "This server does not support reliable media sends."};
+    }
+    // A capability is not an account permission; Python authorizes each send.
     return {true, {}, {}};
 }
 
@@ -1899,12 +1867,39 @@ MessageResult ControlPlaneClient::send_attachment_chunked_with_document_media(
                              &attributes, std::move(progress), chunk_size);
 }
 
+MessageResult ControlPlaneClient::send_attachment_once(
+    const std::string& conversation_id, const std::string& caption, const std::string& filename,
+    const std::string& mime_type, const std::string& content, const std::string& request_id,
+    const backend::MessageSendOptions& options, const backend::TextFormatting& formatting,
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size, const media::DocumentMedia* attributes) {
+    if (!backend::valid_send_request_id(request_id) || options.media_clear_draft.value_or(false)) {
+        MessageResult result;
+        result.error_code = "invalid_input_payload";
+        result.error_message = "Reliable media sends require a valid operation key and preserve the cloud draft.";
+        return result;
+    }
+    const auto frozen_peer = conversation_id;
+    const auto frozen_caption = caption;
+    const auto frozen_filename = filename;
+    const auto frozen_mime = mime_type;
+    const auto frozen_key = request_id;
+    const auto frozen_options = options;
+    const auto frozen_formatting = formatting;
+    const std::optional<media::DocumentMedia> frozen_attributes = attributes
+        ? std::optional<media::DocumentMedia>(*attributes) : std::nullopt;
+    // The synchronous caller retains the stable body; metadata cannot change in progress callbacks.
+    return upload_attachment(frozen_peer, frozen_caption, frozen_filename, frozen_mime, content,
+        frozen_options, frozen_formatting, frozen_attributes ? &*frozen_attributes : nullptr,
+        std::move(progress), chunk_size, frozen_key);
+}
+
 MessageResult ControlPlaneClient::upload_attachment(
     const std::string& conversation_id, const std::string& caption, const std::string& filename,
     const std::string& mime_type, const std::string& content, const backend::MessageSendOptions& options,
     const backend::TextFormatting& formatting, const media::DocumentMedia* attributes,
-    ChunkedUploadProgressCallback progress, std::size_t chunk_size) {
+    ChunkedUploadProgressCallback progress, std::size_t chunk_size, const std::string& request_id) {
     MessageResult result;
+    const bool once = !request_id.empty();
     if (attributes && !media::valid_document_media_for_mime(*attributes, mime_type)) {
         result.error_code = "invalid_document_media";
         result.error_message = "Invalid document media attributes.";
@@ -1923,7 +1918,7 @@ MessageResult ControlPlaneClient::upload_attachment(
     const auto expected_actor = user_id_;
     const auto expected_session = session_id_;
     const auto binding_current = [&] {
-        return !options.media_clear_draft.has_value()
+        return !once && !options.media_clear_draft.has_value()
             || (user_id_ == expected_actor && session_id_ == expected_session);
     };
     const auto binding_error = [] {
@@ -1932,15 +1927,8 @@ MessageResult ControlPlaneClient::upload_attachment(
         error.error_message = "The account changed while sending this attachment.";
         return error;
     };
-    if (options.media_clear_draft.has_value()) {
-        const auto draft_support = check_media_draft_support();
-        if (!draft_support.ok) {
-            result.error_code = draft_support.error_code;
-            result.error_message = draft_support.error_message;
-            return result;
-        }
-    }
-    const auto support = check_schedule_repeat_support(options);
+    const auto support = check_send_support(options,
+        once ? SendCapabilityMode::ReliableMedia : SendCapabilityMode::Media);
     if (!support.ok) {
         result.error_code = support.error_code;
         result.error_message = support.error_message;
@@ -1956,6 +1944,9 @@ MessageResult ControlPlaneClient::upload_attachment(
       + ",\"filename\":" + quote(filename)
       + ",\"mime_type\":" + quote(mime_type.empty() ? "application/octet-stream" : mime_type)
       + ",\"total_size_bytes\":" + std::to_string(content.size());
+    if (once) {
+        init_payload += ",\"request_id\":" + quote(request_id);
+    }
     const bool configured = attributes || !options.is_default() || !formatting.empty();
     if (configured) {
         init_payload += ",\"options\":{\"silent\":" + std::string(options.silent ? "true" : "false")
@@ -1978,7 +1969,8 @@ MessageResult ControlPlaneClient::upload_attachment(
         init_payload += '}';
     }
     init_payload += '}';
-    auto init_resp = send_and_wait(configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request", init_payload);
+    auto init_resp = send_and_wait(once ? "attachment_upload_init_once_request"
+        : configured ? "attachment_upload_init_configured_request" : "attachment_upload_init_request", init_payload);
     if (!binding_current()) {
         return binding_error();
     }
@@ -1993,14 +1985,30 @@ MessageResult ControlPlaneClient::upload_attachment(
         }
         return result;
     }
+    const auto invalid_acknowledgement = [] {
+        MessageResult error;
+        error.error_code = "bad_response";
+        error.error_message = "The attachment acknowledgement does not match the original upload.";
+        return error;
+    };
+    if (once && extract_string(*init_obj, "request_id") != request_id) {
+        return invalid_acknowledgement();
+    }
     const std::string upload_id = extract_string(*init_obj, "upload_id");
     if (upload_id.empty()) { result.error_code = "bad_response"; return result; }
     // Server may suggest a chunk_size; honour it when smaller than ours.
-    const auto server_chunk = static_cast<std::size_t>(extract_number(*init_obj, "chunk_size"));
-    if (server_chunk > 0 && server_chunk < chunk_size) chunk_size = server_chunk;
+    const auto suggested_chunk = read_nonnegative_integer(*init_obj, "chunk_size");
+    if (once && (!suggested_chunk || *suggested_chunk == 0)) {
+        return invalid_acknowledgement();
+    }
+    const auto server_chunk = suggested_chunk ? static_cast<std::size_t>(*suggested_chunk) : 0;
+    if (server_chunk > 0 && server_chunk < chunk_size) {
+        chunk_size = server_chunk;
+    }
     if (chunk_size == 0) chunk_size = 256 * 1024;
 
     // ---- 2. chunks ----
+    const std::string request_key = once ? ",\"request_id\":" + quote(request_id) : std::string();
     const std::size_t total = content.size();
     if (progress) progress(0, total);
     std::size_t offset = 0;
@@ -2014,10 +2022,10 @@ MessageResult ControlPlaneClient::upload_attachment(
         const std::size_t this_chunk = (std::min)(chunk_size, total - offset);
         const std::string body = content.substr(offset, this_chunk);
         const std::string chunk_payload =
-            "{\"upload_id\":" + quote(upload_id)
+            "{\"upload_id\":" + quote(upload_id) + request_key
           + ",\"sequence\":" + std::to_string(sequence)
           + ",\"content_b64\":" + quote(base64_encode(body)) + "}";
-        auto chunk_resp = send_and_wait("attachment_upload_chunk_request", chunk_payload);
+        auto chunk_resp = send_and_wait(once ? "attachment_upload_chunk_once_request" : "attachment_upload_chunk_request", chunk_payload);
         if (!binding_current()) {
             return binding_error();
         }
@@ -2032,6 +2040,13 @@ MessageResult ControlPlaneClient::upload_attachment(
             }
             return result;
         }
+        if (once && (extract_string(*chunk_obj, "request_id") != request_id
+                || extract_string(*chunk_obj, "upload_id") != upload_id
+                || read_nonnegative_integer(*chunk_obj, "sequence") != sequence
+                || read_nonnegative_integer(*chunk_obj, "received_bytes")
+                    != static_cast<long long>(offset + this_chunk))) {
+            return invalid_acknowledgement();
+        }
         offset += this_chunk;
         if (progress) progress(offset, total);
         ++sequence;
@@ -2042,9 +2057,9 @@ MessageResult ControlPlaneClient::upload_attachment(
         return binding_error();
     }
     const std::string complete_payload =
-        "{\"upload_id\":" + quote(upload_id)
+        "{\"upload_id\":" + quote(upload_id) + request_key
       + ",\"caption\":" + quote(caption) + "}";
-    auto complete_resp = send_and_wait("attachment_upload_complete_request", complete_payload);
+    auto complete_resp = send_and_wait(once ? "attachment_upload_complete_once_request" : "attachment_upload_complete_request", complete_payload);
     if (!binding_current()) {
         return binding_error();
     }
@@ -2059,25 +2074,33 @@ MessageResult ControlPlaneClient::upload_attachment(
         }
         return result;
     }
-    const auto invalid_acknowledgement = [] {
-        MessageResult error;
-        error.error_code = "bad_response";
-        error.error_message = "The attachment acknowledgement does not match the original upload.";
-        return error;
-    };
-    if (options.media_clear_draft.has_value()) {
-        const auto* size_value = find_member(*complete_obj, "size_bytes");
-        const auto* size = size_value ? std::get_if<double>(&size_value->storage) : nullptr;
-        if (!size || *size != static_cast<double>(content.size())) {
+    bool replayed = false;
+    if (once) {
+        const auto* value = find_member(*complete_obj, "replayed");
+        const auto* flag = value ? std::get_if<bool>(&value->storage) : nullptr;
+        if (!flag || extract_string(*complete_obj, "request_id") != request_id) {
             return invalid_acknowledgement();
         }
+        replayed = *flag;
+    }
+    const auto size = read_nonnegative_integer(*complete_obj, "size_bytes");
+    if ((once || options.media_clear_draft.has_value())
+            && (!size || *size <= 0 || (!replayed && *size != static_cast<long long>(content.size())))) {
+        return invalid_acknowledgement();
     }
     fill_message_result(result, *complete_obj);
-    if (options.media_clear_draft.has_value()
+    if ((once || options.media_clear_draft.has_value())
             && (result.conversation_id != conversation_id || result.sender_user_id != expected_actor
                 || result.message_id.empty() || result.attachment_id.empty()
-                || result.filename != filename || result.size_bytes != static_cast<long long>(content.size()))) {
+                || (once && (result.filename.empty() || result.mime_type.empty()))
+                || (!replayed && (result.filename != filename
+                    || (once && result.mime_type != (mime_type.empty() ? "application/octet-stream" : mime_type))
+                    || result.size_bytes != static_cast<long long>(content.size()))))) {
         return invalid_acknowledgement();
+    }
+    if (once) {
+        result.request_id = request_id;
+        result.replayed = replayed;
     }
     return result;
 }
@@ -2155,17 +2178,8 @@ backend::AttachmentChunkResult ControlPlaneClient::fetch_attachment_chunk(const 
             return invalid();
         }
     }
-    const auto integer = [&](const char* key) -> std::optional<long long> {
-        const auto* value = find_member(*object, key);
-        const auto* number = value ? std::get_if<double>(&value->storage) : nullptr;
-        if (!number || !std::isfinite(*number) || *number < 0 || std::trunc(*number) != *number ||
-            *number > 9007199254740991.0) {
-            return std::nullopt;
-        }
-        return static_cast<long long>(*number);
-    };
-    const auto size = integer("size_bytes");
-    const auto offset = integer("offset_bytes");
+    const auto size = read_nonnegative_integer(*object, "size_bytes");
+    const auto offset = read_nonnegative_integer(*object, "offset_bytes");
     const auto* complete_value = find_member(*object, "complete");
     const auto* complete = complete_value ? std::get_if<bool>(&complete_value->storage) : nullptr;
     if (!size || !offset || !complete || *offset != offset_bytes || *offset > *size ||
@@ -2783,6 +2797,7 @@ AccountFeaturesResult parse_account_features(const std::string& response) {
     result.scheduled_repeats_supported = extract_bool(*payload_obj, "scheduled_repeats_supported");
     result.text_send_clear_draft_supported = extract_bool(*payload_obj, "text_send_clear_draft_supported");
     result.media_send_clear_draft_supported = extract_bool(*payload_obj, "media_send_clear_draft_supported");
+    result.media_send_once_supported = extract_bool(*payload_obj, "media_send_once_supported");
     result.stars_balance = static_cast<int>(extract_number(*payload_obj, "stars_balance"));
     result.wallet_balance = static_cast<int>(extract_number(*payload_obj, "wallet_balance"));
     result.gifts_available = static_cast<int>(extract_number(*payload_obj, "gifts_available"));
@@ -7717,7 +7732,7 @@ MessageResult ControlPlaneClient::reschedule_pending_message(const std::string& 
             result.error_code = "invalid_send_options";
             return result;
         }
-        const auto support = check_schedule_repeat_support(options);
+        const auto support = check_send_support(options, SendCapabilityMode::RepeatOnly);
         if (!support.ok) {
             MessageResult result;
             result.error_code = support.error_code;

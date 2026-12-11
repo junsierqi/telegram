@@ -55,6 +55,12 @@ def validate_clear_draft(value: object) -> bool:
     return value
 
 
+def intent_fingerprint(content: dict) -> str:
+    """Keep the durable canonical encoding shared by all message send intents."""
+    encoded = json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+
+
 def send_intent_fingerprint(
     conversation_id: str,
     text: str,
@@ -80,8 +86,7 @@ def send_intent_fingerprint(
         intent["schedule_repeat_period"] = schedule_repeat_period
     if not validate_clear_draft(clear_draft):
         intent["clear_draft"] = False
-    encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+    return intent_fingerprint(intent)
 
 
 def forward_intent_fingerprint(
@@ -99,5 +104,26 @@ def forward_intent_fingerprint(
         "drop_author": drop_author,
         "drop_media_captions": drop_media_captions,
     }
-    encoded = json.dumps(intent, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(encoded.encode("ascii")).hexdigest()
+    return intent_fingerprint(intent)
+
+
+def media_intent_fingerprint(
+    conversation_id: str, filename: str, mime_type: str, contents: bytes,
+    caption: str, options: dict, formatting: dict | None,
+) -> str:
+    return intent_fingerprint({
+        "operation": "attachment_send_once",
+        "conversation_id": conversation_id,
+        "filename": filename,
+        "mime_type": mime_type,
+        "size_bytes": len(contents),
+        "content_sha256": hashlib.sha256(contents).hexdigest(),
+        "caption": caption,
+        "silent": options.get("silent", False),
+        "scheduled_at_ms": options.get("scheduled_at_ms", 0),
+        "schedule_repeat_period": options.get("schedule_repeat_period", 0),
+        "reply_to_message_id": options.get("reply_to_message_id", ""),
+        "formatting": formatting or None,
+        "document_media": options.get("document_media"),
+        "clear_draft": options.get("clear_draft"),
+    })

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -54,5 +55,7 @@ private:
 [[nodiscard]] const JsonValue* find_member(const JsonObject& object, std::string_view key);
 [[nodiscard]] std::string string_or_empty(const JsonObject& object, std::string_view key);
 [[nodiscard]] std::size_t array_size(const JsonObject& object, std::string_view key);
+[[nodiscard]] std::optional<long long> read_nonnegative_integer(
+    const JsonObject& object, std::string_view key, long long maximum = 9007199254740991LL);
 
 }  // namespace telegram_like::client::transport
